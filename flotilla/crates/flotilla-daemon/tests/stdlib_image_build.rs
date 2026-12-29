@@ -5,7 +5,7 @@
 //! Ignored by default because it needs Docker and network and compiles Rust:
 //!
 //! ```sh
-//! buck2 run //flotilla:flotilla-daemon-test-stdlib_image_build -- --ignored --nocapture
+//! cargo test -p flotilla-daemon --locked --test stdlib_image_build -- --ignored --nocapture
 //! ```
 use std::sync::Arc;
 

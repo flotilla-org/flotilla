@@ -169,7 +169,7 @@ mod tests {
 
     // Behaviour: the checked-in schema is the one the types generate, so an edited type without
     // a regenerated schema fails here. Regenerate with
-    // `FLOTILLA_WRITE_SCHEMA=1 buck2 test //flotilla:flotilla-presentation-unittest`.
+    // `FLOTILLA_WRITE_SCHEMA=1 cargo test -p flotilla-presentation`.
     #[test]
     fn the_checked_in_schema_is_current() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../verbs/verbs.schema.json");

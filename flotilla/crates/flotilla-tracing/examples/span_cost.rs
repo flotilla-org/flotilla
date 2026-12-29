@@ -1,7 +1,7 @@
 //! What counting allocations by span adds to a span: a poll of one (entered and left), and one
 //! made, entered, left and closed.
 //!
-//! `buck2 run -c flotilla.release=true //flotilla:flotilla-tracing-example-span_cost`
+//! `cargo run --release -p flotilla-tracing --example span_cost`
 
 use std::{hint::black_box, time::Instant};
 

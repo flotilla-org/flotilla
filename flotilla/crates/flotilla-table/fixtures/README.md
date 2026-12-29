@@ -12,7 +12,7 @@ They were recorded on 2026-12-24 from the daemon's own router, in process, over 
 
 ## Re-recording
 
-Add this test to `crates/flotilla-daemon/src/server/http/table_tests.rs`, which already has the helpers it calls. Run it with `buck2 run //flotilla:flotilla-daemon-unittest -- record_table_fixtures`, then delete it. Re-recording changes the creation timestamps, which the tests do not pin.
+Add this test to `crates/flotilla-daemon/src/server/http/table_tests.rs`, which already has the helpers it calls. Run it with `cargo test -p flotilla-daemon --lib record_table_fixtures`, then delete it. Re-recording changes the creation timestamps, which the tests do not pin.
 
 ```rust
 #[tokio::test(start_paused = true)]

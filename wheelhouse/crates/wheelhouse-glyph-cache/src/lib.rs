@@ -1,6 +1,6 @@
 //! Test-only: native's C glyph cache (native/src/font_cache/font_glyph_cache.c)
 //! over CPU pages, through its shim (native/src/font_cache/tests/glyph_cache_shim.c).
-//! Built by build.rs on Linux and macOS;
+//! Built by build.rs on Linux and macOS, where CI runs `cargo test`;
 //! elsewhere this crate is empty.
 #![cfg(glyph_cache)]
 use std::{ffi::c_void, ptr, slice};

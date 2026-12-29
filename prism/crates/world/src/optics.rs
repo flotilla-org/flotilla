@@ -1,4 +1,4 @@
-//! Run `buck2 run -c flotilla.release=true //prism:prism-world-unittest -- metal_studies --ignored --nocapture`
+//! Run `cargo test --release --offline metal_studies -- --ignored --nocapture`
 //! on macOS. Set PRISM_OPTICS_DIR to save 576×1024 RGBA comparisons.
 use super::block_on;
 use crate::{clay, Camera, LightColors, Mesh, Renderer, Sun};

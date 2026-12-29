@@ -67,7 +67,7 @@ content is a placeholder. The evidence concerns sidebar selection, not VT output
 Run the native diagnostics with a display (Xvfb is sufficient):
 
 ```sh
-tools/run-sidebar-diagnostics.sh
+WHEELHOUSE_CLEAT_FEATURES=none tools/run-sidebar-diagnostics.sh
 ```
 
 The runner builds release mode. Like the sidebar benchmark runner, it bounds

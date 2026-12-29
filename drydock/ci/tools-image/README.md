@@ -2,21 +2,26 @@
 
 The tools image is drydock's agent and the Firecracker guest's static init, built for linux/amd64 and linux/arm64 as one
 OCI index. Its final stage is scratch: only `/opt/drydock/drydock-agent` and `/opt/drydock/drydock-init`, with no
-base OS, entrypoint, command, container init, cleat or Flotilla CLI. Buck2 builds both for
-`*-unknown-linux-musl`, statically linked, so neither needs the image's C library (Alpine
-runs them). The Dockerfile only copies them.
+base OS, entrypoint, command, container init, cleat or Flotilla CLI. Both binaries are static,
+so neither needs the image's C library (Alpine runs them): the agent is built for the
+`*-unknown-linux-musl` target of the build platform, and the init with static glibc.
+The build stages receive the exact Rust version from the revision's
+`rust-toolchain.toml`; there is no second pin in the Dockerfile. The one glibc build is
+`tools_probe`, a test helper that runs on the base image (Debian bookworm's glibc 2.36
+runs on Ubuntu 24.04's 2.39).
 
 ## Build and release
 
-Locally, on Linux, with Python 3.11+ and Docker Buildx, for the host's architecture:
+Locally, with Python 3.11+ and Docker Buildx (building a foreign architecture needs
+native workers or QEMU/binfmt):
 
 ```sh
 python3 ci/tools_image.py --revision HEAD
-# target/tools-image/tools.oci.tar is a local OCI archive.
+# target/tools-image/tools.oci.tar is a local multi-arch OCI archive.
 ```
 
 Production images are produced by CI from a merged revision. The script archives
-that exact revision and builds there, not in the working tree. Publish
+that exact revision rather than sending the working tree to the builder. Publish
 refuses revisions not reachable from the fetched origin/main.
 
 ### An image is named by its inputs
@@ -31,8 +36,8 @@ CI builds only when no image has the commit's key, so a merge that leaves the
 inputs alone reuses the image that exists, a revert finds its old one, and a
 failed publish is tried again by the next push. Runs on main go one at a time;
 of several pushes waiting, GitHub runs only the last. Run the workflow by hand
-(`workflow_dispatch`) to build again anyway, for example for a newer
-runner image. The tag then moves to the new image; nothing already released changes,
+(`workflow_dispatch`) to build again anyway, for example for a newer builder
+image. The tag then moves to the new image; nothing already released changes,
 because a release records the digest.
 
 ### A fleet release takes its agent from this image
@@ -57,7 +62,7 @@ python3 ci/test_tools_runtime.py --arch arm64 "$(cat target/tools-image/platform
 python3 ci/tools_image.py --revision "$GITHUB_SHA" --publish \
   --assemble "$AMD64_IMAGE" "$ARM64_IMAGE"
 DRYDOCK_TOOLS_IMAGE="$(cat target/tools-image/tools-image.txt)" \
-  scripts/build-binaries.sh --release drydock drydockd drydock-host
+  cargo build --locked --release -p drydock -p drydock-host
 ```
 
 A platform image (`platform-<arch>.txt`) is only an input to `--assemble`, never
@@ -175,11 +180,11 @@ Container-free checks:
 
 ```sh
 python3 -m unittest discover -s ci -p 'test_tools_*.py'
-buck2 test //drydock:   # from the tree's root
+cargo test --workspace --locked
 ```
 
 Run the CLI tests again with a test-only published reference in the pin or a
-`-c drydock.tools_image=<reference>` to cover prepare/launch. Before first publication
+build-time `DRYDOCK_TOOLS_IMAGE` to cover prepare/launch. Before first publication
 the default run covers the explicit unpublished refusal. Selection properties
 cover pin fallback and override precedence; real-process tests prove hello from
 an older pin upgrades automatically. Fixture references are test data, never a

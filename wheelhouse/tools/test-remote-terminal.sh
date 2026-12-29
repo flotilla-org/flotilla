@@ -5,20 +5,17 @@
 #
 #   tools/test-remote-terminal.sh WHEELHOUSE [CLEAT [-- RUNNER...]]
 #
-# Without CLEAT, $WHEELHOUSE_CLEAT_BIN is used (a Buck test sets it: it cannot run Buck
-# itself), and without that, native/build.sh builds this tree's.
+# Without CLEAT, use Cargo's debug binary, or its release binary when release
+# is exported. Pass CLEAT for builds made with a one-off profile argument.
 #
 # By default `ssh` is a PATH shim that runs the remote command here, so no
 # sshd is needed. WH_REMOTE_HOST=<destination> uses the real ssh instead; that
 # host must reach the same runtime root (e.g. localhost).
 set -euo pipefail
 wheelhouse=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-if [ "$#" -eq 1 ] && [ -n "${WHEELHOUSE_CLEAT_BIN:-}" ]; then
-  set -- "$1" "$WHEELHOUSE_CLEAT_BIN"
-elif [ "$#" -eq 1 ]; then
-  native="$(cd "$(dirname "$0")/.." && pwd)"
-  "$native/native/build.sh" cleat
-  set -- "$1" "$native/build/cleat"
+if [ "$#" -eq 1 ]; then
+  cleat_bin=$(python3 "$(dirname "$0")/cargo_target.py" --cleat-bin)
+  set -- "$1" "$cleat_bin"
 fi
 cleat=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 shift 2

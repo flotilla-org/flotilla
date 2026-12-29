@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a crate's sources are formatted.
+"""Check that a crate's sources are formatted, as `cargo fmt --check` does.
 
   rustfmt_check.py STAMP [--config FILE] --edition E ROOT... [--edition E ROOT...]
 
@@ -30,7 +30,7 @@ def main(argv):
     for edition, roots in by_edition:
         status |= subprocess.run(["rustfmt", "--check", "--edition", edition, *config, *roots]).returncode
     if status:
-        print("rustfmt would reformat the files above: run `buck2/lint.py fmt --fix`.", file=sys.stderr)
+        print("rustfmt would reformat the files above: run `cargo fmt` or rustfmt on them.", file=sys.stderr)
         return 1
     open(stamp, "w").close()
     return 0

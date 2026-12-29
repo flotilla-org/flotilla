@@ -6,7 +6,7 @@
 //! CI runs a few sequences, the same each time. To run more, or others, by hand:
 //!
 //! ```sh
-//! HEGEL_TEST_CASES=200 HEGEL_SEED=none buck2 run //flotilla:flotilla-daemon-test-integration -- random_faults
+//! HEGEL_TEST_CASES=200 HEGEL_SEED=none cargo test -p flotilla-daemon --locked --test integration random_faults
 //! ```
 //!
 //! A sequence that fails is printed as the list of [`Fault`]s that [`run`] takes. Added to

@@ -4,10 +4,10 @@
 //! Requires Docker and a local git repo with a remote.
 //!
 //! Usage:
-//!   buck2 run //flotilla:flotilla-core-example-environment_checkout -- /path/to/repo branch registry/repo@sha256:digest
+//!   cargo run -p flotilla-core --example environment_checkout -- /path/to/repo branch registry/repo@sha256:digest
 //!
 //! Example:
-//!   buck2 run //flotilla:flotilla-core-example-environment_checkout -- . main registry/repo@sha256:digest
+//!   cargo run -p flotilla-core --example environment_checkout -- . main registry/repo@sha256:digest
 
 use std::{path::Path, sync::Arc};
 

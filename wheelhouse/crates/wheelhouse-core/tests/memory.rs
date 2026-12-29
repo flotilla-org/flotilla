@@ -3,7 +3,7 @@
 //! after it, with everything but the sidebar dropped.
 //!
 //! `WHEELHOUSE_CATALOG_FIXTURE=snapshot.json WHEELHOUSE_CATALOG_TEMPLATE=sidebar.kdl
-//! buck2 run //wheelhouse:wheelhouse-core-test-memory -- --ignored --nocapture`
+//! cargo test -p wheelhouse-core --test memory -- --ignored --nocapture`
 use wheelhouse_core::{MetadataPatch, Sidebar};
 
 #[global_allocator]

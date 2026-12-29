@@ -1,4 +1,4 @@
-//! Run `buck2 run //jackstay:jackstay-producer-example-navigation` then attach using
+//! Run `cargo run -p jackstay-producer --example navigation` then attach using
 //! handshake::connect. Source selection and authorization remain host policy.
 use std::time::Duration;
 

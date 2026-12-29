@@ -15,7 +15,9 @@ walk's hand-off, and the actions done).
 
 Each window has an adapter while the `accessibility` setting is on (the
 default; `accessibility: off` in the user file closes them, as does any
-value but `on`). An adapter costs nothing until an assistive
+value but `on`) and the build
+has `WHEELHOUSE_ACCESSKIT` (the default; `WHEELHOUSE_ACCESSKIT=0` when
+building leaves AccessKit out). An adapter costs nothing until an assistive
 tool connects: only then does each frame annotate its boxes and walk them,
 as it does while a Placement Tree client wants them, and one walk serves
 both.
@@ -161,7 +163,7 @@ tool to act.
 
 ## Tests
 
-`buck2 test //wheelhouse:wheelhouse-accesskit-unittest` plays the updates to
+`cargo test -p wheelhouse-accesskit` plays the updates to
 `accesskit_consumer`'s tree (as a tool sees it) and checks roles, structure,
 IDs, that only changes are sent, where actions go, and the allocations.
 `tools/test-accesskit.py` reads a running Wheelhouse over AT-SPI and acts on

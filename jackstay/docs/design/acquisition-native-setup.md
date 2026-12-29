@@ -67,8 +67,8 @@ verifies bootout removed the job; failed runs retain diagnostics while removing
 the job. These tests require a GUI bootstrap session and Metal device:
 
 ```
-buck2 run //jackstay:jackstay-test-native_arena_xpc_process -- --ignored --exact named_xpc_transfers_frames_replacements_and_gpu_release_across_processes --nocapture
-buck2 run //jackstay:jackstay-test-native_arena_xpc_process -- --ignored --exact a_crashed_xpc_consumer_keeps_its_submitted_gpu_lease_until_completion_or_visible_quarantine --nocapture
+cargo test -p jackstay --locked --features backend-macos --test native_arena_xpc_process -- --ignored --exact named_xpc_transfers_frames_replacements_and_gpu_release_across_processes --nocapture
+cargo test -p jackstay --locked --features backend-macos --test native_arena_xpc_process -- --ignored --exact a_crashed_xpc_consumer_keeps_its_submitted_gpu_lease_until_completion_or_visible_quarantine --nocapture
 ```
 
 The first cross-process run passed on 2026-09-12, including old/new GPU sampling,
@@ -115,7 +115,7 @@ sampling. After recovery, run the ordinary suite as well as the two named-proces
 acceptance commands above:
 
 ```
-buck2 test //jackstay:jackstay-test-native_arena_xpc
+cargo test -p jackstay --locked --features backend-macos --test native_arena_xpc
 ```
 
 The [native reference viewer](acquisition-viewer.md) now uses this bridge and

@@ -34,11 +34,6 @@ pins() {
       echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-x86_64-unknown-linux-musl.zst 88dc8b2b8374a6a68feca479327246fd06f685e14f608c598e940b96be0e8f63"
       echo "reindeer https://github.com/facebookincubator/reindeer/releases/download/$REINDEER_RELEASE/reindeer-x86_64-unknown-linux-musl.zst ec3c126c5e40e6f781d77470796053c1e3021d2cbcba71a009cfbce0e930f20f"
       ;;
-    aarch64-unknown-linux-gnu)
-      echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-aarch64-unknown-linux-musl.zst 04c830e3bd83c28fcb1c3d5b0d60edae699f1f02e61f04ddfdfc59acce91fa5d"
-      echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-aarch64-unknown-linux-musl.zst b24ef20b25e887f177d3a8038f240bbda987765e306d9e3548aab704553c11ab"
-      echo "reindeer https://github.com/facebookincubator/reindeer/releases/download/$REINDEER_RELEASE/reindeer-aarch64-unknown-linux-musl.zst 103e1e7bd218f1dc519abcf0ad6cae58f4032714375abbb13fb5d5c1cb864123"
-      ;;
     aarch64-apple-darwin)
       echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-$triple.zst 4bc5ccbb9bb5362391b5009735e6afb30f59b3b22407ddaf5819b566d678f937"
       echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-$triple.zst 4df108a93a59515984681c4c5b91ff0f8668cd67a7c2aa669926874f39a8803f"

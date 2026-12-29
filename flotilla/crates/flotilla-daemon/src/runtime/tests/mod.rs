@@ -101,7 +101,7 @@ use super::{
 use crate::{
     environment_tools::{
         tests::{release_tools, with_fourth_tool},
-        EnvironmentToolProvisioner, ENVIRONMENT_CLEAT_RUNTIME_DIR,
+        EnvironmentToolProvisioner, CONTAINED_RUST_BUILD_LIMITS, ENVIRONMENT_CLEAT_RUNTIME_DIR,
     },
     resource_manifest::materialize_manifest_root,
     startup::{phase, test_support::GatedCredentialPreflight, PENDING_WARNING_THRESHOLD},

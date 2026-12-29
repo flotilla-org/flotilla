@@ -4,7 +4,7 @@
 #
 #   build.sh [--out DIR] [--bundle-version N] [--daemon FILE] [--identity NAME | --adhoc]
 #
-# --daemon takes a `tender` built already; otherwise Buck2 builds one.
+# --daemon takes a `tender` built already, as by Buck, instead of Cargo's.
 # With no signing option the bundle is unsigned, for central signing. --adhoc
 # is for CI's structural check only: an ad-hoc designated requirement is the
 # cdhash, so every build would be a new app to TCC and to Login Items.
@@ -28,17 +28,15 @@ done
 
 here="$(cd "$(dirname "$0")" && pwd)"
 tender_crate="$here/../../../crates/tender"
-tree="$(cd "$here/../../../.." && pwd)"
-[ -n "$out" ] || out="$here/build"
+target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$tender_crate/Cargo.toml" | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+[ -n "$out" ] || out="$target_dir/release"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 short_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$tender_crate/Cargo.toml" | head -1)"
 
 if [ -z "$daemon" ]; then
-  "$tree/buck2/fetch-tools.sh"
-  daemon="$here/.build/tender"
-  mkdir -p "$here/.build"
-  (cd "$tree" && .tools/bin/buck2 build -c flotilla.release=true //rigging:tender-bin-tender --out "$daemon")
+  cargo build --release --locked -p tender --manifest-path "$tender_crate/Cargo.toml"
+  daemon="$target_dir/release/tender"
 fi
 swift build -c release --package-path "$here"
 launcher="$(swift build -c release --package-path "$here" --show-bin-path)/tenderctl"

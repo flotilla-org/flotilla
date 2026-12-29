@@ -28,16 +28,15 @@ Recommended sequence: build the bundle, install it (helper + daemon + CLI go in 
 ```sh
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla
-# Builds Porthole's programs and the Swift helper, then assembles the bundle
-# in porthole/target.
-buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"
-buck2 run //porthole:xtask-bin-xtask -- bundle --platform macos --release
+# Builds Porthole's own packages, and the Swift helper with buck2 (on PATH),
+# then assembles the bundle under the tree's target directory.
+cargo xtask bundle --platform macos --release
 
 # 1. Install: copies Porthole.app to /Applications, symlinks the CLI into
 #    ~/.local/bin/porthole, registers a LaunchAgent so the helper auto-starts
 #    at login and supervises the daemon. Pass --user to install per-user
 #    without admin.
-./porthole/target/release/Porthole.app/Contents/MacOS/porthole install
+./target/release/Porthole.app/Contents/MacOS/porthole install
 
 # 2. Onboard: walks through each ungranted permission, fires the OS prompt,
 #    waits for you to grant, restarts the daemon, verifies. One permission
@@ -68,15 +67,15 @@ tccutil reset ScreenCapture org.flotilla.porthole.dev
 
 The daemon listens on a UDS under `$XDG_RUNTIME_DIR/porthole/porthole.sock` (or `$TMPDIR/porthole-<uid>/porthole.sock` as a fallback). Override with `PORTHOLE_RUNTIME_DIR`.
 
-### CLI only
+### Cargo install (CLI only)
 
 If you just want the CLI to poke at a daemon someone else is running:
 
 ```sh
-buck2 build -c flotilla.release=true //porthole:porthole-bin-porthole --out ~/.local/bin/porthole
+cargo install --git https://github.com/flotilla-org/flotilla porthole --locked
 ```
 
-**The daemon (`portholed`) must still be launched from the `.app` bundle, normally by `PortholeHelper`** — TCC keys off bundle identity, so a daemon started from a bare binary would have no stable identity for grants and prompts would re-fire on every install.
+This lands `porthole` in `~/.cargo/bin/`. **The daemon (`portholed`) must still be launched from the `.app` bundle, normally by `PortholeHelper`** — TCC keys off bundle identity, so a daemon started from `~/.cargo/bin/portholed` would have no stable identity for grants and prompts would re-fire on every cargo install.
 
 ### Permissions (macOS)
 
@@ -100,7 +99,7 @@ tccutil reset ScreenCapture work.flotilla.porthole.dev
 ```
 
 `scripts/dev-bundle.sh` remains as a compatibility wrapper around
-`buck2 run //porthole:xtask-bin-xtask -- bundle --platform macos`.
+`cargo xtask bundle --platform macos`.
 
 `onboard` walks through each ungranted permission one at a time: fires the OS prompt, waits for you to press Enter once you've granted in System Settings, restarts the daemon (via `launchctl kickstart -k`) so its cached AX/SR trust state refreshes, then re-reads `/info` to confirm. Serial because TCC silently coalesces simultaneous prompt requests from one process and the trust state is cached per-process; each grant needs its own daemon lifetime.
 
@@ -195,9 +194,9 @@ For an isolated Unix preview, without desktop permissions:
 
 ```sh
 mkdir -p /tmp/porthole-approval-demo
-buck2 run //porthole:portholed-example-approval_inbox -- /tmp/porthole-approval-demo/porthole.sock
+cargo run -p portholed --example approval_inbox -- /tmp/porthole-approval-demo/porthole.sock
 # In another terminal:
-PORTHOLE_RUNTIME_DIR=/tmp/porthole-approval-demo buck2 run //porthole:porthole-bin-porthole -- agents review
+PORTHOLE_RUNTIME_DIR=/tmp/porthole-approval-demo cargo run -p porthole -- agents review
 ```
 
 The fixture uses the real daemon router with the in-memory adapter and policy

@@ -255,16 +255,23 @@ The session is Jackstay's consumer session
 ([consumer-session.md](../../../jackstay/docs/design/consumer-session.md)), which
 `wheelhouse-ffi` builds in behind the `wh_js_*` facade (`src/jackstay.rs`), so
 Jackstay's C ABI ships in `libwheelhouse_ffi` and there is no separate Jackstay
-library to link. The C headers are the tree's `jackstay/`. Runtime admission requires
-an exact ABI match.
+library to link. Builds read Jackstay's C headers from a sibling checkout, or
+`WHEELHOUSE_JACKSTAY_DIR`. Runtime admission requires an exact ABI match. Buck builds the tree's
+`../jackstay`.
 
 ```sh
-buck2 test //wheelhouse:jackstay
+WHEELHOUSE_JACKSTAY_DIR=/path/to/jackstay bash native/build.sh wheelhouse
+WHEELHOUSE_JACKSTAY_DIR=/path/to/jackstay python3 tools/test-jackstay.py
 ```
 
+On Windows, run `python tools\test-jackstay.py` from a Visual Studio developer
+prompt after `native\build wheelhouse`; it compiles with `cl`.
+
 The session acceptance suite links a consumer, on RAD's base layer, with the
-session in `wheelhouse-ffi`, and runs it against Jackstay's independent reference
-sources in separate processes.
+session in `libwheelhouse_ffi` from that build (`WHEELHOUSE_FFI_DIR` overrides
+where it looks), and runs it against Jackstay's independent reference sources
+in separate processes. `WHEELHOUSE_JACKSTAY_TARGET_DIR` optionally selects the
+Cargo output directory for those sources' Jackstay library.
 On Windows it also runs Jackstay's `d3d11_source` (resizing every 300 ms) three
 ways: imported on a device on the producer's adapter, with the renderer
 claiming another adapter, and with no renderer device. The last two must read
@@ -307,7 +314,8 @@ The diagnostic is spatial only; display pacing/vsync remains unmeasured.
 ### Native input regression checks
 
 On macOS, run `python3 tools/test-jackstay-native.py` after building Wheelhouse.
-Set `WHEELHOUSE_BIN` to test another build. The driver needs Accessibility permission and raises its
+Set `WHEELHOUSE_JACKSTAY_DIR` for a non-sibling dependency and `WHEELHOUSE_BIN`
+to test another build. The driver needs Accessibility permission and raises its
 own temporary window; avoid interacting with that window during the run.
 
 The test uses a separate instrumented source with gated admission. It verifies

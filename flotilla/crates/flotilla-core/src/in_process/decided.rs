@@ -140,6 +140,43 @@ mod tests {
         }
     }
 
+    // Behaviour (rigging#117): so does every other engine store this build refuses: a later format
+    // marked as an engine log, another program's file, one that is not SQLite's, and a damaged one.
+    #[test]
+    fn a_store_refused_for_what_it_holds_is_kept() {
+        fn sql(path: &Path, sql: &str) {
+            rusqlite::Connection::open(path).expect("connection").execute_batch(sql).expect("change the store");
+        }
+        type Spoil = fn(&Path);
+        let cases: [(&str, Spoil, &str); 5] = [
+            ("later", |path| sql(path, "PRAGMA user_version = 999;"), "newer than this build's"),
+            ("unmarked", |path| sql(path, "PRAGMA application_id = 0; DROP TABLE snapshot_part;"), "something else's"),
+            ("another's", |path| sql(path, "PRAGMA application_id = 7;"), "another kind of store"),
+            ("not SQLite's", |path| std::fs::write(path, "not a database. ".repeat(512)).expect("write"), "not a SQLite file"),
+            (
+                "damaged",
+                |path| {
+                    let mut bytes = std::fs::read(path).expect("the file");
+                    bytes[100..].fill(0xff);
+                    std::fs::write(path, bytes).expect("write");
+                },
+                "damaged",
+            ),
+        ];
+        for (name, spoil, reason) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join(ENGINE_STORE);
+            drop(open(dir.path(), identity("node")).expect("a new store"));
+            spoil(&path);
+            let before = std::fs::read(&path).expect("the file");
+            let Err(error) = open(dir.path(), identity("node")) else { panic!("{name} is refused") };
+            for says in [path.to_str().expect("a UTF-8 path"), reason, "do not delete it", "throws away every write it holds"] {
+                assert!(error.contains(says), "{name}: {says:?} is not in: {error}");
+            }
+            assert_eq!(std::fs::read(&path).expect("the file"), before, "{name} is left as it was");
+        }
+    }
+
     fn identity(node: &str) -> EngineIdentity {
         EngineIdentity {
             node_id: flotilla_protocol::NodeId::new(node),

@@ -14,19 +14,23 @@ Waiting is cheaper than invention. The permission dependency is deliberate — p
 
 ## CI gates
 
-Before claiming a change is done, these must all be clean. Run them from the tree's root, as CI does:
+Before claiming a change is done, these four must all be clean. Run them from `porthole/`, as CI does. The tree has one Cargo workspace at its root, so `--workspace` would cover every project in it; scope each command to porthole's packages:
 
 ```
-buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"   # from the tree's root
-buck2 build //porthole:
-buck2/lint.py fmt
-buck2/lint.py clippy //porthole:
-buck2 test //porthole:
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project porthole))
+cargo build "${pkgs[@]}" --locked
+cargo test "${pkgs[@]}" --locked
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo +nightly-2026-03-12 fmt "${pkgs[@]}" --check
 ```
 
-`buck2/lint.py fmt --fix` applies the formatting, with the tree's pinned stable toolchain. `buck2 test //porthole:` includes the review and fleet script tests.
+The fmt check uses a pinned nightly so output is reproducible across machines and CI. To apply: `cargo +nightly-2026-03-12 fmt "${pkgs[@]}"`.
 
-It runs only non-ignored tests. `#[ignore]`-gated integration tests need a real macOS desktop with permissions and are verified manually, not in CI.
+CI also runs the review script tests: `python3 -m unittest discover -s scripts/ci -p 'test_*.py'` and `python3 -m unittest discover -s scripts/fleet -p 'test_*.py'`.
+
+`cargo test` runs only non-ignored tests. `#[ignore]`-gated integration tests need a real macOS desktop with permissions and are verified manually, not in CI.
+
+`Cargo.lock` may show as locally modified from rebuilds — that's normal working-tree drift; do not commit it as part of an unrelated change.
 
 ## No-backwards-compat phase
 
@@ -44,4 +48,4 @@ Porthole is pre-release. Wire contracts, error shapes, and public types can chan
 
 - **Core tests (`porthole-core`)** run against the `InMemoryAdapter` — fully deterministic, no OS dependency.
 - **Daemon tests (`portholed`)** use oneshot `axum::Router` calls with the in-memory adapter. No real daemon spawned except in `tests/*_e2e.rs` integration tests that spawn on a tempfile UDS.
-- **macOS adapter integration tests** are `#[ignore]`'d by default and run with `buck2 run //porthole:porthole-adapter-macos-unittest -- --ignored`. They require a real desktop session and the two permissions granted.
+- **macOS adapter integration tests** are `#[ignore]`'d by default and run with `cargo test -p porthole-adapter-macos -- --ignored`. They require a real desktop session and the two permissions granted.

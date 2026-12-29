@@ -4,15 +4,11 @@ FROM ${BASE}
 ARG DEBIAN_FRONTEND=noninteractive
 
 # apt reads the stock image's sources: Ubuntu's archive and security mirrors
-# (ports for arm64) as they were on the refresh date: APT::Snapshot, set here for
-# every layer above too, sends it to snapshot.ubuntu.com. So the same date
-# installs the same package versions on any day and any builder, which is what
-# lets a vessel share Buck2's action cache with CI (buck2/cache.sh's salt names
-# those versions). The date is part of this layer's identity, so bumping it
-# rebuilds the layer and every image above it.
-# The snapshot is served over HTTPS and the stock image has no certificates: the
-# first install takes them unverified, as apt checks the signed InRelease and
-# every package hash whatever the transport.
+# (ports for arm64), over plain HTTP; apt verifies the signed InRelease and
+# every package hash. Packages are whatever the archive holds when this layer
+# builds; the pushed image's digest is the reproducible artifact. The refresh
+# date is part of this layer's identity and is used below, so bumping it
+# rebuilds the layer (and every image above it) against the current archive.
 # Timeout bounds both connection establishment and stalled reads; retries
 # absorb brief archive outages.
 RUN set -eu; \
@@ -20,12 +16,8 @@ RUN set -eu; \
         'Acquire::Retries "3";' \
         'Acquire::http::Timeout "30";' \
         'Acquire::https::Timeout "30";' \
-        'Acquire::Snapshots::URI::Host::ports.ubuntu.com "https://snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";' \
-        "APT::Snapshot \"${PIN_APT_REFRESH_VERSION}T000000Z\";" \
         > /etc/apt/apt.conf.d/80flotilla-network; \
     printf '%s\n' "${PIN_APT_REFRESH_VERSION}" > /etc/apt/flotilla-refresh; \
-    apt-get -o Acquire::https::Verify-Peer=false update; \
-    apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         bash \

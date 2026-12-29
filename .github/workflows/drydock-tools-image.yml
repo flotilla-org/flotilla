@@ -1,19 +1,6 @@
 name: 'drydock: Vessel tools image'
 on:
-  # What a tools image is built from (the key in drydock/ci/tools_inputs.py), and its scripts.
   pull_request:
-    paths:
-      - drydock/**
-      - buck2/**
-      - third-party/**
-      - toolchains/**
-      - reindeer.toml
-      - .buckconfig
-      - .cargo/**
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - .github/workflows/drydock-tools-image.yml
   push:
     branches: [main]
     paths-ignore:
@@ -28,10 +15,46 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
   cancel-in-progress: false
 jobs:
+  select:
+    name: 'drydock: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh drydock
+
+  script-tests:
+    name: 'drydock: script-tests'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: drydock
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup show
+      - run: python3 -m unittest discover -s ci -p 'test_tools_*.py'
   # The image holds only the agent build, so a commit whose agent inputs already
   # have a published image uses that one.
   inputs:
     name: 'drydock: inputs'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.decide.outputs.build }}
@@ -39,14 +62,13 @@ jobs:
     defaults:
       run:
         working-directory: drydock
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      # `cargo metadata` names the crates the agent is built from.
       - run: rustup show
-      - name: Test the image's scripts
-        run: python3 -m unittest discover -s ci -p 'test_tools_*.py'
       - uses: docker/setup-buildx-action@v3
       - id: decide
         env:
@@ -57,8 +79,8 @@ jobs:
   # so nothing is compiled or tested under emulation.
   platform:
     name: 'drydock: platform'
-    needs: inputs
-    if: needs.inputs.outputs.build == 'true'
+    needs: [select, script-tests, inputs]
+    if: needs.select.outputs.selected == 'true' && (needs.inputs.outputs.build == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +96,7 @@ jobs:
     env:
       DRYDOCK_TOOLS_REGISTRY: ${{ vars.DRYDOCK_TOOLS_REGISTRY || 'ghcr.io/flotilla-org' }}
       PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
     defaults:
       run:
         working-directory: drydock
@@ -82,7 +105,6 @@ jobs:
         with:
           fetch-depth: 0
       - uses: docker/setup-buildx-action@v3
-      - run: rustup show   # Buck2 runs the pinned toolchain
       - name: Build linux/${{ matrix.arch }} without publishing
         if: env.PUBLISH != 'true'
         run: python3 ci/tools_image.py --revision "$GITHUB_SHA" --platform "linux/${{ matrix.arch }}"
@@ -111,8 +133,9 @@ jobs:
           if-no-files-found: error
   publish:
     name: 'drydock: publish'
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: needs.select.outputs.selected == 'true' && (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
     needs:
+      - select
       - inputs
       - platform
     runs-on: ubuntu-24.04
@@ -121,6 +144,7 @@ jobs:
       packages: write
     env:
       DRYDOCK_TOOLS_REGISTRY: ${{ vars.DRYDOCK_TOOLS_REGISTRY || 'ghcr.io/flotilla-org' }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
     defaults:
       run:
         working-directory: drydock
@@ -172,13 +196,11 @@ jobs:
       - name: Stamp matching tools into drydock build
         run: echo "DRYDOCK_TOOLS_IMAGE=$(cat target/tools-image/tools-image.txt)" >> "$GITHUB_ENV"
       - name: Test stamped prepare and launch
-        working-directory: .
         run: |
           rustup show
-          buck2/fetch-tools.sh
-          .tools/bin/buck2 test -c "drydock.tools_image=$DRYDOCK_TOOLS_IMAGE" //drydock:drydock-test-cli
+          cargo test --locked -p drydock --test cli
       - name: Build release using this tools index
-        run: scripts/build-binaries.sh --release drydock drydockd drydock-host
+        run: cargo build --locked --release -p drydock -p drydock-host
       - uses: actions/upload-artifact@v4
         with:
           name: drydock-with-tools-image

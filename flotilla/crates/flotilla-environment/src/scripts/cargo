@@ -1,0 +1,40 @@
+#!/bin/sh
+# flotilla-cargo-profile-shim
+# Remove our directory before resolving Cargo (including rustup's Cargo proxy).
+case "$0" in
+  */*) shim_dir=${0%/*} ;;
+  *) shim_dir=. ;;
+esac
+shim_dir=$(CDPATH= cd -- "$shim_dir" && pwd -P) || exit 127
+remaining=$PATH
+filtered=
+while :; do
+  entry=${remaining%%:*}
+  # Empty entries mean cwd. Preserve their spelling unless they lead back
+  # to this shim, just as for trailing slashes and directory symlinks.
+  entry_dir=$(CDPATH= cd -- "${entry:-.}" 2>/dev/null && pwd -P) || entry_dir=$entry
+  if [ "$entry_dir" != "$shim_dir" ]; then
+    filtered=$filtered:$entry
+  fi
+  case "$remaining" in
+    *:*) remaining=${remaining#*:} ;;
+    *) break ;;
+  esac
+done
+# Resolve with a filtered PATH, but preserve the caller's PATH for Cargo's
+# subprocesses and external subcommands that may invoke Cargo themselves.
+missing_cargo() {
+  echo "flotilla cargo profile shim: no Cargo executable found after removing the shim directory from PATH" >&2
+  exit 127
+}
+[ -n "$filtered" ] || missing_cargo
+cargo=$(PATH=${filtered#:} command -v cargo) || missing_cargo
+# A different directory may contain a file symlink to this same shim.
+# The contained sh must support test -ef (dash, bash, BusyBox and macOS sh do).
+[ "$cargo" -ef "$0" ] && missing_cargo
+# rustup's +toolchain selector must precede Cargo options.
+case "${1:-}" in
+  +*) toolchain=$1; shift
+      exec "$cargo" "$toolchain" --config 'profile.dev.package."*".debug=0' "$@" ;;
+  *) exec "$cargo" --config 'profile.dev.package."*".debug=0' "$@" ;;
+esac

@@ -15,7 +15,7 @@
 //! the receipt can name it.
 //!
 //! This crate holds traits and value types only. It has no resource types and
-//! no store; `ci/boundaries/check.py` refuses any edge to them.
+//! no store; `ci/build-graph/check.py` refuses any edge to them.
 
 mod choice;
 mod connector;

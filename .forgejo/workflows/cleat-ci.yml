@@ -18,10 +18,10 @@ env:
   GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1"
 
 jobs:
-  # Cleat's selection (#4859). The mirror runs this on every
+  # Cleat's selection, as the GitHub workflows gate theirs (#4859). The mirror runs this on every
   # push to the tree's main, so a push compares with its previous head (a pull request with its
-  # base): the Darwin job runs only when the push can affect a Cleat target in Buck's graph
-  # (buck2/affected_tests.py), or on a manual run.
+  # base): the Darwin job runs only when the push changed cleat's inputs or this workflow. The
+  # gate asks Cargo for the workspace's graph, and only the Darwin runner has Cargo.
   select:
     name: 'cleat: select'
     runs-on: darwin-aarch64
@@ -32,7 +32,7 @@ jobs:
       - name: Check out the repository
         uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
       - id: gate
@@ -40,17 +40,7 @@ jobs:
         env:
           EVENT: ${{ forgejo.event_name }}
           BASE: ${{ forgejo.event_name == 'pull_request' && forgejo.event.pull_request.base.sha || forgejo.event.before }}
-        run: |
-          selected=true
-          if [ "$EVENT" != workflow_dispatch ]; then
-            rustc --version
-            buck2/fetch-tools.sh
-            export PATH="$PWD/.tools/bin:$PATH"
-            selected=$(buck2/affected_tests.py --touches //cleat: "$BASE")
-            # Buck's graph does not hold this workflow. A base Git cannot name (a new branch) selects.
-            git diff --quiet "$BASE" HEAD -- .forgejo/workflows/cleat-ci.yml || selected=true
-          fi
-          echo "selected=$selected" >> "$GITHUB_OUTPUT"
+        run: bash flotilla/ci/affected/select-project.sh cleat
 
   darwin:
     name: 'cleat: Darwin build and test'

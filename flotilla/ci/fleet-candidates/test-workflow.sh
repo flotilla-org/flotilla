@@ -2,11 +2,62 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-workflow="$repo_root/../.forgejo/workflows/fleet-candidates.yml"
+# In a tree checkout (#4791, source_layout.py) the workflow lives at the tree
+# root, beside this project, and selects one tree commit for every program.
+if tree_root="$(python3 "$repo_root/ci/fleet-candidates/source_layout.py" tree-of "$repo_root")"; then
+  workflow="$tree_root/.forgejo/workflows/fleet-candidates.yml"
+else
+  tree_root=
+  workflow="$repo_root/.forgejo/workflows/fleet-candidates.yml"
+fi
 builder="$repo_root/ci/fleet-candidates/build-candidate.sh"
 setup="$repo_root/ci/fleet-candidates/setup-linux-toolchain.sh"
+toolchain="$repo_root/ci/fleet-candidates/cleat-toolchain.sh"
 
-bash -n "$builder" "$setup"
+bash -n "$builder" "$setup" "$toolchain"
+bash -n "$repo_root/ci/fleet-candidates/zig-package-mirror.sh" "$repo_root/ci/fleet-candidates/mirror-zig-packages.sh"
+# Every build embeds fixed paths, so builders agree on a commit's binaries (S4).
+remap="$repo_root/ci/fleet-candidates/reproducible-paths.sh"
+bash -n "$remap"
+# shellcheck disable=SC2016
+grep -Fq 'RUSTFLAGS="$(fleet_remap_rustflags "$source_root" "$target_dir")"' "$builder"
+# shellcheck disable=SC1090
+source "$remap"
+test "$(CARGO_HOME=/c RUSTFLAGS='-C x' fleet_remap_rustflags /s /t)" \
+  = '-C x --remap-path-prefix=/s=/fleet/sources --remap-path-prefix=/c=/fleet/cargo --remap-path-prefix=/t=/fleet/target'
+if (CARGO_HOME='/c d' fleet_remap_rustflags /s /t 2>/dev/null) || (fleet_remap_rustflags relative /t 2>/dev/null); then
+  echo 'fleet_remap_rustflags must refuse a relative path or one holding whitespace' >&2
+  exit 1
+fi
+# Both platform jobs read Zig packages from the lab mirror with the run's token.
+# shellcheck disable=SC2016
+test "$(grep -Fc 'FLEET_ZIG_PACKAGE_MIRROR_TOKEN: ${{ forgejo.token }}' "$workflow")" -eq 2
+grep -Fq 'export ZIG_PACKAGE_MIRROR="$zig_package_mirror"' "$builder"
+"$repo_root/ci/toolchain/test-pin.sh"
+if grep -Fq '0.16.0' "$builder"; then
+  echo 'candidate builder must derive the Zig version from the Cleat toolchain pin' >&2
+  exit 1
+fi
+grep -Fq 'read_cleat_toolchain_value "$cleat_root/tools/ghostty-toolchain.toml" zig version' "$builder"
+
+# shellcheck disable=SC1090
+source "$toolchain"
+test "$(read_cleat_toolchain_value /dev/stdin zig version <<'EOF'
+[zig]
+version = "0.16.0"
+
+[zig_sha256]
+x86_64-linux = "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
+EOF
+)" = 0.16.0
+test "$(read_cleat_toolchain_value /dev/stdin zig_sha256 x86_64-linux <<'EOF'
+[zig]
+version = "0.16.0"
+
+[zig_sha256]
+x86_64-linux = "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
+EOF
+)" = 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
 
 grep -Fq 'workflow_dispatch:' "$workflow"
 if grep -Eq '^[[:space:]]+(push|pull_request):' "$workflow"; then
@@ -23,7 +74,20 @@ grep -Fq 'FLEET_ORCHESTRATION_SHA: ${{ forgejo.sha }}' "$workflow"
 grep -Fq 'FLEET_MATTPOCOCK_SKILLS_SHA: ${{ inputs.mattpocock_skills_sha }}' "$workflow"
 # shellcheck disable=SC2016
 grep -Fq 'FLEET_RJW_SKILLS_SHA: ${{ inputs.rjw_skills_sha }}' "$workflow"
-test "$(grep -Fc 'type: string' "$workflow")" -eq 3
+# One workflow for both layouts: flotilla's own repository pairs a flotilla-org/cleat pin,
+# while a tree commit builds its own Cleat. Both platform jobs find the orchestration
+# scripts by the orchestration checkout's layout, and the Linux job pairs Cleat only for a
+# repository commit.
+test "$(grep -Fc 'type: string' "$workflow")" -eq 4
+test "$(grep -Fc 'source_layout.py is-tree orchestration' "$workflow")" -eq 2
+# shellcheck disable=SC2016
+grep -Fq 'python3 "$FLEET_SCRIPTS/source_layout.py" is-tree "$FLEET_CHECKOUT"' "$workflow"
+# shellcheck disable=SC2016
+grep -Fq 'python3 "$FLEET_SCRIPTS/cleat_pairing.py" "$FLEET_CHECKOUT" "$FLEET_CLEAT_SHA"' "$workflow"
+if grep -Eq 'orchestration/(flotilla/)?ci/fleet-candidates/(setup-linux-toolchain|dependency_cache|cleat_pairing)' "$workflow"; then
+  echo 'fleet candidate workflow must reach its scripts through the located orchestration layout' >&2
+  exit 1
+fi
 # shellcheck disable=SC2016
 test "$(grep -Fc 'git -C orchestration fetch --depth=1 origin "$FLEET_ORCHESTRATION_SHA"' "$workflow")" -eq 2
 if grep -F 'git -C orchestration fetch' "$workflow" | grep -Fq 'FLEET_FLOTILLA_SHA'; then
@@ -34,10 +98,11 @@ grep -Fq 'retention-days: 7' "$workflow"
 grep -Fq '"schema_version": 5' "$builder"
 grep -Fq '"paths": ["plugins/rjw-sdlc/skills"]' "$builder"
 grep -Fq '"name": "cleat"' "$builder"
+grep -Fq '"revision": os.environ["FLEET_CLEAT_SHA"]' "$builder"
 # A tree commit's Cleat and Flotilla skills come from their project directories.
 grep -Fq '"paths": ["cleat/skills"],' "$builder"
 grep -Fq '"name": "flotilla"' "$builder"
-grep -Fq '"paths": ["flotilla/skills"],' "$builder"
+grep -Fq '"paths": ["flotilla/skills" if tree else "skills"],' "$builder"
 grep -Fq '"revision": os.environ["FLEET_FLOTILLA_SHA"]' "$builder"
 if grep -Fq '"required_skills"' "$builder"; then
   echo 'skill manifest production must carry no universal required-skill list' >&2
@@ -148,6 +213,8 @@ if read_protocol_version "$fake_flotilla" >/dev/null 2>&1; then
   exit 1
 fi
 rm -f "$fake_flotilla"
+
+python3 -m unittest discover -s "$repo_root/ci/fleet-candidates" -p test_dependency_cache.py
 
 echo 'fleet candidate workflow contract passed'
 "$repo_root/ci/fleet-candidates/test-generation-validation.sh"

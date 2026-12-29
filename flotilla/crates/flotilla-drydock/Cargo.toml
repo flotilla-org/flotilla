@@ -1,4 +1,4 @@
-# Composition-root only: the drydock crates stop here (ci/boundaries/check.py).
+# Composition-root only: the drydock crates stop here (ci/build-graph/check.py).
 [package]
 name = "flotilla-drydock"
 version = "0.1.0"

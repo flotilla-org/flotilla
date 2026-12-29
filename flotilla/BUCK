@@ -140,8 +140,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla"),
-    use_content_based_paths = not incremental("flotilla"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -227,8 +226,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla"),
-    use_content_based_paths = not incremental("flotilla"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
         "CARGO_MANIFEST_DIR": "flotilla",
@@ -317,8 +315,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla"),
-    use_content_based_paths = not incremental("flotilla"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
         "CARGO_MANIFEST_DIR": "flotilla",
@@ -407,8 +404,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla"),
-    use_content_based_paths = not incremental("flotilla"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
         "CARGO_MANIFEST_DIR": "flotilla",
@@ -497,8 +493,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla"),
-    use_content_based_paths = not incremental("flotilla"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
         "CARGO_MANIFEST_DIR": "flotilla",
@@ -579,8 +574,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-address"),
-    use_content_based_paths = not incremental("flotilla-address"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -632,8 +626,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-address"),
-    use_content_based_paths = not incremental("flotilla-address"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-address",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -811,8 +804,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-admission"),
-    use_content_based_paths = not incremental("flotilla-admission"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -912,8 +904,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-admission"),
-    use_content_based_paths = not incremental("flotilla-admission"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-admission",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1023,8 +1014,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-admission"),
-    use_content_based_paths = not incremental("flotilla-admission"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-admission",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1107,8 +1097,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-agent"),
-    use_content_based_paths = not incremental("flotilla-agent"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1174,8 +1163,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent"),
-    use_content_based_paths = not incremental("flotilla-agent"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1250,8 +1238,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent"),
-    use_content_based_paths = not incremental("flotilla-agent"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1314,8 +1301,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-agent-connector"),
-    use_content_based_paths = not incremental("flotilla-agent-connector"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1364,8 +1350,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent-connector"),
-    use_content_based_paths = not incremental("flotilla-agent-connector"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1424,8 +1409,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent-connector"),
-    use_content_based_paths = not incremental("flotilla-agent-connector"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1484,8 +1468,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent-connector"),
-    use_content_based_paths = not incremental("flotilla-agent-connector"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1544,8 +1527,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent-connector"),
-    use_content_based_paths = not incremental("flotilla-agent-connector"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1604,8 +1586,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-agent-connector"),
-    use_content_based_paths = not incremental("flotilla-agent-connector"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1686,8 +1667,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-ai-utility"),
-    use_content_based_paths = not incremental("flotilla-ai-utility"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1751,8 +1731,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-ai-utility"),
-    use_content_based_paths = not incremental("flotilla-ai-utility"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-ai-utility",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -1901,8 +1880,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features"),
-    use_content_based_paths = not incremental("flotilla-build-features"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1941,8 +1919,7 @@ rust_test(
     deps = [],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features"),
-    use_content_based_paths = not incremental("flotilla-build-features"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2010,8 +1987,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-async"),
-    use_content_based_paths = not incremental("flotilla-build-features-async"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2055,8 +2031,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-async"),
-    use_content_based_paths = not incremental("flotilla-build-features-async"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-async",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2140,8 +2115,7 @@ rust_library(
     },
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-base"),
-    use_content_based_paths = not incremental("flotilla-build-features-base"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2201,8 +2175,7 @@ rust_test(
         "getrandom04": "//third-party:getrandom",
     },
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-base"),
-    use_content_based_paths = not incremental("flotilla-build-features-base"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-base",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2271,8 +2244,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-hmac"),
-    use_content_based_paths = not incremental("flotilla-build-features-hmac"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2317,8 +2289,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-hmac"),
-    use_content_based_paths = not incremental("flotilla-build-features-hmac"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-hmac",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2422,8 +2393,7 @@ rust_library(
     },
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-http"),
-    use_content_based_paths = not incremental("flotilla-build-features-http"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2503,8 +2473,7 @@ rust_test(
         "hashbrown017": "//third-party:hashbrown",
     },
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-http"),
-    use_content_based_paths = not incremental("flotilla-build-features-http"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-http",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2600,8 +2569,7 @@ rust_library(
     },
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-http-server"),
-    use_content_based_paths = not incremental("flotilla-build-features-http-server"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2673,8 +2641,7 @@ rust_test(
         "hashbrown017": "//third-party:hashbrown",
     },
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-http-server"),
-    use_content_based_paths = not incremental("flotilla-build-features-http-server"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-http-server",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2751,8 +2718,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-logging"),
-    use_content_based_paths = not incremental("flotilla-build-features-logging"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2805,8 +2771,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-logging"),
-    use_content_based_paths = not incremental("flotilla-build-features-logging"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-logging",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -2884,8 +2849,7 @@ rust_library(
     },
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-os"),
-    use_content_based_paths = not incremental("flotilla-build-features-os"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2939,8 +2903,7 @@ rust_test(
         "getrandom04": "//third-party:getrandom",
     },
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-os"),
-    use_content_based_paths = not incremental("flotilla-build-features-os"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-os",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3021,8 +2984,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-signing"),
-    use_content_based_paths = not incremental("flotilla-build-features-signing"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3079,8 +3041,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-signing"),
-    use_content_based_paths = not incremental("flotilla-build-features-signing"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-signing",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3146,8 +3107,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-sqlite"),
-    use_content_based_paths = not incremental("flotilla-build-features-sqlite"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3189,8 +3149,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-sqlite"),
-    use_content_based_paths = not incremental("flotilla-build-features-sqlite"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-sqlite",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3262,8 +3221,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-time"),
-    use_content_based_paths = not incremental("flotilla-build-features-time"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3311,8 +3269,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-time"),
-    use_content_based_paths = not incremental("flotilla-build-features-time"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-time",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3379,8 +3336,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-tracing"),
-    use_content_based_paths = not incremental("flotilla-build-features-tracing"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3423,8 +3379,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-tracing"),
-    use_content_based_paths = not incremental("flotilla-build-features-tracing"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-tracing",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3497,8 +3452,7 @@ rust_library(
     },
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-build-features-types"),
-    use_content_based_paths = not incremental("flotilla-build-features-types"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3547,8 +3501,7 @@ rust_test(
         "hashbrown017": "//third-party:hashbrown",
     },
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-build-features-types"),
-    use_content_based_paths = not incremental("flotilla-build-features-types"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-types",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3615,8 +3568,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-capability-contract"),
-    use_content_based_paths = not incremental("flotilla-capability-contract"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3661,8 +3613,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-capability-contract"),
-    use_content_based_paths = not incremental("flotilla-capability-contract"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-capability-contract",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3739,8 +3690,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-change-request"),
-    use_content_based_paths = not incremental("flotilla-change-request"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3795,8 +3745,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-change-request"),
-    use_content_based_paths = not incremental("flotilla-change-request"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-change-request",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -3874,8 +3823,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-charter"),
-    use_content_based_paths = not incremental("flotilla-charter"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3942,8 +3890,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-charter"),
-    use_content_based_paths = not incremental("flotilla-charter"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-charter",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -4141,8 +4088,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4253,8 +4199,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
@@ -4369,8 +4314,7 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4491,8 +4435,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
@@ -4615,8 +4558,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
@@ -4739,8 +4681,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
@@ -4863,8 +4804,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cli"),
-    use_content_based_paths = not incremental("flotilla-cli"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
@@ -4954,8 +4894,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-client"),
-    use_content_based_paths = not incremental("flotilla-client"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5023,8 +4962,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-client"),
-    use_content_based_paths = not incremental("flotilla-client"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-client",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -5107,8 +5045,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-cloud-agent"),
-    use_content_based_paths = not incremental("flotilla-cloud-agent"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5176,8 +5113,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-cloud-agent"),
-    use_content_based_paths = not incremental("flotilla-cloud-agent"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cloud-agent",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -5250,8 +5186,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-commands"),
-    use_content_based_paths = not incremental("flotilla-commands"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5303,8 +5238,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-commands"),
-    use_content_based_paths = not incremental("flotilla-commands"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-commands",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -5384,8 +5318,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-config"),
-    use_content_based_paths = not incremental("flotilla-config"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5443,8 +5376,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-config"),
-    use_content_based_paths = not incremental("flotilla-config"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-config",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -5514,8 +5446,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-connector-claude-code"),
-    use_content_based_paths = not incremental("flotilla-connector-claude-code"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5563,8 +5494,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-claude-code"),
-    use_content_based_paths = not incremental("flotilla-connector-claude-code"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
@@ -5623,8 +5553,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-claude-code"),
-    use_content_based_paths = not incremental("flotilla-connector-claude-code"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
@@ -5683,8 +5612,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-claude-code"),
-    use_content_based_paths = not incremental("flotilla-connector-claude-code"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
@@ -5743,8 +5671,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-claude-code"),
-    use_content_based_paths = not incremental("flotilla-connector-claude-code"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
@@ -5816,8 +5743,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-connector-codex"),
-    use_content_based_paths = not incremental("flotilla-connector-codex"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5866,8 +5792,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-codex"),
-    use_content_based_paths = not incremental("flotilla-connector-codex"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-codex",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -5926,8 +5851,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-codex"),
-    use_content_based_paths = not incremental("flotilla-connector-codex"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-codex",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -5986,8 +5910,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-codex"),
-    use_content_based_paths = not incremental("flotilla-connector-codex"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-codex",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -6054,8 +5977,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-connector-dummy"),
-    use_content_based_paths = not incremental("flotilla-connector-dummy"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6098,8 +6020,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-connector-dummy"),
-    use_content_based_paths = not incremental("flotilla-connector-dummy"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-dummy",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -6240,8 +6161,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-core"),
-    use_content_based_paths = not incremental("flotilla-core"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6377,8 +6297,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-core"),
-    use_content_based_paths = not incremental("flotilla-core"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -6524,8 +6443,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-core"),
-    use_content_based_paths = not incremental("flotilla-core"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -6671,8 +6589,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-core"),
-    use_content_based_paths = not incremental("flotilla-core"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -6817,8 +6734,7 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-core"),
-    use_content_based_paths = not incremental("flotilla-core"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6956,8 +6872,7 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-core"),
-    use_content_based_paths = not incremental("flotilla-core"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -7055,8 +6970,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-credentials"),
-    use_content_based_paths = not incremental("flotilla-credentials"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -7149,8 +7063,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-credentials"),
-    use_content_based_paths = not incremental("flotilla-credentials"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-credentials",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -7211,8 +7124,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-credentials-testkit"),
-    use_content_based_paths = not incremental("flotilla-credentials-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -7253,8 +7165,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-credentials-testkit"),
-    use_content_based_paths = not incremental("flotilla-credentials-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-credentials-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -7430,8 +7341,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-crew"),
-    use_content_based_paths = not incremental("flotilla-crew"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -7533,8 +7443,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-crew"),
-    use_content_based_paths = not incremental("flotilla-crew"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-crew",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -7646,8 +7555,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-crew"),
-    use_content_based_paths = not incremental("flotilla-crew"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-crew",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -7822,8 +7730,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -8021,8 +7928,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -8235,8 +8141,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -8449,8 +8354,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -8664,8 +8568,7 @@ sharded_rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -8878,8 +8781,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -9092,8 +8994,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -9306,8 +9207,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -9520,8 +9420,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon"),
-    use_content_based_paths = not incremental("flotilla-daemon"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
@@ -9598,8 +9497,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-daemon-api"),
-    use_content_based_paths = not incremental("flotilla-daemon-api"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -9647,8 +9545,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon-api"),
-    use_content_based_paths = not incremental("flotilla-daemon-api"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon-api",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -9754,8 +9651,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-daemon-testkit"),
-    use_content_based_paths = not incremental("flotilla-daemon-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -9837,8 +9733,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-daemon-testkit"),
-    use_content_based_paths = not incremental("flotilla-daemon-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -9931,8 +9826,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-discovery"),
-    use_content_based_paths = not incremental("flotilla-discovery"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -10007,8 +9901,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-discovery"),
-    use_content_based_paths = not incremental("flotilla-discovery"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -10093,8 +9986,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-discovery"),
-    use_content_based_paths = not incremental("flotilla-discovery"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -10170,8 +10062,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-discovery-api"),
-    use_content_based_paths = not incremental("flotilla-discovery-api"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -10227,8 +10118,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-discovery-api"),
-    use_content_based_paths = not incremental("flotilla-discovery-api"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery-api",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -10315,8 +10205,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-discovery-testkit"),
-    use_content_based_paths = not incremental("flotilla-discovery-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -10380,8 +10269,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-discovery-testkit"),
-    use_content_based_paths = not incremental("flotilla-discovery-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -10476,8 +10364,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-drydock"),
-    use_content_based_paths = not incremental("flotilla-drydock"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -10568,8 +10455,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-drydock"),
-    use_content_based_paths = not incremental("flotilla-drydock"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-drydock",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -10666,8 +10552,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-dummy-fleet"),
-    use_content_based_paths = not incremental("flotilla-dummy-fleet"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -10744,8 +10629,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-dummy-fleet"),
-    use_content_based_paths = not incremental("flotilla-dummy-fleet"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_dummy-fleet-catalog": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-dummy-fleet",
@@ -10829,8 +10713,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-dummy-fleet"),
-    use_content_based_paths = not incremental("flotilla-dummy-fleet"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -10917,8 +10800,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-dummy-fleet"),
-    use_content_based_paths = not incremental("flotilla-dummy-fleet"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_dummy-fleet-catalog": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-dummy-fleet",
@@ -11005,8 +10887,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -11078,8 +10959,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11161,8 +11041,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11244,8 +11123,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11327,8 +11205,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11410,8 +11287,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11493,8 +11369,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11576,8 +11451,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11659,8 +11533,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11736,8 +11609,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-engine-convoys-testkit"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -11789,8 +11661,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys-testkit"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11852,8 +11723,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-convoys-testkit"),
-    use_content_based_paths = not incremental("flotilla-engine-convoys-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -11933,8 +11803,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-engine-messages"),
-    use_content_based_paths = not incremental("flotilla-engine-messages"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -11999,8 +11868,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-messages"),
-    use_content_based_paths = not incremental("flotilla-engine-messages"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12075,8 +11943,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-messages"),
-    use_content_based_paths = not incremental("flotilla-engine-messages"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12154,8 +12021,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-engine-messages-testkit"),
-    use_content_based_paths = not incremental("flotilla-engine-messages-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -12210,8 +12076,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-messages-testkit"),
-    use_content_based_paths = not incremental("flotilla-engine-messages-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12292,8 +12157,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -12357,8 +12221,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12432,8 +12295,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12507,8 +12369,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12582,8 +12443,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12657,8 +12517,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12732,8 +12591,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12807,8 +12665,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12882,8 +12739,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -12957,8 +12813,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -13032,8 +12887,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -13107,8 +12961,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -13182,8 +13035,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-engine-store"),
-    use_content_based_paths = not incremental("flotilla-engine-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -13212,7 +13064,7 @@ export_file(
 
 rust_library(
     name = "flotilla-environment",
-    srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**", "crates/flotilla-environment/tests/**", "crates/flotilla-environment/benches/**"]),
+    srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "crates/flotilla-environment/src/scripts/cargo", "crates/flotilla-environment/src/scripts/rustc-wrapper", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**", "crates/flotilla-environment/tests/**", "crates/flotilla-environment/benches/**"]),
     crate = "flotilla_environment",
     crate_root = "crates/flotilla-environment/src/lib.rs",
     edition = "2021",
@@ -13289,14 +13141,13 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-environment"),
-    use_content_based_paths = not incremental("flotilla-environment"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "flotilla-environment-unittest",
-    srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "crates/flotilla-environment/src/scripts/cargo", "crates/flotilla-environment/src/scripts/rustc-wrapper", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**"]),
     crate = "flotilla_environment",
     crate_root = "crates/flotilla-environment/src/lib.rs",
     edition = "2021",
@@ -13380,8 +13231,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-environment"),
-    use_content_based_paths = not incremental("flotilla-environment"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-environment",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -13395,7 +13245,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-environment-rustfmt",
-    srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "crates/flotilla-environment/src/scripts/cargo", "crates/flotilla-environment/src/scripts/rustc-wrapper", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-environment/src/lib.rs"],
     },
@@ -13478,8 +13328,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-executor"),
-    use_content_based_paths = not incremental("flotilla-executor"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -13559,8 +13408,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-executor"),
-    use_content_based_paths = not incremental("flotilla-executor"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-executor",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -13655,8 +13503,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -13731,8 +13578,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
@@ -13814,8 +13660,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -13900,8 +13745,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
@@ -13988,8 +13832,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
@@ -14076,8 +13919,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
@@ -14164,8 +14006,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-fake-forge"),
-    use_content_based_paths = not incremental("flotilla-fake-forge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
@@ -14246,8 +14087,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-forge-forgejo"),
-    use_content_based_paths = not incremental("flotilla-forge-forgejo"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -14311,8 +14151,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-forge-forgejo"),
-    use_content_based_paths = not incremental("flotilla-forge-forgejo"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-forgejo",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -14393,8 +14232,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-forge-github"),
-    use_content_based_paths = not incremental("flotilla-forge-github"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -14456,8 +14294,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-forge-github"),
-    use_content_based_paths = not incremental("flotilla-forge-github"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-github",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -14529,8 +14366,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-forge-github"),
-    use_content_based_paths = not incremental("flotilla-forge-github"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-github",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -14602,8 +14438,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-forge-github"),
-    use_content_based_paths = not incremental("flotilla-forge-github"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-github",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -14686,8 +14521,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-forgejo-providers"),
-    use_content_based_paths = not incremental("flotilla-forgejo-providers"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -14756,8 +14590,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-forgejo-providers"),
-    use_content_based_paths = not incremental("flotilla-forgejo-providers"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forgejo-providers",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -14842,8 +14675,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-github-providers"),
-    use_content_based_paths = not incremental("flotilla-github-providers"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -14911,8 +14743,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-github-providers"),
-    use_content_based_paths = not incremental("flotilla-github-providers"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-github-providers",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -14990,8 +14821,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-github-providers"),
-    use_content_based_paths = not incremental("flotilla-github-providers"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-github-providers",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15064,8 +14894,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-inbox"),
-    use_content_based_paths = not incremental("flotilla-inbox"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -15119,8 +14948,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-inbox"),
-    use_content_based_paths = not incremental("flotilla-inbox"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15184,8 +15012,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-inbox"),
-    use_content_based_paths = not incremental("flotilla-inbox"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15249,8 +15076,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-inbox"),
-    use_content_based_paths = not incremental("flotilla-inbox"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15314,8 +15140,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-inbox"),
-    use_content_based_paths = not incremental("flotilla-inbox"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15379,8 +15204,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-inbox"),
-    use_content_based_paths = not incremental("flotilla-inbox"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15452,8 +15276,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-inbox-testkit"),
-    use_content_based_paths = not incremental("flotilla-inbox-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -15501,8 +15324,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-inbox-testkit"),
-    use_content_based_paths = not incremental("flotilla-inbox-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15577,8 +15399,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-issue-tracker"),
-    use_content_based_paths = not incremental("flotilla-issue-tracker"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -15633,8 +15454,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-issue-tracker"),
-    use_content_based_paths = not incremental("flotilla-issue-tracker"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-issue-tracker",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15704,8 +15524,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-kind-records-testkit"),
-    use_content_based_paths = not incremental("flotilla-kind-records-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -15751,8 +15570,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-kind-records-testkit"),
-    use_content_based_paths = not incremental("flotilla-kind-records-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-kind-records-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15808,8 +15626,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-kind-records-testkit"),
-    use_content_based_paths = not incremental("flotilla-kind-records-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-kind-records-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -15885,8 +15702,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-load-driver"),
-    use_content_based_paths = not incremental("flotilla-load-driver"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -15939,8 +15755,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-load-driver"),
-    use_content_based_paths = not incremental("flotilla-load-driver"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-load-driver",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -16005,8 +15820,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-log-testkit"),
-    use_content_based_paths = not incremental("flotilla-log-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -16047,8 +15861,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-log-testkit"),
-    use_content_based_paths = not incremental("flotilla-log-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-log-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -16128,8 +15941,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-manifest"),
-    use_content_based_paths = not incremental("flotilla-manifest"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -16188,8 +16000,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-manifest"),
-    use_content_based_paths = not incremental("flotilla-manifest"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-manifest",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -16345,8 +16156,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-mcp"),
-    use_content_based_paths = not incremental("flotilla-mcp"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -16409,8 +16219,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-mcp"),
-    use_content_based_paths = not incremental("flotilla-mcp"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-mcp": "$(location :flotilla-mcp-bin-flotilla-mcp)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-mcp",
@@ -16483,8 +16292,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-mcp"),
-    use_content_based_paths = not incremental("flotilla-mcp"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -16557,8 +16365,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-mcp"),
-    use_content_based_paths = not incremental("flotilla-mcp"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-mcp": "$(location :flotilla-mcp-bin-flotilla-mcp)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-mcp",
@@ -16643,8 +16450,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-messaging"),
-    use_content_based_paths = not incremental("flotilla-messaging"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -16706,8 +16512,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-messaging"),
-    use_content_based_paths = not incremental("flotilla-messaging"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-messaging",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -16779,8 +16584,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-messaging"),
-    use_content_based_paths = not incremental("flotilla-messaging"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-messaging",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -16870,8 +16674,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-observation"),
-    use_content_based_paths = not incremental("flotilla-observation"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -16950,8 +16753,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-observation"),
-    use_content_based_paths = not incremental("flotilla-observation"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-observation",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17045,8 +16847,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-orchestration-testkit"),
-    use_content_based_paths = not incremental("flotilla-orchestration-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -17116,8 +16917,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-orchestration-testkit"),
-    use_content_based_paths = not incremental("flotilla-orchestration-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-orchestration-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17187,8 +16987,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-paths"),
-    use_content_based_paths = not incremental("flotilla-paths"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -17235,8 +17034,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-paths"),
-    use_content_based_paths = not incremental("flotilla-paths"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-paths",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17304,8 +17102,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-presentation"),
-    use_content_based_paths = not incremental("flotilla-presentation"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -17349,8 +17146,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-presentation"),
-    use_content_based_paths = not incremental("flotilla-presentation"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-presentation",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17423,8 +17219,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-presentation-bake"),
-    use_content_based_paths = not incremental("flotilla-presentation-bake"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -17473,8 +17268,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-presentation-bake"),
-    use_content_based_paths = not incremental("flotilla-presentation-bake"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-presentation-bake",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17652,8 +17446,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-projections"),
-    use_content_based_paths = not incremental("flotilla-projections"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -17740,8 +17533,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-projections"),
-    use_content_based_paths = not incremental("flotilla-projections"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-projections",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17831,8 +17623,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-protocol"),
-    use_content_based_paths = not incremental("flotilla-protocol"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -17901,8 +17692,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-protocol"),
-    use_content_based_paths = not incremental("flotilla-protocol"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-protocol",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -17981,8 +17771,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-protocol"),
-    use_content_based_paths = not incremental("flotilla-protocol"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-protocol",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18047,8 +17836,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-protocol-testkit"),
-    use_content_based_paths = not incremental("flotilla-protocol-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -18090,8 +17878,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-protocol-testkit"),
-    use_content_based_paths = not incremental("flotilla-protocol-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-protocol-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18185,8 +17972,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-provider-runtime"),
-    use_content_based_paths = not incremental("flotilla-provider-runtime"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -18262,8 +18048,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provider-runtime"),
-    use_content_based_paths = not incremental("flotilla-provider-runtime"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provider-runtime",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18349,8 +18134,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provider-runtime"),
-    use_content_based_paths = not incremental("flotilla-provider-runtime"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provider-runtime",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18444,8 +18228,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-provisioning"),
-    use_content_based_paths = not incremental("flotilla-provisioning"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -18535,8 +18318,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning"),
-    use_content_based_paths = not incremental("flotilla-provisioning"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18636,8 +18418,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning"),
-    use_content_based_paths = not incremental("flotilla-provisioning"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18737,8 +18518,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning"),
-    use_content_based_paths = not incremental("flotilla-provisioning"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18838,8 +18618,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning"),
-    use_content_based_paths = not incremental("flotilla-provisioning"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -18939,8 +18718,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning"),
-    use_content_based_paths = not incremental("flotilla-provisioning"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -19025,8 +18803,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-provisioning-testkit"),
-    use_content_based_paths = not incremental("flotilla-provisioning-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -19087,8 +18864,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning-testkit"),
-    use_content_based_paths = not incremental("flotilla-provisioning-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_capture-store-feeds": "$(location :flotilla-provisioning-testkit-bin-capture-store-feeds)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning-testkit",
@@ -19160,8 +18936,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning-testkit"),
-    use_content_based_paths = not incremental("flotilla-provisioning-testkit"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -19232,8 +19007,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-provisioning-testkit"),
-    use_content_based_paths = not incremental("flotilla-provisioning-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_capture-store-feeds": "$(location :flotilla-provisioning-testkit-bin-capture-store-feeds)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning-testkit",
@@ -19300,8 +19074,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-quint-testkit"),
-    use_content_based_paths = not incremental("flotilla-quint-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -19343,8 +19116,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-quint-testkit"),
-    use_content_based_paths = not incremental("flotilla-quint-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-quint-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -19424,8 +19196,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-read-surface"),
-    use_content_based_paths = not incremental("flotilla-read-surface"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -19481,8 +19252,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-read-surface"),
-    use_content_based_paths = not incremental("flotilla-read-surface"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-read-surface",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -19553,8 +19323,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-relay-store"),
-    use_content_based_paths = not incremental("flotilla-relay-store"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -19602,8 +19371,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-relay-store"),
-    use_content_based_paths = not incremental("flotilla-relay-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-relay-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -19678,8 +19446,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-relay-store-testkit"),
-    use_content_based_paths = not incremental("flotilla-relay-store-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -19731,8 +19498,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-relay-store-testkit"),
-    use_content_based_paths = not incremental("flotilla-relay-store-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-relay-store-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -19813,8 +19579,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-replay-testkit"),
-    use_content_based_paths = not incremental("flotilla-replay-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -19884,8 +19649,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-replay-testkit"),
-    use_content_based_paths = not incremental("flotilla-replay-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-replay-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -20050,8 +19814,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-resources"),
-    use_content_based_paths = not incremental("flotilla-resources"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -20122,8 +19885,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-resources"),
-    use_content_based_paths = not incremental("flotilla-resources"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-resources",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -20204,8 +19966,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-resources"),
-    use_content_based_paths = not incremental("flotilla-resources"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-resources",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -20286,8 +20047,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-resources"),
-    use_content_based_paths = not incremental("flotilla-resources"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-resources",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -20367,8 +20127,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-resources"),
-    use_content_based_paths = not incremental("flotilla-resources"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -20441,8 +20200,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-resources"),
-    use_content_based_paths = not incremental("flotilla-resources"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -20504,8 +20262,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-review-bundle-object-store"),
-    use_content_based_paths = not incremental("flotilla-review-bundle-object-store"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -20553,8 +20310,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-review-bundle-object-store"),
-    use_content_based_paths = not incremental("flotilla-review-bundle-object-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-review-bundle-object-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -20612,8 +20368,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-review-bundle-object-store"),
-    use_content_based_paths = not incremental("flotilla-review-bundle-object-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-review-bundle-object-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -20691,8 +20446,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-schema"),
-    use_content_based_paths = not incremental("flotilla-schema"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -20750,8 +20504,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema"),
-    use_content_based_paths = not incremental("flotilla-schema"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema",
         "FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)",
@@ -20820,8 +20573,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema"),
-    use_content_based_paths = not incremental("flotilla-schema"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema",
         "FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)",
@@ -21070,8 +20822,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     proc_macro = True,
     doctests = True,
-    incremental_enabled = incremental("flotilla-schema-derive"),
-    use_content_based_paths = not incremental("flotilla-schema-derive"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -21114,8 +20865,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema-derive"),
-    use_content_based_paths = not incremental("flotilla-schema-derive"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-derive",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21183,6 +20933,7 @@ rust_library(
         "//flotilla:flotilla-schema",
         "//rigging:flotilla-cbor",
         "//rigging:rigging-condition",
+        "//rigging:rigging-sqlite",
         "//third-party:equivalent",
         "//third-party:imbl",
         "//third-party:rand_core",
@@ -21194,8 +20945,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-schema-sqlite"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -21246,6 +20996,7 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-alloc",
         "//rigging:rigging-condition",
+        "//rigging:rigging-sqlite",
         "//third-party:chrono",
         "//third-party:equivalent",
         "//third-party:hegeltest",
@@ -21261,8 +21012,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema-sqlite"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21322,6 +21072,7 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-alloc",
         "//rigging:rigging-condition",
+        "//rigging:rigging-sqlite",
         "//third-party:chrono",
         "//third-party:equivalent",
         "//third-party:hegeltest",
@@ -21338,8 +21089,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema-sqlite"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21399,6 +21149,7 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-alloc",
         "//rigging:rigging-condition",
+        "//rigging:rigging-sqlite",
         "//third-party:chrono",
         "//third-party:equivalent",
         "//third-party:hegeltest",
@@ -21415,8 +21166,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema-sqlite"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21476,6 +21226,7 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-alloc",
         "//rigging:rigging-condition",
+        "//rigging:rigging-sqlite",
         "//third-party:chrono",
         "//third-party:equivalent",
         "//third-party:hegeltest",
@@ -21492,8 +21243,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema-sqlite"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21572,8 +21322,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-schema-sqlite-testkit"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -21628,8 +21377,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-schema-sqlite-testkit"),
-    use_content_based_paths = not incremental("flotilla-schema-sqlite-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21709,8 +21457,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -21774,8 +21521,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21849,8 +21595,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21924,8 +21669,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -21999,8 +21743,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22074,8 +21817,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22148,8 +21890,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-shipper"),
-    use_content_based_paths = not incremental("flotilla-session-log-shipper"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -22213,8 +21954,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-session-log-testkit"),
-    use_content_based_paths = not incremental("flotilla-session-log-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -22262,8 +22002,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-session-log-testkit"),
-    use_content_based_paths = not incremental("flotilla-session-log-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22329,8 +22068,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-state-machines"),
-    use_content_based_paths = not incremental("flotilla-state-machines"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -22378,8 +22116,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-state-machines"),
-    use_content_based_paths = not incremental("flotilla-state-machines"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22437,8 +22174,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-state-machines"),
-    use_content_based_paths = not incremental("flotilla-state-machines"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22496,8 +22232,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-state-machines"),
-    use_content_based_paths = not incremental("flotilla-state-machines"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22555,8 +22290,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-state-machines"),
-    use_content_based_paths = not incremental("flotilla-state-machines"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22614,8 +22348,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-state-machines"),
-    use_content_based_paths = not incremental("flotilla-state-machines"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22701,8 +22434,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-store"),
-    use_content_based_paths = not incremental("flotilla-store"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -22766,8 +22498,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-store"),
-    use_content_based_paths = not incremental("flotilla-store"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22841,8 +22572,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-store-testkit"),
-    use_content_based_paths = not incremental("flotilla-store-testkit"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -22901,8 +22631,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-store-testkit"),
-    use_content_based_paths = not incremental("flotilla-store-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -22971,8 +22700,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-store-testkit"),
-    use_content_based_paths = not incremental("flotilla-store-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -23041,8 +22769,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-store-testkit"),
-    use_content_based_paths = not incremental("flotilla-store-testkit"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store-testkit",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -23204,8 +22931,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-table"),
-    use_content_based_paths = not incremental("flotilla-table"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -23272,8 +22998,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-table"),
-    use_content_based_paths = not incremental("flotilla-table"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-table": "$(location :flotilla-table-bin-flotilla-table)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-table",
@@ -23350,8 +23075,7 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-table"),
-    use_content_based_paths = not incremental("flotilla-table"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -23428,8 +23152,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-table"),
-    use_content_based_paths = not incremental("flotilla-table"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-table": "$(location :flotilla-table-bin-flotilla-table)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-table",
@@ -23459,7 +23182,7 @@ export_file(
 
 rust_library(
     name = "flotilla-terminal",
-    srcs = glob(["crates/flotilla-terminal/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**", "crates/flotilla-terminal/tests/**", "crates/flotilla-terminal/benches/**"]),
+    srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**", "crates/flotilla-terminal/tests/**", "crates/flotilla-terminal/benches/**"]),
     crate = "flotilla_terminal",
     crate_root = "crates/flotilla-terminal/src/lib.rs",
     edition = "2021",
@@ -23484,7 +23207,7 @@ rust_library(
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(feature,values(\"cleat-environment-contract\"))",
         "--check-cfg=cfg(coverage)",
     ] + release_opt_level("s"),
     deps = [
@@ -23509,14 +23232,13 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-terminal"),
-    use_content_based_paths = not incremental("flotilla-terminal"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "flotilla-terminal-unittest",
-    srcs = glob(["crates/flotilla-terminal/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
     crate = "flotilla_terminal",
     crate_root = "crates/flotilla-terminal/src/lib.rs",
     edition = "2021",
@@ -23541,7 +23263,7 @@ rust_test(
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(feature,values(\"cleat-environment-contract\"))",
         "--check-cfg=cfg(coverage)",
     ],
     deps = [
@@ -23579,8 +23301,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-terminal"),
-    use_content_based_paths = not incremental("flotilla-terminal"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-terminal",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -23594,7 +23315,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-terminal-rustfmt",
-    srcs = glob(["crates/flotilla-terminal/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-terminal/src/lib.rs"],
     },
@@ -23653,8 +23374,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-test-support"),
-    use_content_based_paths = not incremental("flotilla-test-support"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -23705,8 +23425,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-test-support"),
-    use_content_based_paths = not incremental("flotilla-test-support"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-test-support",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -23793,8 +23512,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-tracing"),
-    use_content_based_paths = not incremental("flotilla-tracing"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -23859,8 +23577,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tracing"),
-    use_content_based_paths = not incremental("flotilla-tracing"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tracing",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -23935,8 +23652,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tracing"),
-    use_content_based_paths = not incremental("flotilla-tracing"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tracing",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -24011,8 +23727,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tracing"),
-    use_content_based_paths = not incremental("flotilla-tracing"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tracing",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -24086,8 +23801,7 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tracing"),
-    use_content_based_paths = not incremental("flotilla-tracing"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -24151,8 +23865,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-transport"),
-    use_content_based_paths = not incremental("flotilla-transport"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -24200,8 +23913,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-transport"),
-    use_content_based_paths = not incremental("flotilla-transport"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-transport",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -24259,8 +23971,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-transport"),
-    use_content_based_paths = not incremental("flotilla-transport"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-transport",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -24318,8 +24029,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-transport"),
-    use_content_based_paths = not incremental("flotilla-transport"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-transport",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -24508,8 +24218,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-tui"),
-    use_content_based_paths = not incremental("flotilla-tui"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -24619,8 +24328,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tui"),
-    use_content_based_paths = not incremental("flotilla-tui"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
@@ -24726,8 +24434,7 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tui"),
-    use_content_based_paths = not incremental("flotilla-tui"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -24847,8 +24554,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tui"),
-    use_content_based_paths = not incremental("flotilla-tui"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
@@ -24970,8 +24676,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-tui"),
-    use_content_based_paths = not incremental("flotilla-tui"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
@@ -25054,8 +24759,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-vcs"),
-    use_content_based_paths = not incremental("flotilla-vcs"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -25116,8 +24820,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-vcs"),
-    use_content_based_paths = not incremental("flotilla-vcs"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-vcs",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -25194,8 +24897,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental("flotilla-verbs"),
-    use_content_based_paths = not incremental("flotilla-verbs"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -25249,8 +24951,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-verbs"),
-    use_content_based_paths = not incremental("flotilla-verbs"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-verbs",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -25315,8 +25016,7 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental("flotilla-vessel-delivery"),
-    use_content_based_paths = not incremental("flotilla-vessel-delivery"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -25364,8 +25064,7 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotilla-vessel-delivery"),
-    use_content_based_paths = not incremental("flotilla-vessel-delivery"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-vessel-delivery",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
@@ -25572,8 +25271,7 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotillad"),
-    use_content_based_paths = not incremental("flotillad"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -25711,8 +25409,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotillad"),
-    use_content_based_paths = not incremental("flotillad"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotillad": "$(location :flotillad-bin-flotillad)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotillad",
@@ -25852,8 +25549,7 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental("flotillad"),
-    use_content_based_paths = not incremental("flotillad"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_flotillad": "$(location :flotillad-bin-flotillad)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotillad",

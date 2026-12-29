@@ -37,23 +37,6 @@ remap_src_paths = yes
 [project]
 ignore = .git, target, .tools, buck-out
 
-# buck-out's disk care: the daemon removes outputs no build has used for three
-# days, or for one when a tenth of the disk or less is free. A checkout nobody
-# builds in has no daemon: flotilla/scripts/host-sweep.sh removes its buck-out.
-[buck2]
-defer_write_actions = true
-clean_stale_enabled = true
-clean_stale_artifact_ttl_hours = 72
-clean_stale_period_hours = 6
-clean_stale_start_offset_hours = 1
-clean_stale_low_disk_threshold = 10
-clean_stale_low_disk_artifact_ttl_hours = 24
-# Crawl the tree for changes on each command, about a second, leaving out what
-# project.ignore names. The default, inotify, watches buck-out too: 170,000
-# directories after a full build, of the 524,288 one user may watch across all
-# its checkouts, and a daemon that takes most of a minute to start.
-file_watcher = fs_hash_crawler
-
 # Values Buck passes to build scripts that read Git or Cargo under Cargo
 # (buck2/gen_first_party.py). Stamp a release build with
 #   -c flotilla.tree_commit=$(git rev-parse HEAD) -c flotilla.tree_dirty=false

@@ -1,5 +1,5 @@
 # ADR 0060: a C-free base crate; only base types, no upward component dependencies.
-# See docs/adr/0060-component-crates-and-composition-root.md and ci/boundaries/check.py.
+# See docs/adr/0060-component-crates-and-composition-root.md and ci/build-graph/check.py.
 [package]
 name = "flotilla-config"
 version = "0.1.0"

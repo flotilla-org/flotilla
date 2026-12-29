@@ -1,5 +1,5 @@
 # #2951 ruling 2: the traits a harness connector implements, value types and
-# the transport router. No resource types and no store (ci/boundaries/check.py).
+# the transport router. No resource types and no store (ci/build-graph/check.py).
 [package]
 name = "flotilla-agent-connector"
 version = "0.1.0"

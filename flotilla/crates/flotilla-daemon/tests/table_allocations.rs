@@ -13,6 +13,7 @@ use flotilla_state_machines::{
     machines::message::{Message, MessageBody, MessageSpec},
     Resource,
 };
+use flotilla_transport::traffic::Tracked;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -75,17 +76,17 @@ async fn served(messages: usize) -> Served {
 }
 
 impl Served {
-    async fn connect(&self) -> UnixStream {
+    async fn connect(&self) -> Tracked<UnixStream> {
         let (client, mut server) = UnixStream::pair().expect("socket pair");
         let http = self.http.clone();
         tokio::spawn(async move {
             let first = server.read_u8().await.expect("a request");
             http.serve(server, first, MainSocketCaller::Local).await
         });
-        client
+        Tracked::new(client)
     }
 
-    async fn socket(&self) -> WebSocketStream<UnixStream> {
+    async fn socket(&self) -> WebSocketStream<Tracked<UnixStream>> {
         let client = self.connect().await;
         let mut request = "ws://flotilla.local/v1/surface".into_client_request().expect("a request");
         request.headers_mut().insert("sec-websocket-protocol", "flotilla.surface.v1+json".parse().expect("a protocol"));
@@ -135,9 +136,35 @@ impl Served {
             }
         }
     }
+
+    /// What a connection that stays open holds more once it has sent the table's first answer.
+    async fn kept_after_an_answer(&self) -> i64 {
+        let mut client = self.connect().await;
+        // The first answer also makes what is made once.
+        answered(&mut client, 1).await;
+        settled().await;
+        let before = held();
+        let read = answered(&mut client, 10_000).await;
+        settled().await;
+        assert!(read > 1 << 20, "the answer is {read} bytes");
+        held() - before
+    }
 }
 
-async fn next(socket: &mut WebSocketStream<UnixStream>) -> String {
+/// Asks for `limit` messages, and reads the whole answer of a connection that stays open: its bytes.
+async fn answered(client: &mut Tracked<UnixStream>, limit: usize) -> usize {
+    let request =
+        format!("GET /tables/message/rows?limit={limit} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n");
+    client.write_all(request.as_bytes()).await.expect("ask");
+    let mut answer = Vec::new();
+    // The last chunk of the body.
+    while !answer.ends_with(b"\r\n0\r\n\r\n") {
+        assert_ne!(client.read_buf(&mut answer).await.expect("read"), 0, "the connection stays open");
+    }
+    answer.len()
+}
+
+async fn next(socket: &mut WebSocketStream<Tracked<UnixStream>>) -> String {
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(30), socket.next()).await.expect("in time").expect("open").expect("frame");
         if let Frame::Text(text) = frame {
@@ -152,12 +179,12 @@ fn is(message: &str, kind: &str) -> bool {
     message.contains(&format!(r#""type":"{kind}""#))
 }
 
-async fn send(socket: &mut WebSocketStream<UnixStream>, message: Value) {
+async fn send(socket: &mut WebSocketStream<Tracked<UnixStream>>, message: Value) {
     socket.send(Frame::Text(message.to_string().into())).await.expect("send");
 }
 
 /// Reads until `count` subscriptions have said `kind`.
-async fn until(socket: &mut WebSocketStream<UnixStream>, kind: &str, count: usize) {
+async fn until(socket: &mut WebSocketStream<Tracked<UnixStream>>, kind: &str, count: usize) {
     let mut said = 0;
     while said < count {
         said += usize::from(is(&next(socket).await, kind));
@@ -166,7 +193,7 @@ async fn until(socket: &mut WebSocketStream<UnixStream>, kind: &str, count: usiz
 
 const WATCHES: usize = 16;
 
-/// Lets the server finish what it has begun.
+/// Lets the server finish what it has begun: the clock is paused, and moves only once nothing runs.
 async fn settled() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
@@ -208,10 +235,11 @@ async fn watched(served: &Served, table: &str, summary: &Value) -> (i64, i64, u6
 }
 
 // Behaviour (#5730): an open watch holds its query, its place in the logs and its counts, and no rows; a
-// change allocates by the record it is of; and the first answer, however long, is never held whole.
+// change allocates by the record it is of; and the first answer, however long, is never held whole,
+// nor any of it by its connection once sent.
 #[test]
 fn a_table_read_holds_no_copy_of_its_records() {
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let summary = json!({"count": "exact", "values": ["state"]});
         let resources = served(0).await;
@@ -231,6 +259,9 @@ fn a_table_read_holds_no_copy_of_its_records() {
             let kept = if query.contains("sort") { 10_000 * 2 * 128 } else { 0 };
             assert!(peak < few_peak + (1 << 20) + kept, "{query}: {peak} bytes held of an answer of {bytes}, {few_peak} of {few_bytes}");
         }
+        let kept = few.kept_after_an_answer().await;
+        println!("a connection holds {kept} bytes more once it has sent an answer");
+        assert!(kept < 64 << 10, "a connection keeps {kept} bytes of an answer it has sent");
         for asked in [json!({}), summary] {
             let (_, _, of_few) = watched(&few, "message", &asked).await;
             let (opened, after, of_many) = watched(&many, "message", &asked).await;

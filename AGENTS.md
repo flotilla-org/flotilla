@@ -1,7 +1,7 @@
 # flotilla-org tree
 
-This repository holds twelve projects, one per top-level directory, built and tested with
-Buck2. One Cargo workspace at the root declares the Rust crates and their dependencies. The move into one tree is tracked in
+This repository holds twelve projects, one per top-level directory, built by one Cargo
+workspace at the root and, beside it, by Buck2. The move into one tree is tracked in
 flotilla-org/flotilla#4791.
 
 ## Projects
@@ -24,8 +24,8 @@ Before changing files in a project, read its agent doc. Where a project has none
 | `spyglass/` | Media player producer over Jackstay; only a README and licences so far | none: `README.md` |
 | `wheelhouse/` | Native workspace application (C unity build, Rust crates, web) | `wheelhouse/AGENTS.md` (`CLAUDE.md` imports it) |
 
-Root files: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and `.cargo/config.toml`
-serve every project. Buck2 is `.buckconfig`, the root `BUCK`, `buck2/`
+Root files: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml` and
+`.config/nextest.toml` serve every project. Buck2 is `.buckconfig`, the root `BUCK`, `buck2/`
 (start with `buck2/README.md`), `toolchains/`, `third-party/`, `reindeer.toml` and each
 project's `BUCK`. CI workflows are in `.github/workflows/`.
 
@@ -40,45 +40,37 @@ Pull requests for every project go to this repository:
 
 ## Building and testing
 
-Build, lint and test with Buck2, from the tree's root. Fetch its pinned tools once per checkout:
+There is one Cargo workspace: one `Cargo.lock`, one target directory (`/target`) and one
+toolchain pin, the root `rust-toolchain.toml`. Cargo finds the workspace from any directory.
+
+- `--workspace` and `cargo fmt --all` now cover all twelve projects. Several project docs still
+  give `--workspace` commands from when each project was its own repository; use the project's
+  packages instead.
+- A bare `cargo fmt --check` checks only the package in the current directory, and fails in a
+  project directory that is not itself a package (`cleat/`, for example).
+- `python3 flotilla/ci/affected/selection.py --all --project <directory>` prints a project's
+  packages as `-p` arguments. The project's CI jobs use the same list.
 
 ```bash
-buck2/fetch-tools.sh
-export PATH="$PWD/.tools/bin:$PATH"
-buck2/cache.sh crew                      # in a crew vessel: take what main has built from the shared cache
-buck2/cache.sh editing flotilla-daemon   # then name the crates you edit: they rebuild incrementally
-
-buck2 build //cleat:                     # a project's targets; //cleat/... with its nested packages
-buck2 run //cleat:cleat-bin-cleat -- --help
-buck2 test //cleat:cleat-unittest        # one target; "Target names" in buck2/README.md
+pkgs=($(python3 flotilla/ci/affected/selection.py --all --project cleat))
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
 ```
 
-Before pushing, commit, then run what CI runs on the change:
+CI runs every Rust gate with Buck2 (`buck2.yml`, #5004): Format (stable rustfmt for every
+project) and Clippy with `-D warnings` over what the change can affect on Linux, and the
+macOS and Windows jobs over each project's selection there (`buck2/platform_tests.py`). The Linux
+tests (Test) run once per staging batch, not on the pull request, unless it is labelled `ci:full`
+(`flotilla/docs/staging-lane.md`, "The Linux tests"): run the tests of the packages you changed
+before pushing, and say in the pull request what you ran. The same commands run locally; see "CI gates" in `buck2/README.md`:
 
 ```bash
-base=$(git merge-base origin/main HEAD)
-buck2/lint.py fmt                                             # --fix rewrites
-buck2/affected_tests.py --rust "$base" HEAD > /tmp/rust.txt && buck2/lint.py clippy @/tmp/rust.txt
-buck2/affected_tests.py "$base" HEAD                          # the tests the change can affect
-buck2 test //cleat:cleat-unittest //cleat:cleat-test-lifecycle  # those of the packages you changed
+export PATH="$PWD/.tools/bin:$PATH"   # after buck2/fetch-tools.sh
+buck2/lint.py fmt
+buck2/lint.py clippy //cleat:
+buck2 test //cleat:
 ```
-
-CI runs Format and Clippy (`-D warnings`) on a pull request, and the macOS and Windows jobs
-over what differs there (`buck2/platform_tests.py`). The Linux tests (Test) run once per staging
-batch, not on the pull request, unless it is labelled `ci:full` (`flotilla/docs/staging-lane.md`,
-"The Linux tests"): so run the tests of the packages you changed before pushing, and say in the
-pull request what you ran. Leave the rest of the affected list to CI: for a crate low in the
-graph (rigging) it is some 300 test binaries and 70 GB of `buck-out`, against 18 GB for lint and the
-crate's own tests. "CI gates" in `buck2/README.md` has the details.
-
-Cargo resolves and fetches dependencies, and builds only for coverage and benchmarks
-(`coverage.yml`). After changing any `Cargo.toml` or `Cargo.lock`, a crate's targets or features,
-run `buck2/regenerate.sh` and commit its output (`--check` is the CI check). `Cargo.lock` is shared,
-so a dependency change reaches every project that uses the crate; the toolchain pin is the root
-`rust-toolchain.toml`.
-
-`buck-out/` holds the build. Buck2's daemon removes what no build has used for three days
-(`.buckconfig`); `buck2 clean` removes all of it, and `buck2 kill` stops the daemon when you finish.
 
 The projects' own workflows keep what is not a Rust gate:
 
@@ -88,7 +80,7 @@ The projects' own workflows keep what is not a Rust gate:
 | cleat | none | the Ghostty terminfo check is `//cleat:terminfo` |
 | drydock | `drydock-tools-image.yml` | the tools image; the TypeScript host and OpenAPI checks are Buck tests |
 | fearnought | none | the feeders are `//fearnought:feeder-tests`; `web/` is Buck targets |
-| flotilla | `compose-integration.yml`, `coverage.yml` | compose integration over Buck's binaries; coverage and benchmarks (Cargo); the Quint tiers, the script and repository checks are Buck targets; see `flotilla/CLAUDE.md` |
+| flotilla | `ci.yml`, `compose-integration.yml`, `coverage.yml` | script contracts and repository checks; compose integration; coverage and benchmarks (Cargo); the Quint tiers and the other script tests are Buck targets; see `flotilla/CLAUDE.md` |
 | jackstay | none | the viewers and ABI checks are Buck tests |
 | katzensteg | none | no Cargo packages: `katzensteg/BUCK` runs `zig build`, its tests and the Python tests |
 | luchs | none | the helper is a Buck target |
@@ -100,19 +92,30 @@ The projects' own workflows keep what is not a Rust gate:
 `buck2.yml` also builds every target (on main) and checks the generated Buck files. Every non-Rust
 build and check is a Buck target: a `script_test` (`buck2/script_test/defs.bzl`) in the
 project's `targets.bzl` (katzensteg's `BUCK`), run with `buck2 test //<project>/...`; macOS-
-and Windows-only ones run in `buck2.yml`'s macOS and Windows jobs.
+and Windows-only ones run in `buck2.yml`'s macOS and Windows jobs. After changing any
+`Cargo.toml` or `Cargo.lock`, run `buck2/regenerate.sh` and commit its output
+(`buck2/regenerate.sh --check` is the CI check; see `buck2/README.md`).
 
 ## CI selection
 
-`buck2/affected_tests.py` selects for every job: the targets whose Buck hash the change alters, and
-those above them. No list of paths or projects is kept, so a change in rigging or cleat runs the
-targets that depend on it in any project. The Linux tests are split by their recorded times into
-jobs side by side, which the required check `Test` waits for (`buck2/test_shards.py`). The macOS and
-Windows jobs run when their part of the selection is not empty. A push to main compares with the
-last commit there whose jobs ran.
+Buck2's Clippy and Test jobs select the targets whose Buck hash the change alters, and those above
+them (`buck2/affected_tests.py`). The tests are split by their recorded times into jobs side by
+side, which the required check `Test` waits for (`buck2/test_shards.py`). The macOS and Windows
+jobs run when that selection is not
+empty. Each project workflow's first job runs `flotilla/ci/affected/select-project.sh <project>`,
+which calls `flotilla/ci/affected/selection.py --gate`. On a pull request a project's jobs run
+when the change touches its inputs: its own files, the root workspace files, a project it
+depends on through Cargo, or a project it reads outside Cargo (`NON_RUST_READS` in
+`selection.py`: wheelhouse reads cleat, jackstay and binnacle; flotilla and rigging read
+cleat). So a change in rigging or cleat also runs the projects that depend on it. Buck targets
+are selected by `buck2/affected_tests.py` instead. Pushes
+to main run every project. To preview, pass a file of changed paths:
+`python3 flotilla/ci/affected/selection.py --gate <project> changed.txt`.
 
 ## Rules across the tree
 
+- Use `--locked`. `Cargo.lock` is shared, so a dependency change reaches every project that
+  uses the crate.
 - Rigging's crates depend on no other project's crates (`rigging/ci/no_project_deps.py`, run by `buck2.yml`).
 - Inside a Cleat session, unset `CLEAT_SESSION`, `CLEAT_DAEMON`, `CLEAT_OUTPUT_DAEMON` and
   `CLEAT_RUNTIME_DIR` for test runs (`cleat/CLAUDE.md`, `buck2/README.md`).

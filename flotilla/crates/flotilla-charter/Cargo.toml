@@ -1,6 +1,6 @@
 # ADR 0060 Charter component: project declarations and operational entries read
 # through a RevisionedTree. No composition-root or store dependencies.
-# See docs/adr/0060-component-crates-and-composition-root.md and ci/boundaries/check.py.
+# See docs/adr/0060-component-crates-and-composition-root.md and ci/build-graph/check.py.
 [package]
 name = "flotilla-charter"
 version = "0.1.0"

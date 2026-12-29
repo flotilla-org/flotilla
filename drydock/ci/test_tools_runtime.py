@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Operator acceptance: tools image on stock Ubuntu, on this host's architecture.
+"""Operator acceptance: tools image on stock Ubuntu, per architecture.
 
 Requires Docker Buildx and a published image@sha256 reference: either the tools
-index, or this architecture's platform image. CI runs it on a runner of each
-architecture. Buck2 builds the probe from the same checkout/revision as the tools.
-Never changes base config.
+index, or one platform image with a single --arch. CI runs each architecture on a
+runner of that architecture; checking a foreign one needs binfmt emulation. Build
+the probe from the same checkout/revision as the tools. Never changes base config.
 """
 import argparse
 import hashlib
@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 import uuid
-from tools_image import HOST_PLATFORM, build_program, git_layout
+from tools_image import git_layout, toolchain_version
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -79,58 +79,63 @@ def platform_reference(reference, index, architecture):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", help="published tools index or platform image reference")
-    parser.add_argument("--arch", choices=["amd64", "arm64"], default=HOST_PLATFORM.removeprefix("linux/"),
-                        help="architecture to check, which must be this host's (the default)")
+    parser.add_argument("--arch", choices=["amd64", "arm64"], action="append",
+                        help="architecture to check (repeatable); default both")
     args = parser.parse_args()
     if "@sha256:" not in args.image:
         parser.error("acceptance requires an immutable tools reference")
-    arch, platform = args.arch, f"linux/{args.arch}"
-    if platform != HOST_PLATFORM:
-        parser.error(f"{platform} is checked on a host of that architecture; this one is {HOST_PLATFORM}")
+    arches = args.arch or ["amd64", "arm64"]
     index = json.loads(run("docker", "buildx", "imagetools", "inspect", "--raw", args.image))
+    if "manifests" not in index and len(arches) != 1:
+        parser.error("a platform image is checked for exactly one --arch")
     ubuntu_index = json.loads(run("docker", "buildx", "imagetools", "inspect", "--raw", "ubuntu:24.04"))
-    tools = tools_reference(args.image, index, arch)
-    ubuntu = platform_reference("ubuntu:24.04", ubuntu_index, arch)
-    tag = f"drydock-tools-acceptance:{uuid.uuid4().hex}"
-    container = None
-    with tempfile.TemporaryDirectory(prefix="drydock-tools-acceptance-") as tmp:
-        tmp = Path(tmp)
-        try:
-            subprocess.run(["docker", "pull", "--platform", platform, tools], check=True)
-            inspected = json.loads(run("docker", "image", "inspect", tools))[0]
-            assert inspected["Architecture"] == arch, f"tools image is {inspected['Architecture']}, expected {arch}"
-            image_id = inspected["Id"]
-            check_saved_image(subprocess.check_output(["docker", "image", "save", image_id]))
-            subprocess.run(["docker", "pull", "--platform", platform, ubuntu], check=True)
-            base = image_config(ubuntu)
-            (tmp / "Dockerfile").write_text(f"FROM {tools} AS tools\nFROM {ubuntu}\nCOPY --from=tools /opt/drydock /opt/drydock\n")
-            subprocess.run(["docker", "buildx", "build", "--platform", platform, "--load", "-t", tag, str(tmp)], check=True)
-            prepared = image_config(tag)
-            for key in ["Entrypoint", "Cmd"]:
-                assert prepared.get(key) == base.get(key), f"base {key} changed"
-            # The probe is a test helper, never part of the tools image or the
-            # prepared form. Static, so it runs in any image; built, as the
-            # image's programs are, on a host of this architecture.
-            tree, _ = git_layout()
-            build_program(tree, "tools-probe", tmp / "tools_probe")
-            # Stock Ubuntu's bash remains PID 1 and its command is unchanged.
-            container = run("docker", "run", "--platform", platform, "-dit", tag)
-            subprocess.run(["docker", "cp", str(tmp / "tools_probe"), f"{container}:/tmp/tools_probe"], check=True)
-            subprocess.run(["docker", "exec", "-d", container, "/opt/drydock/drydock-agent"], check=True)
-            # Wait for bind before a probe opens the host-facing transport.
-            subprocess.run(["docker", "exec", container, "sh", "-c",
-                            "i=0; until test -S /run/drydock/agent.sock; do i=$((i+1)); test $i -lt 300 || exit 1; sleep 0.1; done"], check=True)
-            hello = json.loads(run("docker", "exec", container, "/tmp/tools_probe", "/run/drydock/agent.sock", "/opt/drydock/drydock-agent"))
-            binary = subprocess.check_output(["docker", "exec", container, "cat", "/opt/drydock/drydock-agent"])
-            assert hello["fingerprint"] == hashlib.sha256(binary).hexdigest()
-            # The host picks the upgrade build from this platform.
-            assert hello.get("platform") == {"os": "linux", "architecture": arch}, f"hello platform {hello.get('platform')}"
-            print(f"{platform}: unchanged base config, fixed agent command, hello {hello['fingerprint']}")
-        finally:
-            for identifier in [container]:
-                if identifier:
-                    subprocess.run(["docker", "rm", "-f", identifier], check=False)
-            subprocess.run(["docker", "image", "rm", tag], check=False)
+    for arch in arches:
+        tools = tools_reference(args.image, index, arch)
+        ubuntu = platform_reference("ubuntu:24.04", ubuntu_index, arch)
+        platform = f"linux/{arch}"
+        tag = f"drydock-tools-acceptance:{uuid.uuid4().hex}"
+        container = None
+        with tempfile.TemporaryDirectory(prefix="drydock-tools-acceptance-") as tmp:
+            tmp = Path(tmp)
+            try:
+                subprocess.run(["docker", "pull", "--platform", platform, tools], check=True)
+                inspected = json.loads(run("docker", "image", "inspect", tools))[0]
+                assert inspected["Architecture"] == arch, f"tools image is {inspected['Architecture']}, expected {arch}"
+                image_id = inspected["Id"]
+                check_saved_image(subprocess.check_output(["docker", "image", "save", image_id]))
+                subprocess.run(["docker", "pull", "--platform", platform, ubuntu], check=True)
+                base = image_config(ubuntu)
+                (tmp / "Dockerfile").write_text(f"FROM {tools} AS tools\nFROM {ubuntu}\nCOPY --from=tools /opt/drydock /opt/drydock\n")
+                subprocess.run(["docker", "buildx", "build", "--platform", platform, "--load", "-t", tag, str(tmp)], check=True)
+                prepared = image_config(tag)
+                for key in ["Entrypoint", "Cmd"]:
+                    assert prepared.get(key) == base.get(key), f"base {key} changed"
+                # Build a native probe for this architecture. It is a test helper,
+                # never part of the tools image or the prepared form. The context
+                # is the workspace root (the tree's root in the merged tree).
+                context, _ = git_layout()
+                subprocess.run(["docker", "buildx", "build", "--platform", platform, "--target", "probe",
+                                "--file", str(ROOT / "ci/tools-image/Dockerfile"),
+                                "--build-arg", f"RUST_VERSION={toolchain_version(context)}",
+                                "--output", f"type=local,dest={tmp / 'probe'}", str(context)], check=True)
+                # Stock Ubuntu's bash remains PID 1 and its command is unchanged.
+                container = run("docker", "run", "--platform", platform, "-dit", tag)
+                subprocess.run(["docker", "cp", str(tmp / "probe/tools_probe"), f"{container}:/tmp/tools_probe"], check=True)
+                subprocess.run(["docker", "exec", "-d", container, "/opt/drydock/drydock-agent"], check=True)
+                # Wait for bind before a probe opens the host-facing transport.
+                subprocess.run(["docker", "exec", container, "sh", "-c",
+                                "i=0; until test -S /run/drydock/agent.sock; do i=$((i+1)); test $i -lt 300 || exit 1; sleep 0.1; done"], check=True)
+                hello = json.loads(run("docker", "exec", container, "/tmp/tools_probe", "/run/drydock/agent.sock", "/opt/drydock/drydock-agent"))
+                binary = subprocess.check_output(["docker", "exec", container, "cat", "/opt/drydock/drydock-agent"])
+                assert hello["fingerprint"] == hashlib.sha256(binary).hexdigest()
+                # The host picks the upgrade build from this platform.
+                assert hello.get("platform") == {"os": "linux", "architecture": arch}, f"hello platform {hello.get('platform')}"
+                print(f"{platform}: unchanged base config, fixed agent command, hello {hello['fingerprint']}")
+            finally:
+                for identifier in [container]:
+                    if identifier:
+                        subprocess.run(["docker", "rm", "-f", identifier], check=False)
+                subprocess.run(["docker", "image", "rm", tag], check=False)
 
 
 if __name__ == "__main__":

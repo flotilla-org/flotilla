@@ -36,7 +36,7 @@ fn non_finite_numbers_are_refused() {
     assert_eq!(ctx.layout(&Input::plain(text, &many), 100.0), Err(Error::TooManyStyles));
 }
 
-// By hand, as CI machines have few fonts: `buck2 run //wheelhouse:wheelhouse-text-unittest -- --ignored`.
+// By hand, as CI machines have few fonts: `cargo test -p wheelhouse-text -- --ignored`.
 #[test]
 #[ignore]
 fn system_fonts_resolve_to_their_files() {

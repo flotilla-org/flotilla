@@ -39,7 +39,7 @@ use crate::{
     handle::{Hold, HoldTimer, Waiting},
     record::Carriers,
     stream::{AppliedListeners, Commits, Committed, Heards, Positions, Watermark, Watermarks},
-    LogOptions, SqliteLog,
+    SharedOptions, SqliteLog,
 };
 
 /// How a store keeps its log's snapshots and bounds its reads.
@@ -51,7 +51,7 @@ pub struct StoreOptions {
     pub keep: usize,
     /// Bytes one page of entries may hold; see [`crate::MAX_CHANGES_PAGE_BYTES`].
     pub change_page_bytes: usize,
-    pub log: LogOptions,
+    pub log: SharedOptions,
 }
 
 impl Default for StoreOptions {
@@ -60,7 +60,7 @@ impl Default for StoreOptions {
             snapshot_every: 16 * 1024 * 1024,
             keep: 2,
             change_page_bytes: crate::MAX_CHANGES_PAGE_BYTES,
-            log: LogOptions::default(),
+            log: SharedOptions::default(),
         }
     }
 }

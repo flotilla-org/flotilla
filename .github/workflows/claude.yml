@@ -27,6 +27,8 @@ jobs:
     defaults:
       run:
         working-directory: flotilla
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

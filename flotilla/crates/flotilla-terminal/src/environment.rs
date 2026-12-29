@@ -19,9 +19,17 @@ const CLEAT_CLIENT_KEYS: &[&str] = &["CLEAT_RUNTIME_DIR", "CLEAT_DAEMON"];
 // They stay in the client environment, where they locate the daemon.
 const CLEAT_MANAGED_KEYS: &[&str] = &["CLEAT_RUNTIME_DIR", "CLEAT_DAEMON", "CLEAT_SESSION", "CLEAT_OUTPUT_DAEMON"];
 // Environment-tool requirements installed during contained provisioning.
-// These keep daemon access usable after clearing inheritance;
+// These keep daemon access and Rust limits usable after clearing inheritance;
 // they are not a wildcard import of the container's environment.
-const TERMINAL_RUNTIME_KEYS: &[&str] = &["FLOTILLA_DAEMON_SOCKET", "FLOTILLA_CONTAINED_HOST_DAEMON", "FLOTILLA_ENVIRONMENT_ID"];
+const TERMINAL_RUNTIME_KEYS: &[&str] = &[
+    "FLOTILLA_DAEMON_SOCKET",
+    "FLOTILLA_CONTAINED_HOST_DAEMON",
+    "FLOTILLA_ENVIRONMENT_ID",
+    "CARGO_PROFILE_DEV_DEBUG",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_BUILD_JOBS",
+    "FLOTILLA_LINKER_THREADS",
+];
 const DEFAULT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 const DEFAULT_LANG: &str = "C.UTF-8";

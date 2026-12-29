@@ -263,8 +263,8 @@ hosts. It shows what the lane does for a batch that passes, one with a real fail
 with a test that fails once, and one on a broken `main`:
 
 ```sh
-scripts/build-binaries.sh flotilla-fake-forge
-FAKE_FORGE="$PWD/target/debug/flotilla-fake-forge" python3 -m scripts.tests.staging_rehearsal
+cargo build -p flotilla-fake-forge --locked && ../buck2/fetch-tools.sh
+FAKE_FORGE="$PWD/../target/debug/flotilla-fake-forge" python3 -m scripts.tests.staging_rehearsal
 buck2 test //flotilla:staging-lane-rehearsal     # the same, asserted, with the driver's other cases
 ```
 

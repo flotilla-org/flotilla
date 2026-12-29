@@ -844,7 +844,7 @@ directly; interim 1xx replies are rejected. Fake DNS names must consist of ASCII
 letters/digits, hyphens, underscores and dots (including punycode names); URL
 delimiters and DNS label escapes cannot become CONNECT authorities.
 
-`buck2 test //drydock:drydock-agent-unittest` covers DNS allocation/expiry and wire replies,
+`cargo test -p drydock-agent` covers DNS allocation/expiry and wire replies,
 real UDP/TCP DNS listeners, CONNECT forwarding through claimed outward connections,
 explicit proxy transparency, the credential on every CONNECT (replacing an
 explicit client's own), refused/truncated CONNECT responses and half-closes.
@@ -919,7 +919,7 @@ the agent inspects no forwarded bytes and holds no token.
 
 ## Verification
 
-`buck2 test //drydock:drydock-agent-unittest` covers the control contract over in-memory and
+`cargo test -p drydock-agent` covers the control contract over in-memory and
 Unix-socket connections: tagged configuration, forward resources and generated
 upsert/removal sequences, byte-transparent HTTP/1.1, WebSocket upgrade frames,
 chunked bodies, TCP and Unix endpoints, isolation, an outward connection held

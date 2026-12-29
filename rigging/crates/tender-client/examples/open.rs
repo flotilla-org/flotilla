@@ -1,6 +1,6 @@
 //! Lists what this account may reach, then asks one publication that speaks
 //! HTTP for `/` twice at once over one opener:
-//! `buck2 run //rigging:tender-client-example-open -- vessel/7 http`
+//! `cargo run -p tender-client --example open -- vessel/7 http`
 
 use std::{env, error::Error, sync::Arc};
 

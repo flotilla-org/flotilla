@@ -128,8 +128,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay-bridge"),
-    use_content_based_paths = not incremental("jackstay-bridge"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -178,8 +177,7 @@ rust_test(
         "//third-party:thiserror",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-bridge"),
-    use_content_based_paths = not incremental("jackstay-bridge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-bridge": "$(location :jackstay-bridge-bin-jackstay-bridge)",
         "CARGO_MANIFEST_DIR": "porthole/crates/jackstay-bridge",
@@ -237,8 +235,7 @@ rust_binary(
         ":jackstay-bridge",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-bridge"),
-    use_content_based_paths = not incremental("jackstay-bridge"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -297,8 +294,7 @@ rust_test(
         ":jackstay-bridge",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-bridge"),
-    use_content_based_paths = not incremental("jackstay-bridge"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-bridge": "$(location :jackstay-bridge-bin-jackstay-bridge)",
         "CARGO_MANIFEST_DIR": "porthole/crates/jackstay-bridge",
@@ -357,8 +353,7 @@ rust_binary(
         ":jackstay-bridge",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-bridge"),
-    use_content_based_paths = not incremental("jackstay-bridge"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -503,8 +498,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -564,8 +558,7 @@ rust_test(
         "//third-party:tracing",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
@@ -634,8 +627,7 @@ rust_binary(
         ":porthole",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -705,8 +697,7 @@ rust_test(
         ":porthole",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
@@ -777,8 +768,7 @@ rust_test(
         ":porthole",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
@@ -849,8 +839,7 @@ rust_test(
         ":porthole",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
@@ -921,8 +910,7 @@ rust_test(
         ":porthole",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
@@ -993,8 +981,7 @@ rust_test(
         ":porthole",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole"),
-    use_content_based_paths = not incremental("porthole"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
@@ -1066,8 +1053,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole-adapter-kwin"),
-    use_content_based_paths = not incremental("porthole-adapter-kwin"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1115,8 +1101,7 @@ rust_test(
         "//third-party:zbus-5",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-kwin"),
-    use_content_based_paths = not incremental("porthole-adapter-kwin"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-kwin",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1273,8 +1258,7 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1335,8 +1319,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1406,8 +1389,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1477,8 +1459,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1548,8 +1529,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1619,8 +1599,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1690,8 +1669,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-macos"),
-    use_content_based_paths = not incremental("porthole-adapter-macos"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1762,8 +1740,7 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole-adapter-windows"),
-    use_content_based_paths = not incremental("porthole-adapter-windows"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1811,8 +1788,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-windows"),
-    use_content_based_paths = not incremental("porthole-adapter-windows"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-windows",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1868,8 +1844,7 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-windows"),
-    use_content_based_paths = not incremental("porthole-adapter-windows"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1919,8 +1894,7 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("porthole-adapter-windows"),
-    use_content_based_paths = not incremental("porthole-adapter-windows"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1982,8 +1956,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole-core"),
-    use_content_based_paths = not incremental("porthole-core"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2028,8 +2001,7 @@ rust_test(
         "//third-party:uuid",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole-core"),
-    use_content_based_paths = not incremental("porthole-core"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2093,8 +2065,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole-protocol"),
-    use_content_based_paths = not incremental("porthole-protocol"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2135,8 +2106,7 @@ rust_test(
         "//third-party:uuid",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole-protocol"),
-    use_content_based_paths = not incremental("porthole-protocol"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2203,8 +2173,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("porthole-transport"),
-    use_content_based_paths = not incremental("porthole-transport"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2248,8 +2217,7 @@ rust_test(
         "//third-party:tracing",
     ],
     named_deps = {},
-    incremental_enabled = incremental("porthole-transport"),
-    use_content_based_paths = not incremental("porthole-transport"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-transport",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2346,8 +2314,7 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2425,8 +2392,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -2511,8 +2477,7 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2600,8 +2565,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -2691,8 +2655,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -2782,8 +2745,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -2873,8 +2835,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -2964,8 +2925,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -3055,8 +3015,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -3146,8 +3105,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -3237,8 +3195,7 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
@@ -3327,8 +3284,7 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3409,8 +3365,7 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3491,8 +3446,7 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3573,8 +3527,7 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental("portholed"),
-    use_content_based_paths = not incremental("portholed"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3625,12 +3578,13 @@ rust_library(
     ],
     deps = [
         "//third-party:clap",
+        "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:thiserror",
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("xtask"),
-    use_content_based_paths = not incremental("xtask"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3666,15 +3620,17 @@ rust_test(
     deps = [
         "//porthole:porthole-protocol",
         "//third-party:clap",
+        "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:tempfile",
         "//third-party:thiserror",
     ],
     named_deps = {},
-    incremental_enabled = incremental("xtask"),
-    use_content_based_paths = not incremental("xtask"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
+        "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
@@ -3715,12 +3671,13 @@ rust_binary(
     ],
     deps = [
         "//third-party:clap",
+        "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:thiserror",
         ":xtask",
     ],
     named_deps = {},
-    incremental_enabled = incremental("xtask"),
-    use_content_based_paths = not incremental("xtask"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3765,16 +3722,18 @@ rust_test(
     deps = [
         "//porthole:porthole-protocol",
         "//third-party:clap",
+        "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:tempfile",
         "//third-party:thiserror",
         ":xtask",
     ],
     named_deps = {},
-    incremental_enabled = incremental("xtask"),
-    use_content_based_paths = not incremental("xtask"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
+        "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
@@ -3817,16 +3776,18 @@ rust_test(
     deps = [
         "//porthole:porthole-protocol",
         "//third-party:clap",
+        "//third-party:serde",
+        "//third-party:serde_json",
         "//third-party:tempfile",
         "//third-party:thiserror",
         ":xtask",
     ],
     named_deps = {},
-    incremental_enabled = incremental("xtask"),
-    use_content_based_paths = not incremental("xtask"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
+        "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",

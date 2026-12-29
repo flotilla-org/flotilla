@@ -55,6 +55,6 @@ The real handlers register the shared host/server routes and their OpenAPI
 annotations together via utoipa-axum. Root `openapi.json` remains the single
 canonical document; `host` tags select the common surface, while the two
 server-only extensions retain `x-drydock-server-only`. Regenerate with
-`buck2 run //drydock:drydock-client-bin-generate-openapi`.
+`cargo run --locked -p drydock-client --bin generate-openapi > openapi.json`.
 The client crate owns the one drift check and serialization-against-document
 check; existing protocol schema-validation assertions run there unchanged.

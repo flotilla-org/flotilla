@@ -182,14 +182,17 @@ The CLI still exits on helper EOF rather than automatically restarting it.
 
 ## Verification
 
-From the tree's root, as CI does:
+Run these from `luchs/`, as CI does. The flotilla-org tree has one Cargo workspace at its
+root, so `--workspace` would cover every project in it; scope each command to luchs's
+packages. CI builds with `+stable` and formats with `+1.98.0`, overriding the tree's
+`rust-toolchain.toml`; `stable` must be at least the tree's pinned Rust (`rustup update stable`):
 
 ```sh
-buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"
-buck2 build //luchs:
-buck2/lint.py fmt
-buck2/lint.py clippy //luchs:
-buck2 test //luchs:
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project luchs))  # -p luchs
+cargo +stable build "${pkgs[@]}" --locked
+cargo +stable test "${pkgs[@]}" --locked
+cargo +stable clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo +1.98.0 fmt "${pkgs[@]}" --check
 ```
 
 On a logged-in macOS desktop, `scripts/test-hover-window.sh` checks desktop focus

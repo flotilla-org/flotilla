@@ -50,7 +50,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         Arc::clone(&provider) as Arc<dyn EnvironmentProvider>,
     );
     engine_environments(&daemon);
-    let state = ControllerRuntimeState::new(
+    let mut state = ControllerRuntimeState::new(
         daemon,
         Arc::clone(&config),
         Arc::new(local_registry),
@@ -59,6 +59,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         "host-direct-host-test".to_string(),
     )
     .with_environment_tools(with_fourth_tool(fixed_environment_tools(config.state_dir().as_path().to_path_buf())));
+    state.local_core_count = || Ok(std::num::NonZeroUsize::new(32).expect("32 cores"));
     let state = Arc::new(state);
     let spec = flotilla_resources::DockerEnvironmentSpec {
         image_build_ref: None,
@@ -86,8 +87,31 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         crew_git_identity_environment(&[]),
         "tool environment belongs to the tool description; crew Git identity is a container baseline"
     );
-    assert_eq!(opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), vec!["flotilla", "fourth"]);
+    assert_eq!(opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), vec!["flotilla", "rust-build-limits", "fourth"]);
+    // The contained tool delivers both the workspace default and dependency profile shim.
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
+        "CARGO_PROFILE_DEV_DEBUG",
+        "line-tables-only",
+        "the Rust workspace debug profile"
+    )));
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::prepend_path("PATH", CONTAINED_RUST_BUILD_LIMITS)));
     assert_eq!(opts.cpu_limit, None);
+    let jobs = 32;
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
+        "CARGO_BUILD_JOBS",
+        jobs.to_string(),
+        "the Rust build share"
+    )));
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
+        "FLOTILLA_LINKER_THREADS",
+        jobs.to_string(),
+        "the Rust linker cap"
+    )));
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
+        "RUSTC_WORKSPACE_WRAPPER",
+        format!("{CONTAINED_RUST_BUILD_LIMITS}/rustc-wrapper"),
+        "the Rust linker cap"
+    )));
     assert_eq!(opts.tools[0].executable.as_path(), Path::new("/opt/flotilla/bin/flotilla"));
     let asset = |path: &str| {
         opts.tools[0].assets.iter().find(|asset| asset.environment_path.as_path() == Path::new(path)).unwrap_or_else(|| panic!("no {path}"))

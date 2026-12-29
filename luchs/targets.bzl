@@ -65,11 +65,28 @@ def _crate_srcs():
     )
 
 def _helper():
+    # Jackstay's cdylib under the install name the helper links and checks
+    # (scripts/build-helper.sh). Buck names it after its target
+    # (lib<package>_<name>), so set the id and re-sign ad hoc: changing a
+    # load command invalidates the linker's signature, which arm64 requires
+    # (install_name_tool(1), codesign(1)).
+    native.genrule(
+        name = "libjackstay",
+        out = "libjackstay.dylib",
+        cmd = " && ".join([
+            "cp $(location //jackstay:jackstay[cdylib]) $OUT",
+            "chmod u+w $OUT",
+            "/usr/bin/xcrun install_name_tool -id @rpath/libjackstay.dylib $OUT",
+            "/usr/bin/xcrun codesign --force --sign - $OUT",
+        ]),
+        target_compatible_with = MACOS,
+    )
+
     native.genrule(
         name = "luchs-webview-capture",
         srcs = ["scripts/build-helper.sh"] + native.glob(["native/transport/*", "native/macos/*.swift"]),
         out = "helper",
-        cmd = "$SRCDIR/scripts/build-helper.sh $(location //jackstay:libjackstay) $(location //jackstay:c-headers) $OUT",
+        cmd = "$SRCDIR/scripts/build-helper.sh $(location :libjackstay) $(location //jackstay:c-headers) $OUT",
         target_compatible_with = MACOS,
         visibility = ["PUBLIC"],
     )
@@ -81,7 +98,7 @@ def _helper():
         cmd = ["scripts/test-helper.sh"],
         srcs = ["scripts/test-helper.sh"] + native.glob(["native/transport/*", "native/macos/*.swift", "native/tests/*"]),
         env = {
-            "LUCHS_JACKSTAY_DYLIB": "$(location //jackstay:libjackstay)",
+            "LUCHS_JACKSTAY_DYLIB": "$(location :libjackstay)",
             "LUCHS_JACKSTAY_INCLUDE": "$(location //jackstay:c-headers)",
         },
         deps = [":luchs-webview-capture"],
@@ -171,8 +188,7 @@ def _cef():
         env = crate_env,
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS,
-        incremental_enabled = incremental("luchs"),
-        use_content_based_paths = not incremental("luchs"),
+        incremental_enabled = incremental(),
         target_compatible_with = CEF,
     )
 
@@ -186,8 +202,7 @@ def _cef():
         env = crate_env | {"CARGO_BIN_NAME": "luchs"},
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS + [":luchs-cef"],
-        incremental_enabled = incremental("luchs"),
-        use_content_based_paths = not incremental("luchs"),
+        incremental_enabled = incremental(),
         target_compatible_with = CEF,
     )
 

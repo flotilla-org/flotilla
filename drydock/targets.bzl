@@ -65,25 +65,7 @@ OPENAPI_WHEELS = [
 def _wheel(url):
     return url.rpartition("/")[2]
 
-# The programs that run where no C library is known to be: the agent, put into
-# images we do not control, Alpine among them; a Firecracker guest's PID 1; the
-# initramfs builder; and the probe that checks an agent in an image. For the host's CPU (toolchains/musl/BUCK).
-STATIC_PROGRAMS = {
-    "drydock-agent-static": ":drydock-agent-bin-drydock-agent",
-    "drydock-init-static": ":drydock-init-bin-drydock-init",
-    "drydock-builder-static": ":drydock-init-bin-drydock-builder",
-    "tools-probe-static": ":drydock-agent-example-tools_probe",
-}
-
 def targets():
-    for name, program in STATIC_PROGRAMS.items():
-        native.configured_alias(
-            name = name,
-            actual = program,
-            platform = "toolchains//musl:" + ("arm64" if native.host_info().arch.is_aarch64 else "x86_64"),
-            target_compatible_with = ["prelude//os:linux"],
-        )
-
     # The tree files the host's commands read: its sources and openapi.json,
     # which scripts/generate.mjs reads from drydock/.
     HOST_SRCS = native.glob(

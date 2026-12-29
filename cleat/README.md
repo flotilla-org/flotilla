@@ -147,33 +147,43 @@ for ownership, resource limits and the provider ABI / packet protocol rollout.
 
 ## Development
 
-Buck2 builds and tests cleat, Ghostty included. From the tree's root:
+Default builds use the Rust-only placeholder engine for development and testing. The plain workspace test suite exercises the placeholder engine. Prepare Ghostty and repeat the workspace tests with `--features ghostty-vt` to exercise the functional terminal paths.
+
+From `cleat/` in the flotilla-org tree, whose one Cargo workspace covers every project, scope the commands to cleat's packages:
 
 ```bash
-buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"   # from the tree's root
-buck2 build //cleat:
-buck2/lint.py fmt
-buck2/lint.py clippy //cleat:
-buck2 test //cleat:
-buck2 run //cleat:cleat-bin-cleat -- --help
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p cleat-client -p cleat-client-web -p cleat-protocol -p terminal-screen
+cargo build "${pkgs[@]}" --locked
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
 ```
 
-In PowerShell run the same targets with `.tools\bin\buck2.exe`.
+## Functional Ghostty Build
 
-`tools/cleat` runs this checkout's cleat, and `tools/install.sh` installs a release build into
-`~/.local/bin`.
+Use the repo-local helper to fetch the pinned Ghostty ref and build a local install prefix under `.tools/`. The Unix release installer, `tools/install.sh`, enables `ghostty-vt` and uses `jq` to locate the Cargo build output.
 
-## Ghostty
+```bash
+./tools/prepare-ghostty-vt.sh
+```
 
-`cleat/ghostty/BUCK` builds libghostty-vt with a pinned Zig from the Ghostty commit in
-[`tools/ghostty-toolchain.toml`](tools/ghostty-toolchain.toml) and links it statically (on Windows,
-`ghostty-vt.dll` goes beside the executable). The variants `//cleat:cleat--<variant>` without it use
-a Rust-only placeholder engine.
+On **Linux** and **macOS**:
+```bash
+cargo build -p cleat --locked --features ghostty-vt
+cargo test -p cleat --locked --features ghostty-vt
+```
 
-[`tools/prepare-ghostty-vt.sh`](tools/prepare-ghostty-vt.sh) and
-[`tools/prepare-ghostty-vt.ps1`](tools/prepare-ghostty-vt.ps1) install the same source's headers,
-library and terminfo under `.tools/ghostty-install`, for a build that runs Cargo (coverage) or a
-program that links the library itself; `CLEAT_GHOSTTY_PREFIX` names another prefix.
+On **Windows**:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1
+$env:CLEAT_GHOSTTY_PREFIX = (Resolve-Path .tools\ghostty-install).Path
+cargo build -p cleat --locked --features ghostty-vt
+cargo test -p cleat --locked --features ghostty-vt
+```
+
+The helpers read pinned inputs from [`tools/ghostty-toolchain.toml`](tools/ghostty-toolchain.toml), verify or install Zig `0.16.0`, clone or refresh Ghostty into `.tools/ghostty-src`, and install the Ghostty VT headers and libraries into `.tools/ghostty-install`.
+
+The `ghostty-vt` build path defaults to the repo-local prefix at `.tools/ghostty-install`. You can still override it with `CLEAT_GHOSTTY_PREFIX`. Cleat prefers the static Ghostty VT library on Unix when present (`libghostty-vt.a`) and falls back to the shared library otherwise. On Windows, cleat links against `ghostty-vt.lib` and copies `ghostty-vt.dll` next to the built executable.
 
 The Unix prepare step requires ncurses `tic` (and `infocmp` for the check) and
 also installs the compiled `xterm-ghostty` database and Ghostty LICENSE under `.tools/ghostty-install/share/terminfo/`, using the same

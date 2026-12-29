@@ -4,7 +4,7 @@
 //! write is one store transaction, and the stored row must hold what the home holds.
 //!
 //! ```text
-//! QUINT_GRAPH_DIR=DIR buck2 run //flotilla:flotilla-engine-store-test-crew_conformance -- --ignored
+//! QUINT_GRAPH_DIR=DIR cargo test -p flotilla-engine-store --test crew_conformance -- --ignored
 //! ```
 
 use std::sync::Arc;

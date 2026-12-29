@@ -16,8 +16,9 @@ read:packages; it defaults to the push token. PACKAGE is a private container
 package the operator created once. --image is the image to stage, pinned by
 digest, typically from the lab registry; --source-credential is a file holding
 `username:token` for that registry, if it needs one. DIR holds drydockd and
-drydock-host built from this branch (default: where
-`scripts/build-binaries.sh --release` puts them).
+drydock-host built from this branch (default: the workspace's release
+directory, read from `cargo metadata`, after
+`cargo build --release -p drydock -p drydock-host`).
 
 It starts drydockd from DIR with a throwaway configuration: one staging
 registry (the package) and two `reference` provider instances that pull from
@@ -171,8 +172,11 @@ def read_secret(path):
         return handle.read().strip()
 
 
-# Where scripts/build-binaries.sh --release puts them.
-RELEASE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "target/release")
+def cargo_release_dir():
+    """The workspace's release directory, from `cargo metadata`, wherever the workspace root is."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=here, capture_output=True, text=True, check=True)
+    return os.path.join(json.loads(out.stdout)["target_directory"], "release")
 
 
 def main():
@@ -197,7 +201,7 @@ def main():
     if args.source_credential:
         username, _, secret = read_secret(args.source_credential).partition(":")
         image_pull = {"username": username, "secret": secret}
-    binaries = os.path.abspath(args.bin or RELEASE)
+    binaries = os.path.abspath(args.bin or cargo_release_dir())
     for name in ("drydockd", "drydock-host"):
         check(os.access(os.path.join(binaries, name), os.X_OK), f"{name} is in {binaries}")
 

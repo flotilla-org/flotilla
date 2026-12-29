@@ -2,7 +2,7 @@
 
 A system for improving multi-agent developer workflows. Consists of a daemon mesh, CLI, and TUI dashboard — managing development workspaces across git worktrees, code review (GitHub PRs), issue trackers, cloud agents (Claude Code, Codex, Cursor), terminal persistence (cleat).
 
-This project is the `flotilla/` directory of the flotilla-org tree (see the root `AGENTS.md`). Paths in this file are relative to `flotilla/`, and its commands run from there. The tree is built and tested with Buck2 (`../buck2/README.md`); the Cargo workspace (`Cargo.toml`, `Cargo.lock`), `.cargo/config.toml` and `rust-toolchain.toml` are the tree root's and shared by every project.
+This project is the `flotilla/` directory of the flotilla-org tree (see the root `AGENTS.md`). Paths in this file are relative to `flotilla/`, and its commands run from there, as CI's flotilla jobs do. The Cargo workspace (`Cargo.toml`, `Cargo.lock`), `.cargo/config.toml` and `rust-toolchain.toml` are the tree root's and shared by every project, so `--workspace` means the whole tree.
 
 ## Development Phase
 
@@ -30,52 +30,58 @@ The TUI is *factored, not frozen* — keep it maintained, but extract the surfac
 ## Quick Reference
 
 ```bash
-../buck2/fetch-tools.sh && export PATH="$PWD/../.tools/bin:$PATH"   # the pinned buck2, once per checkout
-buck2 build //flotilla:                         # build everything here
-scripts/build-binaries.sh                       # the programs, beside each other in target/debug
-buck2 run //flotilla:flotilla-core-unittest -- some_test   # one target's tests, filtered
-../buck2/lint.py fmt                            # CI format gate; --fix applies it
-../buck2/lint.py clippy //flotilla:             # CI clippy gate (local gate: affected targets, see below)
-buck2 test //flotilla:                          # every test, doctests included (local gate: your packages' tests)
-python3 ci/boundaries/check.py                  # dependency rules, on Buck's graph
+pkgs=($(python3 ci/affected/selection.py --all --project flotilla))  # flotilla's packages, as -p arguments
+cargo build                                    # build
+../buck2/lint.py fmt                            # CI format gate (Buck2; after ../buck2/fetch-tools.sh)
+../buck2/lint.py clippy //flotilla:             # CI clippy gate (local gate: affected packages, see below)
+buck2 test //flotilla:                          # CI tests, doctests included (local gate: affected packages)
+python3 ci/build-graph/check.py                 # CI dependency/feature gate
+python3 -m unittest discover -s ci/build-graph -p test_check.py
+cargo fmt "${pkgs[@]}"     # apply pinned formatting
 uv run --with-requirements ci/git-boundary/requirements.txt python ci/git-boundary/check.py  # ast-grep Git boundary check
-scripts/install-host-sweep.sh                   # fleet hosts: the daily sweep of unused build caches
+cargo run                                      # run, auto-detect repo from cwd
+scripts/prune-target.sh --dry-run              # preview the per-checkout target size-cap backstop
+scripts/prune-target.sh                        # apply the per-checkout target size-cap backstop
+scripts/install-cargo-sweep-schedule.sh        # install/verify the daily per-host mtime sweep
 ```
 
 Use the [Git boundary check recipe](docs/development.md#git-boundary-check) for the check and its tests. It uses `uv` without requiring Python's `venv`/`ensurepip` packages.
 
 Platform-specific code gets cfg-gated tests in its own crate; the Buck2 macOS and Windows jobs pick them up through their fixed crate scope (`PLATFORMS` in `../buck2/platform_tests.py`; see [#2909](https://github.com/flotilla-org/flotilla/issues/2909)). Add a CI job only for a new runner type or OS; otherwise use an existing job on the same runner.
 
-Before pushing, commit, then run the local gate (`base=$(git merge-base origin/main HEAD)`):
-- `../buck2/lint.py fmt`.
-- Clippy over what the change can affect: `../buck2/affected_tests.py --rust "$base" HEAD > /tmp/rust.txt && ../buck2/lint.py clippy @/tmp/rust.txt`.
-- The tests of the **packages you changed**: `buck2 test` of each one's targets (`<pkg>-unittest`, `<pkg>-test-<name>`, and `<pkg>` for doctests) among those `../buck2/affected_tests.py "$base" HEAD` prints. That list also holds the tests of everything above them, which CI runs: a change to a widely used package (protocol, resources, store, core) needs only its own locally.
-- `../buck2/regenerate.sh` when a `Cargo.toml`, `Cargo.lock`, target or feature changed, with its output committed, and `ci/boundaries/check.py`.
-- The Git check with its tests when the change touches Git-invoking code.
+Before pushing, run the local gate:
+- `cargo fmt "${pkgs[@]}" --check` (all of flotilla's packages; a bare `cargo fmt` covers only the root `flotilla` package).
+- Clippy and tests for the **affected packages only**: each workspace package whose files the change touches (`crates/<name>/`, plus the root `flotilla` package for `src/`), as `cargo clippy -p <pkg>... --all-targets --locked -- -D warnings` and `cargo test -p <pkg>... --locked`.
+- The build-graph check and the Git check, with their tests, when the change touches Cargo manifests, dependencies or Git-invoking code.
+- A change that maps to no package (`ci/`, the tree's root `Cargo.toml` or `rust-toolchain.toml`) runs the check that owns that file: the build-graph or Git check and their tests, or `cargo check --workspace --locked` for a toolchain or workspace-manifest change.
+- A change to a widely used package (protocol, resources, store, core) still runs only its own tests locally; CI covers its dependents.
 
-CI runs Clippy, tests and doctests over the targets that depend on a changed file (`../buck2/affected_tests.py`, #5004); a change to Buck's configuration or the toolchain selects every target, and pushes to main run the same selection against the last commit there whose jobs ran. The Linux tests run once per staging batch, not on a pull request unless it is labelled `ci:full` ([docs/staging-lane.md](docs/staging-lane.md#the-linux-tests)): say in the pull request which tests you ran. Fix a red CI result with a follow-up push. Coverage and benchmarks run under Cargo (`coverage.yml`).
+CI runs Clippy, tests and doctests under Buck2 over the targets that depend on a changed file (`../buck2/affected_tests.py`, #5004); a change to Buck's configuration or the toolchain selects every target, and pushes to main run the same selection against the last commit there whose jobs ran. The Linux tests run once per staging batch, not on a pull request unless it is labelled `ci:full` ([docs/staging-lane.md](docs/staging-lane.md#the-linux-tests)): say in the pull request which tests you ran. Fix a red CI result with a follow-up push. A local Cargo `-p` run can resolve features differently from CI's Buck build, so a local pass is not a CI guarantee. Coverage and benchmarks still run under Cargo (`coverage.yml`).
 
-Desk and crew builds keep rustc's incremental state for the tree's own crates; CI does not. Buck2's daemon removes outputs no build has used for three days, and each fleet host sweeps the caches of checkouts nobody builds in. See [docs/development.md](docs/development.md#build-caches).
+Desk and crew vessel builds keep Cargo incrementals enabled. CI builds set `CARGO_INCREMENTAL=0`. Each fleet host runs an mtime-based `cargo-sweep --time 3` daily, while `scripts/prune-target.sh` remains a size-cap backstop. See [docs/development.md](docs/development.md) for installation, scope, logs, and thresholds.
 
-**Stable toolchain:** the tree's root `rust-toolchain.toml` is the single compiler pin (currently Rust 1.99.0). Buck2 runs rustup's toolchain of that name, its rustfmt and Clippy included. CI installs that pin and runs `ci/toolchain/assert.sh` to reject a mismatched compiler. Coverage uses stable with line coverage only. Release candidates and the crew image read the same file.
+**Stable toolchain:** the tree's root `rust-toolchain.toml` is the single compiler pin (currently Rust 1.99.0). Rustup selects it automatically and installs rustfmt, Clippy and llvm-tools. CI installs that pin and runs `ci/toolchain/assert.sh` to reject a mismatched compiler. Coverage uses stable with line coverage only. Release candidates and the crew image read the same file.
 
-**Formatting:** `../buck2/lint.py fmt` uses the same stable pin; no nightly toolchain is required.
+**Formatting:** `cargo fmt` uses the same stable pin; no nightly toolchain is required.
 
-Buck2's daemon listens on a socket, so in a sandbox that refuses socket binds (`CODEX_SANDBOX` is set) run `buck2` outside it, with approval. Unix-socket tests use the shared harness's SUN_LEN-safe directory directly beneath `/tmp`, independent of `TMPDIR`; do not change `TMPDIR` to work around socket-path length errors.
+
+Only when `CODEX_SANDBOX` is set, use `mkdir -p .codex-tmp && TMPDIR="$PWD/.codex-tmp" cargo test --workspace --locked --features flotilla-daemon/skip-no-sandbox-tests` so native dependencies can create temp files and socket-bind tests stay skipped. Everywhere else, use the default `TMPDIR`. Either way, pass the affected packages (`-p <pkg>`) instead of `--workspace` for the local gate. Unix-socket tests use the shared harness's SUN_LEN-safe directory directly beneath `/tmp`, independent of `TMPDIR`; do not change this command to work around socket-path length errors.
 
 Shared helpers live in dev-only `flotilla-*-testkit` crates; production crates have no `test-support` or `replay` features.
 Tokio `test-util` is selected only by dev-dependencies. Package-local test commands need no helper flags.
 Core and daemon unit tests compile shared adapter sources only under `cfg(test)` to retain the unit-test library's trait identity;
-integration tests import the testkit crates directly. `ci/boundaries/check.py` checks every flotilla
-package's dependencies on the graph Buck builds: it rejects production testkit dependencies and production `test-util`, and
-enforces the boundary on the Rigging crates. Optional TLS providers remain opt-in.
+integration tests import the testkit crates directly. Native libraries share `flotilla-build-features`' feature-only dependency
+selections on stable Cargo; `ci/build-graph/check.py` checks build and test selections separately for every workspace package,
+rejects production testkit dependencies and production `test-util`, and runs in workspace CI. Keep its anchors aligned when
+adding dependencies. The build-graph check resolves the full Cargo graph to enforce the boundary on the Rigging crates, which are path dependencies in this tree. Optional TLS providers and sandbox skips remain opt-in.
+Workspace tests require Python 3.9+ and Cargo on PATH (`python` on Windows, `python3` elsewhere) for this guard.
 
 `flotilla-store-testkit`, `flotilla-crew`, `flotilla-engine-messages` and `flotilla-provisioning` collect their integration tests in `tests/integration/main.rs`.
 The daemon `daemon_allocations` target stays separate because it installs a process-wide counting allocator.
 `flotilla-daemon` uses that target for general integration tests and `tests/request_session_pair/main.rs` for routing scenarios.
-Run `buck2 test //flotilla:<package>-test-integration` for the integration target, and
-`buck2 test //flotilla:flotilla-daemon-test-request_session_pair` for routing scenarios. Append a former target's module name or a test name
-(for example, `buck2 run //flotilla:flotilla-daemon-test-request_session_pair -- generated_partition_heal_restart_preserves_tombstones`) to select that area.
+Run `cargo test -p <package> --locked --test integration` for the integration target, and
+`cargo test -p flotilla-daemon --locked --test request_session_pair` for routing scenarios. Append a former target's module name or a test name
+(for example, `cargo test -p flotilla-daemon --locked --test request_session_pair generated_partition_heal_restart_preserves_tombstones`) to select that area.
 The workspace CI commands still run all of these tests. Fixtures and shared harnesses remain in `tests/fixtures/` and `tests/common/`.
 Register each new integration module in its `main.rs`; each suite checks this with the shared `test_module_registration` test.
 Tests in a shared binary must isolate state: avoid changing process-wide environment variables, working directories, or global tracing
@@ -88,7 +94,7 @@ subscribers. Keep tests that require process-wide state (such as a global alloca
 - Behaviour tests of the daemon start it with `flotilla_daemon_testkit::daemon::TestDaemon`, one builder call that composes it as `flotillad` does, with fakes only at the vendor seams `daemon.toml`'s `[dummy_fleet]` selects (environment vendor, forge, VCS, terminal pool, agent). Drive it only as an operator (`execute`, or `execute_in(repository, ..)` with the CLI's `context_repo`, `dispatch`, `get`/`list`/`apply`/`wait`/`wait_gone`, `convoy`/`convoys`/`wait_convoy` for the convoys as the engine reads them, and `wait_query` for a client's query subscription, all through the request dispatcher the CLI uses), as the environment vendor (`vendor()`: `vanish`, `stop`, `refuse_provisioning`), by `restart()` over the same store, by `crash()`, which ends the process wherever it is, and by `TestDaemon::link(a, b)`, each calling and following the other through its front door (hosts with Tenders of their own join with `trust(a, b)`, and `cut(a, b)` and `heal(a, b)` break and mend the network between them); `.resync(..)` sets the controllers' resync interval, and `.forges(ForgeTransport { http, commands })` installs the real GitHub and Forgejo providers behind a test's transports, and `.http(..)` stands in for ntfy, where `[[notify.ntfy]]` pushes are published. Read what the fakes did with `counts()`, and every record a daemon holds with `records()`. As a `TestDaemon` goes out of scope it checks that its store, opened again, holds the same records, and that its log replayed whole and its snapshots give them too. `tests/integration/random_faults.rs` draws sequences of convoys and faults over three hosts, and says how to run many by hand. Do not add to that API to make a test pass; a test that cannot be written on it says what it needs.
 - A `TestDaemon` test runs on virtual time: `#[tokio::test(start_paused = true)]`, whose clock jumps to the next timer whenever nothing runs, so deadlines and backoffs cost no real time. The daemon's clock is `flotilla_resources::clock::now()` (never `Utc::now()` in daemon code), which follows that time. Work the runtime cannot see must count as running: the blocking pool does already, and so does a `rigging_process` `ProcessRunner` child; hold `rigging_process::busy::busy()` across other work on another thread or in a subprocess, and carry socket traffic between the runtime's tasks on `flotilla_transport::traffic::Tracked` streams. The waits react to what the daemon publishes and fail at a virtual-time bound, never after real seconds.
 - Test multi-host command routing at the router and request-dispatch level over front doors served on in-memory Bindings; `InProcessDaemon` tests do not exercise routing. Add a scenario row when routing, admission, or command targeting changes.
-- **The `insta` snapshots in `crates/flotilla-tui/src/widgets/table.rs` are a signal, not a formality.** Never accept or update those snapshots just because a test failed. A failing snapshot means the rendered output changed — investigate *why* it changed. If the change is an intended consequence of the current work, accept it with a clear justification. If the change is unintended, it's a bug — fix the code, don't update the snapshot.
+- **The `insta` snapshots in `crates/flotilla-tui/src/widgets/table.rs` are a signal, not a formality.** Never run `cargo insta accept` or update those snapshots just because a test failed. A failing snapshot means the rendered output changed — investigate *why* it changed. If the change is an intended consequence of the current work, accept it with a clear justification. If the change is unintended, it's a bug — fix the code, don't update the snapshot.
 
 ## Claude Code Web (changedirection/flotilla fork)
 
@@ -124,7 +130,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-provider-runtime` | Flotilla process policy (scratch namespace), helper scripts, SSH runner and neutral observation errors; re-exports Rigging process, probe and HTTP interfaces |
 | `flotilla-forge-github` | GitHub client, invocation macros, rate-limit classification, polling, telemetry, host budget accounting and discovery-time repository resolution |
 | `flotilla-environment` | Environment and image capability traits, Docker and host-direct adapters, factories and transport hop resolution; the drydock adapter, written against flotilla's own provider-API and vessel-agent client traits, with no drydock dependency |
-| `flotilla-drydock` | Drydock behind those traits: its provider API, vessel agent client and link, and SSH host vessel agents. Only `flotilla-daemon` depends on it, so changing `drydock/` rebuilds nothing below the composition root (`ci/boundaries/check.py`) |
+| `flotilla-drydock` | Drydock behind those traits: its provider API, vessel agent client and link, and SSH host vessel agents. Only `flotilla-daemon` depends on it, so changing `drydock/` rebuilds nothing below the composition root (`ci/build-graph/check.py`) |
 | `flotilla-vcs` | Checkout-scoped VCS traits, Git strategies, factory and Git discovery probes |
 | `flotilla-ai-utility` | AI utility trait, Claude API/CLI implementations and factories |
 | `flotilla-cloud-agent` | Cloud session provider trait, Claude/Codex/Cursor implementations, factories and detectors |
@@ -161,11 +167,11 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-capability-contract` | Session capability contract: `CredentialCapability`, `SessionCapabilitySource`, endpoint and credential-card helpers; no flotilla dependencies |
 | `flotilla-credentials` | Host-local credential minting/delivery, agent homes and skills, private vessel configuration composition |
 | `flotilla-projections` | Surface read models, host/fleet views, query actions, durable/observed aggregation and demand-backed issue materialization; reads host inputs through ports |
-| `flotilla-read-surface` | The daemon's generic resource read surface (#4412 E): each kind's engine port, answering the resource API's, the tables' and `flotilla manifest explain`'s list, get, query and watch, the Aggregator's resident views, and each kind's write path for apply, status patch and delete; only projections, executor, core, daemon and the dev-only testkits may depend on it (`ci/boundaries/check.py`), so no controller lists a kind whole |
+| `flotilla-read-surface` | The daemon's generic resource read surface (#4412 E): each kind's engine port, answering the resource API's, the tables' and `flotilla manifest explain`'s list, get, query and watch, the Aggregator's resident views, and each kind's write path for apply, status patch and delete; only projections, executor, core, daemon and the dev-only testkits may depend on it (`ci/build-graph/check.py`), so no controller lists a kind whole |
 | `flotilla-resources` | Resource kinds, lifecycle authority, typed list/watch shapes and shared pure helpers, including convoy-address selection, terminal delivery/attention evidence, unmet-expectation explanations and landing-evidence freshness; no storage dependencies |
 | `flotilla-state-machines` | The engine: machine declarations whose states are values, with typed edge dispatch and stable codes, gated edges at a single writer, judgements and typed reads through a recording handle, and each machine's stored kind; uses `flotilla-schema`'s records, time, codes and edge events and `flotilla-address`'s conditions, and reaches no other workspace crate; its production dependents are the engine-store, inbox and engine-messages crates, `flotilla-core` and `flotilla-daemon` (#3317) |
 | `flotilla-inbox` | Async InboxBackend contract over the Message engine, memory and stored implementations; no production callers until #3317 |
-| `flotilla-engine-store` | The engine's storage port: `Log` over `flotilla-schema-sqlite` (creation through `insert`, edges through `apply_edge`, one log append per write), Message admission in the create transaction, `ReceiptLog` from `Read::about`, `views` (one in-process materialiser of the engine's log per store: each home's records and indexes as of its watermark, which every engine read and every writer's `Log` read goes through, #4662), `watch` (async following of the engine's log, woken by its commits), its kind registry (Message, AgentSession and the Person consumer, #3938) with its DDL snapshot (#3317), `register_crew`, the engine's Vessel and Ensure for the decided store (#3629), and `archive`, ended resources selected from the home's log, bundled (entries plus end-state snapshot) and removed in two writes once shipped (#3939), `tail`, waiting from async code for an engine log to move past a position (#5081), and `store`, the store's types as every crate above names them, its opener and the move of an earlier build's store: no other crate may depend on `flotilla-schema-sqlite` or `rusqlite` outside its tests (#5081, `ci/boundaries/check.py`) |
+| `flotilla-engine-store` | The engine's storage port: `Log` over `flotilla-schema-sqlite` (creation through `insert`, edges through `apply_edge`, one log append per write), Message admission in the create transaction, `ReceiptLog` from `Read::about`, `views` (one in-process materialiser of the engine's log per store: each home's records and indexes as of its watermark, which every engine read and every writer's `Log` read goes through, #4662), `watch` (async following of the engine's log, woken by its commits), its kind registry (Message, AgentSession and the Person consumer, #3938) with its DDL snapshot (#3317), `register_crew`, the engine's Vessel and Ensure for the decided store (#3629), and `archive`, ended resources selected from the home's log, bundled (entries plus end-state snapshot) and removed in two writes once shipped (#3939), `tail`, waiting from async code for an engine log to move past a position (#5081), and `store`, the store's types as every crate above names them, its opener and the move of an earlier build's store: no other crate may depend on `flotilla-schema-sqlite` or `rusqlite` outside its tests (#5081, `ci/build-graph/check.py`) |
 | `flotilla-engine-messages` | Message on the engine, its only path: `MessagePrimitives` (admission, the SqliteInbox, AgentSession, Person and Service consumer records, awaited replies), engine attentions, fleet roles, the old-shape views and `MessageRecords`; implements `flotilla_messaging::EngineMessages`; below the composition root, beside the capability crates (#3108) |
 | `flotilla-engine-messages-testkit` | Dev-only engine Message path for tests: `EngineMessagesHome` (a home's `MessagePrimitives` over a temporary decided store, served through a read surface as its attentions and Message records; `deliver_turn` records a confirmed turn) and `designate_fleet` |
 | `flotilla-engine-convoys` | Convoy on the engine: `Convoys` (the home), `ConvoyEngine` (the `EngineConvoys` path for notes and edges), `EngineConvoyRecords` (the `ConvoyRecords` port every convoy read is made from), the convoy map and the old-store import; below the composition root over provisioning's engine reads, so crew and testkits seed real launches (#3108) |
@@ -183,7 +189,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-verbs` | Native verbs (#4267): `VerbDeclaration`, `VerbEffect` and `ParamType` (declared by `#[derive(Verb)]` from `flotilla-schema-derive`), the `NativeVerb` handler (handed the resolved caller), `Subject`, and the `VerbRegistry` each declaring crate's `register_verbs` fills from the composition root with its verbs and its baked presentation entries. The daemon serves the catalog, the `verbs` table, invocation and the route, and declares no verbs |
 | `flotilla-presentation` | Verb presentation entries (`verbs/<kind>.yaml` beside the declaring crate) and their `Picks`, their JSON Schema (`verbs/verbs.schema.json`), and reading baked verb and view files back (`baked!`); no YAML parser at runtime |
 | `flotilla-presentation-bake` | Build-dependency only: a crate's build script bakes its `verbs/*.yaml` and `views/*.json` into deterministic CBOR, failing the build on a malformed file |
-| `flotilla-schema-sqlite` | The engine's store over its log (#5081): `Store`, whose records and indexes are in memory and whose writes are on disk in `engine.sqlite` before they are reported (`SqliteLog`: `EntryLog` over six tables, one writer committing every waiting write in one transaction and flush, reads a page at a time with no read held between pages), starting from each log's newest usable snapshot and the entries after it; owner-checked writes (creation, spec edits, `apply_edge`, delete and expunge), `apply` of other homes' events, full copies, declared-index and keyset-paged reads; `moving`, a host's earlier store moved to the log on its first start (shim `engine-store-move`); and the engine state's two backends, `MemoryState` and `SqliteState` (one table per kind in a file of its own, for the shared tests and the move), sharing one snapshot codec and the DDL rendering (`DdlMode`) |
+| `flotilla-schema-sqlite` | The engine's store over its log (#5081): `Store`, whose records and indexes are in memory and whose writes are on disk in `engine.sqlite` before they are reported (`SqliteLog`: `EntryLog` over six tables, reads a page at a time with no read held between pages; its file, its one writer committing every waiting write in one transaction and flush, its read connections and its checkpoints are `rigging-sqlite`'s), starting from each log's newest usable snapshot and the entries after it; owner-checked writes (creation, spec edits, `apply_edge`, delete and expunge), `apply` of other homes' events, full copies, declared-index and keyset-paged reads; `moving`, a host's earlier store moved to the log on its first start (shim `engine-store-move`); and the engine state's two backends, `MemoryState` and `SqliteState` (one table per kind in a file of its own, for the shared tests and the move), sharing one snapshot codec and the DDL rendering (`DdlMode`) |
 | `flotilla-schema-sqlite-testkit` | Dev-only fixtures for the engine store's tests: a store as a later build (`later_build`) or the build before the log (`write_kind_tables`) leaves it, and generators covering every variant of every engine and synthetic kind, shared by the store's own tests and the daemon's views-backed table reader tests |
 | `flotilla-relay-store` | This install's bucket on flotilla.work as an `ObjectStore`: `object_store`'s S3 client against the relay's `/i/<install>/objects`, with the `[relay]` consumer token read for each request |
 | `flotilla-relay-store-testkit` | Dev-only relay stand-in serving an install's bucket in memory; `store()` reaches a running relay instead when `FLOTILLA_TEST_RELAY` is set |
@@ -333,7 +339,7 @@ A record of what happened (an invocation, the intent behind it, an audit trail) 
 
 See [CODING_STANDARDS.md](CODING_STANDARDS.md) for coding conventions and judgement-call standards.
 
-- **Formatting**: `../buck2/lint.py fmt` — uses `max_width=140` and `use_small_heuristics="Max"`. See `rustfmt.toml`.
+- **Formatting**: `cargo fmt` — uses `max_width=140` and `use_small_heuristics="Max"`. See `rustfmt.toml`.
 - **Inline paths**: Prefer `use` imports over long inline `crate::` paths (>3 segments). Enforced by Clippy `absolute_paths`, with external crates allowed in `clippy.toml` to preserve the former crate-relative scope. `self::` and `super::` paths are unchecked. Add new external dependencies to the allowed-crates list as needed.
 
 ## Design and Substrate Work
@@ -503,7 +509,7 @@ Note: `{repo}` in `cwd` fields is a **mask placeholder** (see Masks section). It
 Capture real interactions:
 
 ```bash
-REPLAY=record buck2 run //flotilla:flotilla-core-unittest -- test_my_provider
+REPLAY=record cargo test -p flotilla-core test_my_provider
 ```
 
 This runs your test against real systems (git, GitHub, Claude API, HTTP endpoints). The test must succeed. On exit, the fixture file is written with all interactions masked.
@@ -515,7 +521,7 @@ This runs your test against real systems (git, GitHub, Claude API, HTTP endpoint
 Validate tests against live execution without writing fixtures:
 
 ```bash
-REPLAY=passthrough buck2 run //flotilla:flotilla-core-unittest -- test_my_provider
+REPLAY=passthrough cargo test -p flotilla-core test_my_provider
 ```
 
 This is useful on properly-equipped CI runners (e.g. macOS for cmux/claude) to verify that replay fixtures haven't drifted from real behavior.
@@ -534,3 +540,5 @@ let session = replay::test_session(&fixture("my.yaml"), masks);
 ```
 
 **Important:** Register longer (more specific) values first. Shorter values can partially match longer ones.
+
+The contributor changing a dependency owns its anchor update; the guard prints the feature-context differences to reconcile.

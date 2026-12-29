@@ -4,6 +4,25 @@ use crate::testkits::engine::engine;
 use flotilla_protocol::agent_choice::{FEARNOUGHT, FEARNOUGHT_GRANTED_BY, FEARNOUGHT_NEED};
 use flotilla_resources::FulfilmentGrant;
 
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn remote_rustc_wrapper_stages_once_in_a_private_directory() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let runner = ProcessCommandRunner;
+    let path = super::stage_remote_rustc_wrapper(&runner, temp.path()).await.expect("stage remote wrapper");
+    assert_eq!(path.parent().expect("wrapper parent").parent(), Some(temp.path()));
+    assert_eq!(fs::metadata(path.parent().expect("wrapper parent")).expect("directory metadata").permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&path).expect("wrapper metadata").permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::read_to_string(&path).expect("wrapper contents"), flotilla_environment::rust_build_limits::RUSTC_WRAPPER);
+
+    let inode = fs::metadata(&path).expect("wrapper metadata").ino();
+    let second = super::stage_remote_rustc_wrapper(&runner, temp.path()).await.expect("reuse remote wrapper");
+    assert_eq!(second, path);
+    assert_eq!(fs::metadata(&path).expect("wrapper metadata").ino(), inode, "unchanged wrapper should not be replaced");
+}
+
 #[tokio::test(start_paused = true)]
 async fn bad_ssh_host_does_not_block_daemon_startup_or_other_hosts() {
     let temp = TempDir::new().expect("tempdir");

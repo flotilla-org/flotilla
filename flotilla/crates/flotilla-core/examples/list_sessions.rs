@@ -2,7 +2,7 @@
 //! providers for a given repo slug.
 //!
 //! Usage:
-//!   buck2 run //flotilla:flotilla-core-example-list_sessions -- owner/repo
+//!   cargo run -p flotilla-core --example list_sessions -- owner/repo
 
 use std::sync::Arc;
 

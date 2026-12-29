@@ -8,7 +8,7 @@
 //! when its cells ask for a frame or a key comes. Arrows move, `t` cycles
 //! the Theme presets, `q` quits.
 //!
-//! Run it with `buck2 run //binnacle:binnacle-ratatui-bin-binnacle-values`.
+//! Run it with `cargo run -p binnacle-ratatui --bin binnacle-values`.
 
 mod table;
 

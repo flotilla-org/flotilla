@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_schema_sqlite::{stream::Service, LogOptions, StoreOptions, WalPolicy};
+use flotilla_schema_sqlite::{stream::Service, SharedOptions, StoreOptions, WalPolicy};
 
 use crate::fixtures::{addr, message, origin, registry};
 
@@ -15,7 +15,7 @@ fn policy() -> WalPolicy {
 
 fn open(dir: &Path) -> (Arc<Service>, PathBuf) {
     let path = dir.join("store.sqlite");
-    let options = StoreOptions { log: LogOptions { wal: policy(), ..LogOptions::default() }, ..StoreOptions::default() };
+    let options = StoreOptions { log: SharedOptions { wal: policy(), ..SharedOptions::default() }, ..StoreOptions::default() };
     let service = Service::open_with(&path, "home", registry(), options).expect("service");
     (Arc::new(service), dir.join("store.sqlite-wal"))
 }

@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::OnceLock};
 
 /// The workspace's `drydock-agent`: the one Buck built for these tests, named in
 /// `DRYDOCK_TEST_AGENT_BIN`, or under Cargo the one beside the test binaries,
-/// built first if the test run did not already (`buck2 test //drydock:drydock-host-unittest`
+/// built first if the test run did not already (`cargo test -p drydock-host`
 /// builds only its own).
 pub fn agent_binary() -> PathBuf {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();

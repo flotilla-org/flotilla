@@ -65,7 +65,7 @@ pub fn locate(sibling: Sibling, binary: &Path) -> Result<PathBuf, String> {
     }
     Err(format!(
         "{} runs {}, which is not in {} beside {}; reinstall the flotilla release, which ships its siblings \
-         (in a source checkout: flotilla/scripts/build-binaries.sh flotilla-{})",
+         (in a source checkout: cargo build -p flotilla-{})",
         sibling.entry(),
         sibling.file_name(),
         dir.display(),
@@ -145,7 +145,7 @@ mod tests {
             assert!(missing.contains(&sibling.file_name()), "{missing}");
             assert!(missing.contains(&dir.path().display().to_string()), "{missing}");
             assert!(missing.contains("reinstall the flotilla release"), "{missing}");
-            assert!(missing.contains(&format!("build-binaries.sh flotilla-{}", sibling.command())), "{missing}");
+            assert!(missing.contains(&format!("cargo build -p flotilla-{}", sibling.command())), "{missing}");
 
             let path = dir.path().join(sibling.file_name());
             std::fs::write(&path, b"").expect("write sibling");

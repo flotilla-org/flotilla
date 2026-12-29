@@ -23,7 +23,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # What the change can affect, on Linux, macOS and Windows, in Buck's graph.
+  # Whether the macOS and Windows jobs run. A pull request runs them when it
+  # changes Wheelhouse's inputs (selection.py, as Wheelhouse's own workflows
+  # selected it), jackstay, luchs or porthole, or the Buck build itself; for
+  # Wheelhouse alone, macOS also needs a macOS-relevant change or the ci:macos
+  # label. Every other event runs both.
   select:
     name: 'Buck2: select'
     # A batch lands on main as one push per pull request, seconds apart. Each
@@ -40,8 +44,9 @@ jobs:
       actions: read  # the test times earlier runs recorded
       checks: read  # whether a staging batch's Test passed
     outputs:
-      macos: ${{ steps.platforms.outputs.macos-apps }}
-      windows: ${{ steps.platforms.outputs.windows-apps }}
+      prism: ${{ steps.gate.outputs.selected == 'true' && steps.gate.outputs.macos == 'true' }}
+      windows: ${{ steps.buck.outputs.windows }}
+      macos: ${{ steps.buck.outputs.macos }}
       base: ${{ steps.base.outputs.base }}
       test: ${{ steps.base.outputs.test }}
       attempt: ${{ steps.base.outputs.attempt }}
@@ -72,14 +77,50 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           GH_TOKEN: ${{ github.token }}
         run: python3 buck2/linux_test.py gate
+      - id: gate
+        if: github.ref != 'refs/heads/staging'
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash flotilla/ci/affected/select-project.sh wheelhouse
+      - id: buck
+        if: github.ref != 'refs/heads/staging'
+        env:
+          EVENT: ${{ github.event_name }}
+          SELECTED: ${{ steps.gate.outputs.selected }}
+          MACOS: ${{ steps.gate.outputs.macos }}
+        run: |
+          buck=false
+          if [ "$EVENT" != pull_request ]; then
+            buck=true
+          elif git diff --name-only HEAD^1 HEAD \
+              | grep -qE '^(\.buckconfig|BUCK|reindeer\.toml|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)|(^|/)BUCK$|\.bzl$'; then
+            buck=true
+          fi
+          # jackstay's viewers, luchs's helper and porthole's helpers build and
+          # run on macOS (all three) and Windows (jackstay's and porthole's)
+          # alone; documentation changes none of them.
+          changed=$(git diff --name-only HEAD^1 HEAD | grep -vE '\.md$|/docs/' || true)
+          native_macos=false
+          native_windows=false
+          if [ "$EVENT" = pull_request ]; then
+            if grep -qE '^(jackstay|luchs|porthole)/' <<< "$changed"; then native_macos=true; fi
+            if grep -qE '^(jackstay|porthole)/' <<< "$changed"; then native_windows=true; fi
+          fi
+          windows=false
+          if [ "$SELECTED" = true ] || [ "$buck" = true ] || [ "$native_windows" = true ]; then windows=true; fi
+          macos=$MACOS
+          if [ "$native_macos" = true ]; then macos=true; fi
+          echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
+          echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
-      # Whether the jobs on macOS and Windows have anything to check
+      # Whether the Rust jobs on macOS and Windows have anything to check
       # (buck2/platform_tests.py), configured for that OS from here. On a pull
       # request macOS also needs the ci:macos or ci:full label, or a change
-      # that names macOS; its apps, also a change to a project whose native
-      # programs only macOS builds.
+      # that names macOS, as the projects' macOS jobs did.
       - id: platforms
         if: github.ref != 'refs/heads/staging'
         env:
@@ -89,34 +130,24 @@ jobs:
           BASE: ${{ steps.base.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          selected() { python3 buck2/platform_tests.py "$1" --base "$BASE" --any; }
-          changed=$(git diff --name-only "$BASE" HEAD)
-          macos=true
-          apps=true
-          if [ "$EVENT" = pull_request ]; then
+          windows=$(python3 buck2/platform_tests.py windows --base "$BASE" --any)
+          macos=$(python3 buck2/platform_tests.py macos --base "$BASE" --any)
+          if [ "$macos" = true ] && [ "$EVENT" = pull_request ]; then
             macos=false
             if ! labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name'); then
               macos=true
-            elif grep -qxE 'ci:(macos|full)' <<< "$labels"; then
+            elif printf '%s\n' "$labels" | grep -qxE 'ci:(macos|full)'; then
               macos=true
-            elif grep -qiE '(mac|darwin|apple|swift|\.plist$|\.entitlements$|\.mm?$)|^(\.buckconfig|BUCK|reindeer\.toml|rust-toolchain\.toml|Cargo\.lock|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)' <<< "$changed"; then
+            elif git diff --name-only "$BASE" HEAD | grep -qiE '(mac|darwin|apple|swift|\.plist$|\.entitlements$|\.mm?$)|^(\.buckconfig|BUCK|reindeer\.toml|rust-toolchain\.toml|Cargo\.lock|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)'; then
               macos=true
             elif git diff "$BASE" HEAD -- '*.rs' | grep -E '^[-+]' | grep -qE 'target_os *= *"(macos|ios)"|target_vendor *= *"apple"'; then
               macos=true
             fi
-            apps=$macos
-            if grep -qE '^(jackstay|luchs|porthole)/' <<< "$changed"; then apps=true; fi
           fi
-          if [ "$macos" = true ]; then macos=$(selected macos); fi
-          if [ "$apps" = true ]; then apps=$(selected macos-apps); fi
-          {
-            echo "macos=$macos"
-            echo "macos-apps=$apps"
-            echo "windows=$(selected windows)"
-            echo "windows-apps=$(selected windows-apps)"
-            echo "prism-windows=$(selected windows-prism)"
-            echo "prism-linux=$(selected linux-prism)"
-          } | tee -a "$GITHUB_OUTPUT"
+          echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
+          echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+          echo "prism-windows=$(python3 buck2/platform_tests.py windows-prism --base "$BASE" --any)" | tee -a "$GITHUB_OUTPUT"
+          echo "prism-linux=$(python3 buck2/platform_tests.py linux-prism --base "$BASE" --any)" | tee -a "$GITHUB_OUTPUT"
       # The Linux tests and targets the change can affect, split into the test
       # jobs by what each took in earlier runs (buck2/test_shards.py, #5292).
       # With the ci:full label, a pull request's are all of them. A staging
@@ -157,6 +188,18 @@ jobs:
           overwrite: true
           retention-days: 14
 
+  prism:
+    name: 'wheelhouse: Prism feature isolation and Metal bridge'
+    needs: select
+    if: needs.select.outputs.prism == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Buck tests the workspace configuration. Check each consumer in isolation too.
+      - run: bash wheelhouse/ci/check-prism.sh
+
   fresh:
     name: 'Buck2: generated files'
     if: github.ref != 'refs/heads/staging'
@@ -194,17 +237,13 @@ jobs:
           python3 buck2/test_shards.py packages --check
       - name: Test the timing report and the split of the Linux tests
         run: python3 -m unittest discover -s buck2 -p 'test_*.py'
-      # The tree's dependency rules: flotilla's, over Buck's graph
-      # (flotilla/ci/boundaries), and rigging free of other projects' crates.
-      - name: Check flotilla's dependency rules
+      # The tree's dependency rules, over Cargo's resolution (which Cargo
+      # still makes): production graphs free of testkits, the C-free bases
+      # (flotilla/ci/build-graph), and rigging free of other projects' crates.
+      - name: Check the workspace build graph
         run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          (cd flotilla/ci/boundaries && python3 -m unittest test_check)
-          python3 flotilla/ci/boundaries/check.py
-      - name: Check that wheelhouse's renderer stays optional
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 wheelhouse/ci/check_prism.py
+          python3 -m unittest discover -s flotilla/ci/build-graph -p test_check.py
+          python3 flotilla/ci/build-graph/check.py
       - name: No project dependencies in rigging
         working-directory: rigging
         run: python3 ci/no_project_deps.py
@@ -604,38 +643,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The shared cache as crew vessels read it (`buck2/cache.sh crew`). A vessel's
-  # compilers, packages and checkout path are not a runner's, and the salt names
-  # them, so this builds every target in the crew image's own layers
-  # (buck2/crew_image.py) at a vessel's path. Nothing waits for it.
-  crew-cache:
-    name: 'Buck2: crew cache'
-    needs: select
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    timeout-minutes: 120
-    env:
-      SHARED: ${{ secrets.BUCK2_CACHE_AUTHORIZATION != '' }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      - name: Build the crew image
-        if: env.SHARED == 'true'
-        run: buck2/crew_image.py --tag crew
-      # The password reaches only this container, by name.
-      - name: Build every target in it
-        if: env.SHARED == 'true'
-        env:
-          BUCK2_CACHE_AUTHORIZATION: ${{ secrets.BUCK2_CACHE_AUTHORIZATION }}
-        run: |
-          mkdir "$RUNNER_TEMP/home"
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/home/run -e BUCK2_CACHE_AUTHORIZATION -e BUCK2_CACHE_WRITES=true \
-            -v "$RUNNER_TEMP/home:/home/run" -v "$PWD:/workspace/flotilla" -w /workspace/flotilla crew buck2/fill_crew_cache.sh \
-            | tee -a "$GITHUB_STEP_SUMMARY"
-
   wheelhouse-macos:
     name: 'Buck2: macOS'
     needs: select
@@ -644,8 +651,6 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -655,19 +660,23 @@ jobs:
       # jackstay's SDL viewer links Homebrew's SDL2 (jackstay/targets.bzl).
       - name: Install system prerequisites
         run: brew install sdl2
-      - name: No incremental cache
-        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       # Wheelhouse's app, bundle and harnesses, jackstay's viewers, luchs's
-      # Swift helper and porthole's helper (buck2/platform_tests.py's
-      # macos-apps table), those the change can affect.
+      # Swift helper and porthole's helper bundle: the macOS-compatible
+      # targets of each pattern.
       - name: Build and test
-        env:
-          BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          python3 buck2/platform_tests.py macos-apps --base "$BASE" --run
+          # PortholeHelper has no test; the tests build the rest.
+          buck2 build //porthole:PortholeHelper
+          # The script tests alone: the Rust tests' macOS job is Buck2's Rust one.
+          tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //luchs:)')
+          buck2 build --skip-incompatible-targets $tests
+          # One at a time, as wheelhouse-build.yml's steps ran them: the UI
+          # diagnostics count frames against the clock, and a test per core
+          # starved them (18 builds where a lone run makes 31).
+          buck2 test -j 1 --skip-incompatible-targets $tests
           echo "Build and test: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
@@ -705,8 +714,6 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.longpaths true
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -725,22 +732,22 @@ jobs:
       - name: Test that a file a Python tool reads can be replaced
         shell: bash
         run: python toolchains/test_share_delete.py
-      - name: No incremental cache
-        shell: bash
-        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       # Wheelhouse's app with the bundled ConPTY and its Windows checks
       # (generated sources against the committed copies, UI diagnostics,
-      # ConPTY), jackstay's D3D11 viewer smoke and porthole's .NET helper
-      # (buck2/platform_tests.py's windows-apps table), those the change can affect.
+      # ConPTY), jackstay's D3D11 viewer smoke and porthole's .NET helper.
+      # script_test's own smoke tests too: test_slots failed here alone (#5441).
       - name: Build and test
         shell: bash
-        env:
-          BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          python buck2/platform_tests.py windows-apps --base "$BASE" --run
+          tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //porthole: + //buck2/script_test/smoke:)')
+          buck2 build --skip-incompatible-targets $tests
+          # One at a time, as the workflows ran them: the UI tests drive the
+          # one desktop (foreground window, synthetic input) and wait on
+          # timeouts that a test per core misses.
+          buck2 test -j 1 --skip-incompatible-targets $tests
           echo "Build and test: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}

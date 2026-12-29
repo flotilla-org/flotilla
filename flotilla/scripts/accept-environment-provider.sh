@@ -6,7 +6,4 @@ if [[ $# -ne 3 || "$3" != *@sha256:* ]]; then
     echo "Usage: $0 /path/to/repo branch registry/repo@sha256:digest" >&2
     exit 2
 fi
-tree="$(cd "$(dirname "$0")/../.." && pwd)"
-"$tree/buck2/fetch-tools.sh"
-binary="$(cd "$tree" && .tools/bin/buck2 build --show-full-simple-output //flotilla:flotilla-core-example-environment_checkout)"
-"$binary" "$1" "$2" "$3"
+cargo run --locked -p flotilla-core --example environment_checkout -- "$1" "$2" "$3"

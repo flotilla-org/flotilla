@@ -554,7 +554,7 @@ pub trait EnvironmentProvider: Send + Sync {
     }
 
     /// Whether this instance's environments receive the host's tools (the
-    /// flotilla CLI and cleat) and run crews in the delivered
+    /// flotilla CLI, cleat and build limits) and run crews in the delivered
     /// cleat pool. Per-vessel (Docker-kind) environments do unless their
     /// instance brings its own crew runtime; host adoption never does.
     fn receives_host_tools(&self) -> bool {

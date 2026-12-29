@@ -4,7 +4,7 @@
     //porthole:windows-helper       the Windows helper, published offline
     //porthole:windows-helper-channel-checks  its channel identity checks
 
-`scripts/dev-bundle.sh` puts PortholeHelper in Porthole.app
+`cargo xtask bundle --platform macos` puts PortholeHelper in Porthole.app
 beside the Rust binaries and signs it. The Windows helper's Rust worker
 (apps/windows/PortholeHelper/Worker) is not built here yet; build.ps1 still
 builds it with Cargo.

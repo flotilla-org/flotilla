@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 command -v nft >/dev/null
 command -v ip >/dev/null
-../buck2/fetch-tools.sh
-executable=$(../.tools/bin/buck2 build --show-full-simple-output //drydock:drydock-agent-unittest)
+executable=$(RUSTC_WORKSPACE_WRAPPER= cargo test -p drydock-agent --lib --no-run --message-format=json |
+    python3 -c 'import json,sys; print(next(x["executable"] for line in sys.stdin if (x := json.loads(line)).get("executable") and x["target"]["name"] == "drydock_agent"))')
 # Private mount prevents the test CA and nft entrypoint from touching tools.
 sudo unshare --net --mount --fork bash -euc '
     mount --make-rprivate /

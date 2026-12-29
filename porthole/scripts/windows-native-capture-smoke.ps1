@@ -31,7 +31,9 @@
 # `Get-Content -Wait` or `tail -f` cannot make a write fail.
 #
 # Build first:
-#   scripts\build-windows.ps1
+#   cargo build -p porthole --locked
+#   cargo build -p portholed --examples --locked
+#   cargo build -p porthole-adapter-windows --example capture_fixture --locked
 param(
     [string]$EvidenceDir = (Join-Path $PSScriptRoot '..\target\windows-native-capture-evidence'),
     [int]$ResizeAfterMs = 14000,
@@ -41,7 +43,17 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$target = Join-Path $repo 'target'
+# Cargo's target directory: <repo>\target standalone, the workspace root's
+# target in the monorepo, or CARGO_TARGET_DIR when set.
+function Get-CargoTargetDirectory([string]$Directory) {
+    Push-Location -LiteralPath $Directory
+    try { $metadata = (cargo metadata --format-version 1 --no-deps) -join "`n" } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed in $Directory" }
+    # Parse only this field: the full workspace document is large.
+    if ($metadata -notmatch '"target_directory":("(?:[^"\\]|\\.)*")') { throw 'cargo metadata has no target_directory' }
+    return ('{"t":' + $Matches[1] + '}' | ConvertFrom-Json).t
+}
+$target = Get-CargoTargetDirectory $repo
 $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
 $cli = Join-Path $target 'debug\porthole.exe'
 $server = Join-Path $target 'debug\examples\windows_capture_server.exe'

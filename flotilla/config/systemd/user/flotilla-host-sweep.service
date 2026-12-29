@@ -1,6 +1,0 @@
-[Unit]
-Description=Flotilla sweep of unused build caches and old session archives
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/libexec/flotilla/host-sweep.sh

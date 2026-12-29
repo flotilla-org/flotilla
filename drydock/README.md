@@ -22,7 +22,7 @@ Licensed under either of Apache License 2.0 or MIT, at your option.
 Build and install `drydock`, `drydockd`, `drydock-host` and `drydock-agent` together:
 
 ```sh
-scripts/build-binaries.sh   # with Buck2, into target/debug (--release: target/release)
+cargo build -p drydock -p drydock-host -p drydock-agent --locked
 # Install the four binaries beside one another on PATH.
 ```
 
@@ -670,14 +670,20 @@ ADR 0070, including its API-review amendment. It has no flotilla dependency and
 no HTTP server or client implementation. Language hosts should generate their
 models from [`openapi.json`](openapi.json).
 
-Run these from the tree's root, with Buck2 on `PATH` (`buck2/README.md`). The transport crate's
-SSH contract tests start a loopback `sshd`.
+Run these from `drydock/`, as CI does. The flotilla-org tree has one Cargo workspace at its
+root, so `--workspace` would cover every project in it; scope each command to drydock's
+packages. The transport crate's SSH contract tests start a loopback `sshd`.
 
 ```sh
-buck2 run //drydock:drydock-client-bin-generate-openapi > /tmp/openapi.json && mv /tmp/openapi.json drydock/openapi.json
-buck2/lint.py fmt //drydock:
-buck2/lint.py clippy //drydock:
-buck2 test //drydock:   # the TypeScript host's and the OpenAPI document's checks included
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project drydock))
+cargo run --locked -p drydock-client --bin generate-openapi > openapi.json
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
+uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator openapi.json
+corepack pnpm --dir hosts/typescript install --frozen-lockfile
+corepack pnpm --dir hosts/typescript check
+corepack pnpm --dir hosts/typescript pack:companion
 ```
 
 The drift test compares deterministic generation with the checked-in document.

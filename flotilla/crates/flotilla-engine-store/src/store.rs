@@ -3,7 +3,7 @@
 //! What a home's store holds, reads and writes, and how it follows other homes, named without
 //! saying what keeps it. Only the store crates below this one know that it is SQLite: no crate above
 //! names `flotilla-schema-sqlite` or `rusqlite` in its production dependencies
-//! (`ci/boundaries/check.py`).
+//! (`ci/build-graph/check.py`).
 
 use std::{io, path::Path};
 
@@ -42,8 +42,9 @@ pub fn settle(state_dir: &Path, kinds: &KindRegistry, available: &dyn Fn(&Path) 
     settle_store(&state_dir.join(EARLIER_FILE), &state_dir.join(FILE), kinds, available, &mut told)
 }
 
-/// What an operator does about a store this build refuses for its shape. The store holds this
-/// host's writes, so deleting it throws them away: the remedy is a build that opens it.
+/// What an operator does about a store this build refuses for what it holds. The store holds this
+/// host's writes, so deleting it throws them away: the remedy for another build's is a build that
+/// opens it.
 pub fn remedy(error: &StoreError) -> &'static str {
     use StoreError::{Durable, KindTableDrift, LegacyDictionarySchema, LegacyLogSchema, Log};
     match error {
@@ -53,6 +54,9 @@ pub fn remedy(error: &StoreError) -> &'static str {
         | Log(LogError::Format { .. })
         | Durable(DurableError::Start { .. } | DurableError::Log(LogError::Format { .. })) => {
             "; do not delete it: deleting it throws away every write it holds; keep it, back it up, and install a generation that opens it"
+        }
+        Log(LogError::Unreadable(_)) | Durable(DurableError::Log(LogError::Unreadable(_))) => {
+            "; do not delete it: deleting it throws away every write it holds; keep it, and back it up before trying to repair it"
         }
         _ => "",
     }

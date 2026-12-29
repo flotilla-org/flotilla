@@ -224,7 +224,7 @@ fn a_snapshot_applied_at_once_resolves_each_entity_a_bounded_number_of_times() {
 }
 
 /// Timings against a real catalog, kept out of the repository:
-/// `WHEELHOUSE_CATALOG_FIXTURE=<snapshot.json> buck2 test -c flotilla.release=true //wheelhouse:wheelhouse-core-unittest
+/// `WHEELHOUSE_CATALOG_FIXTURE=<snapshot.json> cargo test --release -p wheelhouse-core
 /// real_catalog -- --ignored --nocapture`. The file is the JSON array a
 /// Flotilla connector posts to `/v1/metadata/snapshot`; a `deltas.jsonl`
 /// beside it is replayed after it. WHEELHOUSE_CATALOG_TEMPLATE names the
@@ -679,7 +679,7 @@ fn template_resolutions_follow_the_layers_that_apply() {
 
 /// Where scaling breaks: generated fleets from the real catalog's size up
 /// to hundreds of projects of hundreds of convoys, and lopsided shapes.
-/// `buck2 run -c flotilla.release=true //wheelhouse:wheelhouse-core-unittest -- stress_shapes --ignored
+/// `cargo test --release -p wheelhouse-core stress_shapes -- --ignored
 /// --nocapture`; WHEELHOUSE_CATALOG_TEMPLATE as for `real_catalog_timings`.
 #[test]
 #[ignore]
@@ -759,7 +759,7 @@ fn count_nodes(nodes: &[Rc<PlacementNode>]) -> usize {
 /// string-keyed maps by shape. On the real catalog and its recorded deltas
 /// (WHEELHOUSE_CATALOG_FIXTURE, WHEELHOUSE_CATALOG_TEMPLATE as for
 /// `real_catalog_timings`), else a generated fleet (CENSUS_CONVOYS, 580).
-/// `buck2 run //wheelhouse:wheelhouse-core-unittest -- census --ignored --nocapture`
+/// `cargo test -p wheelhouse-core census -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn census() {

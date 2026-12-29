@@ -1,6 +1,7 @@
 """Shared fixtures and helpers for flotilla integration tests."""
 
 import json
+import os
 import shlex
 import subprocess
 import time
@@ -12,6 +13,32 @@ COMPOSE_DIR = Path(__file__).parent
 COMPOSE_FILE = str(COMPOSE_DIR / "docker-compose.yml")
 
 
+def compose_layout(project: Path) -> dict[str, str]:
+    """The flotilla-base build context: the Cargo workspace root holding flotilla.
+
+    Flotilla's own repository is its own workspace root and the compose files'
+    default context. In the tree (#4791) flotilla's code is under flotilla/,
+    beside cleat/, and the workspace root (with Cargo.lock, rust-toolchain.toml
+    and target/) is the tree root: the rule of ci/fleet-candidates/source_layout.py.
+    """
+    project = project.resolve()
+    tree = project.parent
+    if ((project / ".git").exists() or project.name != "flotilla"
+            or not (tree / "Cargo.toml").is_file() or not (tree / "cleat").is_dir()):
+        return {}
+    layout = {"FLOTILLA_INTEGRATION_CONTEXT": "../../..", "FLOTILLA_PROJECT_DIR": "flotilla"}
+    # The build context has no Git history, so the tree's build names the commit it is (#4859)
+    # for the fearnought layer's source; without a history to read it from, the build says so.
+    head = subprocess.run(["git", "-C", str(tree), "rev-parse", "--verify", "HEAD"],
+                          capture_output=True, text=True, check=False)
+    if head.returncode == 0:
+        layout["FLOTILLA_TREE_COMMIT"] = head.stdout.strip()
+    return layout
+
+
+# Every `docker compose` below inherits these; an explicit setting wins.
+for _name, _value in compose_layout(COMPOSE_DIR.parents[1]).items():
+    os.environ.setdefault(_name, _value)
 DAEMON_LOG = "~/.local/state/flotilla/log/flotillad.jsonl"
 
 

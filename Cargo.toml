@@ -1,4 +1,4 @@
-# The tree's one Cargo workspace. Buck2 builds it: after a change here run buck2/regenerate.sh.
+# The one workspace of the merged tree, written by ci/monorepo/stage1.
 # Versions live here; each crate keeps its own features (decision 1 of #4791).
 
 [workspace]
@@ -182,6 +182,7 @@ binnacle-ratatui = {path = "binnacle/crates/binnacle-ratatui"}
 binnacle-surface = {path = "binnacle/crates/binnacle-surface"}
 binnacle-testkit = {path = "binnacle/crates/binnacle-testkit"}
 binnacle-wasm = {path = "binnacle/crates/binnacle-wasm"}
+bip39 = {version = "2", default-features = false, features = ["zeroize"]}
 bitflags = {version = "2", default-features = false}
 block2 = "0.5"
 bon = "3"
@@ -344,6 +345,7 @@ headers = "0.4"
 hegeltest = "=0.49.2"
 hex = "0.4"
 hickory-proto = {version = "0.25", default-features = false}
+hkdf = "0.12"
 hmac = {version = "0.12", default-features = false}
 http = "1"
 http-body = "1"

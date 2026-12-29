@@ -7,13 +7,13 @@
 #
 # Requires:
 # - portholed running from Porthole.app under launchd, so it owns the
-#   `work.flotilla.porthole.attach` MachServices name (a plain `buck2 run`
+#   `work.flotilla.porthole.attach` MachServices name (a plain `cargo run`
 #   binary cannot register it). Install with `porthole install`.
 # - Accessibility and Screen Recording granted (`porthole onboard`).
 # - An agent token the daemon will honour for the protected capture route,
 #   in PORTHOLE_AGENT_TOKEN (see `porthole agents`), with the surface
 #   Observe+Record grant approved.
-# - porthole, jq, buck2 and the SDL development files.
+# - porthole, jq, cargo, cmake, and SDL build dependencies.
 #
 # Watch for: live frames updating as you interact with the window; no tearing
 # while dragging/resizing it; terminal capture closure should end the viewer
@@ -32,7 +32,7 @@ Usage: $0 [--surface-id ID] [--frames N] [--skip-build]
   --surface-id ID  Use an existing porthole surface id instead of attaching
                    the current frontmost window.
   --frames N       Exit the viewer after N presented frames (default: $FRAMES).
-  --skip-build     Reuse an existing target/capture-viewer-sdl build.
+  --skip-build     Reuse an existing <cargo target dir>/capture-viewer-sdl build.
 EOF
 }
 
@@ -56,14 +56,15 @@ done
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
-for cmd in porthole jq; do
+for cmd in porthole jq cmake; do
     if ! command -v "$cmd" >/dev/null; then
         echo "$cmd required" >&2
         exit 1
     fi
 done
 
-TARGET_DIR="$REPO_ROOT/target"
+# Standalone: <repo>/target; in the monorepo: the workspace root's target (or CARGO_TARGET_DIR).
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | jq -er .target_directory)"
 
 if ! porthole info | grep -q "system permission screen_recording: granted"; then
     echo "Screen Recording is not granted. Run: porthole onboard" >&2
@@ -71,6 +72,7 @@ if ! porthole info | grep -q "system permission screen_recording: granted"; then
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
+    cargo build -p porthole -p portholed --locked
     python3 scripts/build-jackstay-viewer.py
 fi
 

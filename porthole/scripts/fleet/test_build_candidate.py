@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,8 +8,51 @@ import build_candidate as candidate
 
 
 class CandidateTests(unittest.TestCase):
-    def test_sources_name_the_tree_commit_and_each_projects_directory(self):
-        self.assertEqual(candidate.sources("c" * 40), {
+    def metadata(self):
+        revision = "a" * 40
+        return {"packages": [
+            {"name": name, "source": f"git+https://github.com/flotilla-org/jackstay?rev={revision}#{revision}",
+             "manifest_path": f"/checkout/crates/{name}/Cargo.toml"}
+            for name in ("jackstay", "jackstay-graph")
+        ]}
+
+    def test_resolves_shared_exact_pin(self):
+        self.assertEqual(candidate.resolved_jackstay(self.metadata()), ("a" * 40, Path("/checkout")))
+
+    def test_rejects_drift_and_noncanonical_sources(self):
+        original = self.metadata()
+        for replacement in (None, "path+file:///tmp/jackstay", original["packages"][0]["source"].replace("#aaa", "#bbb"),
+                            original["packages"][0]["source"].replace("flotilla-org", "other")):
+            metadata = copy.deepcopy(original)
+            for package in metadata["packages"]:
+                package["source"] = replacement
+            with self.subTest(source=replacement), self.assertRaises(ValueError):
+                candidate.resolved_jackstay(metadata)
+        metadata = copy.deepcopy(original)
+        metadata["packages"][1]["source"] = None
+        with self.assertRaises(ValueError):
+            candidate.resolved_jackstay(metadata)
+
+    def test_tree_path_source_is_pinned_by_the_tree_commit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            metadata = {"packages": [
+                {"name": name, "source": None, "manifest_path": str(top / "jackstay/crates" / name / "Cargo.toml")}
+                for name in ("jackstay", "jackstay-graph")
+            ]}
+            self.assertEqual(candidate.resolved_jackstay(metadata, (top, "b" * 40)), ("b" * 40, top / "jackstay"))
+            # Outside a tree, or outside the tree's own checkout, a path source is refused.
+            with self.assertRaises(ValueError):
+                candidate.resolved_jackstay(metadata)
+            with tempfile.TemporaryDirectory() as other, self.assertRaises(ValueError):
+                candidate.resolved_jackstay(metadata, (Path(other), "b" * 40))
+            # A git source in the tree is still held to its canonical pin.
+            self.assertEqual(candidate.resolved_jackstay(self.metadata(), (top, "b" * 40)), ("a" * 40, Path("/checkout")))
+
+    def test_sources_name_the_tree_and_each_projects_directory(self):
+        self.assertEqual(candidate.sources("a" * 40, "b" * 40, Path("/checkout")), {"porthole": "a" * 40, "jackstay": "b" * 40})
+        top = candidate.ROOT.parent
+        self.assertEqual(candidate.sources("c" * 40, "c" * 40, top / "jackstay", (top, "c" * 40)), {
             "porthole": "c" * 40, "jackstay": "c" * 40, "repository": "flotilla-org/flotilla",
             "paths": {"porthole": candidate.ROOT.name, "jackstay": "jackstay"},
         })

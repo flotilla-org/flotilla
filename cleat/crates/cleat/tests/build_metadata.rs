@@ -87,7 +87,9 @@ fn cached_build_follows_reftable_updates_in_checkout_and_worktree() {
 
 /// The monorepo tree (flotilla-org/flotilla#4791): cleat sits beneath the Git top level,
 /// which holds the one Cargo workspace. The identity is the last commit touching the root
-/// manifest, the root lock or cleat's crates, including at a pull request's merge commit.
+/// manifest, the root lock or cleat's crates, exactly what flotilla's
+/// ci/cleat-environment/build.sh records with `git log -1 --format=%H -- Cargo.toml
+/// Cargo.lock cleat/crates`, including at a pull request's merge commit.
 #[test]
 fn tree_build_identity_is_scoped_to_cleat_and_the_root_workspace() {
     let temp = tempfile::tempdir().expect("tempdir");

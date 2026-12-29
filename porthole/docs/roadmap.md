@@ -19,7 +19,7 @@ What has shipped on GitHub `main` (through PR #110; a checkout at #109 predates 
 - Agent-permissions enforcement foundation: daemon-owned identities/tokens/grants/denials/pending requests/audit store, `/events` policy publication, default-deny drive-route guard for input and pointer movement, and `porthole agents ...` operator commands.
 - KWin compositor, input and screenshot foundation (#79); Linux native PipeWire/dmabuf transport and lease-handback work (#100, #107). Live checks still require a real KWin session and capture consent.
 - Native macOS IOSurface/Metal producer and reference viewer, explicit synchronization, Linux native C ABI and ABI version guardrails. Jackstay now has a public standalone 0.1.0 repository; native macOS/KWin capture is verified and the pinned integration is awaiting CI (#114).
-- Required repository checks: `buck2 build //porthole:`, `buck2 test //porthole:`, `buck2/lint.py clippy //porthole:`, and `cargo +nightly-2026-03-12 fmt --check`. GitHub also has Linux gates and Windows compile/portable-logic coverage (#110); broader Windows tests remain #111.
+- Required repository checks: `cargo build --workspace --locked`, `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo +nightly-2026-03-12 fmt --check`. GitHub also has Linux gates and Windows compile/portable-logic coverage (#110); broader Windows tests remain #111.
 
 What's known missing or rough:
 

@@ -1,6 +1,6 @@
 //! Precompile Prism's world passes for DX12 (see src/render/dxil.rs).
 //!
-//!     buck2 run -c flotilla.release=true //prism:prism-world-example-dxil -- <directory>
+//!     cargo run --release -p prism-world --features performance --example dxil -- <directory>
 //!
 //! Builds the renderers on DX12 with wgpu's debug log on, takes the HLSL
 //! wgpu generates for each pass, and compiles it with DXC (`DXC`, else the

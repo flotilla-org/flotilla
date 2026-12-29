@@ -8,9 +8,10 @@ With --built, every committed generated file under native/src (or under the
 SUBDIRs named, relative to native/src) must match DIR's copy byte for byte,
 and DIR must hold no file there that the tree lacks; Buck's tests
 (checks.bzl's shaders-match, native_checks.bzl's generated-sources) run it so.
-Without it, it asks Git, after `native/build.sh meta` rewrote them. Metagen walks
-native/src/ in directory order, so Windows is the reference platform for its output,
-and Linux's matches it.
+Without it, it asks Git, after a build that regenerated in place. Metagen
+output is only rewritten by `native\\build wheelhouse meta` (Windows); metagen
+walks native/src/ in directory order, so Windows is the reference platform for
+it. Every build rewrites the embedded sidebar fixture.
 """
 import argparse
 import subprocess
@@ -21,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'native/src'
 PATHSPEC = [':(glob)native/src/**/generated/**']
 HINT = ('Generated sources are out of date; commit the regenerated files '
-        '(`native/build.sh meta`, or `native\\build meta` on Windows).')
+        '(`buck2 build //wheelhouse:generated --out wheelhouse/native/src`, or '
+        '`native\\build wheelhouse meta` on Windows).')
 
 
 def generated_files(root, subdirs):

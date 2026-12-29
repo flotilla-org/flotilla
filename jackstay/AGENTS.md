@@ -5,18 +5,22 @@ examples and offline tests must work without its checkout or daemon. The host
 obtains desktop authorization and selects sources. Keep the PipeWire mechanism's
 already-authorized connection handoff.
 
-Before claiming a change complete, run what CI does, from the tree's root:
+Before claiming a change complete, run from `jackstay/`, as CI does. The tree has
+one Cargo workspace at its root, so `--workspace` would cover every project in it;
+scope each command to jackstay's packages:
 
 ```
-buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"   # from the tree's root
-buck2 build //jackstay:
-buck2/lint.py fmt
-buck2/lint.py clippy //jackstay:
-buck2 test //jackstay:
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project jackstay))
+cargo build "${pkgs[@]}" --locked
+cargo test "${pkgs[@]}" --locked
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo +nightly-2026-03-12 fmt "${pkgs[@]}" --check
 ```
 
-Each platform builds its native backend; the variants without backends are targets
-beside it (`VARIANTS` in `buck2/gen_first_party.py`). `buck2 test //jackstay/...` includes
+Also repeat build, test and Clippy with the relevant native feature
+(`--features backend-macos`, `backend-linux` or `backend-windows`); on macOS and
+Linux run `cargo test -p jackstay-net --locked --features vp9` and its Clippy;
+and for viewer/ABI changes run, from the tree's root, `buck2 test //jackstay/...`:
 the reference viewers' smoke and tests (`smoke-viewer`, `viewer-*`, and
 `smoke-viewer-d3d11` on Windows) and the header checks (`abi-*`, Linux).
 Offline SDL uses `SDL_VIDEODRIVER=dummy`; this exercises synthetic content and

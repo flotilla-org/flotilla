@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """macOS native Jackstay input acceptance; requires Accessibility permission.
 
-Build Wheelhouse first (native/build.sh wheelhouse). Buck2 builds the source and the driver. This raises a temporary test window and sends native
+Build Wheelhouse first. This raises a temporary test window and sends native
 input only to that window. The source is a separate instrumented process.
 """
 from collections import namedtuple
@@ -16,6 +16,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workspace_seed
+from cargo_target import target_directory
 
 # Shared state/snapshot field order emitted by jackstay-native-source.c.
 State = namedtuple('State', 'downs ups buttons held cleanup keys text')
@@ -25,14 +26,25 @@ def parse_state(line):
 
 
 ROOT = Path(__file__).resolve().parent.parent
+JACKSTAY = Path(os.environ.get('WHEELHOUSE_JACKSTAY_DIR', ROOT.parent / 'jackstay')).resolve()
+override = os.environ.get('WHEELHOUSE_JACKSTAY_TARGET_DIR')
+LIB = ((ROOT / override).resolve() if override else target_directory(JACKSTAY / 'crates/jackstay/Cargo.toml', cwd=ROOT)) / 'debug'
 BINARY = Path(os.environ.get('WHEELHOUSE_BIN', ROOT / 'build/wheelhouse')).resolve()
 if sys.platform != 'darwin':
     raise SystemExit('This native driver requires macOS; session checks are portable.')
 
+# The source links Jackstay's own library; Wheelhouse carries the consumer.
+subprocess.run(['cargo', 'build', '--manifest-path', str(JACKSTAY / 'crates/jackstay/Cargo.toml'),
+                '-p', 'jackstay', '--locked', '--target-dir', str(LIB.parent)], cwd=ROOT, check=True)
+
 with tempfile.TemporaryDirectory(prefix='wh-js-native-', dir='/tmp') as temporary:
     work = Path(temporary)
-    for name in ('source', 'driver'):
-        subprocess.run(['buck2', 'build', f'//wheelhouse:jackstay-native-{name}', '--out', str(work/name)], cwd=ROOT, check=True)
+    subprocess.run(['clang', '-Wall', '-Wextra', '-Werror',
+                    '-I'+str(JACKSTAY / 'crates/jackstay/include'),
+                    str(ROOT / 'tools/jackstay-native-source.c'), '-L'+str(LIB),
+                    '-ljackstay', '-Wl,-rpath,'+str(LIB), '-o', str(work/'source')], check=True)
+    subprocess.run(['swiftc', str(ROOT / 'tools/jackstay-native-driver.swift'),
+                    '-o', str(work/'driver')], check=True)
     path = work/'source.sock'
     # Windows are a Dashboard's Presentation State, kept beside an explicit
     # --user file; the window's tab is its workspace record's, in the Dashboard.

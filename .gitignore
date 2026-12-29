@@ -7,4 +7,3 @@ target-*/
 /.tools/
 /rust-project.json
 .buckconfig.local
-__pycache__/

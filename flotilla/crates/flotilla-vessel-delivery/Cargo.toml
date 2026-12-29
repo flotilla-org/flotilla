@@ -15,6 +15,8 @@ flotilla-provider-runtime = {workspace = true}
 flotilla-resources = {workspace = true}
 hegeltest = {workspace = true}
 tempfile = {workspace = true}
+# `test-util` is unused here, but keeps the test-graph tokio features aligned with the
+# workspace for ci/build-graph/check.py.
 tokio = {workspace = true, features = ["full", "macros", "rt", "test-util"]}
 
 [lints.rust.unexpected_cfgs]

@@ -49,9 +49,12 @@ object between worlds while another observer stays behind.
 ## Verify from the repository root
 
 ```sh
-buck2 build //prism:
-buck2/lint.py clippy //prism:
-buck2 test //prism:
+cargo check --locked -p prism-core --target wasm32-unknown-unknown
+cargo test --locked -p prism-core -p prism-world
+cargo check --locked -p prism-world --all-targets --features performance
+cargo test --locked -p prism-world --features performance
+cargo test --locked -p prism-panels --features study --lib
+buck2 test //prism:panel-pick-allocations
 SLANGC=/path/to/slangc bash prism/crates/world/compile.sh
 git diff --exit-code -- prism/crates/world/src
 ```
@@ -67,7 +70,7 @@ checks separately on a machine with a graphics adapter, including the
 optional display and equipment bindings together.
 
 ```sh
-buck2 run //prism:prism-world-unittest -- render:: meter::gpu_meter --ignored --test-threads=1
+cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib -- render:: meter::gpu_meter --ignored --test-threads=1
 ```
 
 They need no window or display server, and fail when there is no adapter. On
@@ -82,7 +85,7 @@ To see what the renderer draws, and compare it with a reference set, run the
 [visual fixtures](crates/world/examples/visual/README.md).
 
 ```sh
-buck2 run -c flotilla.release=true //prism:prism-world--performance-example-visual -- /tmp/prism-visual
+cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-visual
 ```
 
 ## Host ownership
@@ -148,7 +151,7 @@ or the passes a scene may use.
 Run the first-use and race image comparisons with
 
 ```sh
-buck2 run //prism:prism-world-unittest -- render::pipeline:: render::race_test:: --ignored --test-threads=1
+cargo test --locked -p prism-world --features performance,surface-map --lib -- render::pipeline:: render::race_test:: --ignored --test-threads=1
 ```
 
 ### Preparing a later scene
@@ -258,7 +261,7 @@ self.blur.apply(lens, encoder, source, moves, target);
   applying the stock course shutter. Draw pre-streaked particles afterwards.
 
 Run the Metal or Vulkan overlap and camera test with
-`buck2 run //prism:prism-world-unittest -- motion_test --ignored`.
+`cargo test --locked -p prism-world --lib motion_test -- --ignored`.
 It reads field values. Check final filtered pixels in the consuming scene.
 
 ## Local point lights
@@ -281,7 +284,7 @@ point on a single opaque rectangle. Set `PRISM_OPTICS_DIR` to an existing
 directory to save five 512 × 256 RGBA8 sRGB frames.
 
 ```sh
-buck2 run //prism:prism-world-unittest -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
+cargo test --locked -p prism-world --features performance --lib -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
 ```
 
 See [Pictures in a custom material](LAYERS.md#pictures-in-a-custom-material) for texture arrays and cut-out coverage.

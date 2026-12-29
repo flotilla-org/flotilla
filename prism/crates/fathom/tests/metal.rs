@@ -1,4 +1,4 @@
-//! buck2 run //prism:prism-fathom-test-metal -- --ignored --test-threads=1
+//! cargo test -p prism-fathom --test metal -- --ignored --test-threads=1
 use glam::Vec3;
 use prism_fathom::{block_on, Fathom};
 use prism_world::{Camera, Composition, Layer, Mesh, Renderer, Sun, ViewRole};

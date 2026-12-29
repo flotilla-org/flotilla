@@ -73,23 +73,6 @@ def targets():
         visibility = ["PUBLIC"],
     )
 
-    # The C ABI's clipboard ownership contract, from C, against a private embedded runtime.
-    native.cxx_binary(
-        name = "clipboard-abi-caller",
-        srcs = ["crates/cleat/tests/fixtures/clipboard_abi.c"],
-        compiler_flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-UNDEBUG"],
-        linker_flags = ["-lpthread", "-lm", "-lrt", "-ldl"],
-        link_style = "static_pic",
-        deps = [":cleat-c"],
-        target_compatible_with = ["prelude//os:linux"],
-    )
-    script_test(
-        name = "clipboard-abi",
-        cmd = ["sh", "-eu", "-c", 'dir=`mktemp -d`; trap "rm -rf $dir" EXIT; "$0" "$dir/runtime"', "$(location :clipboard-abi-caller)"],
-        srcs = [],
-        target_compatible_with = ["prelude//os:linux"],
-    )
-
     # The bundled ConPTY tools/conpty.toml pins (ADR 0006): Microsoft's NuGet
     # package, checked. buck2/gen_first_party.py refuses a pin here that
     # differs from conpty.toml's.

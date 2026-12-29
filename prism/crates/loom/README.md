@@ -17,10 +17,10 @@ the lens can see it as a picture.
 From the repository root on macOS with Metal or Linux with Vulkan:
 
 ```sh
-buck2 run -c flotilla.release=true //prism:prism-loom-example-loom-film -- loom.mp4
-buck2 run -c flotilla.release=true //prism:prism-loom-example-loom-film -- stills at=4.2,8,28 samples=32 size=2560x1440
-buck2 run -c flotilla.release=true //prism:prism-loom-example-loom-film -- stills at=4.2,17.5 bench=90
-buck2 run -c flotilla.release=true //prism:prism-loom-unittest -- --include-ignored --test-threads=1
+cargo run --release --locked -p prism-loom --example loom-film -- loom.mp4
+cargo run --release --locked -p prism-loom --example loom-film -- stills at=4.2,8,28 samples=32 size=2560x1440
+cargo run --release --locked -p prism-loom --example loom-film -- stills at=4.2,17.5 bench=90
+cargo test --release --locked -p prism-loom -- --include-ignored --test-threads=1
 SLANGC=/path/to/slangc prism/crates/loom/compile.sh
 ```
 

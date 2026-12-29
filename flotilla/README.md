@@ -1,6 +1,6 @@
 # flotilla
 
-[![CI](https://github.com/flotilla-org/flotilla/actions/workflows/buck2.yml/badge.svg)](https://github.com/flotilla-org/flotilla/actions/workflows/buck2.yml)
+[![CI](https://github.com/flotilla-org/flotilla/actions/workflows/ci.yml/badge.svg)](https://github.com/flotilla-org/flotilla/actions/workflows/ci.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https://flotilla-org.github.io/flotilla/coverage/badge.json)](https://flotilla-org.github.io/flotilla/coverage/)
 
 [flotilla.work](https://flotilla.work)
@@ -101,10 +101,18 @@ For managed fleet installs, rollback, and macOS privacy grants, see
 [the fleet install guide](docs/fleet-install.md).
 
 ```
-git clone https://github.com/flotilla-org/flotilla
-flotilla/flotilla/scripts/build-binaries.sh --release --out ~/.local/bin   # fetches its pinned Buck2
+cargo install --git https://github.com/flotilla-org/flotilla flotilla flotillad flotilla-tui
 cd your-repo
 flotilla
+```
+
+Or from source:
+
+```
+git clone https://github.com/flotilla-org/flotilla
+cd flotilla
+cargo build -p flotilla -p flotillad -p flotilla-tui
+cargo run -p flotilla
 ```
 
 Repo root is auto-detected from the current directory. Multiple repos can be managed as tabs.

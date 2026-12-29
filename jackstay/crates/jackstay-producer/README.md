@@ -93,7 +93,7 @@ proof. Host verbs are not replayed or acknowledged; enqueue success is not
 execution proof. If implemented through input, callbacks must use an admitted
 controller and obey its epochs, ordering, cancellation and cleanup barrier.
 
-Run `buck2 run //jackstay:jackstay-producer-example-minimal` for a ten-second
+Run `cargo run -p jackstay-producer --example minimal` for a ten-second
 platform-independent CPU source. It proves toolkit integration without changing
 SDL reference acceptance tests. Lifecycle tests use real source consumers,
 including a killed child process; no desktop capture is involved.

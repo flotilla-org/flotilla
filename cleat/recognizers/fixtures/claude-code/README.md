@@ -428,7 +428,7 @@ Both casts were read in full (every output and input event, decoded) before comm
 
 ## Executable recognizer coverage (#353)
 
-Run `buck2 run //cleat:cleat-unittest -- claude_code_cast_fixtures` with the prepared
+Run `cargo test -p cleat --lib claude_code_cast_fixtures` with the prepared
 Ghostty VT backend. All 80 markers are checked, including the 52 crew-settings markers. The rule file declares only the
 four exact recorded versions; the 2.1.287 claim covers composer scenarios, not
 unrecorded authenticated states.

@@ -8,7 +8,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::build::{self, BINARIES};
+use crate::macos_helper;
 
 pub const INFO_PLIST: &str = "apps/macos/bundle/Info.plist";
 pub const ICON: &str = "apps/macos/bundle/Resources/icon.png";
@@ -44,12 +44,78 @@ pub enum BundleError {
     CommandIo { command: String, source: io::Error },
     #[error("`{command}` failed with status {status}")]
     CommandFailed { command: String, status: String },
+    #[error("failed to parse Cargo metadata: {0}")]
+    CargoMetadata(serde_json::Error),
     #[error("{context}: {source}")]
     Io { context: String, source: io::Error },
 }
 
+#[derive(serde::Deserialize)]
+struct Metadata {
+    target_directory: PathBuf,
+    packages: Vec<MetadataPackage>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct MetadataPackage {
+    pub name: String,
+    pub manifest_path: PathBuf,
+}
+
+fn cargo_metadata() -> Result<Metadata, BundleError> {
+    let args = ["metadata", "--format-version", "1", "--no-deps"];
+    let command = format_command("cargo", &args);
+    let output = Command::new("cargo").args(args).output().map_err(|source| BundleError::CommandIo {
+        command: command.clone(),
+        source,
+    })?;
+    if !output.status.success() {
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        return Err(BundleError::CommandFailed {
+            command,
+            status: output.status.to_string(),
+        });
+    }
+    serde_json::from_slice(&output.stdout).map_err(BundleError::CargoMetadata)
+}
+
+/// Porthole's own packages: the workspace members whose manifests lie beneath
+/// `root`, Porthole's directory. In Porthole's repository that is the whole
+/// workspace; in the monorepo tree, whose one workspace holds every project, it
+/// is Porthole's part of it, so the bundle never builds the other projects.
+pub fn own_packages(packages: &[MetadataPackage], root: &Path) -> Vec<String> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut names: Vec<String> = packages
+        .iter()
+        .filter(|package| {
+            package
+                .manifest_path
+                .canonicalize()
+                .unwrap_or_else(|_| package.manifest_path.clone())
+                .starts_with(&root)
+        })
+        .map(|package| package.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
 pub fn profile_name(release: bool) -> &'static str {
     if release { "release" } else { "debug" }
+}
+
+/// `cargo build` of Porthole's packages (`own_packages`), named one by one
+/// rather than `--workspace`, which in the monorepo tree is every project.
+pub fn build_command_args(release: bool, packages: &[String]) -> Vec<String> {
+    let mut args = vec!["build".to_owned()];
+    for package in packages {
+        args.extend(["-p".to_owned(), package.clone()]);
+    }
+    args.push("--locked".to_owned());
+    if release {
+        args.push("--release".to_owned());
+    }
+    args
 }
 
 pub fn parse_apple_development_identity(output: &str) -> Option<String> {
@@ -74,7 +140,7 @@ pub fn validate_sign_identity(sign: Option<&str>) -> Result<Option<String>, Bund
     }
 }
 
-/// The bridge is a required binary. Portholed finds it as a sibling
+/// The bridge is a required workspace binary. Portholed finds it as a sibling
 /// in the signed bundle; JACKSTAY_BRIDGE_BIN is a development override.
 fn bridge_binary_from(env: Option<std::ffi::OsString>, profile_dir: &Path) -> PathBuf {
     if let Some(path) = env.filter(|p| !p.is_empty()) {
@@ -96,26 +162,30 @@ pub fn run(options: BundleOptions) -> Result<(), BundleError> {
         Some(choose_sign_identity(options.sign.as_deref())?)
     };
 
-    let profile_dir = Path::new(build::OUTPUT).join(profile);
+    let metadata = cargo_metadata()?;
+    let target_dir = metadata.target_directory;
+    let profile_dir = target_dir.join(profile);
     if !options.refresh {
-        create_dir_all(&profile_dir)?;
-        for (name, target) in BINARIES {
-            run_status_owned("buck2", &build::buck_args(options.release, target, &profile_dir.join(name)))?;
+        let porthole = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let packages = own_packages(&metadata.packages, &porthole);
+        if packages.is_empty() {
+            return Err(BundleError::Io {
+                context: format!("no workspace package lies beneath {}", porthole.display()),
+                source: io::Error::new(io::ErrorKind::NotFound, "Porthole's packages not found"),
+            });
         }
+        run_status_owned("cargo", &build_command_args(options.release, &packages))?;
+        run_status_owned("buck2", &macos_helper::buck_build_args(&target_dir))?;
     }
 
+    let daemon_bin = profile_dir.join("portholed");
+    let cli_bin = profile_dir.join("porthole");
+    let helper_bin = macos_helper::built_helper_path(&target_dir);
     let bridge_bin = bridge_binary_from(std::env::var_os("JACKSTAY_BRIDGE_BIN"), &profile_dir);
-    let binaries = BINARIES.map(|(name, _)| {
-        let path = if name == "jackstay-bridge" {
-            bridge_bin.clone()
-        } else {
-            profile_dir.join(name)
-        };
-        (name, path)
-    });
-    for (_, path) in &binaries {
-        ensure_file(path)?;
-    }
+    ensure_file(&daemon_bin)?;
+    ensure_file(&cli_bin)?;
+    ensure_file(&helper_bin)?;
+    ensure_file(&bridge_bin)?;
 
     let app = profile_dir.join("Porthole.app");
     if app.exists() {
@@ -138,12 +208,13 @@ pub fn run(options: BundleOptions) -> Result<(), BundleError> {
     // Copy before codesign so the LaunchAgent plist is sealed into the app's
     // signature (SMAppService validates the bundled plist against it).
     copy_file(Path::new(LAUNCH_AGENT_PLIST), &launch_agents_dir.join(LAUNCH_AGENT_PLIST_NAME))?;
-    for (name, path) in &binaries {
-        copy_executable(path, &macos_dir.join(name))?;
-    }
+    copy_executable(&helper_bin, &macos_dir.join("PortholeHelper"))?;
+    copy_executable(&daemon_bin, &macos_dir.join("portholed"))?;
+    copy_executable(&cli_bin, &macos_dir.join("porthole"))?;
+    copy_executable(&bridge_bin, &macos_dir.join("jackstay-bridge"))?;
 
     if let Some(identity) = &identity {
-        for (name, _) in BINARIES {
+        for name in ["PortholeHelper", "portholed", "porthole", "jackstay-bridge"] {
             let binary = macos_dir.join(name);
             if binary.is_file() {
                 run_status("codesign", &["-s", identity, "--force", &binary.to_string_lossy()])?;

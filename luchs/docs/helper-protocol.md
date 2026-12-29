@@ -425,7 +425,7 @@ than one can therefore remain running until content or presentation changes.
 
 ## Verification
 
-`buck2 test //luchs:` exercises fd export/mapping with fake Python
+`cargo test --workspace --locked` exercises fd export/mapping with fake Python
 helpers, byte-exact consumer frames, unchanged-slot abandonment, resize and old
 leases, capacity-paused retry, timeout, helper death (including death after ack),
 and mismatched generation, slot, ID or header. Protocol tests cover split records,

@@ -118,7 +118,7 @@ def native_checks(build):
         UNIX + WINDOWS,
         srcs = ui_srcs,
         # The macOS list's remote- and shared-terminal checks drive a Cleat
-        # daemon.
+        # daemon (tools/cargo_target.py --cleat-bin).
         env = select({
             "DEFAULT": SOFTWARE_GL,
             "prelude//os:linux": SOFTWARE_GL | {"WHEELHOUSE_X11_DRIVER": "$(location :x11-popup-driver)"},
@@ -185,7 +185,7 @@ def native_checks(build):
                                                    "--d3d11-source", "$(location //jackstay:d3d11-source)"],
         }),
         UNIX + WINDOWS,
-        srcs = ["tools/test-jackstay.py"],
+        srcs = ["tools/test-jackstay.py", "tools/cargo_target.py"],
         env = SOFTWARE_GL,
     )
 
@@ -216,7 +216,8 @@ def native_checks(build):
     )
 
     # The docking validity, restore and drag query, the arrangement module, the
-    # popup slot assignment and the glass quality cap, on the core's rules.
+    # popup slot assignment and the glass quality cap, on the core's rules
+    # (tools/test-docking.py builds the same after native/build.sh).
     for name, source in [("docking-validity", "docking"), ("arrangement", "arrangement"), ("popup-slots", "popup_slots"), ("glass", "glass")]:
         _harness(
             build,
@@ -286,8 +287,9 @@ def native_checks(build):
         srcs = native.glob(["native/src/uishell/tests/**"]) + ["tools/test-state-behaviour.py"],
     )
 
-    # fontique's font picks beside fontconfig's or CoreText's (#560): the
-    # tables it prints are docs/research/fontique-parity.md's evidence.
+    # fontique's font picks beside fontconfig's or CoreText's (#560), which
+    # native/build.sh ran with CI set: the tables it prints are
+    # docs/research/fontique-parity.md's evidence.
     _run("fontique-parity", ["$(location :wheelhouse-text-test-parity)", "--ignored", "--nocapture"], UNIX)
 
     # --- macOS ----------------------------------------------------------------------

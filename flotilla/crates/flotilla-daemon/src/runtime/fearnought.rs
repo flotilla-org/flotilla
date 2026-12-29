@@ -65,7 +65,9 @@ use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch, DeliveredHarness},
     account_access::AccountLaunch,
     agent_exit::{exited_at_every_launch, gave_up},
-    crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
+    crew_launch::{
+        brief_body, build_environment, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
+    },
     environment_waits::EnvironmentWaits,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
@@ -555,6 +557,8 @@ impl FearnoughtServers {
             declare_claude_shell(&*place.runner(), &mut env, &record.name).await;
         }
         crew_environment(&mut env, &record.name, git_identity, (&namespace, convoy, &record.vessel, role));
+        let vessel_runner = vessel_access.as_ref().map(|access| access.runner());
+        build_environment(&self.state, &record.environment, vessel_runner.as_deref(), &mut env).await?;
         if let (Some(profile), Some(access)) = (self.state.ssh_host.get(&record.environment), &vessel_access) {
             let bound = BoundLayer::delivered(&bound_material, &vessel_base(&profile, &access.paths)?)?;
             compose_session_environment(&mut env, &access.paths, &profile, bound)?;

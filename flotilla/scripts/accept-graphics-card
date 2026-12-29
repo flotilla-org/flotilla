@@ -38,10 +38,9 @@ NO_CARD = "ls /dev/nvidia* /dev/dri 2>/dev/null; true"
 PROJECT = "flotilla"
 
 INSTRUCTION = """This convoy only proves that a crew can draw with the host's card. Change no code and open no pull request.
-At the tree's root run, with the output of the last two going to draw.log as well as the terminal:
-  buck2/fetch-tools.sh
-  .tools/bin/buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- stills at=5,21,46,95 size=1920x1080
-  .tools/bin/buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- fathom.mp4 size=1280x720 fps=30 from=40 to=50
+In the prism checkout run, with their output going to draw.log as well as the terminal:
+  cargo run --release --locked -p prism-fathom --example fathom-film -- stills at=5,21,46,95 size=1920x1080
+  cargo run --release --locked -p prism-fathom --example fathom-film -- fathom.mp4 size=1280x720 fps=30 from=40 to=50
 Then store the film and the log: `flotilla artifact put --kind recording --about fathom-film fathom.mp4` and
 `flotilla artifact put --kind raw-test-output --about fathom-film draw.log`.
 Then stop and wait; the operator ends the convoy."""

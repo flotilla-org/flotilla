@@ -51,7 +51,7 @@
 //! `flotilla_schema::Ref` (kind, name and home). Nothing here touches a
 //! backend, replication or a wire encoding. The only workspace crate this one
 //! reaches is `flotilla-schema` (and `flotilla-address` through it), and no
-//! production crate depends on this one yet (`ci/boundaries/check.py`).
+//! production crate depends on this one yet (`ci/build-graph/check.py`).
 
 pub mod attempt;
 mod code;

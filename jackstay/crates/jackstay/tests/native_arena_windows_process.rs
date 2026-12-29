@@ -6,7 +6,7 @@
 //! scenarios need an interactive desktop and are ignored by default:
 //!
 //! ```text
-//! buck2 run //jackstay:jackstay-test-native_arena_windows_process -- --include-ignored --test-threads=1 --nocapture
+//! cargo test -p jackstay --locked --features backend-windows --test native_arena_windows_process -- --include-ignored --test-threads=1 --nocapture
 //! ```
 
 #[path = "support/child.rs"]

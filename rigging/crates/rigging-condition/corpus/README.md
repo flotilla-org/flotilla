@@ -15,7 +15,7 @@ crate. `corpus.json` is plain JSON with one case per line.
   bound variables, hostile identifiers and query plans.
 - `cel_spec`: cases generated from cel-spec at
   `21ec6f4e52e8d694687ff9ed7408d3eccbb955d7` by
-  `buck2 run //rigging:rigging-condition-example-cel_spec_slice -- <cel-spec checkout>`.
+  `cargo run -p rigging-condition --example cel_spec_slice -- <cel-spec checkout>`.
   The generator reads `tests/simple/testdata/{logic,comparisons,fields,lists,timestamps}.textproto`
   and makes parts of each expression into fields: a literal on the left of
   a comparison or `in`, a binding and a bound map's entries, a selected map

@@ -71,7 +71,9 @@ fn main() {
 // top level beside other projects, and the identity is scoped to what cleat builds
 // from: the last commit touching the root Cargo.toml, the root Cargo.lock or
 // cleat's crates, and whether any of them is dirty. Other projects' commits and
-// edits leave it alone.
+// edits leave it alone. flotilla's ci/cleat-environment/build.sh records the same
+// `git log -1 --format=%H -- Cargo.toml Cargo.lock cleat/crates` for its launch
+// contract, so the two must name the same paths.
 //
 // A builder without Git (Buck, flotilla-org/flotilla#4884) names the commit in
 // `CLEAT_STAMP_GIT_SHA` and, optionally, the dirty state in `CLEAT_STAMP_GIT_DIRTY`; Git is

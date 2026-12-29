@@ -17,7 +17,7 @@ Porthole's macOS adapter needs **Accessibility** and **Screen Recording** system
 ```sh
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla/porthole
-buck2 build -c flotilla.release=true //porthole:portholed-bin-portholed
+cargo build -p porthole -p portholed --release --locked
 ./scripts/dev-bundle.sh --release      # includes jackstay-bridge for exports
 # The tree has one target directory, at its root: from porthole/ it is ../target.
 open -R ../target/release/Porthole.app    # reveal in Finder
@@ -45,7 +45,7 @@ Exit codes:
 
 ## Dev bundle signing
 
-`scripts/dev-bundle.sh` delegates to `buck2 run //porthole:xtask-bin-xtask -- bundle --platform macos`,
+`scripts/dev-bundle.sh` delegates to `cargo xtask bundle --platform macos`,
 which builds the Rust binaries, has Buck build the Swift helper
 (`buck2 build //porthole:PortholeHelper`, so `buck2` must be on `PATH`), assembles
 `Porthole.app`, and signs it with a local Apple Development identity when one
@@ -92,7 +92,7 @@ Two options:
 ```
 
 The second command copies the refreshed bundle to `~/Applications/Porthole.app`
-and restarts the LaunchAgent. Or just `buck2 build //porthole:portholed-bin-portholed` and run the binary from
+and restarts the LaunchAgent. Or just `cargo build` and run the binary from
 `../target/<profile>/portholed` directly — but that's a *different* path from
 TCC's perspective and terminal-launched processes may be attributed to the
 terminal. Prefer the installed bundle.
@@ -132,7 +132,7 @@ They're separate TCC identities. If you switch frequently, grant both. Or stick 
 Tests marked `#[ignore]` in `porthole-adapter-macos` run against a real desktop session. Execute with:
 
 ```sh
-buck2 run //porthole:porthole-adapter-macos-unittest -- --ignored
+cargo test -p porthole-adapter-macos -- --ignored
 ```
 
 These tests use whatever daemon is currently running (or spawn their own from `CARGO_BIN_EXE_portholed` — a different path and thus a different TCC identity). Run the installed bundled daemon for the realistic path.
@@ -145,7 +145,7 @@ commit's Jackstay) and copies it to `../target/capture-viewer-sdl/` (or under
 `CARGO_TARGET_DIR`), where the manual smoke scripts look for it.
 
 ```sh
-buck2 build //porthole:portholed-bin-portholed
+cargo build -p porthole -p portholed --locked
 python3 scripts/build-jackstay-viewer.py
 SDL_VIDEODRIVER=dummy ../target/capture-viewer-sdl/capture-viewer-sdl --frames 30
 ```
@@ -229,9 +229,9 @@ KDE/Wayland desktop session:
 
 ```sh
 PORTHOLE_LIVE_KDE_NATIVE_SMOKE=1 \
-  buck2 run //porthole:portholed-unittest -- \
+  cargo test -p portholed --locked \
     live_kde_pipewire_native_session_attaches_and_acquires_one_dmabuf_frame \
-    --ignored --nocapture
+    -- --ignored --nocapture
 ```
 
 Select a continuously updating window in the chooser. For the lease-release

@@ -156,14 +156,13 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "jackstay-unittest",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "jackstay",
     crate_root = "crates/jackstay/src/lib.rs",
     edition = "2024",
@@ -219,8 +218,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -233,7 +231,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_admission",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_admission",
     crate_root = "crates/jackstay/tests/acquisition_admission.rs",
     edition = "2024",
@@ -291,8 +289,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -305,7 +302,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_arena",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_arena",
     crate_root = "crates/jackstay/tests/acquisition_arena.rs",
     edition = "2024",
@@ -363,8 +360,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -377,7 +373,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_cleanup",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cleanup",
     crate_root = "crates/jackstay/tests/acquisition_cleanup.rs",
     edition = "2024",
@@ -435,8 +431,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -449,7 +444,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_cpu_server_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cpu_server_ffi",
     crate_root = "crates/jackstay/tests/acquisition_cpu_server_ffi.rs",
     edition = "2024",
@@ -507,8 +502,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -521,7 +515,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_d3d11_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_d3d11_ffi",
     crate_root = "crates/jackstay/tests/acquisition_d3d11_ffi.rs",
     edition = "2024",
@@ -579,8 +573,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -593,7 +586,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_ffi",
     crate_root = "crates/jackstay/tests/acquisition_ffi.rs",
     edition = "2024",
@@ -651,8 +644,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -665,7 +657,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_producer_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_producer_ffi",
     crate_root = "crates/jackstay/tests/acquisition_producer_ffi.rs",
     edition = "2024",
@@ -723,8 +715,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -737,7 +728,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_reconfiguration",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_reconfiguration",
     crate_root = "crates/jackstay/tests/acquisition_reconfiguration.rs",
     edition = "2024",
@@ -795,8 +786,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -809,7 +799,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_release",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_release",
     crate_root = "crates/jackstay/tests/acquisition_release.rs",
     edition = "2024",
@@ -867,8 +857,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -881,7 +870,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_retirement",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_retirement",
     crate_root = "crates/jackstay/tests/acquisition_retirement.rs",
     edition = "2024",
@@ -939,8 +928,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -953,7 +941,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_session",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_session",
     crate_root = "crates/jackstay/tests/acquisition_session.rs",
     edition = "2024",
@@ -1011,8 +999,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1025,7 +1012,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_socket",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_socket",
     crate_root = "crates/jackstay/tests/acquisition_socket.rs",
     edition = "2024",
@@ -1083,8 +1070,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1097,7 +1083,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_wait",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_wait",
     crate_root = "crates/jackstay/tests/acquisition_wait.rs",
     edition = "2024",
@@ -1155,8 +1141,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1169,7 +1154,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_writer",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_writer",
     crate_root = "crates/jackstay/tests/acquisition_writer.rs",
     edition = "2024",
@@ -1227,8 +1212,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1241,7 +1225,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-affordances_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "affordances_ffi",
     crate_root = "crates/jackstay/tests/affordances_ffi.rs",
     edition = "2024",
@@ -1299,8 +1283,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1313,7 +1296,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-handshake",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake",
     crate_root = "crates/jackstay/tests/handshake.rs",
     edition = "2024",
@@ -1371,8 +1354,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1385,7 +1367,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-handshake_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake_ffi",
     crate_root = "crates/jackstay/tests/handshake_ffi.rs",
     edition = "2024",
@@ -1443,8 +1425,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1457,7 +1438,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-input_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_ffi",
     crate_root = "crates/jackstay/tests/input_ffi.rs",
     edition = "2024",
@@ -1515,8 +1496,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1529,7 +1509,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-input_sessions",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_sessions",
     crate_root = "crates/jackstay/tests/input_sessions.rs",
     edition = "2024",
@@ -1587,8 +1567,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1601,7 +1580,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-input_transport",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_transport",
     crate_root = "crates/jackstay/tests/input_transport.rs",
     edition = "2024",
@@ -1659,8 +1638,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1673,7 +1651,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-linked",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "linked",
     crate_root = "crates/jackstay/tests/linked.rs",
     edition = "2024",
@@ -1731,8 +1709,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1745,7 +1722,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-linked_c",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "linked_c",
     crate_root = "crates/jackstay/tests/linked_c.rs",
     edition = "2024",
@@ -1803,8 +1780,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1817,7 +1793,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-local_ffi_process",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "local_ffi_process",
     crate_root = "crates/jackstay/tests/local_ffi_process.rs",
     edition = "2024",
@@ -1875,8 +1851,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1889,7 +1864,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_macos",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_macos",
     crate_root = "crates/jackstay/tests/native_arena_macos.rs",
     edition = "2024",
@@ -1947,8 +1922,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1961,7 +1935,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_windows",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows",
     crate_root = "crates/jackstay/tests/native_arena_windows.rs",
     edition = "2024",
@@ -2019,8 +1993,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2033,7 +2006,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_windows_process",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows_process",
     crate_root = "crates/jackstay/tests/native_arena_windows_process.rs",
     edition = "2024",
@@ -2091,8 +2064,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2105,7 +2077,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_xpc",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc",
     crate_root = "crates/jackstay/tests/native_arena_xpc.rs",
     edition = "2024",
@@ -2163,8 +2135,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2177,7 +2148,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_xpc_process",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc_process",
     crate_root = "crates/jackstay/tests/native_arena_xpc_process.rs",
     edition = "2024",
@@ -2235,8 +2206,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2249,7 +2219,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-playback",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback",
     crate_root = "crates/jackstay/tests/playback.rs",
     edition = "2024",
@@ -2307,8 +2277,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2321,7 +2290,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-playback_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback_ffi",
     crate_root = "crates/jackstay/tests/playback_ffi.rs",
     edition = "2024",
@@ -2379,8 +2348,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2393,7 +2361,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-recording",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "recording",
     crate_root = "crates/jackstay/tests/recording.rs",
     edition = "2024",
@@ -2451,8 +2419,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2465,7 +2432,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-scroll_metadata",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "scroll_metadata",
     crate_root = "crates/jackstay/tests/scroll_metadata.rs",
     edition = "2024",
@@ -2523,8 +2490,78 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "jackstay-test-swift_bindings",
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    crate = "swift_bindings",
+    crate_root = "crates/jackstay/tests/swift_bindings.rs",
+    edition = "2024",
+    features = [
+        "backend-macos",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
+    env = {
+        "CARGO_CRATE_NAME": "swift_bindings",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "jackstay",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
+        "CARGO_PKG_RUST_VERSION": "1.99",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+        "OUT_DIR": "$(location :jackstay-build-script-run[out_dir])",
+    },
+    rustc_flags = [
+        "@$(location :jackstay-build-script-run[rustc_flags])",
+        "-Wclippy::all",
+        "-Wunsafe_op_in_unsafe_fn",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
+    ],
+    deps = [
+        "//jackstay:jackstay-frame",
+        "//rigging:flotilla-cbor",
+        "//third-party:libc",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+        ":jackstay",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2537,7 +2574,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-wgc_capture_windows",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "wgc_capture_windows",
     crate_root = "crates/jackstay/tests/wgc_capture_windows.rs",
     edition = "2024",
@@ -2595,8 +2632,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2609,7 +2645,7 @@ rust_test(
 
 rust_binary(
     name = "jackstay-example-d3d11_source",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "d3d11_source",
     crate_root = "crates/jackstay/examples/d3d11_source.rs",
     edition = "2024",
@@ -2669,15 +2705,14 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "jackstay-example-swift_writer_export",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "swift_writer_export",
     crate_root = "crates/jackstay/examples/swift_writer_export.rs",
     edition = "2024",
@@ -2734,15 +2769,14 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "jackstay-example-wgc_session_watch",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "wgc_session_watch",
     crate_root = "crates/jackstay/examples/wgc_session_watch.rs",
     edition = "2024",
@@ -2802,17 +2836,16 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
 rustfmt_check(
     name = "jackstay-rustfmt",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/linked.rs", "crates/jackstay/tests/linked_c.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
+        "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/linked.rs", "crates/jackstay/tests/linked_c.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/swift_bindings.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -2855,8 +2888,7 @@ rust_library(
     deps = [],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay-frame"),
-    use_content_based_paths = not incremental("jackstay-frame"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2891,8 +2923,7 @@ rust_test(
     ],
     deps = [],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-frame"),
-    use_content_based_paths = not incremental("jackstay-frame"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-frame",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2954,8 +2985,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay-graph"),
-    use_content_based_paths = not incremental("jackstay-graph"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2995,8 +3025,7 @@ rust_test(
         "//third-party:thiserror",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-graph"),
-    use_content_based_paths = not incremental("jackstay-graph"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-graph",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3130,8 +3159,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3176,8 +3204,7 @@ rust_test(
         "//third-party:thiserror",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3231,8 +3258,7 @@ rust_test(
         ":jackstay-net",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3286,8 +3312,7 @@ rust_test(
         ":jackstay-net",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3341,8 +3366,7 @@ rust_test(
         ":jackstay-net",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3402,8 +3426,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3440,8 +3463,7 @@ rust_test(
         "//jackstay:jackstay",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-producer",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3487,8 +3509,7 @@ rust_test(
         ":jackstay-producer",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-producer",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3533,8 +3554,7 @@ rust_binary(
         ":jackstay-producer",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3573,8 +3593,7 @@ rust_binary(
         ":jackstay-producer",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3613,8 +3632,7 @@ rust_binary(
         ":jackstay-producer",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3653,8 +3671,7 @@ rust_binary(
         ":jackstay-producer",
     ],
     named_deps = {},
-    incremental_enabled = incremental("jackstay-producer"),
-    use_content_based_paths = not incremental("jackstay-producer"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3718,8 +3735,7 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay-wgpu"),
-    use_content_based_paths = not incremental("jackstay-wgpu"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3766,8 +3782,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay-wgpu"),
-    use_content_based_paths = not incremental("jackstay-wgpu"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-wgpu",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3824,8 +3839,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay-wgpu"),
-    use_content_based_paths = not incremental("jackstay-wgpu"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-wgpu",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3882,8 +3896,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay-wgpu"),
-    use_content_based_paths = not incremental("jackstay-wgpu"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-wgpu",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4023,14 +4036,13 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "jackstay--no-backend-unittest",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "jackstay",
     crate_root = "crates/jackstay/src/lib.rs",
     edition = "2024",
@@ -4075,8 +4087,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4089,7 +4100,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_admission",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_admission",
     crate_root = "crates/jackstay/tests/acquisition_admission.rs",
     edition = "2024",
@@ -4136,8 +4147,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4150,7 +4160,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_arena",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_arena",
     crate_root = "crates/jackstay/tests/acquisition_arena.rs",
     edition = "2024",
@@ -4197,8 +4207,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4211,7 +4220,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_cleanup",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cleanup",
     crate_root = "crates/jackstay/tests/acquisition_cleanup.rs",
     edition = "2024",
@@ -4258,8 +4267,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4272,7 +4280,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_cpu_server_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cpu_server_ffi",
     crate_root = "crates/jackstay/tests/acquisition_cpu_server_ffi.rs",
     edition = "2024",
@@ -4319,8 +4327,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4333,7 +4340,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_d3d11_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_d3d11_ffi",
     crate_root = "crates/jackstay/tests/acquisition_d3d11_ffi.rs",
     edition = "2024",
@@ -4380,8 +4387,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4394,7 +4400,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_ffi",
     crate_root = "crates/jackstay/tests/acquisition_ffi.rs",
     edition = "2024",
@@ -4441,8 +4447,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4455,7 +4460,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_producer_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_producer_ffi",
     crate_root = "crates/jackstay/tests/acquisition_producer_ffi.rs",
     edition = "2024",
@@ -4502,8 +4507,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4516,7 +4520,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_reconfiguration",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_reconfiguration",
     crate_root = "crates/jackstay/tests/acquisition_reconfiguration.rs",
     edition = "2024",
@@ -4563,8 +4567,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4577,7 +4580,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_release",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_release",
     crate_root = "crates/jackstay/tests/acquisition_release.rs",
     edition = "2024",
@@ -4624,8 +4627,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4638,7 +4640,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_retirement",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_retirement",
     crate_root = "crates/jackstay/tests/acquisition_retirement.rs",
     edition = "2024",
@@ -4685,8 +4687,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4699,7 +4700,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_session",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_session",
     crate_root = "crates/jackstay/tests/acquisition_session.rs",
     edition = "2024",
@@ -4746,8 +4747,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4760,7 +4760,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_socket",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_socket",
     crate_root = "crates/jackstay/tests/acquisition_socket.rs",
     edition = "2024",
@@ -4807,8 +4807,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4821,7 +4820,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_wait",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_wait",
     crate_root = "crates/jackstay/tests/acquisition_wait.rs",
     edition = "2024",
@@ -4868,8 +4867,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4882,7 +4880,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_writer",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_writer",
     crate_root = "crates/jackstay/tests/acquisition_writer.rs",
     edition = "2024",
@@ -4929,8 +4927,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4943,7 +4940,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-affordances_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "affordances_ffi",
     crate_root = "crates/jackstay/tests/affordances_ffi.rs",
     edition = "2024",
@@ -4990,8 +4987,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5004,7 +5000,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-handshake",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake",
     crate_root = "crates/jackstay/tests/handshake.rs",
     edition = "2024",
@@ -5051,8 +5047,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5065,7 +5060,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-handshake_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake_ffi",
     crate_root = "crates/jackstay/tests/handshake_ffi.rs",
     edition = "2024",
@@ -5112,8 +5107,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5126,7 +5120,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-input_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_ffi",
     crate_root = "crates/jackstay/tests/input_ffi.rs",
     edition = "2024",
@@ -5173,8 +5167,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5187,7 +5180,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-input_sessions",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_sessions",
     crate_root = "crates/jackstay/tests/input_sessions.rs",
     edition = "2024",
@@ -5234,8 +5227,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5248,7 +5240,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-input_transport",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_transport",
     crate_root = "crates/jackstay/tests/input_transport.rs",
     edition = "2024",
@@ -5295,8 +5287,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5309,7 +5300,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-linked",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "linked",
     crate_root = "crates/jackstay/tests/linked.rs",
     edition = "2024",
@@ -5356,8 +5347,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5370,7 +5360,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-linked_c",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "linked_c",
     crate_root = "crates/jackstay/tests/linked_c.rs",
     edition = "2024",
@@ -5417,8 +5407,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5431,7 +5420,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-local_ffi_process",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "local_ffi_process",
     crate_root = "crates/jackstay/tests/local_ffi_process.rs",
     edition = "2024",
@@ -5478,8 +5467,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5492,7 +5480,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_macos",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_macos",
     crate_root = "crates/jackstay/tests/native_arena_macos.rs",
     edition = "2024",
@@ -5539,8 +5527,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5553,7 +5540,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_windows",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows",
     crate_root = "crates/jackstay/tests/native_arena_windows.rs",
     edition = "2024",
@@ -5600,8 +5587,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5614,7 +5600,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_windows_process",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows_process",
     crate_root = "crates/jackstay/tests/native_arena_windows_process.rs",
     edition = "2024",
@@ -5661,8 +5647,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5675,7 +5660,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_xpc",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc",
     crate_root = "crates/jackstay/tests/native_arena_xpc.rs",
     edition = "2024",
@@ -5722,8 +5707,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5736,7 +5720,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_xpc_process",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc_process",
     crate_root = "crates/jackstay/tests/native_arena_xpc_process.rs",
     edition = "2024",
@@ -5783,8 +5767,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5797,7 +5780,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-playback",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback",
     crate_root = "crates/jackstay/tests/playback.rs",
     edition = "2024",
@@ -5844,8 +5827,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5858,7 +5840,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-playback_ffi",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback_ffi",
     crate_root = "crates/jackstay/tests/playback_ffi.rs",
     edition = "2024",
@@ -5905,8 +5887,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5919,7 +5900,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-recording",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "recording",
     crate_root = "crates/jackstay/tests/recording.rs",
     edition = "2024",
@@ -5966,8 +5947,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5980,7 +5960,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-scroll_metadata",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "scroll_metadata",
     crate_root = "crates/jackstay/tests/scroll_metadata.rs",
     edition = "2024",
@@ -6027,8 +6007,67 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "jackstay--no-backend-test-swift_bindings",
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    crate = "swift_bindings",
+    crate_root = "crates/jackstay/tests/swift_bindings.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "swift_bindings",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "jackstay",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
+        "CARGO_PKG_RUST_VERSION": "1.99",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+        "OUT_DIR": "$(location :jackstay--no-backend-build-script-run[out_dir])",
+    },
+    rustc_flags = [
+        "@$(location :jackstay--no-backend-build-script-run[rustc_flags])",
+        "-Wclippy::all",
+        "-Wunsafe_op_in_unsafe_fn",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
+    ],
+    deps = [
+        "//jackstay:jackstay-frame",
+        "//rigging:flotilla-cbor",
+        "//third-party:libc",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+        ":jackstay--no-backend",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6041,7 +6080,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-wgc_capture_windows",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "wgc_capture_windows",
     crate_root = "crates/jackstay/tests/wgc_capture_windows.rs",
     edition = "2024",
@@ -6088,8 +6127,7 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6102,7 +6140,7 @@ rust_test(
 
 rust_binary(
     name = "jackstay--no-backend-example-swift_writer_export",
-    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "swift_writer_export",
     crate_root = "crates/jackstay/examples/swift_writer_export.rs",
     edition = "2024",
@@ -6148,8 +6186,7 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental("jackstay"),
-    use_content_based_paths = not incremental("jackstay"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6280,8 +6317,7 @@ rust_library(
         "prelude//os:macos",
     ],
     doctests = False,
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6337,8 +6373,7 @@ rust_test(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6405,8 +6440,7 @@ rust_binary(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6477,8 +6511,7 @@ rust_test(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6545,8 +6578,7 @@ rust_binary(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6617,8 +6649,7 @@ rust_test(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6687,8 +6718,7 @@ rust_test(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6757,8 +6787,7 @@ rust_test(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6827,8 +6856,7 @@ rust_test(
         "prelude//os:linux",
         "prelude//os:macos",
     ],
-    incremental_enabled = incremental("jackstay-net"),
-    use_content_based_paths = not incremental("jackstay-net"),
+    incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",

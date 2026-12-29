@@ -8,8 +8,9 @@
     scripts/live-tcp-listener.py KEY_FILE [--agent PATH] [--image IMAGE] [--tunnel-check PATH]
 
 KEY_FILE holds a Tensorlake API key. PATH is a drydock-agent executable for
-linux/amd64, built from this branch (default: the one
-`scripts/build-binaries.sh --release drydock-agent` builds).
+linux/amd64, built from this branch (default: drydock-agent in the workspace's
+release directory, read from `cargo metadata`, after
+`cargo build --release -p drydock-agent`).
 
 It creates a sandbox, installs the agent as root, writes a fresh token to
 /run/drydock/tcp.token (mode 0600, root's, never on any argv), and starts
@@ -23,7 +24,7 @@ times; it cannot read the token file either. The sandbox is deleted at the
 end, whatever happened. Exit status 0 means every check passed.
 
 With --tunnel-check, PATH is drydock-agent's tunnel_check example (from
-`scripts/build-binaries.sh --release tunnel_check`), which
+`cargo build --release -p drydock-agent --example tunnel_check`), which
 repeats the tunnel checks through drydock-transport's Rust WebSocket dialer
 and tunnel stream, and moves 4 MiB each way in 64 KiB frames. The token
 reaches it in a 0600 file on this machine, never on an argv.
@@ -229,8 +230,11 @@ done
 """
 
 
-# Where scripts/build-binaries.sh --release puts them.
-RELEASE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "target/release")
+def cargo_release_dir():
+    """The workspace's release directory, from `cargo metadata`, wherever the workspace root is."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=here, capture_output=True, text=True, check=True)
+    return os.path.join(json.loads(out.stdout)["target_directory"], "release")
 
 
 def main():
@@ -240,7 +244,7 @@ def main():
     parser.add_argument("--image", default="tensorlake/ubuntu-minimal")
     parser.add_argument("--tunnel-check", metavar="PATH", help="drydock-agent's tunnel_check example, built for this machine")
     options = parser.parse_args()
-    options.agent = options.agent or os.path.join(RELEASE, "drydock-agent")
+    options.agent = options.agent or os.path.join(cargo_release_dir(), "drydock-agent")
     key = open(options.key_file).read().strip()
     agent = open(options.agent, "rb").read()
     if agent[:4] != b"\x7fELF" or agent[18] != 62:

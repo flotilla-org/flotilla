@@ -3,7 +3,7 @@
 //! an interactive desktop, so they are ignored by default:
 //!
 //! ```text
-//! buck2 run //jackstay:jackstay-test-wgc_capture_windows -- --ignored --test-threads=1 --nocapture
+//! cargo test -p jackstay --locked --features backend-windows --test wgc_capture_windows -- --ignored --test-threads=1 --nocapture
 //! ```
 
 #[path = "support/window.rs"]

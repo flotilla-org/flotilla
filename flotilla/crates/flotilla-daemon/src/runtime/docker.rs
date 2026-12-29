@@ -20,6 +20,7 @@ use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provisioning::reconcilers::{EnvironmentProvisioning, EnvironmentRuntime, LocalProvisioning};
 use flotilla_resources::{EnvironmentSpec, ResourceError, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV};
+use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
@@ -153,9 +154,18 @@ pub(super) async fn composed_image_pull_auth(
         .map_err(|error| format!("pull credential `{}` for composed image: {error}", cache.pull_credential))
 }
 
-pub(super) struct DockerToolContext;
+pub(super) struct DockerToolContext<'a> {
+    pub(super) state: &'a ControllerRuntimeState,
+    pub(super) host_ref: &'a str,
+    pub(super) jobs: OnceCell<usize>,
+}
 
-impl EnvironmentToolContext for DockerToolContext {}
+#[async_trait]
+impl EnvironmentToolContext for DockerToolContext<'_> {
+    async fn rust_build_jobs(&self) -> Result<usize, String> {
+        self.jobs.get_or_try_init(|| self.state.rust_build_jobs(self.host_ref)).await.copied()
+    }
+}
 
 impl DockerControllerRuntime {
     async fn provision_contained(
@@ -170,7 +180,7 @@ impl DockerControllerRuntime {
         environment_spec.docker = Some(spec.clone());
         let address = self.state.provider_address(name, &environment_spec, None).await?;
         let provider = self.state.environment_providers().get(&address)?;
-        let context = DockerToolContext;
+        let context = DockerToolContext { state: &self.state, host_ref: &spec.host_ref, jobs: OnceCell::new() };
         let mut tools = if provider.receives_host_tools() {
             self.state.environment_tools.prepare(DOCKER_PROVIDER_KIND, name, &context).await?
         } else {
@@ -377,6 +387,7 @@ impl DockerControllerRuntime {
         provisioned_mounts.extend(spec.mounts.iter().map(flotilla_environment::environment::ProvisionedMount::from));
         let capabilities = provider.capabilities().ok_or("environment provider has not declared its capabilities")?;
         deliver_agent_material(&capabilities, &material_deliveries, &mut tools, &mut provisioned_mounts).await?;
+        let jobs = context.rust_build_jobs().await?;
         let opts = CreateOpts {
             tokens: environment_variables,
             working_directory: None,
@@ -553,8 +564,8 @@ impl DockerControllerRuntime {
             configured_limits: Some(ConfiguredResourceLimits {
                 cpus: None,
                 cpu_shares: Some(flotilla_environment::environment::docker::CREW_CPU_SHARES),
-                build_jobs: None,
-                linker_threads: None,
+                build_jobs: Some(jobs),
+                linker_threads: Some(jobs),
             }),
         }))
     }

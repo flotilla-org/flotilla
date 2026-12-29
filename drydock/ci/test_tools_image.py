@@ -13,16 +13,6 @@ from pathlib import Path
 import tools_image as image
 
 
-def stand_in(command):
-    """What `tar` and Buck2 leave behind: the tree's Dockerfile, and a built program."""
-    if command[:2] == ["tar", "-x"]:
-        dockerfile = Path(command[-1]) / subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=image.ROOT, text=True).strip() / "ci/tools-image/Dockerfile"
-        dockerfile.parent.mkdir(parents=True)
-        dockerfile.write_text("FROM scratch\n")
-    if "--out" in command:
-        Path(command[-1]).write_text("program")
-
-
 class ToolsImage(unittest.TestCase):
     # Registry configuration changes only location, never the files or platforms.
     def test_registry_configuration_and_rejections(self):
@@ -43,26 +33,16 @@ class ToolsImage(unittest.TestCase):
         with self.assertRaises(ValueError):
             image.digest_reference("host/tools", {})
 
-    # Both export routes build one platform's image from the two programs. Publishing is
-    # by digest; local builds leave an OCI archive and never contact a registry to push.
+    # Both export routes build one multi-arch index. Publishing is by digest;
+    # local builds leave an OCI archive and never contact a registry to push.
     def test_buildx_boundary(self):
         for publish in [False, True]:
-            for platform in image.PLATFORMS:
-                cmd = image.build_command(Path("context"), "host/tools", Path("meta"), Path("out.tar"), publish, platform)
-                self.assertEqual(cmd[cmd.index("--platform") + 1], platform)
-                output = cmd[cmd.index("--output") + 1]
-                self.assertEqual(output, "type=image,name=host/tools,push=true,push-by-digest=true,name-canonical=true" if publish else "type=oci,dest=out.tar")
-                self.assertEqual(cmd[-1], "context")
-        self.assertEqual(image.platform_file("linux/arm64"), "platform-arm64.txt")
-
-    # Buck2 builds for the host alone, so another architecture is refused before anything is built.
-    def test_a_foreign_platform_is_refused(self):
-        foreign, = set(image.PLATFORMS) - {image.HOST_PLATFORM}
-        with tempfile.TemporaryDirectory() as tmp, patch("sys.argv", ["tools_image.py", "--revision", "main", "--output", tmp, "--platform", foreign]), \
-                patch.object(image.subprocess, "check_output", return_value="b" * 40), patch.object(image.subprocess, "run") as run:
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                image.main()
-            run.assert_not_called()
+            cmd = image.build_command(Path("context"), "host/tools", Path("meta"), Path("out.tar"), publish, "1.99.0")
+            self.assertEqual(cmd[cmd.index("--platform") + 1], "linux/amd64,linux/arm64")
+            self.assertEqual(cmd[cmd.index("--build-arg") + 1], "RUST_VERSION=1.99.0")
+            output = cmd[cmd.index("--output") + 1]
+            self.assertEqual(output, "type=image,name=host/tools,push=true,push-by-digest=true,name-canonical=true" if publish else "type=oci,dest=out.tar")
+            self.assertEqual(cmd[-1], "context")
 
     # Only an immutable image of this repository is named by its inputs, and only by a whole key.
     def test_an_image_is_named_by_its_inputs(self):
@@ -75,6 +55,35 @@ class ToolsImage(unittest.TestCase):
                 with self.subTest(key=key, reference=bad), self.assertRaises(ValueError):
                     image.name_inputs("host/tools", key, bad)
             run.assert_not_called()
+
+    # The context is the workspace root; in the merged tree the Dockerfile sits
+    # under drydock/ within it.
+    def test_dockerfile_under_project_prefix(self):
+        for prefix, dockerfile in [("", "context/ci/tools-image/Dockerfile"), ("drydock/", "context/drydock/ci/tools-image/Dockerfile")]:
+            cmd = image.build_command(Path("context"), "host/tools", Path("meta"), Path("out.tar"), False, "1.99.0", prefix=prefix)
+            self.assertEqual(cmd[cmd.index("--file") + 1], dockerfile)
+            self.assertEqual(cmd[-1], "context")
+
+    # Outputs land in cargo's target directory: CARGO_TARGET_DIR relative to the
+    # working directory, else the one cargo metadata reports.
+    def test_outputs_follow_cargo_target_dir(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(image.os.environ, {"CARGO_TARGET_DIR": "target"}), patch.object(image.os, "getcwd", return_value=tmp):
+            self.assertEqual(image.target_dir(), Path(tmp) / "target")
+        unset = {k: v for k, v in image.os.environ.items() if k != "CARGO_TARGET_DIR"}
+        with patch.dict(image.os.environ, unset, clear=True), patch.object(image.subprocess, "check_output", return_value=json.dumps({"target_directory": "/ws/target"})):
+            self.assertEqual(image.target_dir(), Path("/ws/target"))
+        # The real layout: where cargo builds this workspace.
+        with patch.dict(image.os.environ, unset, clear=True):
+            workspace = Path(subprocess.check_output(["cargo", "locate-project", "--workspace", "--message-format", "plain"], cwd=image.ROOT, text=True).strip()).parent
+            self.assertEqual(image.target_dir(), workspace / "target")
+
+    # A native per-architecture build names exactly one platform; the default
+    # (local) build still produces both.
+    def test_single_platform_build(self):
+        for platform in image.PLATFORMS:
+            cmd = image.build_command(Path("context"), "host/tools", Path("meta"), Path("out.tar"), True, "1.99.0", [platform])
+            self.assertEqual(cmd[cmd.index("--platform") + 1], platform)
+        self.assertEqual(image.platform_file("linux/arm64"), "platform-arm64.txt")
 
     # Only immutable images of the tools repository can enter the index.
     def test_platform_image_validation(self):
@@ -117,11 +126,12 @@ class ToolsImage(unittest.TestCase):
             commands = []
             def execute(command, **kwargs):
                 commands.append(command)
-                stand_in(command)
+                if command[:2] == ["tar", "-x"]:
+                    (Path(command[-1]) / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.99.0"\n')
                 if command[:3] == ["docker", "buildx", "build"]:
                     Path(command[command.index("--metadata-file") + 1]).write_text(json.dumps({"containerimage.digest": "sha256:" + "d" * 64}))
             argv = ["tools_image.py", "--revision", "merged", "--output", tmp, "--publish", "--platform", "linux/arm64"]
-            with patch("sys.argv", argv), patch.object(image, "HOST_PLATFORM", "linux/arm64"), patch.object(image.subprocess, "check_output", return_value="a" * 40), patch.object(image.subprocess, "Popen", return_value=archive), patch.object(image.subprocess, "run", side_effect=execute):
+            with patch("sys.argv", argv), patch.object(image.subprocess, "check_output", return_value="a" * 40), patch.object(image.subprocess, "Popen", return_value=archive), patch.object(image.subprocess, "run", side_effect=execute):
                 with redirect_stdout(io.StringIO()):
                     image.main()
             self.assertEqual((output / "platform-arm64.txt").read_text(), image.DEFAULT_REGISTRY + "/drydock-tools@sha256:" + "d" * 64 + "\n")
@@ -153,7 +163,8 @@ class ToolsImage(unittest.TestCase):
                 commands = []
                 def execute(command, **kwargs):
                     commands.append(command)
-                    stand_in(command)
+                    if command[:2] == ["tar", "-x"]:
+                        (Path(command[-1]) / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.99.0"\n')
                     if command[:3] == ["docker", "buildx", "build"]:
                         Path(command[command.index("--metadata-file") + 1]).write_text(json.dumps({"containerimage.digest": "sha256:" + "a" * 64}))
                 argv = ["tools_image.py", "--revision", "merged", "--output", tmp]
@@ -163,13 +174,13 @@ class ToolsImage(unittest.TestCase):
                     with redirect_stdout(io.StringIO()):
                         image.main()
                 self.assertEqual((output / "revision.txt").read_text(), "a" * 40 + "\n")
-                self.assertEqual((output / image.platform_file(image.HOST_PLATFORM)).read_text(),
-                                 image.DEFAULT_REGISTRY + "/drydock-tools@sha256:" + "a" * 64 + "\n")
-                self.assertFalse((output / "tools-image.txt").exists())
+                self.assertEqual((output / "tools-image.txt").read_text(), image.DEFAULT_REGISTRY + "/drydock-tools@sha256:" + "a" * 64 + "\n")
                 self.assertEqual(any(c[:3] == ["git", "merge-base", "--is-ancestor"] for c in commands), publish)
-                self.assertEqual([c[-3] for c in commands if c[0] == ".tools/bin/buck2" and c[1] == "build"],
-                                 ["//drydock:drydock-agent-static", "//drydock:drydock-init-static"])
-                self.assertFalse(any(c[:4] == ["docker", "buildx", "imagetools", "create"] for c in commands))
+                tags = [c for c in commands if c[:4] == ["docker", "buildx", "imagetools", "create"]]
+                self.assertEqual(len(tags), int(publish))
+                if publish:
+                    self.assertEqual(tags[0][-2:], [image.DEFAULT_REGISTRY + "/drydock-tools:rev-" + "a" * 40 + "-" + "a" * 64,
+                                                   (output / "tools-image.txt").read_text().strip()])
                 archive.wait.assert_called_once()
                 self.assertTrue(archive.stdout.closed)
 
@@ -203,6 +214,7 @@ class ToolsImage(unittest.TestCase):
                 context = Path(tmp) / "context"
                 context.mkdir()
                 self.assertEqual(image.export("HEAD", context, root=drydock), prefix)
+                self.assertEqual(image.toolchain_version(context), "1.99.0")
                 self.assertTrue((context / prefix / "ci/tools-image/Dockerfile").is_file())
                 self.assertFalse((context / "uncommitted").exists())
 
@@ -216,6 +228,20 @@ class ToolsImage(unittest.TestCase):
                 image.main()
         archive.wait.assert_called_once()
         self.assertTrue(archive.stdout.closed)
+
+    # The archived manifest is the only version source for both image stages.
+    # Channel aliases, incomplete pins and injected FROM syntax are refused.
+    def test_exact_toolchain_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            context = Path(tmp)
+            manifest = context / "rust-toolchain.toml"
+            for version in ["1.99.0", "1.100.1"]:
+                manifest.write_text(f'[toolchain]\nchannel = "{version}"\n')
+                self.assertEqual(image.toolchain_version(context), version)
+            for version in ["stable", "nightly", "1.99", "1.99.0-bookworm", "1.99.0 AS injected"]:
+                manifest.write_text(f'[toolchain]\nchannel = "{version}"\n')
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    image.toolchain_version(context)
 
     # The exported scratch filesystem must not contain any base OS, traversal,
     # whiteout or symlink escape. Parent directories alone are harmless.

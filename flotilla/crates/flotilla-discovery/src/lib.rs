@@ -11,8 +11,8 @@
 //! ADR 0060 (`docs/adr/0060-component-crates-and-composition-root.md`): this
 //! component depends only on base crates, the discovery API, provider runtime
 //! and provider type crates; never on core, storage, capability crates or
-//! composition roots. The boundary
-//! check (ci/boundaries) enforces the upward-dependency prohibition.
+//! composition roots. The build-graph
+//! gate enforces the upward-dependency prohibition.
 
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_agent::adapter::{built_in_harnesses, AgentAdapterFactory, AgentAdapterRegistry, Harness};

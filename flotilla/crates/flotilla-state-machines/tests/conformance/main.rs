@@ -4,7 +4,7 @@
 //!
 //! TLC dumps the reachable graphs; `specs/primitives/conformance/export.sh DIR`
 //! writes them as `DIR/<machine>.graph.json`. Run with
-//! `QUINT_GRAPH_DIR=DIR buck2 run //flotilla:flotilla-state-machines-test-conformance -- --ignored`.
+//! `QUINT_GRAPH_DIR=DIR cargo test -p flotilla-state-machines --test conformance -- --ignored`.
 //!
 //! For each machine: every reachable spec state is rebuilt in Rust by replaying
 //! its shortest spec path through the real engine (the single writer is the

@@ -19,7 +19,7 @@ by the next build without a persistent invalidation mechanism.
 The `wheelhouse-core` example `snapshot-bench` accepts a host KDL configuration:
 
 ```sh
-buck2 run //wheelhouse:wheelhouse-core-example-snapshot-bench -- /path/to/sidebar.kdl
+cargo run -p wheelhouse-core --example snapshot-bench -- /path/to/sidebar.kdl
 ```
 
 The probe applies synthetic vessel facts, warms the snapshot path, then measures

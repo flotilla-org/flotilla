@@ -1,7 +1,7 @@
 # ADR 0060: generic discovery runs, static factory-list assembly over the
 # provider type crates and environment management; no composition-root,
 # capability or store dependencies.
-# See docs/adr/0060-component-crates-and-composition-root.md and ci/boundaries/check.py.
+# See docs/adr/0060-component-crates-and-composition-root.md and ci/build-graph/check.py.
 [package]
 name = "flotilla-discovery"
 version = "0.1.0"

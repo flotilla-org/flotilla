@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# `buck2 test //jackstay:smoke-swift` runs this with libjackstay.dylib and the
-# swift_writer_export example, both built.
 set -euo pipefail
-[ $# = 2 ] || { echo "usage: $0 LIBJACKSTAY_DYLIB SWIFT_WRITER_EXPORT" >&2; exit 2; }
-dylib="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-exporter="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 jackstay_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$jackstay_root"
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "The Swift smoke requires macOS and the Xcode command line tools" >&2
   exit 1
 fi
+target_dir="$(cargo metadata --format-version 1 --no-deps --locked |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+cargo build --locked -p jackstay --lib --example swift_writer_export
 swift_smoke_dir="$(mktemp -d)"
 trap 'rm -rf "$swift_smoke_dir"' EXIT
-cp "$dylib" "$swift_smoke_dir/libjackstay.dylib"
+# Stage only the dylib so stale archives from older builds cannot be selected.
+cp "${target_dir}/debug/libjackstay.dylib" "$swift_smoke_dir/"
 if ! otool -D "$swift_smoke_dir/libjackstay.dylib" | grep -Fx '@rpath/libjackstay.dylib' >/dev/null; then
   echo "Jackstay dylib must have install name @rpath/libjackstay.dylib" >&2
   exit 1
@@ -32,7 +31,7 @@ if ! otool -l "$swift_smoke_dir/writer" | grep -F 'path @executable_path (offset
   exit 1
 fi
 env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
-  "$exporter" "$swift_smoke_dir/writer"
+  "${target_dir}/debug/examples/swift_writer_export" "$swift_smoke_dir/writer"
 echo "Swift dylib: loaded from beside the executable through @executable_path"
 
 # A missing packaged library must fail at dynamic loading, before Swift main.

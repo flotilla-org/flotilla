@@ -39,7 +39,9 @@ use tracing::{debug, info, warn};
 use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch};
 use super::account_access::AccountLaunch;
 use super::agent_exit::{exited_at_every_launch, gave_up};
-use super::crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew};
+use super::crew_launch::{
+    brief_body, build_environment, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
+};
 use super::environments::backing_gone_now;
 use super::last_output::last_output;
 use super::restore::{rebuild_home, Launching};
@@ -587,6 +589,8 @@ impl TerminalControllerRuntime {
             }
         };
         let is_agent_session = launch.is_agent();
+        let vessel_runner = vessel.as_ref().map(|access| access.runner());
+        let build_jobs = build_environment(&self.state, &launch.environment, vessel_runner.as_deref(), &mut env).await?;
         if let (Some(profile), Some(access)) = (ssh_host, &vessel) {
             // Rendered last, so nothing after it adds to PATH or sets a base
             // variable. Every SSH host launch reaches here with its vessel:
@@ -628,7 +632,7 @@ impl TerminalControllerRuntime {
                 None
             }
         };
-        Ok(TerminalLaunched { session_id, facts: TerminalLaunchFacts { endpoint, agent: crew, build_jobs: None } })
+        Ok(TerminalLaunched { session_id, facts: TerminalLaunchFacts { endpoint, agent: crew, build_jobs } })
     }
 
     pub(super) async fn session_liveness(&self, session_id: &str, launch: &TerminalRecord) -> Result<TerminalLiveness, String> {

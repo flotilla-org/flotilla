@@ -1,0 +1,9 @@
+# The build context is the Cargo workspace root: drydock's own repository, or
+# the merged tree's root (git archive in tools_image.py; the working tree in
+# test_tools_runtime.py). This file, not a .dockerignore at that root, trims it.
+**/.git
+.github/
+.forgejo/
+**/.flotilla
+**/target
+**/__pycache__

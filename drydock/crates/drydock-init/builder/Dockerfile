@@ -1,17 +1,24 @@
 # The initramfs every Hyper-V VM boots, a vessel or the module's builder:
 # drydock-builder as /init, and Debian's mke2fs (1.47.1 or later, which loads
-# libarchive at run time) with the libraries it and libarchive link. Build it from drydock/:
+# libarchive at run time) with the libraries it and libarchive link. Build it from the repository root:
 #
-#   scripts/build-binaries.sh --release drydock-builder
-#   docker build -f crates/drydock-init/builder/Dockerfile --output type=local,dest=out target/release
+#   docker build -f crates/drydock-init/builder/Dockerfile --output type=local,dest=out .
 #
 # out/drydock-builder.cpio is the module's `builder` setting.
-# drydock-builder is static, like drydock-init: the initramfs holds only mke2fs's libraries.
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+# Static, like drydock-init: the initramfs holds only mke2fs's libraries.
+# An explicit target keeps crt-static off the build scripts.
+RUN target="$(rustc -vV | sed -n 's/^host: //p')" \
+    && RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release -p drydock-init --bin drydock-builder --target "$target" \
+    && cp "target/$target/release/drydock-builder" /drydock-builder
+
 FROM debian:trixie AS initramfs
 RUN apt-get update \
     && apt-get install -y --no-install-recommends e2fsprogs libarchive13t64 cpio \
     && rm -rf /var/lib/apt/lists/*
-COPY drydock-builder /initramfs/init
+COPY --from=build /drydock-builder /initramfs/init
 # Mount points for /dev, /proc, /sys and a vessel's base (root); mke2fs as
 # /sbin/mke2fs; libarchive, which it opens at run time, and the libraries
 # both link, at their own paths with a cache naming them; mtab for mke2fs's

@@ -1,5 +1,5 @@
 //! Builds the C oracle (native/src/shell/tests/arrangement_oracle.c) as the
-//! native shell's headless tests build it (//wheelhouse:docking-validity): the base
+//! native shell's headless tests build it (tools/test-docking.py): the base
 //! layer, config and a stub window manager in one unit.
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(oracle)");
@@ -11,7 +11,7 @@ fn main() {
     }
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if !matches!(target_os.as_str(), "linux" | "macos") {
-        // The oracle's tests run on Linux and macOS.
+        // The oracle's tests run where CI runs `cargo test` (core.yml).
         return;
     }
     let mut build = cc::Build::new();

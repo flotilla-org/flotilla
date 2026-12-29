@@ -219,7 +219,7 @@ impl std::fmt::Display for LeaseHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BelowFloor => f.write_str(
-                "free space is below the admission floor; reap settled convoys, run `buck2 clean` in checkouts, or pick another host",
+                "free space is below the admission floor; reap settled convoys, run scripts/prune-target.sh, or pick another host",
             ),
             Self::FreeSpaceUnknown => f.write_str("free space is unavailable"),
             Self::Full { limit } => write!(f, "all {limit} of its vessel slots are leased"),

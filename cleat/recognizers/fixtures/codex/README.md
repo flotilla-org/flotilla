@@ -234,7 +234,7 @@ only `dialog[kind=approval][state=blocked]`. Completed markers also require the
 recorded `Worked for` footer. Exact role lists reject historical composers
 exposed by resize. Recorded casts are unchanged.
 
-Run `buck2 run //cleat:cleat-unittest -- codex` with the Ghostty feature and pinned VT
+Run `cargo test -p cleat --lib codex` with the Ghostty feature and pinned VT
 installation. This also checks the final `draft probe` in both #312
 `osc133-codex-*.cast` recordings, adding a marker only to temporary copies.
 The CLI replay test is `codex_roles_inspect_and_wait_end_to_end` in

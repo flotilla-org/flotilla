@@ -15,9 +15,9 @@ grep -q "not supported" /tmp/porthole-dev-bundle-test-adhoc.out || {
 }
 
 if ! security find-identity -v -p codesigning 2>/dev/null | grep -q '"Apple Development:'; then
-    if ./scripts/dev-bundle.sh > /tmp/porthole-dev-bundle-test.out 2>&1; then
+    if cargo xtask bundle --platform macos > /tmp/porthole-dev-bundle-test.out 2>&1; then
         cat /tmp/porthole-dev-bundle-test.out >&2
-        echo "expected dev-bundle.sh to fail without an Apple Development signing identity" >&2
+        echo "expected cargo xtask bundle to fail without an Apple Development signing identity" >&2
         exit 1
     fi
     grep -q "Apple Development signing identity required" /tmp/porthole-dev-bundle-test.out || {
@@ -29,8 +29,9 @@ if ! security find-identity -v -p codesigning 2>/dev/null | grep -q '"Apple Deve
     exit 0
 fi
 
-app="$REPO_ROOT/target/debug/Porthole.app"
-./scripts/dev-bundle.sh
+target_dir="$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+app="$target_dir/debug/Porthole.app"
+cargo xtask bundle --platform macos
 codesign -v "$app"
 signature="$(codesign -dv "$app" 2>&1 | sed -n 's/^Signature=//p')"
 if [[ "$signature" == "adhoc" ]]; then
