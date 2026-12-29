@@ -68,6 +68,14 @@ pub(crate) enum Space {
 }
 
 impl Coupe {
+    /// Build the immutable shell and wheel on the caller's thread. A scene
+    /// can do this on its loading worker before the car becomes visible.
+    /// No GPU, renderer or simulated pose is required. Concurrent first
+    /// use waits for the same kit. Later calls reuse it for the process.
+    pub fn prepare(self) {
+        kit(self as usize);
+    }
+
     /// Append in world coordinates, leaving any surrounding course unchanged.
     pub fn place(self, mesh: &mut Mesh, pose: &CoupePose, meter: Option<f32>) {
         Self::road_vehicle(mesh, pose);
@@ -691,9 +699,9 @@ fn model(side: usize) -> Kit {
     }
 }
 
-fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, space: Space) {
+fn kit(side: usize) -> &'static Kit {
     let color = if side == 0 { CYAN } else { PINK };
-    let kit = KITS[side].get_or_init(|| {
+    KITS[side].get_or_init(|| {
         let Kit {
             mut shell,
             mut wheel,
@@ -717,7 +725,12 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, space:
             color,
         );
         Kit { shell, wheel }
-    });
+    })
+}
+
+fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, space: Space) {
+    let color = if side == 0 { CYAN } else { PINK };
+    let kit = kit(side);
     let mut m = Model {
         mesh,
         origin: car.origin,
@@ -1021,5 +1034,20 @@ fn course_and_world_coupes_differ_only_by_placement_before_bending() {
         assert_eq!(position, fixed.position);
         assert_eq!(local.color, fixed.color);
         assert_eq!(local.normal, fixed.normal);
+    }
+}
+
+#[test]
+fn prepared_coupe_supplies_the_placed_shell() {
+    for car in [Coupe::Cyan, Coupe::Rose] {
+        car.prepare();
+        let shell = &KITS[car as usize].get().unwrap().shell;
+        car.prepare();
+        let mut mesh = Mesh::default();
+        car.place(&mut mesh, &CoupePose::level(Vec3::ZERO, 0., 0.), None);
+        assert!(mesh
+            .rigid
+            .iter()
+            .any(|part| std::ptr::eq(&*part.source, shell)));
     }
 }

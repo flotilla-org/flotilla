@@ -643,20 +643,27 @@ fn pulse(
     let right = (((x + 6. + reach) / step) as usize).min(width - 1);
     let top = ((z + 12. - reach) / step) as usize;
     let bottom = (((z + 12. + reach) / step) as usize).min(water.len() / width - 1);
-    if left > right {
+    if left > right || top > bottom {
         return;
     }
-    for j in top..=bottom {
-        let dz2 = (j as f32 * step - 12. - z).powi(2);
-        // A contiguous row with no conditional stores lets LLVM evaluate
-        // the leading lip and trailing trough in SIMD lanes.
-        for (offset, height) in water[j * width + left..=j * width + right]
-            .iter_mut()
-            .enumerate()
-        {
-            let distance = (((left + offset) as f32 * step - 6. - x).powi(2) + dz2).sqrt();
-            let q = ((distance - front) / half).clamp(-1., 1.);
-            *height += amplitude * 3.5 * q * (1. - q * q).powi(2);
+    // Reuse each column's squared distance across the rows. A tyre
+    // wake fits in one block at road pitch. Denser grids use more.
+    const BLOCK: usize = 64;
+    for left in (left..=right).step_by(BLOCK) {
+        let right = right.min(left + BLOCK - 1);
+        let mut scratch = [0.; BLOCK];
+        let dx2 = &mut scratch[..right + 1 - left];
+        for (k, d) in dx2.iter_mut().enumerate() {
+            *d = ((left + k) as f32 * step - 6. - x).powi(2);
+        }
+        for j in top..=bottom {
+            let dz2 = (j as f32 * step - 12. - z).powi(2);
+            let row = &mut water[j * width + left..=j * width + right];
+            for (height, &dx_squared) in row.iter_mut().zip(dx2.iter()) {
+                let distance = (dx_squared + dz2).sqrt();
+                let q = ((distance - front) / half).clamp(-1., 1.);
+                *height += amplitude * 3.5 * q * (1. - q * q).powi(2);
+            }
         }
     }
 }
@@ -1208,6 +1215,36 @@ impl Fluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pulse_matches_radial_profile_at_both_pitches() {
+        for lattice in [STANDARD, ROAD] {
+            let Lattice { width, step, .. } = lattice;
+            let mut levels = vec![0.; width * 67];
+            let mut expected = levels.clone();
+            // Include clipped and overlapping wakes and columns on either
+            // side of the pulse. Compare the entire accumulated field.
+            for (x, z, front, half) in [
+                (-6.03, -11.93, 0.19, 0.23),
+                (5.7, -10.28, 1.18, 0.31),
+                (0.27, -9.35, 1.43, 0.32),
+                (0.33, -9.42, 1.41, 0.32),
+                (0., -9., 0.27, 0.21),
+                (0., -9., 3.9, 0.28),
+                (1., 2., 0.25, 0.23),
+            ] {
+                pulse(lattice, &mut levels, x, z, front, half, 0.085);
+                for (k, y) in expected.iter_mut().enumerate() {
+                    let dx = (k % width) as f32 * step - 6. - x;
+                    let dz = (k / width) as f32 * step - 12. - z;
+                    let distance = (dx * dx + dz * dz).sqrt();
+                    let q = ((distance - front) / half).clamp(-1., 1.);
+                    *y += 0.085 * 3.5 * q * (1. - q * q).powi(2);
+                }
+                assert_eq!(levels, expected);
+            }
+        }
+    }
 
     #[test]
     fn solved_basin_rebuilds_water_and_foam_for_an_independent_observer() {
