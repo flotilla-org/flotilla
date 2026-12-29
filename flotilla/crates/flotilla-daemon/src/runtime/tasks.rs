@@ -19,7 +19,7 @@ use flotilla_provisioning::engine::controller::Runner;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::lifecycle_reads::RecordChange;
 
-use super::local_host::LocalHostReads;
+use super::local_host::{LocalHost, LocalHostReads};
 use super::vessel_requests_controller::VesselRequestsPolicy;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_projections::aggregator_projection::AggregatorProjectionState;
