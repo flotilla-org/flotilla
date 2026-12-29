@@ -2,7 +2,7 @@
 use std::{path::Path, sync::Arc};
 
 #[cfg(feature = "local-images")]
-use crate::local_image::LocalImage;
+use crate::{local_image::LocalImage, packet::ImageFile};
 
 #[derive(Debug)]
 pub enum ImageBacking {
@@ -17,6 +17,11 @@ impl ImageBacking {
             return Self::Local(file);
         }
         Self::Bytes(bytes.to_vec())
+    }
+    /// Keep the local file a daemon on this machine offered.
+    #[cfg(feature = "local-images")]
+    pub fn acquire(file: &ImageFile) -> Option<Self> {
+        LocalImage::acquire(Path::new(&file.path), usize::try_from(file.len).ok()?).ok().map(Self::Local)
     }
     pub fn bytes(&self) -> &[u8] {
         match self {

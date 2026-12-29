@@ -79,6 +79,7 @@ if "%cleat%"=="1" (
   for %%i in ("!cleat_dir!") do set "cleat_dir=%%~fi"
   set "cleat_manifest=!cleat_dir!\crates\cleat\Cargo.toml"
   set cleat_include_dir=!cleat_dir!\crates\cleat\include
+  set cleat_client_include_dir=!cleat_dir!\crates\cleat-client\include
   set cleat_feature_flags=
   if not "!cleat_features!"=="none" set cleat_feature_flags=--features "!cleat_features!"
   echo [cleat provider: !cleat_dir!]
@@ -99,7 +100,7 @@ if "%cleat%"=="1" (
   rem cl accepts -I as well as /I, so one spelling serves both compilers; this must
   rem land in auto_compile_flags (not cl_common/clang_common) because the compile
   rem lines below snapshot those via immediate expansion
-  set auto_compile_flags=!auto_compile_flags! -I"!cleat_include_dir!"
+  set auto_compile_flags=!auto_compile_flags! -I"!cleat_include_dir!" -I"!cleat_client_include_dir!"
 )
 
 set core_link=

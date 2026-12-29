@@ -6,7 +6,7 @@
 
 use std::{fs, process::Command};
 
-use cleat::{provider_ffi::*, proxy_command::ProxyTarget};
+use cleat::{host_ffi::*, proxy_command::ProxyTarget};
 use hegel::generators as gs;
 
 fn text(s: &[u8]) -> CleatStr {
@@ -65,14 +65,15 @@ fn c_command_refuses_what_it_cannot_write() {
 }
 
 // Behaviour: the header declares the same layouts the library uses. Compiled
-// with the system C compiler against include/cleat_provider.h.
+// with the system C compiler against cleat_host.h, which includes
+// the client's cleat_client.h.
 #[test]
 fn header_layouts_match() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("layout.c");
     fs::write(
         &source,
-        r#"#include "cleat_provider.h"
+        r#"#include "cleat_host.h"
 #include <stdio.h>
 #include <stddef.h>
 int main(void) {
@@ -82,6 +83,10 @@ int main(void) {
         offsetof(cleat_transport_state, retrying), offsetof(cleat_transport_state, error), offsetof(cleat_transport_state, error_capacity),
         offsetof(cleat_transport_state, error_len), offsetof(cleat_transport_state, warning), offsetof(cleat_transport_state, warning_capacity),
         offsetof(cleat_transport_state, warning_len));
+    printf("%zu %zu %zu\n", sizeof(cleat_connection_desc), offsetof(cleat_connection_desc, directory_selectors),
+        offsetof(cleat_connection_desc, directory_selector_count));
+    printf("%zu %zu %zu %zu %zu %zu\n", sizeof(cleat_attach_desc), offsetof(cleat_attach_desc, cols), offsetof(cleat_attach_desc, cell_width_px),
+        offsetof(cleat_attach_desc, role), offsetof(cleat_attach_desc, attachment_name), offsetof(cleat_attach_desc, attachment_kind));
     return 0;
 }
 "#,
@@ -89,12 +94,14 @@ int main(void) {
     .unwrap();
     let binary = dir.path().join("layout");
     let include = concat!(env!("CARGO_MANIFEST_DIR"), "/include");
-    let built = Command::new("cc").arg("-I").arg(include).arg(&source).arg("-o").arg(&binary).status().unwrap();
+    let client_include = concat!(env!("CARGO_MANIFEST_DIR"), "/../cleat-client/include");
+    let built =
+        Command::new("cc").arg("-I").arg(include).arg("-I").arg(client_include).arg(&source).arg("-o").arg(&binary).status().unwrap();
     assert!(built.success());
     let printed = String::from_utf8(Command::new(&binary).output().unwrap().stdout).unwrap();
     use std::mem::{offset_of, size_of};
     let expected = format!(
-        "{} {} {} {}\n{} {} {} {} {} {} {} {} {}\n",
+        "{} {} {} {}\n{} {} {} {} {} {} {} {} {}\n{} {} {}\n{} {} {} {} {} {}\n",
         size_of::<CleatProxyTarget>(),
         offset_of!(CleatProxyTarget, cleat),
         offset_of!(CleatProxyTarget, daemon),
@@ -108,6 +115,15 @@ int main(void) {
         offset_of!(CleatTransportState, warning),
         offset_of!(CleatTransportState, warning_capacity),
         offset_of!(CleatTransportState, warning_len),
+        size_of::<CleatConnectionDesc>(),
+        offset_of!(CleatConnectionDesc, directory_selectors),
+        offset_of!(CleatConnectionDesc, directory_selector_count),
+        size_of::<CleatAttachDesc>(),
+        offset_of!(CleatAttachDesc, cols),
+        offset_of!(CleatAttachDesc, cell_width_px),
+        offset_of!(CleatAttachDesc, role),
+        offset_of!(CleatAttachDesc, attachment_name),
+        offset_of!(CleatAttachDesc, attachment_kind),
     );
     assert_eq!(printed, expected);
 }

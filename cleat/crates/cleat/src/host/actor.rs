@@ -41,15 +41,14 @@ use super::{
 #[cfg(unix)]
 use crate::platform::pty::PtyChild;
 use cleat_protocol::{
-    protocol::InspectResult,
+    protocol::{ChildExit, InspectResult},
     provider::{
-        DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
-        ViewportCommand, ViewportCommandOutcome,
+        DirtyState, TerminalModifiers, TerminalMouseButton, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderUpdate,
+        TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
     },
 };
 
 use crate::{
-    platform::ChildExit,
     protocol::SignalTarget,
     screen_activity::ScreenActivityTracker,
     session_runtime::{PtyOutput, SessionRuntime},
@@ -397,7 +396,7 @@ pub(crate) enum SessionCommand {
     },
     DrainClipboard {
         target: u128,
-        reply: mpsc::Sender<Result<Vec<crate::clipboard::ClipboardEvent>, String>>,
+        reply: mpsc::Sender<Result<Vec<cleat_protocol::clipboard::ClipboardEvent>, String>>,
     },
     ClipboardSupported {
         reply: mpsc::Sender<Result<bool, String>>,
@@ -1042,7 +1041,7 @@ impl SessionActor {
     pub(crate) fn set_clipboard_target(&self, target: Option<u128>) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::SetClipboardTarget { target, reply })
     }
-    pub(crate) fn drain_clipboard(&self, target: u128) -> Result<Vec<crate::clipboard::ClipboardEvent>, String> {
+    pub(crate) fn drain_clipboard(&self, target: u128) -> Result<Vec<cleat_protocol::clipboard::ClipboardEvent>, String> {
         self.request_result(|reply| SessionCommand::DrainClipboard { target, reply })
     }
     pub(crate) fn clipboard_supported(&self) -> Result<bool, String> {
@@ -2321,6 +2320,47 @@ fn viewport_delta_rows_from_wheel(event: SessionWheelEvent) -> i64 {
     rows.saturating_neg()
 }
 
+/// A mouse event as the actor takes it.
+pub(crate) enum PointerEvent {
+    Wheel(SessionWheelEvent),
+    Mouse(SessionMouseEvent),
+}
+
+impl From<TerminalMouseEvent> for PointerEvent {
+    fn from(event: TerminalMouseEvent) -> Self {
+        let modifiers = vt::MouseModifiers {
+            shift: event.modifiers.contains(TerminalModifiers::SHIFT),
+            ctrl: event.modifiers.contains(TerminalModifiers::CTRL),
+            alt: event.modifiers.contains(TerminalModifiers::ALT),
+        };
+        let action = match event.kind {
+            TerminalMouseEventKind::Press => vt::MouseAction::Press,
+            TerminalMouseEventKind::Release => vt::MouseAction::Release,
+            TerminalMouseEventKind::Move => vt::MouseAction::Motion,
+            TerminalMouseEventKind::Wheel => {
+                return Self::Wheel(SessionWheelEvent {
+                    modifiers,
+                    cell_col: event.cell_col,
+                    cell_row: event.cell_row,
+                    x_px: event.x_px,
+                    y_px: event.y_px,
+                    wheel_delta_x: event.wheel_delta_x,
+                    wheel_delta_y: event.wheel_delta_y,
+                });
+            }
+        };
+        let button = event.button.map(|button| match button {
+            TerminalMouseButton::Left => vt::MouseButton::Left,
+            TerminalMouseButton::Middle => vt::MouseButton::Middle,
+            TerminalMouseButton::Right => vt::MouseButton::Right,
+            TerminalMouseButton::Back => vt::MouseButton::Eight,
+            TerminalMouseButton::Forward => vt::MouseButton::Nine,
+        });
+        let any_button_pressed = !event.buttons.is_empty();
+        Self::Mouse(SessionMouseEvent { action, button, any_button_pressed, modifiers, x_px: event.x_px, y_px: event.y_px })
+    }
+}
+
 pub(crate) fn alternate_scroll_cursor_bytes_from_wheel(event: SessionWheelEvent, modes: cleat_protocol::vt::TerminalModeState) -> Vec<u8> {
     let count = wheel_tick_count(event.wheel_delta_y);
     if count == 0 {
@@ -3194,5 +3234,36 @@ pub(crate) mod submission_tests {
                 }
             }
         }
+    }
+
+    fn wheel(delta_y: f32, modifiers: vt::MouseModifiers) -> SessionWheelEvent {
+        let event = TerminalMouseEvent {
+            kind: TerminalMouseEventKind::Wheel,
+            button: None,
+            buttons: Default::default(),
+            modifiers: TerminalModifiers::empty(),
+            cell_col: 7,
+            cell_row: 3,
+            x_px: 0.0,
+            y_px: 0.0,
+            wheel_delta_x: 0.0,
+            wheel_delta_y: delta_y,
+        };
+        let PointerEvent::Wheel(event) = PointerEvent::from(event) else { panic!("a wheel event stays one") };
+        SessionWheelEvent { modifiers, ..event }
+    }
+
+    #[test]
+    fn wheel_mouse_report_uses_sgr_coordinates_and_modifiers() {
+        let modifiers = vt::MouseModifiers { shift: true, ctrl: true, alt: false };
+        let modes = cleat_protocol::vt::TerminalModeState { mouse_tracking: true, mouse_sgr: true, ..Default::default() };
+        assert_eq!(mouse_report_bytes_from_wheel(wheel(1.0, modifiers), modes).unwrap(), b"\x1b[<84;8;4M");
+    }
+
+    #[test]
+    fn alternate_scroll_wheel_uses_cursor_key_mode() {
+        let modes = cleat_protocol::vt::TerminalModeState { application_cursor_keys: true, ..Default::default() };
+        let bytes = alternate_scroll_cursor_bytes_from_wheel(wheel(-2.0, vt::MouseModifiers::default()), modes);
+        assert_eq!(bytes, b"\x1bOB\x1bOB");
     }
 }

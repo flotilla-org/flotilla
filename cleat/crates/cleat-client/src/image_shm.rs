@@ -4,7 +4,7 @@ use std::{fs::File, io};
 
 /// A successful return transfers unlink responsibility to the caller.
 #[cfg(unix)]
-pub(crate) fn create_shm(bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub fn create_shm(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use std::os::fd::{AsRawFd, FromRawFd};
     // Short enough for platforms with a 31-character POSIX shm name limit.
     let name = std::ffi::CString::new(format!("/cl-{}", &uuid::Uuid::new_v4().simple().to_string()[..24])).unwrap();
@@ -45,7 +45,7 @@ pub(crate) fn create_shm(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn create_shm(_: &[u8]) -> Result<Vec<u8>, String> {
+pub fn create_shm(_: &[u8]) -> Result<Vec<u8>, String> {
     Err("unsupported image backing: POSIX shm requires Unix".into())
 }
 
