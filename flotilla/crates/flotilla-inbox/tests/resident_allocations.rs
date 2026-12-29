@@ -2,13 +2,7 @@ mod support;
 use support::{CountedInbox as SqliteInbox, CountingLog};
 // Process-wide Rust live-allocation measurement: kept in its own test target.
 // SQLite's authoritative data/pages use its native allocator and are excluded.
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    sync::{
-        atomic::{AtomicIsize, Ordering},
-        Arc,
-    },
-};
+use std::sync::Arc;
 
 use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_inbox::{sqlite::StoreLog, InboxBackend, Rules};
@@ -16,39 +10,13 @@ use flotilla_inbox_testkit::{consumer, inbox, spec, Evidence, SessionPort, Super
 use flotilla_state_machines::machines::message::{Message, MessageBody, MessageSpec};
 use futures::TryStreamExt;
 
-struct LiveAllocator;
-static LIVE: AtomicIsize = AtomicIsize::new(0);
-// Every operation delegates to System. Track requested live Rust bytes across
-// the async caller and its sole blocking writer; no pointer is inspected.
-unsafe impl GlobalAlloc for LiveAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            LIVE.fetch_add(layout.size() as isize, Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc_zeroed(layout) };
-        if !ptr.is_null() {
-            LIVE.fetch_add(layout.size() as isize, Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size() as isize, Ordering::Relaxed);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let ptr = unsafe { System.realloc(ptr, layout, size) };
-        if !ptr.is_null() {
-            LIVE.fetch_add(size as isize - layout.size() as isize, Ordering::Relaxed);
-        }
-        ptr
-    }
-}
 #[global_allocator]
-static ALLOCATOR: LiveAllocator = LiveAllocator;
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
+/// The bytes the async caller and its sole blocking writer hold.
+fn live() -> i64 {
+    rigging_alloc::process().sum().live_bytes()
+}
 
 /// Message `n` of `block`, of the workload's size.
 fn message(block: usize, n: usize) -> MessageSpec {
@@ -59,7 +27,7 @@ fn message(block: usize, n: usize) -> MessageSpec {
 
 /// What the store alone retains of one block of the workload's messages: it holds every record's
 /// rows in memory (#5081).
-fn retained_by_the_store() -> isize {
+fn retained_by_the_store() -> i64 {
     use flotilla_schema::{NewChange, State, Timestamp};
     use flotilla_state_machines::{machines::message::MessageState, Resource, Version};
     let mut store = Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store");
@@ -73,7 +41,7 @@ fn retained_by_the_store() -> isize {
             write.insert(&name, &record, &NewChange::new("test", Timestamp(10))).expect("insert");
             write.commit().expect("commit");
         }
-        retained.push(LIVE.load(Ordering::SeqCst));
+        retained.push(live());
     }
     retained[2] - retained[1]
 }
@@ -101,10 +69,10 @@ async fn bounded_resident_allocation_workload() {
         let residency = backend.residency_blocking();
         assert!(residency.accounted_bytes <= BUDGET, "{residency:?}");
         assert_eq!(residency.pending_messages, (block + 1) * 32);
-        retained.push(LIVE.load(Ordering::SeqCst));
+        retained.push(live());
         eprintln!("messages={} retained_rust_bytes={} residency={residency:?}", (block + 1) * 32, retained[block]);
     }
-    assert!(retained[2] - retained[1] - stored < BUDGET as isize, "resident allocations plateau: {retained:?}, the store's {stored}");
+    assert!(retained[2] - retained[1] - stored < BUDGET as i64, "resident allocations plateau: {retained:?}, the store's {stored}");
     log.reset_read_counts();
     let mut pending = backend.pending(&inbox(), &consumer("a"), &Rules::default()).await.expect("pending");
     let mut count = 0;
@@ -139,24 +107,24 @@ fn calibrate() {
         artifact,
     ] {
         let template = address(&text);
-        let base = LIVE.load(Ordering::SeqCst);
+        let base = live();
         let rows: Vec<_> = (0..N).map(|_| address(&text)).collect();
-        let actual = (LIVE.load(Ordering::SeqCst) - base) as usize / N;
+        let actual = (live() - base) as usize / N;
         let charge = charges::address(&template);
         eprintln!("calibrate parsed address len={} allocated={actual} charge={charge}", text.len());
         assert!(charge >= actual, "address charge covers parsed allocation");
         black_box(&rows);
         drop(rows);
-        let base = LIVE.load(Ordering::SeqCst);
+        let base = live();
         let rows: Vec<_> = (0..N).map(|_| template.clone()).collect();
-        let actual = (LIVE.load(Ordering::SeqCst) - base) as usize / N;
+        let actual = (live() - base) as usize / N;
         eprintln!("calibrate cloned address len={} allocated={actual} charge={charge}", text.len());
         assert!(charge >= actual);
         black_box(&rows);
         drop(rows);
     }
     for (body_len, received) in [(0, false), (2048, false), (8192, false), (usize::MAX, false), (2048, true)] {
-        let base = LIVE.load(Ordering::SeqCst);
+        let base = live();
         let mut values = BTreeMap::new();
         let mut sizes = BTreeMap::new();
         let mut lru = BTreeMap::new();
@@ -224,14 +192,14 @@ fn calibrate() {
             lru.insert(n as u64, name.clone());
             values.insert(name, value);
         }
-        let actual = (LIVE.load(Ordering::SeqCst) - base) as usize / N;
+        let actual = (live() - base) as usize / N;
         eprintln!("calibrate resident body={body_len} received={received} allocated={actual} charge={}", charged / N);
         assert!(charged / N >= actual, "charge covers Home + metadata + LRU and distinct bodies");
         black_box((&values, &sizes, &lru, &receipts));
         drop((values, sizes, lru, receipts));
     }
     for bound in [false, true] {
-        let base = LIVE.load(Ordering::SeqCst);
+        let base = live();
         let mut rows = BTreeMap::new();
         let mut charged = 0;
         for n in 0..N {
@@ -244,14 +212,14 @@ fn calibrate() {
             charged += charges::binding(&inbox, &value);
             rows.insert(inbox, (value, 0usize));
         }
-        let actual = (LIVE.load(Ordering::SeqCst) - base) as usize / N;
+        let actual = (live() - base) as usize / N;
         eprintln!("calibrate binding bound={bound} allocated={actual} charge={}", charged / N);
         assert!(charged / N >= actual, "binding includes its map allocation");
         black_box(&rows);
         drop(rows);
     }
     // Actual ceiling cardinality, independent of Message bodies and SQLite caches.
-    let base = LIVE.load(Ordering::SeqCst);
+    let base = live();
     let mut pending: BTreeMap<_, BTreeMap<u64, String>> = BTreeMap::new();
     let mut charged = 0usize;
     for n in 0..500_000 {
@@ -260,7 +228,7 @@ fn calibrate() {
         charged += charges::pending(&inbox, &name, !pending.contains_key(&inbox));
         pending.entry(inbox).or_default().insert(n as u64 + 1, name);
     }
-    let actual = (LIVE.load(Ordering::SeqCst) - base) as usize;
+    let actual = (live() - base) as usize;
     eprintln!("calibrate ceiling Pending entries=500000 inboxes=46000 allocated={actual} charge={charged} cap={}", charges::PENDING_BUDGET);
     assert!(charged >= actual && charged <= charges::PENDING_BUDGET);
     black_box(&pending);

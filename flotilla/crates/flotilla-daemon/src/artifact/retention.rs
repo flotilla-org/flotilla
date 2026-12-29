@@ -54,8 +54,7 @@ impl Retention {
     pub(crate) fn apply(&mut self, event: ReadWatchEvent<Artifact>, now: DateTime<Utc>) {
         match event {
             ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) => self.insert(item, now),
-            ReadWatchEvent::Deleted(item) => self.remove(&key(&item.object.metadata.name, &item.provenance), now),
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => self.remove(&key(&tombstone.name, &provenance), now),
+            ReadWatchEvent::Deleted { tombstone, provenance } => self.remove(&key(&tombstone.name, &provenance), now),
         }
     }
 
@@ -206,7 +205,7 @@ mod tests {
         assert!(retention.referenced().contains(&digest), "another home's artifact still references it");
         assert_eq!(retention.next_deadline(), None, "nothing here expires and nothing is collectable");
 
-        retention.apply(ReadWatchEvent::Deleted(artifact("there", digest.as_str(), elsewhere)), now);
+        retention.apply(ReadWatchEvent::deleted(artifact("there", digest.as_str(), elsewhere)), now);
         assert!(retention.referenced().is_empty());
         assert!(retention.collectable(now + grace - chrono::Duration::seconds(1)).is_empty(), "within its grace");
         assert_eq!(retention.collectable(now + grace), vec![digest.clone()]);

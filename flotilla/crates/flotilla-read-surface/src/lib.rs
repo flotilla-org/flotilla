@@ -25,7 +25,7 @@ pub use value::{
 pub use watch::{Fed, FedStream};
 
 use flotilla_resources::{
-    engine_records::{KindPort, KindRecords},
+    engine_records::{Change, KindPort, KindRecords},
     unreadable::UnreadableRecord,
     ReadResourceObject, Resource, ResourceError, ResourceObject, WatchStart,
 };
@@ -416,11 +416,11 @@ impl<R: Resource> KindQueried<R> for Late<R> {
         self.kind()?.watch_caught(namespace).await
     }
 
-    async fn changed_names(
+    async fn record_changes(
         &self,
         namespace: &str,
-    ) -> Result<futures::stream::BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
-        self.kind()?.changed_names(namespace).await
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
+        self.kind()?.record_changes(namespace).await
     }
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {

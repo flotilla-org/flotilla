@@ -7,6 +7,7 @@ mod checkout_controller;
 mod checkout_records;
 mod clone_controller;
 mod crew_kinds;
+mod cursor_watch;
 mod definition_kinds;
 mod definition_records;
 mod engine_kind_resume;

@@ -2937,7 +2937,7 @@ impl AdmissionReadContext<'_> {
         }
         let namespace = context.namespace;
         // Following begins before the decision, so a publication during it is not missed.
-        let Ok(mut changes) = self.kinds.hosts.changed_names(namespace).await else {
+        let Ok(mut changes) = self.kinds.hosts.record_changes(namespace).await else {
             return self.decide_capability_placement_once(context, workflow, needs).await;
         };
         loop {

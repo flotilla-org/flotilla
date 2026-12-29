@@ -6,6 +6,7 @@ pub(super) const AGGREGATOR_CONTROLLER: &str = "aggregator";
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
     time::Duration,
@@ -32,7 +33,7 @@ use flotilla_resources::{
     attentions::Attentions,
     crew_changes::{self, CrewChange},
     Artifact, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState,
-    Project, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
+    Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::load_metrics::{attributed, caller, inherit};
 use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
@@ -102,8 +103,8 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                 return;
             }
         };
-        // Each Project's spec as last seen: its status is the pass's own write.
-        let mut specs = BTreeMap::<String, String>::new();
+        // The hash of each Project's spec as last seen: its status is the pass's own write.
+        let mut specs = BTreeMap::<String, u64>::new();
         loop {
             if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
                 warn!(%error, "bound project charter reconciliation failed");
@@ -120,6 +121,11 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                                 break;
                             }
                         }
+                        // Which specs changed is not known: reconcile, and take each as new when next seen.
+                        Some(Err(ResourceError::WatchExpired { .. })) => {
+                            specs.clear();
+                            break;
+                        }
                         // The watch reads the change again at the store's next commit.
                         Some(Err(error)) => warn!(%error, "the project watch could not read a change"),
                         None => return,
@@ -134,22 +140,16 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
     }))
 }
 
-/// Whether `event` changed a Project's spec from the one last seen in `specs`, recording it.
-fn project_spec_changed(
-    specs: &mut BTreeMap<String, String>,
-    event: &flotilla_resources::ReadWatchEvent<flotilla_resources::Project>,
-) -> bool {
-    use flotilla_resources::ReadWatchEvent;
+/// Whether `event` changed a Project's spec from the one last seen in `specs`, recording its hash.
+fn project_spec_changed(specs: &mut BTreeMap<String, u64>, event: &ReadWatchEvent<flotilla_resources::Project>) -> bool {
     match event {
-        ReadWatchEvent::Added(object) | ReadWatchEvent::Modified(object) => {
-            let spec = serde_json::to_string(&object.object.spec).unwrap_or_default();
-            specs.insert(object.object.metadata.name.clone(), spec.clone()) != Some(spec)
+        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
+            let mut spec = DefaultHasher::new();
+            serde_json::to_string(&read.object.spec).unwrap_or_default().hash(&mut spec);
+            let spec = spec.finish();
+            specs.insert(read.object.metadata.name.clone(), spec) != Some(spec)
         }
-        ReadWatchEvent::Deleted(object) => {
-            specs.remove(&object.object.metadata.name);
-            true
-        }
-        ReadWatchEvent::DeletedByName { tombstone, .. } => {
+        ReadWatchEvent::Deleted { tombstone, .. } => {
             specs.remove(&tombstone.name);
             true
         }
@@ -330,12 +330,23 @@ async fn retain(
             batch = changes.next() => {
                 let Some(events) = batch else { return "the artifact watch ended".into() };
                 let now = flotilla_resources::clock::now();
+                let mut missed = false;
                 for event in events {
-                    let event = match event {
-                        Ok(event) => event,
+                    match event {
+                        Ok(event) => retention.apply(event, now),
+                        // The log no longer reaches back to the watch: which artifacts changed is not
+                        // known, so they are read again, and the stores are looked at again for the
+                        // blobs whose last reference went unseen.
+                        Err(ResourceError::WatchExpired { .. }) => missed = true,
                         Err(error) => return format!("artifact watch: {error}"),
+                    }
+                }
+                if missed {
+                    retention = match service.retention(grace).await {
+                        Ok(retention) => retention,
+                        Err(error) => return format!("list artifacts: {error}"),
                     };
-                    retention.apply(event, now);
+                    leftovers = Some(tokio::time::Instant::now());
                 }
             }
             digest = unwritten.recv() => match digest {
@@ -891,7 +902,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
         // writes. The watch ends only with its store.
         let mut declarations: Option<BoxStream<'static, ()>> = None;
         if credential_store.is_some() {
-            match daemon.resource_reads().listed::<CredentialSpec>().watch(&namespace).await {
+            match daemon.resource_reads().listed::<CredentialSpec>().record_changes(&namespace).await {
                 Ok(watch) => declarations = Some(watch.map(|_| ()).boxed()),
                 Err(error) => error!(%error, "credential declarations cannot be watched; held credentials are judged each heartbeat"),
             }

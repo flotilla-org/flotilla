@@ -529,7 +529,8 @@ impl<H: Host> Layer<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
+    use crate::testing::{on_each_host, Headless, TestHost, PATIENCE};
+    use rigging_alloc::allocations;
     use wheelhouse_core::overview::spatial::{Branch, Tile};
     on_each_host!(observers_share_only_the_pose_and_keep_independent_images);
     fn observers_share_only_the_pose_and_keep_independent_images<H: TestHost>() {
@@ -573,12 +574,13 @@ mod tests {
         drop(a);
         show(&mut b, 0.6, 192, 5);
         assert_eq!(group.prepared.lock().unwrap().version, 3);
-        ALLOCS.set(0);
-        let tile = Tile { group: 1, cluster: 1, item: 5, ..Default::default() };
-        let pose = b.scene.pose;
-        let idle = b.step(Batch::Spatial(&[tile]), 192, 128, &mut H::window(), pose);
-        assert_eq!(idle, Step::Idle);
-        assert_eq!(ALLOCS.get(), 0);
+        let allocated = allocations(|| {
+            let tile = Tile { group: 1, cluster: 1, item: 5, ..Default::default() };
+            let pose = b.scene.pose;
+            let idle = b.step(Batch::Spatial(&[tile]), 192, 128, &mut H::window(), pose);
+            assert_eq!(idle, Step::Idle);
+        });
+        assert_eq!(allocated, 0);
     }
 
     on_each_host!(a_coalesced_wake_cannot_strand_the_final_image);
@@ -839,9 +841,7 @@ mod tests {
         let job = rx.try_recv().unwrap();
         let (labels, _) = stage.draw(&mut mesh, &job);
         tx.try_send(Delivery::Labels(job.rev, labels)).unwrap();
-        ALLOCS.set(0);
-        draw(&mut layer);
-        assert_eq!(ALLOCS.get(), 0);
+        assert_eq!(allocations(|| draw(&mut layer)), 0);
         assert_eq!(layer.pending_after(), Some(0));
         assert_eq!(layer.pick_generation(0, 1), job.generation);
         assert!(layer.displayed.is_none());
@@ -924,25 +924,26 @@ mod tests {
         };
         assert_eq!(send(&mut layer, &tiles, 0.), Step::Waiting);
         let original = rx.recv().unwrap();
-        ALLOCS.set(0);
-        for i in 1..=100 {
-            assert_eq!(send(&mut layer, &tiles, i as f32), Step::Waiting);
-            assert!(Arc::ptr_eq(&original.tiles, &rx.recv().unwrap().tiles));
-        }
-        let change = |l: &mut Layer<Headless>, tiles: &mut [Tile], id| {
-            tiles[MAX - 1].item = id;
-            assert_eq!(send(l, tiles, 100.), Step::Waiting);
-        };
-        change(&mut layer, &mut tiles, 1);
-        let worker = rx.recv().unwrap();
-        change(&mut layer, &mut tiles, 2);
-        change(&mut layer, &mut tiles, 3);
-        assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 2);
-        assert_eq!(send(&mut layer, &tiles, 100.), Step::Waiting);
-        assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 3);
-        assert_eq!(original.spatial()[MAX - 1].item, 0);
-        assert_eq!(worker.spatial()[MAX - 1].item, 1);
-        assert_eq!(ALLOCS.get(), 0);
+        let allocated = allocations(|| {
+            for i in 1..=100 {
+                assert_eq!(send(&mut layer, &tiles, i as f32), Step::Waiting);
+                assert!(Arc::ptr_eq(&original.tiles, &rx.recv().unwrap().tiles));
+            }
+            let change = |l: &mut Layer<Headless>, tiles: &mut [Tile], id| {
+                tiles[MAX - 1].item = id;
+                assert_eq!(send(l, tiles, 100.), Step::Waiting);
+            };
+            change(&mut layer, &mut tiles, 1);
+            let worker = rx.recv().unwrap();
+            change(&mut layer, &mut tiles, 2);
+            change(&mut layer, &mut tiles, 3);
+            assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 2);
+            assert_eq!(send(&mut layer, &tiles, 100.), Step::Waiting);
+            assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 3);
+            assert_eq!(original.spatial()[MAX - 1].item, 0);
+            assert_eq!(worker.spatial()[MAX - 1].item, 1);
+        });
+        assert_eq!(allocated, 0);
         eprintln!("Scene job {} bytes, tile capacity {} bytes", size_of::<Scene>(), size_of::<[Tile; MAX]>());
     }
 
@@ -989,14 +990,15 @@ mod tests {
         assert_eq!(pending.spatial(), subjects);
         assert_eq!(restored.flat(), rect);
         drop((held, pending, restored));
-        ALLOCS.set(0);
-        for _ in 0..50 {
-            assert_eq!(draw(&mut layer), Step::Waiting);
-            assert_eq!(rx.try_recv().unwrap().spatial(), subjects);
-            assert_eq!(layer.submit_flat(&rect, 256, 128, &mut 0), Step::Waiting);
-            assert_eq!(rx.try_recv().unwrap().flat(), rect);
-        }
-        assert_eq!(ALLOCS.get(), 0);
+        let allocated = allocations(|| {
+            for _ in 0..50 {
+                assert_eq!(draw(&mut layer), Step::Waiting);
+                assert_eq!(rx.try_recv().unwrap().spatial(), subjects);
+                assert_eq!(layer.submit_flat(&rect, 256, 128, &mut 0), Step::Waiting);
+                assert_eq!(rx.try_recv().unwrap().flat(), rect);
+            }
+        });
+        assert_eq!(allocated, 0);
         assert_eq!(std::mem::size_of::<FlatTile>(), 72);
         assert_eq!(std::mem::offset_of!(FlatTile, label_bottom), 36);
         assert_eq!(std::mem::offset_of!(FlatTile, cluster), 40);
@@ -1012,17 +1014,17 @@ mod tests {
         let step = |l: &mut Layer<Headless>, tiles: &[FlatTile]| l.submit_flat(tiles, 1024, 768, &mut 0);
         assert_eq!(step(&mut layer, &parts), Step::Waiting);
         layer.shown = rx.recv().unwrap().rev;
-        ALLOCS.set(0);
-        for _ in 0..1000 {
-            assert_eq!(step(&mut layer, &parts), Step::Idle);
-        }
-        let idle = ALLOCS.get();
-        ALLOCS.set(0);
-        for i in 1..1001 {
-            parts[0].group = i;
-            assert_eq!(step(&mut layer, &parts), Step::Waiting);
-        }
-        let busy = ALLOCS.get();
+        let idle = allocations(|| {
+            for _ in 0..1000 {
+                assert_eq!(step(&mut layer, &parts), Step::Idle);
+            }
+        });
+        let busy = allocations(|| {
+            for i in 1..1001 {
+                parts[0].group = i;
+                assert_eq!(step(&mut layer, &parts), Step::Waiting);
+            }
+        });
         assert_eq!(rx.recv().unwrap().flat()[0].group, 1);
         assert_eq!(step(&mut layer, &parts), Step::Waiting);
         assert_eq!(rx.recv().unwrap().flat()[0].group, 1000);
