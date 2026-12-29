@@ -231,6 +231,13 @@ for 10 minutes of successful observations is reclaimed by immutable container
 ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
 
+The short-lived containers the daemon starts to ask an image for its tools'
+versions (`flotilla-observation-<uuid>`) are labelled with the host's ID
+(`flotilla.observation.owner`) and the daemon's run (`flotilla.observation.run`).
+When it starts, the daemon removes those of its own earlier runs that a stop
+left behind, and no other host's. Those an older build left carry no label and
+are never removed: remove them with `docker rm`.
+
 Each environment provider is swept on its own: one that cannot list its
 environments stops no other's sweep. A drydockd also lists sandboxes the
 account's other clients made (a person's own `drydock` launches), under labels

@@ -110,6 +110,35 @@ fn container_name(id: &EnvironmentId) -> String {
     format!("flotilla-env-{id}")
 }
 
+/// The host whose daemon started an observation container, and which run of that daemon.
+const OBSERVATION_OWNER_LABEL: &str = "flotilla.observation.owner";
+const OBSERVATION_RUN_LABEL: &str = "flotilla.observation.run";
+
+/// Whose observation containers a provider starts, and whether it has removed those that earlier
+/// runs of its daemon left.
+struct Observations {
+    /// Unset for a provider that no daemon runs, whose containers carry no labels.
+    owner: std::sync::OnceLock<String>,
+    run: String,
+    cleared: tokio::sync::OnceCell<()>,
+}
+
+impl Default for Observations {
+    fn default() -> Self {
+        Self { owner: Default::default(), run: uuid::Uuid::new_v4().to_string(), cleared: Default::default() }
+    }
+}
+
+impl Observations {
+    fn labels(&self) -> Vec<String> {
+        let Some(owner) = self.owner.get() else { return Vec::new() };
+        [(OBSERVATION_OWNER_LABEL, owner), (OBSERVATION_RUN_LABEL, &self.run)]
+            .into_iter()
+            .flat_map(|(label, value)| ["--label".to_string(), format!("{label}={value}")])
+            .collect()
+    }
+}
+
 /// One line per container: `<id> <name>`, then the environment, source image and
 /// provisioned mounts labels, tab-separated.
 const LIST_FORMAT: &str = r#"{{.ID}} {{.Names}}\t{{.Label "flotilla.environment"}}\t{{if .Label "flotilla.source_image"}}{{.Label "flotilla.source_image"}}{{else}}{{.Image}}{{end}}\t{{.Label "flotilla.provisioned_mounts"}}"#;
@@ -553,6 +582,7 @@ fn protected_git_mount(mount: &ProvisionedMount) -> bool {
 pub(super) struct DockerEnvironmentProviderInner {
     pub(super) runner: Arc<dyn CommandRunner>,
     vessels: Option<DockerVessels>,
+    observations: Observations,
     #[cfg(unix)]
     agent_settings: DockerAgentSettings,
     #[cfg(unix)]
@@ -573,6 +603,7 @@ impl DockerEnvironmentProviderInner {
         Self {
             runner,
             vessels: None,
+            observations: Observations::default(),
             #[cfg(unix)]
             agent_settings: DockerAgentSettings {
                 runtime_root: PathBuf::from("/tmp/flotilla-drydock"),
@@ -1290,6 +1321,7 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
         let context = context.with_base(self.image_base(image, context.accounts()).await?);
         let name = format!("flotilla-observation-{}", uuid::Uuid::new_v4());
         let mut command = ["run", "--rm"].map(str::to_string).to_vec();
+        command.extend(self.inner.observations.labels());
         command.extend(devices.iter().flat_map(|device| ["--device".to_string(), device.clone()]));
         let options =
             ["--name", &name, "--pull=never", "--network=none", "--workdir", "/", "--tmpfs", "/tmp", "--entrypoint", "env", image]
@@ -1306,6 +1338,32 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
             false,
         )
         .await
+    }
+
+    /// `--rm` removes a container when it ends, so one that a stopping daemon's `docker run` had
+    /// created and not yet started stays, and holds its image.
+    async fn clear_earlier_runs(&self, owner: &str) -> Result<(), String> {
+        let observations = &self.inner.observations;
+        let owner = observations.owner.get_or_init(|| owner.to_string());
+        let clear = || async {
+            let runner = self.inner.runner.as_ref();
+            let filter = format!("label={OBSERVATION_OWNER_LABEL}={owner}");
+            let format = format!(r#"{{{{.ID}}}}\t{{{{.Label "{OBSERVATION_RUN_LABEL}"}}}}"#);
+            let listed = look(runner, &["ps", "-a", "--no-trunc", "--filter", &filter, "--format", &format]).await?;
+            let earlier: Vec<&str> = listed
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .filter(|(_, run)| *run != observations.run)
+                .map(|(id, _)| id)
+                .collect();
+            if earlier.is_empty() {
+                return Ok(());
+            }
+            look(runner, &[&["rm", "--force"], earlier.as_slice()].concat()).await?;
+            tracing::info!(containers = ?earlier, "removed the observation containers an earlier run left");
+            Ok(())
+        };
+        observations.cleared.get_or_try_init(clear).await.copied()
     }
 }
 
