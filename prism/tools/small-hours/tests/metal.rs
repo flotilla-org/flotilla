@@ -110,7 +110,9 @@ fn check_replay(pen: Pen) -> Vec<u8> {
         ..seat()
     };
     // Asleep, first dawn, leaving a mouth, the fastest stretch, and the hiccup.
-    for t in [1., 11.125, 13.375, 16.1875, 21.125, 26.375] {
+    for t in [
+        1., 2.75, 10.625, 12.875, 15.6875, 17.0625, 20.6875, 21.125, 26.375,
+    ] {
         let reference = stage.shoot(t, None);
         let aside = stage.shoot(t, Some(other));
         assert!(differing(&reference, &aside) > reference.len() / 8);
@@ -132,5 +134,5 @@ fn check_replay(pen: Pen) -> Vec<u8> {
             "fresh at {t}"
         );
     }
-    stage.shoot(16.17, None)
+    stage.shoot(15.67, None)
 }
