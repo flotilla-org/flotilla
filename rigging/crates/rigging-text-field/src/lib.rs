@@ -136,10 +136,6 @@ impl TextField {
         &self.text
     }
 
-    pub fn limit(&self) -> usize {
-        self.limit
-    }
-
     /// Changes whenever the text does.
     pub fn revision(&self) -> u64 {
         self.revision
