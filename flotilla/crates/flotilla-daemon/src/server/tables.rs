@@ -11,6 +11,8 @@ mod read;
 mod row;
 #[cfg(test)]
 pub(crate) mod summary_tests;
+#[cfg(test)]
+mod watch_tests;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 pub(crate) use encode::{Carrier, Sent};
 use flotilla_address::Address;
