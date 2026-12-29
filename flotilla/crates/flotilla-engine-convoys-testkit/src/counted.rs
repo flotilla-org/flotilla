@@ -327,6 +327,11 @@ impl ConvoyRecords for CountedConvoys {
         self.records.every()
     }
 
+    fn open(&self) -> Result<ConvoyListing, String> {
+        Meter::count(&self.meter.convoy_listings);
+        self.records.open()
+    }
+
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
         Meter::count(&self.meter.convoys);
         self.records.launches_of(of, project)

@@ -133,21 +133,18 @@ impl Defined for WorkflowTemplate {
 /// root's change re-reads its home's definitions.
 const ROOT: KindCode = <flotilla_state_machines::Resource<ManifestRoot> as Kind>::CODE;
 
-/// The codes the records are read from: the definition kinds, and the root.
-fn followed() -> Vec<KindCode> {
-    vec![
-        ForgeDefinition::CODE,
-        FleetDesignationDefinition::CODE,
-        CredentialSpecDefinition::CODE,
-        CredentialGrantDefinition::CODE,
-        CrewDefaultsDefinition::CODE,
-        ImageLayerDefinition::CODE,
-        WorkflowTemplateDefinition::CODE,
-        ConvoyEnsureDefinition::CODE,
-        DispatchWeightsDefinition::CODE,
-        ROOT,
-    ]
-}
+/// The codes of the definition kinds. Each is read with the root's.
+const KINDS: [KindCode; 9] = [
+    ForgeDefinition::CODE,
+    FleetDesignationDefinition::CODE,
+    CredentialSpecDefinition::CODE,
+    CredentialGrantDefinition::CODE,
+    CrewDefaultsDefinition::CODE,
+    ImageLayerDefinition::CODE,
+    WorkflowTemplateDefinition::CODE,
+    ConvoyEnsureDefinition::CODE,
+    DispatchWeightsDefinition::CODE,
+];
 
 /// One kind's records at every home, by name and home.
 type Held<R> = BTreeMap<(String, String), Record<R>>;
@@ -234,8 +231,11 @@ pub struct EngineDefinitions {
     home: String,
     log: PlainLog,
     reads: StoreReads,
-    // One follower for every watcher of these records on this daemon.
-    changes: SharedChanges,
+    // One follower of each kind for every watcher of it on this daemon, by the kind's code: a write
+    // of one kind wakes no reader of another.
+    changes: BTreeMap<KindCode, SharedChanges>,
+    // The credential declarations and their grants, which are read together.
+    credential_changes: SharedChanges,
     clock: Arc<dyn flotilla_resources::Clock>,
 }
 
@@ -251,7 +251,12 @@ impl EngineDefinitions {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
         Ok(Self {
-            changes: SharedChanges::new(Arc::clone(&service), followed(), "definitions"),
+            changes: KINDS.into_iter().map(|kind| (kind, SharedChanges::new(Arc::clone(&service), [kind, ROOT], "definitions"))).collect(),
+            credential_changes: SharedChanges::new(
+                Arc::clone(&service),
+                [CredentialSpecDefinition::CODE, CredentialGrantDefinition::CODE, ROOT],
+                "credential definitions",
+            ),
             reads: StoreReads::new(service.store()),
             home,
             log,
@@ -261,6 +266,12 @@ impl EngineDefinitions {
 
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
+    }
+
+    /// A tick for each pass that finds `kind`, or a manifest root, changed after this call.
+    fn ticks(&self, kind: KindCode) -> Result<BoxStream<'static, ()>, String> {
+        let changes = self.changes.get(&kind).ok_or_else(|| format!("no definitions are followed for kind {kind:?}"))?;
+        changes.subscribe().map_err(|error| error.to_string())
     }
 
     fn write<K: Definition>(
@@ -403,7 +414,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
-        self.changes.subscribe().map_err(|error| error.to_string())
+        self.ticks(<R::Stored as Kind>::CODE)
     }
 }
 
@@ -422,7 +433,7 @@ impl flotilla_resources::forge_records::ForgeRecords for EngineDefinitions {
 
     async fn changes(&self) -> Result<BoxStream<'_, Result<flotilla_resources::ForgeSpec, String>>, String> {
         use futures::StreamExt;
-        let ticks = self.changes.subscribe().map_err(|error| error.to_string())?;
+        let ticks = self.ticks(ForgeDefinition::CODE)?;
         let known = forges(&self.reads.viewed()?, &self.home)?;
         Ok(futures::stream::unfold((ticks, known), move |(mut ticks, mut known)| async move {
             loop {
@@ -488,7 +499,7 @@ impl CredentialView {
 impl flotilla_resources::credential_records::CredentialRecords for EngineDefinitions {
     async fn changes(&self) -> Result<BoxStream<'_, Result<flotilla_resources::credential_records::CredentialChange, String>>, String> {
         use futures::StreamExt;
-        let ticks = self.changes.subscribe().map_err(|error| error.to_string())?;
+        let ticks = self.credential_changes.subscribe().map_err(|error| error.to_string())?;
         let known = CredentialView::of(&self.reads.viewed()?, &self.home)?;
         Ok(futures::stream::unfold((ticks, known), move |(mut ticks, mut known)| async move {
             loop {

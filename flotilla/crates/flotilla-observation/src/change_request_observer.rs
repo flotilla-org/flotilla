@@ -369,9 +369,14 @@ impl ChangeRequestRefresher {
                             // changes. Bound the drain so a busy source cannot starve it.
                             for _ in 0..64 {
                                 match events.next().now_or_never() {
-                                    Some(Some(Ok(event))) => {
-                                        absorb(event, &demands, &mut convoys_changed, &mut election_due, &mut changed, &mut checkout_changes)
-                                    }
+                                    Some(Some(Ok(event))) => absorb(
+                                        event,
+                                        &demands,
+                                        &mut convoys_changed,
+                                        &mut election_due,
+                                        &mut changed,
+                                        &mut checkout_changes,
+                                    ),
                                     Some(Some(Err(error))) => {
                                         tracing::warn!(%error, "change request convoy demand watch failed; relisting");
                                         break 'reconcile;

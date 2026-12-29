@@ -34,6 +34,7 @@ flotilla-schema-sqlite-testkit = {workspace = true}
 flotilla-store-testkit = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 hegeltest = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 tempfile = {workspace = true}
 
 [lints.rust.unexpected_cfgs]

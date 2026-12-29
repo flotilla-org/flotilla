@@ -238,6 +238,12 @@ impl ConvoyRecords for EngineConvoyRecords {
         newest.map_or(Ok(None), |launch| self.record(launch))
     }
 
+    fn open(&self) -> Result<ConvoyListing, String> {
+        let read = self.read()?;
+        let named = reads::open_names(&read.in_place()).map_err(|error| format!("engine convoys: {error}"))?;
+        self.listing_of(&read, named, Retired::Skip)
+    }
+
     fn open_in(&self, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
         self.indexed(&format!("open launches in {project}"), ConvoySpec::open_by_project(&address))

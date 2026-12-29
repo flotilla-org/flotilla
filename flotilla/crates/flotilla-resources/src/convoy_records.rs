@@ -769,6 +769,13 @@ pub trait ConvoyRecords: Send + Sync {
             .retain(|record| record.subjects.iter().any(|linked| linked.subject == subject) || record.unlinked.contains(&subject));
         Ok(listing)
     }
+    /// Every home's launches that have not ended; one that cannot be read is listed as unreadable.
+    /// The default filters [`ConvoyRecords::every`].
+    fn open(&self) -> Result<ConvoyListing, String> {
+        let mut listing = self.every()?;
+        listing.records.retain(|record| record.ended.is_none());
+        Ok(listing)
+    }
     /// Every home's launches in `project` that have not ended, read through the kind's
     /// `open_by_project` index; one that cannot be read is listed as unreadable. The default
     /// filters [`ConvoyRecords::every`], for a port that keeps no index.

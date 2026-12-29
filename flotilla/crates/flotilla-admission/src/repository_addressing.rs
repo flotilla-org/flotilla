@@ -604,4 +604,39 @@ mod tests {
         engine.finish(&launch, Ending::Lost(live.to_str().expect("path")));
         assert!(local_checkouts_with_lifecycle_reads(&observed, "test", "local", reads).await.expect("lost").is_empty());
     }
+
+    // Behaviour: the checkouts on this host are read whatever number of others ended here: what
+    // resolving a path decodes does not grow with those.
+    #[tokio::test]
+    async fn local_checkouts_read_no_ended_checkout() {
+        let key = RepositoryKey("github.com/acme/widgets".into());
+        let read_with = async |ended: usize| {
+            let engine = engine_on("local");
+            let request = |name: &str| {
+                let spec = flotilla_resources::CheckoutWorktreeSpec {
+                    repo_ref: key.clone(),
+                    env_ref: "host-direct".into(),
+                    r#ref: name.into(),
+                    base_ref: None,
+                    target_path: format!("/work/{name}"),
+                    clone_ref: "source".into(),
+                };
+                engine.request(name, &CheckoutSpec::Worktree(spec), None)
+            };
+            for n in 0..ended {
+                let name = format!("ended-{n}");
+                engine.finish(&request(&name), Ending::Lost(&format!("/work/{name}")));
+            }
+            engine.finish(&request("live"), Ending::Ready("/work/live"));
+            let discovered = DiscoveredCheckouts::default();
+            let read = local_checkouts_with_lifecycle_reads(&discovered, "test", "local", engine.reads.as_ref());
+            let (read, counts) = flotilla_schema::reads::measure(read).await;
+            let names = read.expect("read").into_iter().map(|checkout| checkout.metadata.name).collect::<Vec<_>>();
+            assert_eq!(names, ["live"]);
+            counts.values().map(|kind| kind.decoded).sum::<u64>()
+        };
+        let few = read_with(1).await;
+        assert!(few > 0, "the live checkout is read");
+        assert_eq!(read_with(40).await, few);
+    }
 }

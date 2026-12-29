@@ -485,9 +485,7 @@ impl CheckoutRecords for EngineCheckouts {
 
     fn here(&self) -> Result<Vec<CheckoutRecord>, String> {
         let home = [self.home().to_owned()];
-        self.reads
-            .read(|read| self.scanned(read, &home, Self::record))
-            .map_err(|error| format!("engine checkouts at {}: {error}", home[0]))
+        self.reads.read(|read| self.scanned(read, &home, Self::record)).map_err(|error| format!("engine checkouts at {}: {error}", home[0]))
     }
 
     fn every(&self) -> Result<Vec<CheckoutRecord>, String> {

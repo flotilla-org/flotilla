@@ -2486,9 +2486,11 @@ impl InProcessDaemon {
     async fn repository_has_live_checkouts(&self, repository: &RepositoryKey) -> Result<bool, String> {
         let reads = self.lifecycle_reads();
         let repository = repository.clone();
-        let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.launches(flotilla_resources::checkout_records::Launches::LiveOf(&repository))))
-            .await
-            .map_err(|error| error.to_string())??;
+        let launches = tokio::task::spawn_blocking(carry(move || {
+            reads.checkouts()?.launches(flotilla_resources::checkout_records::Launches::LiveOf(&repository))
+        }))
+        .await
+        .map_err(|error| error.to_string())??;
         Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.reading.ended()))
     }
 

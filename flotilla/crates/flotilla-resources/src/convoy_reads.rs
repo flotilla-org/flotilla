@@ -310,7 +310,7 @@ pub fn listed(reads: &dyn LifecycleReads) -> Result<ConvoyReads, String> {
 
 /// Every convoy that is not over, at every home.
 pub fn live(reads: &dyn LifecycleReads) -> Result<ConvoyReads, String> {
-    live_among(reads, reads.convoys()?.every()?)
+    live_among(reads, reads.convoys()?.open()?)
 }
 
 /// The convoys of `project` that are not over, at every home.

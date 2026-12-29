@@ -1624,7 +1624,8 @@ impl ConvoyVesselWake {
     }
 
     /// The convoy, and what its vessels' plans read of it now, that changed record `composed`
-    /// names; none when it names no convoy, and no facts when the convoy is gone.
+    /// names; none when it names no convoy, and no facts when the convoy is gone or has no live
+    /// launch here.
     async fn planning(&self, composed: Composed) -> Result<Option<(String, Option<Box<PlanningFacts>>)>, String> {
         let reads = Arc::clone(&self.reads);
         tokio::task::spawn_blocking(carry(move || {
@@ -1643,6 +1644,12 @@ impl ConvoyVesselWake {
                     }
                 }
             };
+            // Nothing here plans for a convoy with no live launch here, whatever it reads as.
+            let vessels = reads.vessels()?;
+            let serves = |vessel: &VesselRecord| vessel.home == vessels.home() && !vessel.reading.ended();
+            if !vessels.of_convoy(&convoy)?.iter().any(serves) {
+                return Ok(Some((convoy, None)));
+            }
             let read = convoy_reads::named(reads.as_ref(), &convoy, Some(&home))?;
             if let Some(launch) = read.unreadable.first() {
                 return Err(format!("convoy {convoy} at {home} cannot be read: {}", launch.reason));
