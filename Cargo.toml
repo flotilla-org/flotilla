@@ -180,7 +180,7 @@ binnacle-ratatui = {path = "binnacle/crates/binnacle-ratatui"}
 binnacle-surface = {path = "binnacle/crates/binnacle-surface"}
 binnacle-testkit = {path = "binnacle/crates/binnacle-testkit"}
 binnacle-wasm = {path = "binnacle/crates/binnacle-wasm"}
-bip39 = {version = "2", default-features = false}
+bip39 = {version = "2", default-features = false, features = ["zeroize"]}
 bitflags = {version = "2", default-features = false}
 block2 = "0.5"
 bon = "3"

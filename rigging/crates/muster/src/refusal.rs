@@ -12,6 +12,8 @@ pub enum Refusal {
     PayloadType(String),
     #[error("it can't be read: {0}")]
     Unreadable(String),
+    #[error("it is not in the one encoding its content has")]
+    OddlyEncoded,
     #[error("{0} is of an algorithm this build doesn't know")]
     UnknownAlgorithm(Key),
     #[error("{0} is not a usable key")]

@@ -6,15 +6,17 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+
 use common::{Memory, keep, keeper, name, project};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use flotilla_cbor::{Bytes, DEFAULT_LIMITS, from_slice, to_vec};
 use muster::{
     Author, Device, DeviceAction, FleetId, Key, Membership, Offer, OfferedThing, Outcome, PersonId, RecoveryCode, Refusal, RosterAction,
     SecretKey, Signature, Signed, Worker, WorkerKind, begin_fleet, begin_person, check_number,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Vectors {
@@ -156,8 +158,8 @@ fn records() -> Vec<(&'static str, Signed)> {
     let action = DeviceAction::RemoveDevice { device: kiwi.key() };
     let remove = lab_keeper.draft_device_change(&robert, &phone.key(), action, &at(3)).expect("remove");
     keep(&mut lab_keeper, note("a device is removed", remove.sign(&[&phone]).expect("signed")));
-    let action = lab_keeper.settlement(&lab, &robert, None).expect("a settlement");
-    note("a list is settled", change(&lab_keeper, &lab, &robert, &phone, action, 18));
+    let settle = lab_keeper.draft_settlement(&lab, &by(&robert, &phone), &robert, None, &BTreeSet::new(), &at(18)).expect("a settlement");
+    note("a list is settled", settle.sign(&[&phone]).expect("signed"));
 
     let studio = secret("james studio");
     let mut other_keeper = keeper();
@@ -219,6 +221,11 @@ fn refused() -> Vec<(&'static str, Signed)> {
         ("a key that is the identity point", with(&ed25519(&identity), nobody.clone())),
         ("a key of small order", with(&ed25519(&order_four), nobody.clone())),
         ("a key spelled a second way", with(&ed25519(&respelled), nobody)),
+        ("a usable point spelled a second way", with(&second_spelling(), vec![0; 64])),
+        ("a signature whose R is of small order", {
+            let sig = without_nonce(&SigningKey::from_bytes(&Sha256::digest("phone").into()), &message(&good));
+            Signed { signatures: vec![Signature { key: secret("phone").key(), sig: Bytes(sig) }], ..good.clone() }
+        }),
         ("a key of another algorithm", with(&"p256:02ab".parse().expect("a key"), vec![0; 64])),
         ("a short signature", with(&secret("phone").key(), vec![0; 63])),
         ("another key's signature under this key's name", {
@@ -232,6 +239,33 @@ fn refused() -> Vec<(&'static str, Signed)> {
             signed
         }),
     ]
+}
+
+/// A y past the field's prime names the point that y less the prime does. Few points have one.
+fn second_spelling() -> Key {
+    let spelled = |y: u8| format!("{:02x}{}7f", 0xed + y, "ff".repeat(30));
+    let good = |hex: &String| VerifyingKey::from_bytes(&array(hex)).is_ok_and(|key| !key.is_weak());
+    let hex = (2..19).map(spelled).find(good).expect("a point of large order");
+    format!("ed25519:{hex}").parse().expect("a key")
+}
+
+/// A signature made as if the secret nonce were 0, which satisfies the bare equation.
+fn without_nonce(key: &SigningKey, message: &[u8]) -> Vec<u8> {
+    let mut r = [0; 32];
+    r[0] = 1;
+    let k = Sha512::new().chain_update(r).chain_update(key.verifying_key()).chain_update(message).finalize();
+    let a = key.to_scalar();
+    let mut s = a;
+    s -= a;
+    for bit in (0..512).rev() {
+        s += s;
+        if k[bit / 8] >> (bit % 8) & 1 == 1 {
+            s += a;
+        }
+    }
+    let sig = [r, s.to_bytes()].concat();
+    key.verifying_key().verify(message, &sig.as_slice().try_into().expect("64 bytes")).expect("a loose check takes it");
+    sig
 }
 
 fn message(signed: &Signed) -> Vec<u8> {

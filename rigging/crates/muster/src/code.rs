@@ -34,7 +34,8 @@ impl RecoveryCode {
 
     /// Reads words as a person types them: any case, any spacing.
     pub fn from_words(words: &str) -> Result<Self, NotACode> {
-        let words = Zeroizing::new(words.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase());
+        let mut words = Zeroizing::new(words.split_whitespace().flat_map(|word| [" ", word]).skip(1).collect::<String>());
+        words.make_ascii_lowercase();
         let count = words.split(' ').filter(|word| !word.is_empty()).count();
         if count != 12 {
             return Err(NotACode::WordCount(count));

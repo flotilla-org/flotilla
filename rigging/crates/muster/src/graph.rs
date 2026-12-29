@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{ChangeId, Signed};
 
+/// The most changes a new one names as those it follows. Two such lists fit in one payload.
+const MOST_HEADS: usize = 256;
+
 /// A set of changes in one record, by their places in its graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Places(Vec<u64>);
@@ -78,6 +81,21 @@ impl<T> Graph<T> {
     /// Whether the change at `later` follows the one at `earlier`.
     pub fn follows(&self, later: usize, earlier: usize) -> bool {
         self.nodes[later].past.contains(earlier)
+    }
+
+    /// The newest of `needed` and `places` together. If they are too many for one change, as when a
+    /// device has flooded the record, `needed` goes first and then whatever came earliest: a
+    /// removal of whoever did it must always fit.
+    pub fn heads(&self, needed: impl IntoIterator<Item = usize>, places: impl IntoIterator<Item = usize>) -> BTreeSet<ChangeId> {
+        let needed: BTreeSet<_> = needed.into_iter().collect();
+        let place = |id: &ChangeId| self.place(id).expect("a change in the graph");
+        let all = self.newest(needed.iter().copied().chain(places).collect::<BTreeSet<_>>());
+        if all.len() <= MOST_HEADS {
+            return all;
+        }
+        let first: BTreeSet<_> = self.newest(needed).iter().map(place).collect();
+        let rest: BTreeSet<_> = all.iter().map(place).filter(|place| !first.contains(place)).collect();
+        self.newest(first.into_iter().chain(rest).take(MOST_HEADS))
     }
 
     /// The newest of `places`: those no other of them follows.

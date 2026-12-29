@@ -18,9 +18,6 @@ use crate::{
     roster::{Member, Roster, RosterNode},
 };
 
-/// How many changes may wait for others at once. One more is turned away, to be sent again.
-const MOST_WAITING: usize = 1024;
-
 /// Holds device lists and rosters, checks every change to them, and answers from them.
 #[derive(Debug)]
 pub struct Keeper<S> {
@@ -50,8 +47,6 @@ pub enum Outcome {
     HadIt,
     /// It is held in memory until what it needs arrives.
     Waiting(WaitingFor),
-    /// Too much is waiting already. It can be sent again.
-    NoRoom,
     Refused(Refusal),
 }
 
@@ -140,9 +135,9 @@ impl<S: Store> Keeper<S> {
                 }
                 opened.push(change);
             }
-            // What matters of the past is which changes were seen while their author's device was
-            // listed. Only a change that can unlist one makes it necessary to look before it.
-            if opened.iter().any(|change| change.body.can_unlist()) {
+            // What matters of the past is which changes were seen while the devices that signed them
+            // were listed. Until something can unlist one, there is no need to look.
+            if !opened.iter().all(|change| change.body.only_adds()) {
                 keeper.work_out(&mem::take(&mut touched));
             }
             let mut unplaced = Vec::new();
@@ -179,7 +174,7 @@ impl<S: Store> Keeper<S> {
         self.store
     }
 
-    /// Takes changes delivered together, in any order, from anyone. There is a receipt for each,
+    /// Takes changes delivered together, in any order, from anyone. There is one receipt for each,
     /// and for each earlier one that was waiting and is now decided.
     ///
     /// After an error from the store, open a new keeper on it: this one can't tell whether the
@@ -213,7 +208,6 @@ impl<S: Store> Keeper<S> {
                     Placing::Placed => Outcome::Kept,
                     Placing::HadIt => Outcome::HadIt,
                     Placing::Refuse(refusal) => Outcome::Refused(refusal),
-                    Placing::Wait(_) if still.len() >= MOST_WAITING => Outcome::NoRoom,
                     Placing::Wait(what) => {
                         still.insert(id.clone(), by_id[&id].clone());
                         if waited.contains(&id) {
@@ -478,7 +472,8 @@ impl<S: Store> Keeper<S> {
             let mut lists_it = starts.filter(|start| list.devices(*start, None).present.contains_key(by));
             lists_it.next().ok_or_else(|| Refusal::NoLongerListed(by.clone()))?
         };
-        let change = DeviceChange { list: Some(person.clone()), after: list.heads(start), by: by.clone(), at: at.to_owned(), action };
+        let after = list.heads(start, by, &action);
+        let change = DeviceChange { list: Some(person.clone()), after, by: by.clone(), at: at.to_owned(), action };
         let draft = Unsigned::new(DEVICE_CHANGE, &change, device_change_signers(&change)?)?;
         let opened = open_offers_of_device_change(&change)?;
         let past = list.graph.up_to(&change.after).ok_or(Refusal::NotAllHeld)?;
@@ -487,10 +482,15 @@ impl<S: Store> Keeper<S> {
     }
 
     /// A change to a fleet's roster, for `by.device` to sign. It is refused now if a keeper would
-    /// refuse it, or not count it, later.
+    /// refuse it, or not count it, later. For a settlement, see [`Keeper::draft_settlement`].
     pub fn draft_roster_change(&self, fleet: &FleetId, by: &Author, action: RosterAction, at: &str) -> Result<Unsigned, Refusal> {
+        self.draft(fleet, by, action, &BTreeSet::new(), at)
+    }
+
+    fn draft(&self, fleet: &FleetId, by: &Author, action: RosterAction, keep: &BTreeSet<ChangeId>, at: &str) -> Result<Unsigned, Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
-        let change = RosterChange { roster: Some(fleet.clone()), after: roster.heads(), by: by.clone(), at: at.to_owned(), action };
+        let after = roster.heads(by, &action, keep)?;
+        let change = RosterChange { roster: Some(fleet.clone()), after, by: by.clone(), at: at.to_owned(), action };
         let draft = Unsigned::new(ROSTER_CHANGE, &change, roster_change_signers(&change)?)?;
         let offer = open_offer_of_roster_change(&change)?;
         if let Some(RosterOffer::Person(offer, by)) = &offer
@@ -503,13 +503,26 @@ impl<S: Store> Keeper<S> {
             Placing::Refuse(refusal) => refusal,
             _ => Refusal::NotAllHeld,
         })?;
-        roster.check_draft(&node)?;
+        roster.check_draft(&node, &past)?;
         Ok(draft)
     }
 
-    /// What `fleet` settles by taking `person`'s device list as this keeper now has it. In a
-    /// disputed recovery, `recovery` is the one to settle on, and someone else must sign it.
-    pub fn settlement(&self, fleet: &FleetId, person: &PersonId, recovery: Option<&ChangeId>) -> Result<RosterAction, Refusal> {
+    /// Settles what [`Keeper::unsettled`] names, by taking `person`'s device list as this keeper now
+    /// has it. In a disputed recovery, `recovery` is the one to settle on, and someone else must
+    /// sign.
+    ///
+    /// It ends every change that a device now gone signed and this keeper has set aside, but for
+    /// those in `keep`. A keeper that heard of everything late has set aside the good with the bad,
+    /// so whoever signs should be shown them.
+    pub fn draft_settlement(
+        &self,
+        fleet: &FleetId,
+        by: &Author,
+        person: &PersonId,
+        recovery: Option<&ChangeId>,
+        keep: &BTreeSet<ChangeId>,
+        at: &str,
+    ) -> Result<Unsigned, Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
         let list = self.lists.get(person).ok_or(Refusal::NotHeld)?;
         let paths = list.paths();
@@ -533,7 +546,8 @@ impl<S: Store> Keeper<S> {
             });
             disputed.map_or(Refusal::NotThere, Refusal::WhichRecovery)
         })?;
-        Ok(RosterAction::Settle { person: person.clone(), heads: list.settled_heads(path) })
+        let heads = list.settled_heads(path, roster.speakers(person));
+        self.draft(fleet, by, RosterAction::Settle { person: person.clone(), heads }, keep, at)
     }
 }
 

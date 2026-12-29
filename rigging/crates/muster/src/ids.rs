@@ -154,11 +154,6 @@ impl PersonId {
         address(PERSON, self.0.as_str())
     }
 
-    /// The person's device whose key this is.
-    pub fn device_address(&self, key: &Key) -> Address {
-        self.address().child(DEVICE, key.fingerprint().as_str()).expect("a fingerprint is a segment value")
-    }
-
     /// The person `address` names, if it is a person's address and nothing more.
     pub fn from_address(address: &Address) -> Option<Self> {
         let whole = address.kind() == PERSON && address.segments().len() == 1 && address.about().is_none();

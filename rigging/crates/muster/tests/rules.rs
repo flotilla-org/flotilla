@@ -246,11 +246,12 @@ mod flows {
         sync(&keeper, &mut late, &lab);
         assert_eq!(fleet_labels(&late, &lab, &robert), [""; 0]);
         assert_eq!(who(&late, &lab, "laptop"), Who::NotKnown);
-        assert!(matches!(late.settlement(&lab, &robert, None), Err(Refusal::WhichRecovery(which)) if which == both));
+        assert!(
+            matches!(settlement(&late, &lab, (&james, "studio"), &robert, None, &[]), Err(Refusal::WhichRecovery(which)) if which == both)
+        );
 
         // Neither claimant can settle it.
-        let claim = there.settlement(&lab, &robert, None).expect("a settlement");
-        let claim = roster_change(&there, &lab, &robert, "thief", claim).expect("a draft");
+        let claim = settlement(&there, &lab, (&robert, "thief"), &robert, None, &[]).expect("a draft");
         keep(&mut there, claim.clone());
         keep(&mut keeper, claim);
         assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
@@ -306,6 +307,161 @@ mod flows {
         }
     }
 
+    /// Nor can the thief's recovery bring its own witness.
+    #[test]
+    fn whoever_a_disputed_recovery_added_cant_settle_it() {
+        for knew_the_fleet in [false, true] {
+            let Lab { mut keeper, robert, james, lab, .. } = lab();
+            let mut late = if knew_the_fleet { copy(&keeper) } else { common::keeper() };
+            let mut thiefs = copy(&keeper);
+            let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+            let real = keep(&mut keeper, real);
+            let stolen = recover(&thiefs, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+            let stolen = keep(&mut thiefs, stolen);
+            let friend = person(&mut thiefs, "friend");
+            add_person(&mut thiefs, &lab, (&robert, "thief"), (&friend, "friend"), "friend");
+            settle(&mut thiefs, &lab, (&friend, "friend"), &robert, Some(&stolen));
+            let all = [everything(&keeper), everything(&thiefs)].concat();
+            late.receive(all).expect("memory");
+            assert_eq!(late.member(&lab, &robert).expect("a member").devices.len(), 0);
+            assert_eq!(who(&late, &lab, "thief"), Who::NotKnown);
+            assert!(late.unsettled(&lab).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. })));
+            settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&real));
+            sync(&keeper, &mut late, &lab);
+            assert_eq!(fleet_labels(&late, &lab, &robert), ["laptop"]);
+        }
+    }
+
+    #[test]
+    fn approving_a_device_again_brings_back_nothing_that_was_ended() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
+        let mallory = person(&mut keeper, "mallory");
+        let add = || RosterAction::AddPerson { offer: person_offer(&lab, &mallory, "mal", "mallory") };
+        let dated_back = keep(&mut keeper, raw_roster(&lab, &[&joined], &robert, "phone", add()));
+        for again in [false, true] {
+            if again {
+                add_device(&mut keeper, &robert, "kiwi", "phone");
+            }
+            assert_eq!(standing(&keeper, &lab, &dated_back), Standing::Ended);
+            assert_eq!(keeper.member(&lab, &mallory), None);
+            settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
+        }
+        assert_eq!(standing(&keeper, &lab, &dated_back), Standing::Ended, "nor does settling that it is back");
+        let change = roster_change(&keeper, &lab, &robert, "phone", add()).expect("a draft");
+        keep(&mut keeper, change);
+        assert!(keeper.member(&lab, &mallory).is_some(), "it speaks again for what it does now");
+    }
+
+    #[test]
+    fn a_removed_device_cant_agree_to_a_fleet_for_its_person() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let sam = person(&mut keeper, "sam");
+        add_device(&mut keeper, &sam, "sam", "tablet");
+        let offer = person_offer(&lab, &sam, "sam", "tablet");
+        let mut heard_early = copy(&keeper);
+        let add = raw_roster(&lab, &[&joined], &james, "studio", RosterAction::AddPerson { offer });
+        keep(&mut heard_early, add.clone());
+        remove_device(&mut keeper, &sam, "sam", "tablet");
+        keep(&mut keeper, add.clone());
+        assert_eq!(standing(&keeper, &lab, &add.id()), Standing::SetAside);
+        assert_eq!(keeper.member(&lab, &sam), None);
+        assert!(
+            keeper
+                .unsettled(&lab)
+                .any(|had| matches!(had, Unsettled::GoneDevice { person, device, .. } if *person == sam && *device == key("tablet")))
+        );
+        sync(&keeper, &mut heard_early, &lab);
+        assert!(heard_early.member(&lab, &sam).is_some());
+
+        // The person can say it was them after all, or anyone settle that it wasn't.
+        let mine = settlement(&keeper, &lab, (&sam, "sam"), &sam, None, &[add.id()]).expect("a draft");
+        for (settling, stays) in [(mine, true), (settlement(&keeper, &lab, (&robert, "kiwi"), &sam, None, &[]).expect("a draft"), false)] {
+            for keeper in [&keeper, &heard_early] {
+                let mut keeper = copy(keeper);
+                keep(&mut keeper, settling.clone());
+                assert_eq!(keeper.member(&lab, &sam).is_some(), stays);
+                assert_eq!(keeper.unsettled(&lab).count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_laptop_can_keep_what_the_lost_devices_did() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let recovery = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        keep(&mut keeper, recovery);
+        for keep_james in [false, true] {
+            let mut laptop = common::keeper();
+            sync(&keeper, &mut laptop, &lab);
+            assert_eq!(standing(&laptop, &lab, &joined), Standing::SetAside);
+            let kept = if keep_james { vec![joined.clone()] } else { vec![] };
+            let change = settlement(&laptop, &lab, (&robert, "laptop"), &robert, None, &kept).expect("a draft");
+            keep(&mut laptop, change);
+            assert_eq!(laptop.member(&lab, &james).is_some(), keep_james);
+        }
+    }
+
+    #[test]
+    fn a_flood_of_changes_stops_nobody_from_ending_it() {
+        let flood = |list: &PersonId, after: &ChangeId, by: &str| {
+            let one = |n| {
+                let at = format!("{n}");
+                forged(
+                    DEVICE,
+                    &serde_json::json!({ "list": list, "after": [after], "by": key(by), "at": at, "action": { "type": "x" } }),
+                    &[by],
+                )
+            };
+            (0..1000).map(one).collect::<Vec<_>>()
+        };
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let added = add_device(&mut keeper, &robert, "kiwi", "phone");
+        // By a device on the list.
+        let mut flooded = copy(&keeper);
+        flooded.receive(flood(&robert, &added, "phone")).expect("memory");
+        assert!(recover(&flooded, &robert, "kiwi code", "second", &["laptop"]).is_ok());
+        remove_device(&mut flooded, &robert, "kiwi", "phone");
+        add_device(&mut flooded, &robert, "kiwi", "tablet");
+        assert_eq!(labels(&flooded, &robert), ["kiwi", "tablet"]);
+        // By one gone, which has also listed another that spoke.
+        let mut flooded = copy(&keeper);
+        remove_device(&mut flooded, &robert, "kiwi", "phone");
+        flooded.receive(flood(&robert, &added, "phone")).expect("memory");
+        keep(&mut flooded, raw_device(&robert, &[&added], "phone", DeviceAction::AddDevice { offer: device_offer(&robert, "friend") }));
+        for by in ["phone", "friend"] {
+            keep(&mut flooded, raw_roster(&lab, &[&joined], &robert, by, RosterAction::RemovePerson { person: james.clone() }));
+        }
+        assert_eq!(flooded.unsettled(&lab).count(), 2);
+        settle(&mut flooded, &lab, (&james, "studio"), &robert, None);
+        assert_eq!(flooded.unsettled(&lab).count(), 0);
+        assert!(flooded.member(&lab, &james).is_some());
+        // By a member, of the roster.
+        let mut flooded = keeper;
+        let one = |n| {
+            let action = RosterAction::RenamePerson { person: james.clone(), name: name(&format!("j{n}")) };
+            raw_roster(&lab, &[&joined], &james, "studio", action)
+        };
+        flooded.receive((0..1000).map(one).collect()).expect("memory");
+        let remove = roster_change(&flooded, &lab, &robert, "kiwi", RosterAction::RemovePerson { person: james.clone() }).expect("a draft");
+        keep(&mut flooded, remove);
+        assert_eq!(flooded.member(&lab, &james), None);
+    }
+
+    /// The second of two recoveries mustn't displace the first because of a restart between them.
+    #[test]
+    fn first_is_still_first_after_a_restart() {
+        let Lab { mut keeper, robert, lab, .. } = lab();
+        let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        keep(&mut keeper, real);
+        let mut keeper = muster::Keeper::open(keeper.into_store()).expect("what it kept");
+        keep(&mut keeper, stolen);
+        assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+    }
+
     #[test]
     fn one_name_for_two_people_finds_neither_until_one_is_renamed() {
         let Lab { mut keeper, robert, james, lab, .. } = lab();
@@ -351,6 +507,33 @@ mod at_once {
         for keeper in swapped(keeper, here, there, &lab) {
             assert_eq!(labels(&keeper, &robert), [""; 0]);
             assert!(recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).is_ok(), "the code puts them back");
+        }
+    }
+
+    /// The newest approval holds, or the lowest id of the newest, in whatever order they come.
+    #[test]
+    fn of_three_approvals_every_keeper_takes_the_same() {
+        let mut keeper = keeper();
+        let robert = person(&mut keeper, "kiwi");
+        let approve = |seen: &str, after: &[&ChangeId]| {
+            let offer = Device { seen_as: vec![key(seen)], ..device("phone") };
+            let offer = forged(OFFER, &Offer { to: robert.0.clone(), nonce: nonce(), offer }, &["phone", seen]);
+            raw_device(&robert, after, "kiwi", DeviceAction::AddDevice { offer })
+        };
+        // Only this order of ids can go wrong.
+        let (x, y, z) = loop {
+            let (x, z) = (approve("x", &[&robert.0]), approve("z", &[&robert.0]));
+            let y = approve("y", &[&x.id()]);
+            if x.id() < z.id() && z.id() < y.id() {
+                break (x, y, z);
+            }
+        };
+        for order in [[&x, &y, &z], [&x, &z, &y], [&z, &x, &y]] {
+            let mut keeper = copy(&keeper);
+            for change in order {
+                keep(&mut keeper, change.clone());
+            }
+            assert_eq!(keeper.devices(&robert).expect("held")[&key("phone")].seen_as, [key("z")]);
         }
     }
 
@@ -654,19 +837,6 @@ mod refused {
     }
 
     #[test]
-    fn only_so_much_waits() {
-        let mut keeper = keeper();
-        let robert = person(&mut keeper, "kiwi");
-        let changes = (0..1025_u32).map(|n| {
-            let missing = format!("{n:064x}").parse::<ChangeId>().expect("an id");
-            raw_device(&robert, &[&missing], "kiwi", DeviceAction::RemoveDevice { device: key("phone") })
-        });
-        let receipts = keeper.receive(changes.collect()).expect("memory");
-        assert_eq!(receipts.iter().filter(|receipt| receipt.outcome == Outcome::NoRoom).count(), 1);
-        add_device(&mut keeper, &robert, "kiwi", "phone");
-    }
-
-    #[test]
     fn a_kind_of_change_from_later_is_kept_passed_on_and_not_counted() {
         #[derive(serde::Serialize)]
         struct Later<'a> {
@@ -683,6 +853,7 @@ mod refused {
         let before = keeper.people(&lab).cloned();
         keep(&mut keeper, later.clone());
         assert_eq!(keeper.people(&lab).cloned(), before);
+        assert_eq!(standing(&keeper, &lab, &later.id()), Standing::NotUnderstood);
         assert!(keeper.roster_changes(&lab).any(|(id, change, _)| *id == later.id() && change.action == RosterAction::Unknown));
         let mut peer = common::keeper();
         sync(&keeper, &mut peer, &lab);
@@ -734,6 +905,24 @@ mod refused {
 
         let offer = Offer { to: first.clone(), nonce: "x".repeat(32), offer: device("phone") };
         assert_eq!(why(raw_device(&robert, &[first], "kiwi", add(forged(OFFER, &offer, &["phone"])))), Refusal::BadNonce);
+        // Said another way, or with a field left out, it is not the same bytes everywhere.
+        let odd = |odd: serde_json::Value| signed(DEVICE, to_vec(&odd, &DEFAULT_LIMITS).expect("cbor"), &["kiwi"]);
+        let begin = |device| serde_json::json!({ "after": [], "by": key("kiwi"), "at": AT, "action": { "type": "begin", "device": device, "code": key("code") } });
+        let plain = serde_json::json!({ "label": "kiwi", "key": key("kiwi") });
+        assert_eq!(why(odd(begin(plain.clone()))), Refusal::OddlyEncoded, "no list, not even null");
+        let mut good = begin(plain);
+        good["list"] = serde_json::Value::Null;
+        for device in
+            [serde_json::json!(["kiwi", key("kiwi"), []]), serde_json::json!({ "label": "kiwi", "key": key("kiwi"), "seen_as": [] })]
+        {
+            let mut bad = good.clone();
+            bad["action"]["device"] = device;
+            assert_eq!(why(odd(bad)), Refusal::OddlyEncoded);
+        }
+        let mut long = to_vec(&good, &DEFAULT_LIMITS).expect("cbor");
+        let at = long.windows(3).position(|bytes| bytes == b"bat").expect("the field");
+        long.splice(at..=at, [0x78, 2]);
+        assert_eq!(why(signed(DEVICE, long, &["kiwi"])), Refusal::OddlyEncoded, "a length written long");
         for unreadable in [b"\xff".to_vec(), vec![], to_vec(&"text", &DEFAULT_LIMITS).expect("cbor")] {
             assert!(matches!(why(signed(DEVICE, unreadable, &["kiwi"])), Refusal::Unreadable(_)));
         }

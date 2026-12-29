@@ -35,7 +35,7 @@ impl Signed {
 
     /// The payload, once every key in `signers(payload)` is known to have signed it and no other
     /// has. The signatures are checked over the received bytes before anything is done with them.
-    pub(crate) fn open<T: DeserializeOwned>(
+    pub(crate) fn open<T: Serialize + DeserializeOwned>(
         &self,
         payload_type: &str,
         signers: impl FnOnce(&T) -> Result<Vec<Key>, Refusal>,
@@ -43,6 +43,19 @@ impl Signed {
         if self.payload_type != payload_type {
             return Err(Refusal::PayloadType(self.payload_type.clone()));
         }
+        let signed_by = self.signed_by()?;
+        let payload = flotilla_cbor::from_slice(&self.payload.0, &LIMITS).map_err(|error| Refusal::Unreadable(error.to_string()))?;
+        // One content has one encoding, so no two readers can take the same bytes differently. A
+        // kind of change this build doesn't know can't be written, so that isn't known of it.
+        if flotilla_cbor::to_vec(&payload, &LIMITS).is_ok_and(|bytes| bytes != self.payload.0) {
+            return Err(Refusal::OddlyEncoded);
+        }
+        exactly(signed_by, signers(&payload)?)?;
+        Ok(payload)
+    }
+
+    /// The keys that signed these bytes. One bad signature spoils them all.
+    fn signed_by(&self) -> Result<BTreeSet<&Key>, Refusal> {
         let message = signed_bytes(&self.payload_type, &self.payload.0);
         let mut signed_by = BTreeSet::new();
         for Signature { key, sig } in &self.signatures {
@@ -53,18 +66,18 @@ impl Signed {
                 return Err(Refusal::ExtraSignature(key.clone()));
             }
         }
-        let payload = flotilla_cbor::from_slice(&self.payload.0, &LIMITS).map_err(|error| Refusal::Unreadable(error.to_string()))?;
-        for key in signers(&payload)? {
-            if !signed_by.remove(&key) {
-                key.verifying()?;
-                return Err(Refusal::NotSignedBy(key));
-            }
-        }
-        match signed_by.first() {
-            None => Ok(payload),
-            Some(key) => Err(Refusal::ExtraSignature((*key).clone())),
+        Ok(signed_by)
+    }
+}
+
+fn exactly(mut signed_by: BTreeSet<&Key>, signers: Vec<Key>) -> Result<(), Refusal> {
+    for key in signers {
+        if !signed_by.remove(&key) {
+            key.verifying()?;
+            return Err(Refusal::NotSignedBy(key));
         }
     }
+    signed_by.first().map_or(Ok(()), |key| Err(Refusal::ExtraSignature((*key).clone())))
 }
 
 /// DSSE's pre-authentication encoding.
@@ -102,8 +115,7 @@ impl Unsigned {
     /// The envelope with these signatures, if they are the ones it needs.
     pub fn with(self, signatures: Vec<Signature>) -> Result<Signed, Refusal> {
         let signed = Signed { payload_type: self.payload_type.to_owned(), payload: Bytes(self.payload), signatures };
-        // Any payload reads as this: the signatures are what is checked.
-        signed.open::<serde::de::IgnoredAny>(self.payload_type, |_| Ok(self.signers))?;
+        exactly(signed.signed_by()?, self.signers)?;
         Ok(signed)
     }
 

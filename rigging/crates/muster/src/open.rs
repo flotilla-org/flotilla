@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -30,12 +31,13 @@ pub(crate) enum Body {
 }
 
 impl Body {
-    /// Whether this can take a device off its person's list, as some fleet has it. The rest only
-    /// add. A settlement picks between recoveries; a person's removal can end a settlement.
-    pub fn can_unlist(&self) -> bool {
+    /// Whether this leaves every change held before it counting, or not, as it did, and every
+    /// device listed that was. Those that don't can bring back a removal or a settlement that did
+    /// not count, or end one that did.
+    pub fn only_adds(&self) -> bool {
         match self {
-            Self::Device(change, _) => !matches!(change.action, DeviceAction::Begin { .. } | DeviceAction::AddDevice { .. }),
-            Self::Roster(change, _) => matches!(change.action, RosterAction::Settle { .. } | RosterAction::RemovePerson { .. }),
+            Self::Device(change, _) => matches!(change.action, DeviceAction::Begin { .. }),
+            Self::Roster(change, _) => !matches!(change.action, RosterAction::Settle { .. } | RosterAction::RemovePerson { .. }),
         }
     }
 }
@@ -143,7 +145,7 @@ pub(crate) fn roster_change_signers(change: &RosterChange) -> Result<Vec<Key>, R
     Ok(vec![change.by.device.clone()])
 }
 
-fn open_offer<T: serde::de::DeserializeOwned>(
+fn open_offer<T: Serialize + DeserializeOwned>(
     signed: &Signed,
     signers: impl FnOnce(&T) -> Result<Vec<Key>, Refusal>,
 ) -> Result<OpenedOffer<T>, Refusal> {
@@ -154,7 +156,7 @@ fn open_offer<T: serde::de::DeserializeOwned>(
     Ok(OpenedOffer { id: signed.id(), to: offer.to, offer: offer.offer })
 }
 
-fn open_membership(signed: &Signed) -> Result<RosterOffer, Refusal> {
+pub(crate) fn open_membership(signed: &Signed) -> Result<RosterOffer, Refusal> {
     // Which of the person's devices signed it is not said inside, so it is the one that did.
     let [by] = signed.signatures.as_slice() else {
         let extra = signed.signatures.get(1).map(|signature| Refusal::ExtraSignature(signature.key.clone()));
@@ -250,7 +252,7 @@ fn distinct<'a>(keys: impl IntoIterator<Item = &'a Key>) -> Result<(), Refusal> 
 fn label(text: &str) -> Result<(), Refusal> {
     let invisible = |c: char| {
         c.is_control()
-            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || matches!(c, '\u{ad}' | '\u{180b}'..='\u{180d}' | '\u{2800}' | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
     let good = (1..=64).contains(&text.chars().count()) && !text.trim().is_empty() && !text.contains(invisible);
     if good { Ok(()) } else { Err(Refusal::BadLabel) }

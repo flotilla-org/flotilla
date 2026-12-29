@@ -4,11 +4,12 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{
-    Memory, code, device_change, device_offer, keeper, name, person_offer, project, recover, roster_change, secret, worker_offer,
-};
+use common::{Memory, code, device_change, keeper, name, person_offer, project, roster_change, secret, settlement, worker_offer};
 use hegel::{TestCase, generators as gs};
-use muster::{DeviceAction, FleetId, Keeper, Membership, PersonId, Refusal, RosterAction, Signed, Unsettled, begin_fleet, begin_person};
+use muster::{
+    ChangeId, Device, DeviceAction, FleetId, Keeper, Membership, Offer, PersonId, Refusal, RosterAction, Signed, Standing, Unsettled,
+    begin_fleet, begin_person,
+};
 
 const PEOPLE: usize = 3;
 
@@ -70,6 +71,21 @@ impl World {
         }
     }
 
+    /// An offer by a new device of the person's, or by one they had before.
+    fn offer(&mut self, tc: &TestCase, who: usize) -> Signed {
+        let devices = &mut self.devices[who];
+        let at = pick(tc, devices.len() + 2);
+        if at >= devices.len() {
+            devices.push(format!("p{who} d{}", devices.len()));
+        }
+        let name = &devices[at.min(devices.len() - 1)];
+        // Another key it is seen by, so that which approval holds can be told.
+        let seen = format!("{name} seen {}", pick(tc, 3));
+        let offer = Device { seen_as: vec![secret(&seen).key()], ..common::device(name) };
+        let offer = Offer { to: self.people[who].0.clone(), nonce: common::nonce(), offer };
+        offer.draft().and_then(|draft| draft.sign(&[&secret(name), &secret(&seen)])).expect("a device's offer")
+    }
+
     /// One person does something on one keeper, as far as that keeper knows. Keepers that haven't
     /// heard of a removal or a recovery are how a change is made too late, or dated back.
     fn act(&mut self, tc: &TestCase) {
@@ -87,9 +103,7 @@ impl World {
                 return;
             }
             2 => {
-                let new = format!("p{who} d{}", self.devices[who].len());
-                let offer = device_offer(&person, &new);
-                self.devices[who].push(new);
+                let offer = self.offer(tc, who);
                 device_change(&self.keepers[at], &person, &secret(&by), DeviceAction::AddDevice { offer })
             }
             3 => {
@@ -99,9 +113,9 @@ impl World {
             4 => {
                 let old = self.codes[who][pick(tc, self.codes[who].len())].clone();
                 let new = format!("p{who} c{}", self.codes[who].len());
-                let device = format!("p{who} d{}", self.devices[who].len());
-                let change = recover(&self.keepers[at], &person, &old, &new, &[&device]);
-                self.devices[who].push(device);
+                let devices = vec![self.offer(tc, who)];
+                let change =
+                    device_change(&self.keepers[at], &person, &code(&old), DeviceAction::Recover { devices, code: code(&new).key() });
                 self.codes[who].push(new);
                 change
             }
@@ -126,10 +140,22 @@ impl World {
                 }
                 on(self, RosterAction::RemoveWorker { worker: workers[pick(tc, workers.len())].clone() })
             }
-            _ => match self.keepers[at].settlement(&self.fleet, &self.people[other], None) {
-                Ok(action) => on(self, action),
-                Err(_) => return,
-            },
+            _ => {
+                let keeper = &self.keepers[at];
+                let person_other = &self.people[other];
+                let recoveries: Vec<_> = keeper
+                    .unsettled(&self.fleet)
+                    .filter_map(|unsettled| match unsettled {
+                        Unsettled::Recovery { person, recoveries } if person == person_other => Some(recoveries),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                let recovery = if recoveries.is_empty() { None } else { recoveries.get(pick(tc, recoveries.len() + 1)).copied() };
+                let aside = set_aside(keeper, &self.fleet);
+                let keep = if pick(tc, 2) == 0 { &aside[..] } else { &[] };
+                settlement(keeper, &self.fleet, (&person, &by), person_other, recovery, keep)
+            }
         };
         let Ok(change) = change else { return };
         // Two keepers can lead one device to exactly the same change.
@@ -146,7 +172,13 @@ impl World {
     fn answers(&self, keeper: &Memory) -> impl PartialEq + std::fmt::Debug + use<> {
         let have = keeper.have(&self.fleet);
         let here = self.people.iter().zip(&self.devices).filter(|(person, _)| keeper.member(&self.fleet, person).is_some());
-        let keys = here.flat_map(|(_, devices)| devices.clone()).chain((0..4).map(|agent| format!("agent {agent}")));
+        let keys = here
+            .flat_map(|(_, devices)| {
+                devices
+                    .iter()
+                    .flat_map(|device| [device.clone(), format!("{device} seen 0"), format!("{device} seen 1"), format!("{device} seen 2")])
+            })
+            .chain((0..4).map(|agent| format!("agent {agent}")));
         let who: BTreeMap<_, _> = keys.map(|key| (key.clone(), keeper.who(&self.fleet, &secret(&key).key().fingerprint()))).collect();
         let changes: BTreeMap<_, _> = keeper.roster_changes(&self.fleet).map(|(id, _, standing)| (id.clone(), standing)).collect();
         let named: Vec<_> = ["p0", "sam", "kim", "lee"].map(|called| keeper.named(&self.fleet, &name(called)).cloned()).into();
@@ -183,10 +215,9 @@ impl World {
                 Unsettled::Recovery { person, recoveries } => (person, recoveries.first()),
                 Unsettled::GoneDevice { person, .. } => (person, None),
             };
-            let Ok(action) = keeper.settlement(&self.fleet, about, recovery) else { continue };
             let signed = self.people.iter().zip(&self.devices).filter(|(person, _)| recovery.is_none() || *person != about).find_map(
                 |(person, devices)| {
-                    devices.iter().find_map(|device| roster_change(keeper, &self.fleet, person, device, action.clone()).ok())
+                    devices.iter().find_map(|device| settlement(keeper, &self.fleet, (person, device), about, recovery, &[]).ok())
                 },
             );
             settlements.extend(signed);
@@ -195,7 +226,7 @@ impl World {
     }
 }
 
-#[hegel::test(test_cases = 300)]
+#[hegel::test(test_cases = 400)]
 fn the_same_changes_give_the_same_answer(tc: TestCase) {
     let mut world = World::new(tc.draw(gs::booleans()));
     for _ in 0..pick(&tc, 40) {
@@ -254,6 +285,10 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         assert_eq!(world.answers(&again), before);
         assert_eq!(again.unsettled(&world.fleet).cloned().collect::<Vec<_>>(), unsettled);
     }
+}
+
+fn set_aside(keeper: &Memory, fleet: &FleetId) -> Vec<ChangeId> {
+    keeper.roster_changes(fleet).filter(|(.., standing)| *standing == Standing::SetAside).map(|(id, ..)| id.clone()).collect()
 }
 
 /// Whether some code of the person's was used more than once.

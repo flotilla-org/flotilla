@@ -47,6 +47,8 @@ pub(crate) struct DeviceList {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Devices {
     pub present: BTreeMap<Key, Device>,
+    /// The approval each of them is there by.
+    approved: BTreeMap<Key, usize>,
     pub counted: Places,
 }
 
@@ -74,6 +76,10 @@ impl AsOf {
     /// Whether these changes show the device with this key listed, and since gone.
     pub fn shows_gone(&self, key: &Key) -> bool {
         self.listed.contains(key) && self.present.as_ref().is_some_and(|present| !present.contains(key))
+    }
+
+    pub fn shows_listed(&self, key: &Key) -> bool {
+        self.present.as_ref().is_some_and(|present| present.contains(key))
     }
 }
 
@@ -198,22 +204,24 @@ impl DeviceList {
                 counted.insert(place);
             }
         }
-        let mut present: BTreeMap<Key, (usize, Device)> = BTreeMap::new();
+        let mut approvals: BTreeMap<&Key, Vec<usize>> = BTreeMap::new();
         for place in counted.iter() {
             for (device, _) in &node(place).what.adds {
                 if !removals_of(&device.key).iter().all(|removal| self.graph.follows(place, *removal)) {
                     continue;
                 }
-                // Approved twice: the later approval, or of two made at once the lower id.
-                let newer = present.get(&device.key).is_none_or(|(had, _)| {
-                    self.graph.follows(place, *had) || !self.graph.follows(*had, place) && node(place).id < node(*had).id
-                });
-                if newer {
-                    present.insert(device.key.clone(), (place, device.clone()));
-                }
+                approvals.entry(&device.key).or_default().push(place);
             }
         }
-        Devices { present: present.into_iter().map(|(key, (_, device))| (key, device)).collect(), counted }
+        let mut devices = Devices { counted, ..Devices::default() };
+        for (key, places) in approvals {
+            // Approved more than once: the newest approval, or of several made at once the lowest id.
+            let place = self.graph.place(self.graph.newest(places).first().expect("an approval")).expect("in the graph");
+            let (device, _) = node(place).what.adds.iter().find(|(device, _)| device.key == *key).expect("it adds the device");
+            devices.present.insert(key.clone(), device.clone());
+            devices.approved.insert(key.clone(), place);
+        }
+        devices
     }
 
     /// Whether the device with this key was ever added, whatever came of it.
@@ -286,18 +294,63 @@ impl DeviceList {
         })
     }
 
-    /// The newest changes that count from `start`, which a new change follows.
-    pub fn heads(&self, start: usize) -> BTreeSet<ChangeId> {
-        self.graph.newest(self.devices(start, None).counted.iter())
+    /// What a new change by `by` follows: the newest that count from `start`.
+    pub fn heads(&self, start: usize, by: &Key, action: &DeviceAction) -> BTreeSet<ChangeId> {
+        let devices = self.devices(start, None);
+        let mut needed = vec![start];
+        needed.extend(devices.approved.get(by));
+        match action {
+            DeviceAction::RemoveDevice { device } => needed.extend(devices.approved.get(device)),
+            DeviceAction::AddDevice { offer } => needed.extend(devices.counted.iter().filter(|place| {
+                // Only what follows its removal brings a device back.
+                self.graph.nodes[*place].what.removes().is_some_and(|key| offer.signatures.iter().any(|signature| signature.key == *key))
+            })),
+            _ => {}
+        }
+        self.graph.heads(needed, devices.counted.iter())
     }
 
     /// What a settlement on `path` takes the list to be: every change held but those of the
     /// recoveries it passed over. It covers changes that came to nothing too, or it would say
     /// nothing of a device that one of them listed.
-    pub fn settled_heads(&self, path: &[Start]) -> BTreeSet<ChangeId> {
+    ///
+    /// `speakers` are the devices it has to say something of, if it can't cover everything.
+    pub fn settled_heads(&self, path: &[Start], speakers: BTreeSet<Key>) -> BTreeSet<ChangeId> {
         let passed_over: Vec<_> = path.iter().flat_map(|start| start.rivals.iter().filter(|rival| **rival != start.place)).collect();
         let kept = |place: &usize| passed_over.iter().all(|rival| *rival != place && !self.graph.follows(*place, **rival));
-        self.graph.newest((0..self.graph.nodes.len()).filter(kept))
+        let start = path.last().expect("a first change").place;
+        let mut needed = vec![start];
+        needed.extend(self.whereabouts(start, speakers).into_iter().filter(kept));
+        self.graph.heads(needed, (0..self.graph.nodes.len()).filter(kept))
+    }
+
+    /// Enough changes to show, from `start`, which of `keys` are listed and which are gone.
+    fn whereabouts(&self, start: usize, mut keys: BTreeSet<Key>) -> Vec<usize> {
+        let devices = self.devices(start, None);
+        let node = |place: usize| &self.graph.nodes[place];
+        let mut enough = Vec::new();
+        let mut done = BTreeSet::new();
+        while let Some(key) = keys.pop_first() {
+            if let Some(place) = devices.approved.get(&key) {
+                enough.push(*place);
+            } else {
+                let adds: Vec<_> = (0..self.graph.nodes.len()).filter(|place| node(*place).what.adds(&key)).collect();
+                for add in adds.iter().copied().filter(|add| devices.counted.contains(*add)) {
+                    let removal = |place: &usize| node(*place).what.removes() == Some(&key) && !self.graph.follows(add, *place);
+                    enough.extend(devices.counted.iter().find(removal));
+                }
+                if let Some(add) = adds.first() {
+                    enough.push(*add);
+                    // It may have come to nothing because whoever added it was gone.
+                    let by = &node(*add).what.change.by;
+                    if !devices.counted.contains(*add) && !done.contains(by) {
+                        keys.insert(by.clone());
+                    }
+                }
+            }
+            done.insert(key);
+        }
+        enough
     }
 
     /// Where `code` can start the list anew.

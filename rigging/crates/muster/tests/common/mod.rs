@@ -142,9 +142,20 @@ pub fn add_person(keeper: &mut Memory, fleet: &FleetId, by: (&PersonId, &str), n
     keep(keeper, change)
 }
 
+pub fn settlement(
+    keeper: &Memory,
+    fleet: &FleetId,
+    by: (&PersonId, &str),
+    about: &PersonId,
+    recovery: Option<&ChangeId>,
+    keep: &[ChangeId],
+) -> Result<Signed, Refusal> {
+    let keep = keep.iter().cloned().collect();
+    keeper.draft_settlement(fleet, &author(by.0, by.1), about, recovery, &keep, AT)?.sign(&[&secret(by.1)])
+}
+
 pub fn settle(keeper: &mut Memory, fleet: &FleetId, by: (&PersonId, &str), about: &PersonId, recovery: Option<&ChangeId>) -> ChangeId {
-    let action = keeper.settlement(fleet, about, recovery).expect("a settlement");
-    let change = roster_change(keeper, fleet, by.0, by.1, action).expect("a draft");
+    let change = settlement(keeper, fleet, by, about, recovery, &[]).expect("a draft");
     keep(keeper, change)
 }
 

@@ -2516,6 +2516,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "2",
         "CARGO_PKG_VERSION_PRE": "",
     },
+    features = ["zeroize"],
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
@@ -2523,7 +2524,10 @@ third_party.rust_library(
         "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":bitcoin_hashes-0.14"],
+    deps = [
+        ":bitcoin_hashes-0.14",
+        ":zeroize-1",
+    ],
 )
 
 http_archive(
