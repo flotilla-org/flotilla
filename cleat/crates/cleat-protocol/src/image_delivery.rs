@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     image_backing::{ImageBacking, RetainedImage},
-    packet::{ImageChunk, PacketFrame, RenderPacket, MSG_SESSION_IMAGE},
+    packet::{ImageChunk, ImageFile, PacketFrame, RenderPacket, MSG_SESSION_IMAGE},
     provider::{TerminalImageResource, TerminalRenderUpdate},
 };
 
@@ -223,26 +223,30 @@ pub struct ImageReceiver {
     incoming_bytes: usize,
 }
 impl ImageReceiver {
-    #[cfg(feature = "local-images")]
-    pub fn file(&mut self, file: &crate::packet::ImageFile) -> bool {
+    /// Whether an offered local file is one this view can take. The caller
+    /// then opens it and hands what it opened to [`Self::insert`].
+    pub fn accepts(&self, file: &ImageFile) -> bool {
         let id = (file.image_id, file.generation);
-        let Ok(len) = usize::try_from(file.len) else { return false };
-        if self.partial.is_some()
-            || self.incoming.contains_key(&id)
-            || self.resident.contains_key(&id)
-            || len > MAX_VIEW_IMAGE_BYTES.saturating_sub(self.incoming_bytes)
-        {
+        self.partial.is_none()
+            && !self.incoming.contains_key(&id)
+            && !self.resident.contains_key(&id)
+            && usize::try_from(file.len).is_ok_and(|len| len <= MAX_VIEW_IMAGE_BYTES.saturating_sub(self.incoming_bytes))
+    }
+    /// Take the backing opened for an offer. False when it is no longer one
+    /// this view can take.
+    pub fn insert(&mut self, file: &ImageFile, backing: ImageBacking) -> bool {
+        if !self.accepts(file) || backing.bytes().len() as u64 != file.len {
             return false;
         }
-        let Ok(local) = crate::local_image::LocalImage::acquire(std::path::Path::new(&file.path), len) else {
-            return false;
-        };
-        self.incoming_bytes += len;
-        self.incoming.insert(
-            id,
-            Arc::new(RetainedImage { image_id: file.image_id, generation: file.generation, backing: ImageBacking::Local(local) }),
-        );
+        self.incoming_bytes += backing.bytes().len();
+        let image = RetainedImage { image_id: file.image_id, generation: file.generation, backing };
+        self.incoming.insert((file.image_id, file.generation), Arc::new(image));
         true
+    }
+    /// Open an offered file and take it, or say that the daemon must send bytes.
+    #[cfg(feature = "local-images")]
+    pub fn file(&mut self, file: &ImageFile) -> bool {
+        self.accepts(file) && ImageBacking::acquire(file).is_some_and(|backing| self.insert(file, backing))
     }
     pub fn chunk(&mut self, chunk: ImageChunk) -> Result<(), String> {
         let id = (chunk.image_id, chunk.generation);

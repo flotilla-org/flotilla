@@ -4,7 +4,7 @@
 //! its live views.
 use crate::{image_delivery::RenderBundle, provider::DirtyState};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct PacketRenderCache {
     latest: Option<RenderBundle>,
     /// Daemon: the last view given a history capture, for round-robin fairness.

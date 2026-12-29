@@ -1,6 +1,6 @@
-use std::{io, net::Shutdown, path::Path, time::Duration};
+use std::{net::Shutdown, path::Path, time::Duration};
 
-pub type SessionStream = std::os::unix::net::UnixStream;
+pub use cleat_client::transport::{connect_local as try_connect_session_stream, LocalStream as SessionStream};
 pub type SessionListener = std::os::unix::net::UnixListener;
 
 pub fn validate_session_socket_path(socket_path: &Path) -> Result<(), String> {
@@ -14,10 +14,6 @@ pub fn validate_session_socket_path(socket_path: &Path) -> Result<(), String> {
 
 pub fn connect_session_stream(socket_path: &Path) -> Result<SessionStream, String> {
     try_connect_session_stream(socket_path).map_err(|err| format!("connect {}: {err}", socket_path.display()))
-}
-
-pub fn try_connect_session_stream(socket_path: &Path) -> io::Result<SessionStream> {
-    SessionStream::connect(socket_path)
 }
 
 pub fn bind_session_listener(socket_path: &Path) -> Result<SessionListener, String> {

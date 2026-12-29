@@ -6,7 +6,7 @@
 
 use std::{fs, process::Command};
 
-use cleat::{provider_ffi::*, proxy_command::ProxyTarget};
+use cleat::{host_ffi::*, proxy_command::ProxyTarget};
 use hegel::generators as gs;
 
 fn text(s: &[u8]) -> CleatStr {
