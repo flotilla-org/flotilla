@@ -45,6 +45,8 @@ struct Asked {
     killed: Vec<String>,
     receipts_removed: Vec<String>,
     cleaned: Vec<String>,
+    /// The launches whose hook state was dropped.
+    forgotten: Vec<String>,
     /// Why a launch fails to start, when it does.
     launch_error: Option<LaunchFailure>,
     /// What a launch waits for, such as its environment's adoption.
@@ -137,6 +139,10 @@ impl TerminalProvider for RecordingProvider {
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
         self.asked().cleaned.push(launch.name.clone());
         Ok(())
+    }
+
+    fn forget(&self, name: &str) {
+        self.asked().forgotten.push(name.to_owned());
     }
 
     async fn pool_sessions(&self, _: &TerminalRecord) -> Result<Vec<String>, String> {
@@ -549,7 +555,8 @@ async fn a_refused_credential_on_screen_fails_a_running_agent() {
 }
 
 // Behaviour: a pool that cannot be asked is no evidence the session is gone: the launch holds,
-// not started again. A pool that says the session is gone ends it lost, not exited.
+// not started again. A pool that says the session is gone ends it lost, not exited, and what its
+// hooks reported is dropped then: no release follows.
 #[tokio::test(start_paused = true)]
 async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     let world = World::start(RecordingProvider::default(), true);
@@ -558,11 +565,13 @@ async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     assert!(world.probe.pass().await);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(world.ready(&launch), "held while the pool cannot be asked");
+    assert!(world.provider.asked().forgotten.is_empty(), "it may still report");
     assert_eq!(world.provider.asked().launches.len(), 1);
     world.provider.asked().liveness = Some(TerminalLiveness::Lost("session gone from the pool".into()));
     assert!(world.probe.pass().await);
     world.until("lost", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
     assert!(!world.terminals.record(&launch).exited());
+    world.until("its hook state dropped", |world| world.provider.asked().forgotten == [launch.clone()]).await;
 }
 
 // Behaviour: the probe records, in memory, why a running crew cannot reach the daemon.
