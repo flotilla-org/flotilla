@@ -374,8 +374,8 @@ differ.) Two things follow:
 
 **A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
 shows it back, and only for what it does after that. The device can write that `Settle` itself: it
-covers the new approval, so nobody could have written it before. What the device signed while it was
-gone stays out.
+covers the new approval, so nobody could have written it before. What the device signed until then is
+settled as for any gone device: what a keeper hadn't counted ends, unless whoever settles keeps it.
 
 **Whoever is removed can't settle that away.** A removed member could settle the list of whoever
 removed them as if the removal had come from a lost device. So a keeper first works out which removals
@@ -388,8 +388,10 @@ their standing and the `Settle` each rest on the other. A newcomer then believes
 never one by someone whom only a disputed `Recover` could have added, or whom anyone else removed at
 the same time, even with a lost device whose removal wouldn't count. It can't tell that from a real
 removal. So whoever has a lost device, once its person's code has been used twice, can keep newcomers
-from the answer by removing everyone that device added, and the fleet then starts a new roster. If it can't tell which to believe, it shows no devices for that person, or the ones it
-can believe, and reports the dispute. A thief who has both the old words and a lost device can still
+from the answer by removing everyone that device added, and the fleet then starts a new roster.
+
+A newcomer that can't tell which to believe shows no devices for that person, or the ones it can
+believe, and reports the dispute. A thief who has both the old words and a lost device can still
 mislead a newcomer until an honest `Settle` reaches it. Where the lost device was only removed, and
 no code used twice, a newcomer believes nobody whom it added until someone else settles.
 
