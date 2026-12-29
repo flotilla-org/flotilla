@@ -4,16 +4,13 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fmt,
-    io::{self, ErrorKind},
-    os::unix::fs::MetadataExt as _,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use flotilla_core::in_process::{
-    decided::{self, ENGINE_STORE},
+    decided::{self, EARLIER_ENGINE_STORE, ENGINE_STORE},
     EngineIdentity, InProcessDaemon,
 };
 use flotilla_dummy_fleet::STATE_FILE;
@@ -24,16 +21,13 @@ use flotilla_resources::SystemClock;
 use flotilla_schema::{read::HeldRecord, CreatedAt, RecordName};
 use flotilla_test_support::TestDir;
 
-/// A copy of a daemon's configuration and state directory as it was at one moment.
+/// A copy of a daemon's files as they were at one moment: its whole configuration and state
+/// directory, or its store alone.
 ///
 /// It is taken between two commits of the store's log, whose one writer waits meanwhile. So the
 /// database and its write-ahead log are copied at one moment of the store: each commit is in the
 /// copy whole or not at all, and one whose caller has been told it is done is in it, since the
 /// caller is told after the commit. A write queued and not yet committed is lost, as a death loses it.
-///
-/// Nothing holds off the rest of what writes there: a command the daemon runs, such as the `git
-/// init` of its charter cache, or a blocking thread. So a copy is kept only if every file stood
-/// still while it was made, and is made again from the start otherwise (#5790).
 pub(crate) struct Disk(TestDir);
 
 /// The dummy fleet's own file, which no daemon writes: the fleet runs on when a daemon dies.
@@ -47,154 +41,84 @@ fn is_shared_memory(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| name.strip_prefix(ENGINE_STORE) == Some("-shm"))
 }
 
-/// How long, in real time, the files may go on changing before a copy of them is given up.
-const PATIENCE: Duration = Duration::from_secs(20);
-
-/// Why the files could not be copied, and at which.
-#[derive(Debug)]
-struct Failure {
-    path: PathBuf,
-    why: Why,
+/// The store's own files: its database and write-ahead log, and the marker beside them that a
+/// starting daemon looks for. Only the store's writer changes them once a daemon has started.
+fn is_the_stores(name: &OsStr) -> bool {
+    !is_shared_memory(name)
+        && name.to_str().is_some_and(|name| [ENGINE_STORE, EARLIER_ENGINE_STORE].iter().any(|store| name.starts_with(store)))
 }
 
-#[derive(Debug)]
-enum Why {
-    /// It came, went or changed meanwhile.
-    Moved,
-    Io(io::Error),
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.why {
-            Why::Moved => write!(f, "{} changed meanwhile", self.path.display()),
-            Why::Io(error) => write!(f, "{}: {error}", self.path.display()),
-        }
-    }
-}
-
-/// Names the file an operation failed on.
-trait At<T> {
-    fn at(self, path: &Path) -> Result<T, Failure>;
-}
-
-impl<T> At<T> for io::Result<T> {
-    fn at(self, path: &Path) -> Result<T, Failure> {
-        self.map_err(|error| Failure { path: path.to_owned(), why: Why::Io(error) })
-    }
+/// `result`, whose error names the file it is about.
+fn at<T>(path: &Path, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
 /// Copies `from`'s files into `to`, directories and links too; sockets end with their process.
-fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> Result<(), Failure> {
-    std::fs::create_dir_all(to).at(to)?;
-    for entry in std::fs::read_dir(from).at(from)? {
-        let entry = entry.at(from)?;
+fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> io::Result<()> {
+    at(to, std::fs::create_dir_all(to))?;
+    for entry in at(from, std::fs::read_dir(from))? {
+        let entry = at(from, entry)?;
         let (name, source) = (entry.file_name(), entry.path());
         if leaving(&name) {
             continue;
         }
-        let (kind, target) = (entry.file_type().at(&source)?, to.join(&name));
+        let (kind, target) = (at(&source, entry.file_type())?, to.join(&name));
         if kind.is_dir() {
             copy_tree(&source, &target, leaving)?;
         } else if kind.is_symlink() {
-            let link = std::fs::read_link(&source).at(&source)?;
-            std::os::unix::fs::symlink(link, &target).at(&target)?;
+            let link = at(&source, std::fs::read_link(&source))?;
+            at(&target, std::os::unix::fs::symlink(link, &target))?;
         } else if kind.is_file() {
             // Keeps the file's mode, as a private key file's reader checks it.
-            std::fs::copy(&source, &target).at(&source)?;
+            at(&source, std::fs::copy(&source, &target))?;
         }
     }
-    let mode = std::fs::metadata(from).at(from)?.permissions();
-    std::fs::set_permissions(to, mode).at(to)
-}
-
-/// What changes about a file when it is written or replaced: its inode, length, and times of
-/// modification and change.
-type Stamp = (u64, u64, (i64, i64), (i64, i64));
-
-/// Adds the stamp of `path`, and of every file below it, to `stamps`.
-fn stamp_tree(path: &Path, leaving: &dyn Fn(&OsStr) -> bool, stamps: &mut BTreeMap<PathBuf, Stamp>) -> Result<(), Failure> {
-    let of = std::fs::symlink_metadata(path).at(path)?;
-    stamps.insert(path.to_owned(), (of.ino(), of.len(), (of.mtime(), of.mtime_nsec()), (of.ctime(), of.ctime_nsec())));
-    if of.is_dir() {
-        for entry in std::fs::read_dir(path).at(path)? {
-            let entry = entry.at(path)?;
-            if !leaving(&entry.file_name()) {
-                stamp_tree(&entry.path(), leaving, stamps)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Copies `from`'s files into `to` as they were at one moment, or says which moved meanwhile.
-fn copy_moment(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> Result<(), Failure> {
-    let stamps = || {
-        let mut stamps = BTreeMap::new();
-        stamp_tree(from, leaving, &mut stamps).map(|()| stamps)
-    };
-    let copy = || {
-        let before = stamps()?;
-        copy_tree(from, to, leaving)?;
-        let after = stamps()?;
-        let moved = before.keys().chain(after.keys()).find(|path| before.get(*path) != after.get(*path));
-        moved.map_or(Ok(()), |path| Err(Failure { path: path.clone(), why: Why::Moved }))
-    };
-    copy().map_err(|failure| match failure.why {
-        // Listed, and gone when it was reached.
-        Why::Io(error) if error.kind() == ErrorKind::NotFound && failure.path.starts_with(from) => {
-            Failure { path: failure.path, why: Why::Moved }
-        }
-        why => Failure { path: failure.path, why },
-    })
-}
-
-/// Makes `copy` until nothing moved meanwhile, for as long as `patience`; another failure is final.
-fn until_still<T>(patience: Duration, mut copy: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
-    // Real time: what moves the files is outside the test's virtual time.
-    let started = Instant::now();
-    loop {
-        match copy() {
-            Err(Failure { why: Why::Moved, .. }) if started.elapsed() < patience => std::thread::sleep(Duration::from_millis(1)),
-            done => return done,
-        }
-    }
+    let mode = at(from, std::fs::metadata(from))?.permissions();
+    at(to, std::fs::set_permissions(to, mode))
 }
 
 impl Disk {
     /// The files under `config` now, `service`'s store among them. Called on the runtime's
     /// thread, it is one moment for the daemon's async work too, none of which runs meanwhile.
+    /// A command the daemon runs is not held off, and one that removes a file it lists fails it.
     pub(crate) fn copy(service: &Service, config: &Path) -> Self {
-        let leaving = |name: &OsStr| is_the_fleets(name) || is_shared_memory(name);
-        until_still(PATIENCE, || {
-            let copy = TestDir::new().expect("a directory for the copy");
-            service
-                .with_reader(|store| Ok(store.between_commits(|| copy_moment(config, copy.path(), &leaving))))
-                .expect("the store")
-                .map(|()| Self(copy))
-        })
-        .unwrap_or_else(|failure| panic!("copy {}: {failure}", config.display()))
+        Self::copy_but(service, config, &|name| is_the_fleets(name) || is_shared_memory(name))
+    }
+
+    /// `service`'s store under `config` now, and nothing else there: a daemon may be running Git in
+    /// its charter cache, whose lock files come and go meanwhile (#5790).
+    fn copy_store(service: &Service, config: &Path) -> Self {
+        Self::copy_but(service, config, &|name| !is_the_stores(name))
+    }
+
+    fn copy_but(service: &Service, config: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> Self {
+        let copy = TestDir::new().expect("a directory for the copy");
+        service
+            .with_reader(|store| Ok(store.between_commits(|| copy_tree(config, copy.path(), leaving))))
+            .expect("the store")
+            .unwrap_or_else(|error| panic!("copy {}: {error}", config.display()));
+        Self(copy)
     }
 
     /// Makes `config` hold this copy and nothing written there since, but the fleet's own file.
     /// Whatever wrote there must have ended.
     pub(crate) fn put_back(self, config: &Path) {
-        let replace = || -> Result<(), Failure> {
-            for entry in std::fs::read_dir(config).at(config)? {
-                let entry = entry.at(config)?;
+        let replace = || -> io::Result<()> {
+            for entry in at(config, std::fs::read_dir(config))? {
+                let entry = at(config, entry)?;
                 let path = entry.path();
                 if is_the_fleets(&entry.file_name()) {
                     continue;
                 }
-                if entry.file_type().at(&path)?.is_dir() {
-                    std::fs::remove_dir_all(&path).at(&path)?;
+                if at(&path, entry.file_type())?.is_dir() {
+                    at(&path, std::fs::remove_dir_all(&path))?;
                 } else {
-                    std::fs::remove_file(&path).at(&path)?;
+                    at(&path, std::fs::remove_file(&path))?;
                 }
             }
             copy_tree(self.0.path(), config, &|_| false)
         };
-        replace().unwrap_or_else(|failure| panic!("put back {}: {failure}", config.display()));
+        replace().unwrap_or_else(|error| panic!("put back {}: {error}", config.display()));
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -301,7 +225,7 @@ impl Ending {
         // Only the writes already on blocking threads can still commit, so this ends.
         for _ in 0..100 {
             let held = Held::of(&service);
-            let disk = Disk::copy(&service, &self.config);
+            let disk = Disk::copy_store(&service, &self.config);
             let identity = || EngineIdentity {
                 node_id: daemon.node_id().clone(),
                 host_id: daemon.local_host_id().expect("the daemon's host"),
@@ -359,80 +283,37 @@ impl Drop for Ending {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
 
-    /// A copy of `from`, with `meanwhile` run each time a listing meets `name`, given how many
-    /// times it has been met: a copy lists the files, copies them and lists them again.
-    fn copy_while(from: &TestDir, name: &str, patience: Duration, meanwhile: impl Fn(u32)) -> Result<TestDir, Failure> {
-        let met = Cell::new(0);
-        let leaving = |listed: &OsStr| {
-            if listed == name {
-                met.set(met.get() + 1);
-                meanwhile(met.get());
+    // Behaviour (#5790): a daemon's store is copied without the files beside it, which a command
+    // the daemon runs may be removing; a copy of everything that meets one names it.
+    #[test]
+    fn a_store_is_copied_without_the_files_a_command_is_removing() {
+        let (from, store, all) = (TestDir::new().expect("tempdir"), TestDir::new().expect("tempdir"), TestDir::new().expect("tempdir"));
+        let wal = format!("{ENGINE_STORE}-wal");
+        for name in [ENGINE_STORE, &wal, &format!("{ENGINE_STORE}-shm"), EARLIER_ENGINE_STORE] {
+            std::fs::write(from.path().join(name), name).expect("write");
+        }
+        let lock = from.path().join("charter-stores/config.lock");
+        std::fs::create_dir(lock.parent().expect("a directory")).expect("directory");
+        std::fs::write(&lock, "").expect("write");
+        // Goes once listed, as Git's lock does when it is renamed into place.
+        let going = |name: &OsStr| {
+            if name == "config.lock" {
+                std::fs::remove_file(&lock).expect("remove");
             }
             false
         };
-        until_still(patience, || {
-            let copy = TestDir::new().expect("a directory for the copy");
-            copy_moment(from.path(), copy.path(), &leaving).map(|()| copy)
-        })
-    }
 
-    fn write(dir: &TestDir, name: &str, contents: &str) {
-        std::fs::write(dir.path().join(name), contents).expect("write");
-    }
+        copy_tree(from.path(), store.path(), &|name| going(name) || !is_the_stores(name)).expect("the store's files");
+        let mut copied: Vec<_> = std::fs::read_dir(store.path())
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        copied.sort();
+        assert_eq!(copied, [EARLIER_ENGINE_STORE, ENGINE_STORE, &wal]);
 
-    fn read(dir: &TestDir, name: &str) -> Option<String> {
-        std::fs::read_to_string(dir.path().join(name)).ok()
-    }
-
-    // Behaviour (#5790): a lock file `git init` renames into place between its listing and its
-    // copy leaves a copy of the files as they are after that, not a failure.
-    #[test]
-    fn a_file_renamed_once_listed_is_copied_under_its_new_name() {
-        let from = TestDir::new().expect("tempdir");
-        write(&from, "config", "old");
-        write(&from, "config.lock", "new");
-        let copy = copy_while(&from, "config.lock", PATIENCE, |met| {
-            if met == 2 {
-                std::fs::rename(from.path().join("config.lock"), from.path().join("config")).expect("rename");
-            }
-        })
-        .expect("a copy");
-        assert_eq!((read(&copy, "config").as_deref(), read(&copy, "config.lock")), (Some("new"), None));
-    }
-
-    // Behaviour (#5790): files written during a copy are all copied as they were at one moment.
-    #[test]
-    fn files_written_during_a_copy_are_copied_together() {
-        let from = TestDir::new().expect("tempdir");
-        for name in ["one", "two"] {
-            write(&from, name, "before");
-        }
-        // Between the copies of the two, whichever is listed first.
-        for name in ["one", "two"] {
-            let copy = copy_while(&from, name, PATIENCE, |met| {
-                if met == 2 {
-                    write(&from, "one", &format!("after {name}"));
-                    write(&from, "two", &format!("after {name}"));
-                }
-            })
-            .expect("a copy");
-            let after = format!("after {name}");
-            assert_eq!((read(&copy, "one"), read(&copy, "two")), (Some(after.clone()), Some(after)));
-        }
-    }
-
-    // Behaviour (#5790): files that never stand still end the copy, naming one that moved.
-    #[test]
-    fn a_file_that_never_stands_still_is_named() {
-        let from = TestDir::new().expect("tempdir");
-        write(&from, "busy", "");
-        let failure = copy_while(&from, "busy", Duration::from_millis(20), |met| write(&from, "busy", &"x".repeat(met as usize)))
-            .err()
-            .expect("no copy");
-        assert_eq!(failure.to_string(), format!("{} changed meanwhile", from.path().join("busy").display()));
+        let error = copy_tree(from.path(), all.path(), &going).expect_err("a listed file went");
+        assert!(error.to_string().starts_with(&format!("{}: ", lock.display())), "{error}");
     }
 }
