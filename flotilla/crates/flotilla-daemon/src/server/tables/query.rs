@@ -234,14 +234,11 @@ impl Source {
         Ok(Hold { feed: Arc::clone(&self.feed), query, pump })
     }
 
-    /// A signal per change of the held query, starting with one so a change since the snapshot
-    /// is read.
+    /// A signal per change of the held query from now.
     pub(super) fn events(&self) -> BoxStream<'static, Result<(), String>> {
         let changed = self.query().ok().and_then(|query| Some(self.feed.held().get(query)?.1.subscribe()));
         let Some(changed) = changed else { return futures::stream::once(async { Err("table query is not held".into()) }).boxed() };
-        let changes =
-            futures::stream::unfold(changed, |mut changes| async move { changes.changed().await.ok().map(|()| (Ok(()), changes)) });
-        futures::stream::once(async { Ok(()) }).chain(changes).boxed()
+        futures::stream::unfold(changed, |mut changes| async move { changes.changed().await.ok().map(|()| (Ok(()), changes)) }).boxed()
     }
 }
 

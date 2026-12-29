@@ -818,6 +818,12 @@ impl DocumentSource for Read<'_> {
     }
 }
 
+impl<'s> Read<'s> {
+    pub(crate) fn of(core: &'s Core, state: MemoryState) -> Read<'s> {
+        Read { core, state }
+    }
+}
+
 impl Read<'_> {
     /// The state read in place: see [`flotilla_schema::read`].
     pub fn in_place(&self) -> MemoryReading<'_> {
@@ -839,7 +845,7 @@ impl Read<'_> {
 
     /// The highest sequence of `home` whose entries may be gone: a follower behind it gets a
     /// snapshot.
-    pub fn resume_floor(&mut self, home: &str) -> Result<u64, StoreError> {
+    pub fn resume_floor(&self, home: &str) -> Result<u64, StoreError> {
         self.view().resume_floor(home)
     }
 
