@@ -228,7 +228,7 @@ fn a_shutdown_lets_accepted_input_out() {
     accept(&mut far.try_clone().unwrap(), &mut far);
     assert_eq!(PacketFrame::read(&mut far).unwrap().msg_type, MSG_CONTROL_OPEN_CHANNEL);
     cleat_protocol::packet::ViewFrame::wrap(0, &controller(channel)).unwrap().write(&mut far).unwrap();
-    while !connection.read(|client| client.attachment(channel).is_some() && client.role(channel, 0) == Some(ChannelRole::Controller)) {
+    while !connection.read(|client| client.role(channel, 0) == Some(ChannelRole::Controller)) {
         woken.recv_timeout(SOON).unwrap();
     }
 
@@ -239,8 +239,11 @@ fn a_shutdown_lets_accepted_input_out() {
         let connection = Arc::clone(&connection);
         std::thread::spawn(move || input(&connection, vec![b'x'; 2 << 20]))
     };
-    let mut first = [0];
-    far.read_exact(&mut first).unwrap();
+    let (mut byte, mut typed) = ([0], 0);
+    while typed < 64 {
+        far.read_exact(&mut byte).unwrap();
+        typed = if byte == *b"x" { typed + 1 } else { 0 };
+    }
     input(&connection, b"the last word".to_vec()).unwrap();
     let stop = std::thread::spawn(move || connection.shutdown());
     std::thread::sleep(Duration::from_millis(100));
