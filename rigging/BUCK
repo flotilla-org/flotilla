@@ -1283,6 +1283,272 @@ rustfmt_check(
 )
 
 export_file(
+    name = "rigging-alloc.Cargo.toml",
+    src = "crates/rigging-alloc/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-alloc",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**", "crates/rigging-alloc/tests/**", "crates/rigging-alloc/benches/**"]),
+    crate = "rigging_alloc",
+    crate_root = "crates/rigging-alloc/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_alloc",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = True,
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-unittest",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "rigging_alloc",
+    crate_root = "crates/rigging-alloc/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_alloc",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-test-counting",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "counting",
+    crate_root = "crates/rigging-alloc/tests/counting.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "counting",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-test-recording",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "recording",
+    crate_root = "crates/rigging-alloc/tests/recording.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "recording",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "rigging-alloc-example-cost",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "cost",
+    crate_root = "crates/rigging-alloc/examples/cost.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "cost",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-alloc-rustfmt",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-alloc/examples/cost.rs", "crates/rigging-alloc/src/lib.rs", "crates/rigging-alloc/tests/counting.rs", "crates/rigging-alloc/tests/recording.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "rigging-condition.Cargo.toml",
     src = "crates/rigging-condition/Cargo.toml",
     mode = "reference",
@@ -5907,6 +6173,12 @@ filegroup(
 filegroup(
     name = "rigging-address-srcs",
     srcs = glob(["crates/rigging-address/Cargo.toml", "crates/rigging-address/build.rs", "crates/rigging-address/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-alloc-srcs",
+    srcs = glob(["crates/rigging-alloc/Cargo.toml", "crates/rigging-alloc/build.rs", "crates/rigging-alloc/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

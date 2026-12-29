@@ -88,6 +88,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
 dependencies = [
  "gimli",
+ "memmap2",
+ "object 0.40.0",
+ "rustc-demangle",
+ "typed-arena",
 ]
 
 [[package]]
@@ -2978,10 +2982,13 @@ dependencies = [
 name = "flotilla-build-features-time"
 version = "0.1.0"
 dependencies = [
+ "addr2line",
  "flotilla-build-features",
  "lazy_static",
  "libc",
+ "memchr",
  "miniz_oxide 0.9.1",
+ "object 0.40.0",
  "serde",
  "serde_core",
  "time",
@@ -3093,6 +3100,7 @@ dependencies = [
 name = "flotilla-cli"
 version = "0.1.0"
 dependencies = [
+ "addr2line",
  "async-trait",
  "binnacle-core",
  "binnacle-described",
@@ -3129,6 +3137,7 @@ dependencies = [
  "flotilla-paths",
  "flotilla-protocol",
  "flotilla-resources",
+ "flotilla-tracing",
  "futures",
  "http-body-util",
  "humantime",
@@ -3136,10 +3145,12 @@ dependencies = [
  "hyper-util",
  "insta",
  "libc",
+ "object 0.40.0",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
  "rigging-stream",
+ "rustc-demangle",
  "serde",
  "serde_json",
  "serde_yml",
@@ -3584,6 +3595,7 @@ dependencies = [
  "flotilla-cbor",
  "flotilla-change-request",
  "flotilla-charter",
+ "flotilla-cli",
  "flotilla-client",
  "flotilla-config",
  "flotilla-connector-codex",
@@ -3662,6 +3674,7 @@ dependencies = [
  "purser",
  "purser-types",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-condition",
  "rigging-http-serve",
  "rigging-http-wire",
@@ -4772,6 +4785,7 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-protocol",
  "flotilla-schema",
+ "flotilla-tracing",
  "hegeltest 0.49.2",
  "http",
  "libc",
@@ -4785,6 +4799,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -5034,6 +5049,7 @@ dependencies = [
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-base",
+ "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-cbor",
  "flotilla-schema-derive",
@@ -5047,6 +5063,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
  "trybuild",
 ]
 
@@ -5314,14 +5331,20 @@ dependencies = [
 name = "flotilla-tracing"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
  "flotilla-build-features-logging",
+ "flotilla-schema",
  "hegeltest 0.49.2",
+ "libc",
+ "object 0.40.0",
  "opentelemetry",
  "opentelemetry_sdk",
+ "prost",
  "rand 0.9.5",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -5523,6 +5546,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "libc",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -5812,6 +5836,9 @@ name = "gimli"
 version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+dependencies = [
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "glam"
@@ -7710,7 +7737,9 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
+ "flate2",
  "memchr",
+ "ruzstd",
 ]
 
 [[package]]
@@ -9380,6 +9409,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-alloc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "rigging-condition"
 version = "0.1.0"
 dependencies = [
@@ -9772,6 +9808,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -11215,6 +11260,12 @@ dependencies = [
  "sha1 0.11.0",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-arena"

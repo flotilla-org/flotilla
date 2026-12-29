@@ -1547,6 +1547,65 @@ flotilla logs --host feta --since 2h --level warn --target flotilla_daemon::peer
 
 Output remains JSONL so it can be piped directly to `jq`.
 
+## What each operation allocates
+
+flotillad counts every allocation, all the time, for the tracing span it was made in:
+
+```bash
+flotilla allocations              # the 40 operations that allocated most since the daemon started
+flotilla allocations --top 200
+flotilla allocations --json       # every operation, with the bytes it freed as well
+```
+
+An operation is a span's name, with its `task` or `kind` where it has one (`periodic image
+inventory`), or the named scope whose engine reads are counted together (`replication follower`).
+Each row counts what the operation allocated itself, less the operations inside it, so the rows
+add up to the last one, the whole process. Two rows belong to no operation:
+
+- **outside any span** is counted directly. If it is large, a span is missing.
+- **in spans running now** is what is allocated and not given to an operation yet: that happens
+  each time a span is entered or left.
+
+`/metrics` has the same figures, to rank operations over a day:
+
+```promql
+topk(20, increase(flotilla_allocated_bytes_total[1d]))
+```
+
+`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total` and
+`flotilla_operation_runs_total` have the same `operation` label.
+
+An exported span carries `alloc.bytes` and `alloc.count`, with the spans under it, and
+`alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,
+so under `warn` most allocations count for the named scope around them.
+
+### Which code allocates
+
+A recording says which lines of code allocated, and which still hold what they allocated:
+
+```bash
+flotilla allocations start               # record from now
+flotilla allocations stop -o heap.pb.gz  # end it and write the profile
+go tool pprof -http=: heap.pb.gz         # or open it at https://www.speedscope.app
+```
+
+`alloc_space` and `alloc_objects` are what was allocated during the recording; `inuse_space` and
+`inuse_objects` are what of it was not freed by the end. A stack is taken about once in every 512 KiB
+a thread allocates (`--every`), and the figures are estimates of the whole from those samples.
+
+The daemon records addresses and holds no line tables. `stop` names them on the machine it runs
+on, from the daemon's own program: functions, and no lines. For lines, and for a daemon on another
+machine, give it the whole program of the daemon's build, which must have the same build id. Calls in
+a library are named only where this machine has the same build of it.
+
+```bash
+flotilla allocations stop -o heap.pb.gz --symbols ./flotillad
+```
+
+A Linux fleet build keeps its own for 30 days, as the artifact
+`flotillad-symbols-linux-x86_64-gnu2.36` of the run that built the candidate. A Darwin build
+keeps none, so its profiles name functions.
+
 ## Resource manifests
 
 The fleet charter store binds a repository, branch and path to a home host:

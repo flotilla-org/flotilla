@@ -100,6 +100,8 @@ pub enum SubCommand {
     Wait(WaitArgs),
     /// Read structured daemon logs from this host or another
     Logs(LogsArgs),
+    /// Rank a running daemon's operations by what they have allocated since it started
+    Allocations(AllocationsArgs),
     /// Show fleet-wide host health without collapsing independent observations
     Fleet {
         #[command(subcommand)]
@@ -241,6 +243,35 @@ pub struct LogsArgs {
     /// Exact tracing module target and its children
     #[arg(long)]
     pub target: Option<String>,
+}
+
+#[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct AllocationsArgs {
+    #[command(subcommand)]
+    pub command: Option<AllocationsSubCommand>,
+    /// Show this many operations, and the rest summed in one row
+    #[arg(long, default_value_t = 40)]
+    pub top: usize,
+}
+
+#[derive(clap::Subcommand)]
+pub enum AllocationsSubCommand {
+    /// Record which code allocates, until `flotilla allocations stop`
+    Start {
+        /// Take a stack about once in this many bytes a thread allocates
+        #[arg(long, value_name = "BYTES", default_value_t = 512 * 1024)]
+        every: u64,
+    },
+    /// End the recording, and write what was allocated and what of it is still held as a pprof file
+    Stop {
+        #[arg(long, short, value_name = "FILE", default_value = "allocations.pb.gz")]
+        output: PathBuf,
+        /// The flotillad of the daemon's build that has its symbols; the daemon's own program, which
+        /// names functions and no lines, unless given
+        #[arg(long, value_name = "FLOTILLAD")]
+        symbols: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::Args)]

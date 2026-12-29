@@ -13,10 +13,13 @@ use flotilla_config::{
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_policy::PathPolicy;
+use flotilla_tracing::allocations::{self, traced};
 use flotilla_tracing::TracerProvider as _;
 use flotilla_tracing::{KeyValue, QueueIdGenerator, Resource, Sampler, SdkTracerProvider};
 use tracing::{info, Subscriber};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt, registry::LookupSpan, util::SubscriberInitExt, Layer as _,
+};
 
 use crate::{
     blobs::FleetStore,
@@ -54,7 +57,9 @@ impl Settings {
             Some(directives) => filter_builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
             None => filter_builder.from_env_lossy(),
         };
-        let filter = ["h2=info", "hyper=info", "reqwest=info", "rustls=info"]
+        // An operation's span is never logged; it is what its allocations are counted by.
+        let operations = format!("{}=info", flotilla_tracing::allocations::OPERATION_TARGET);
+        let filter = ["h2=info", "hyper=info", "reqwest=info", "rustls=info", operations.as_str()]
             .into_iter()
             .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive")));
         let host_name =
@@ -102,11 +107,12 @@ pub async fn run(
     // Detached daemons redirect stderr to an unrotated panic log. Keep the
     // human-readable layer for interactive runs without duplicating the
     // structured stream into that file.
-    let trace_layer = flotilla_tracing::layer().with_tracer(trace_provider.tracer("flotilla-daemon"));
-    let stderr_layer = std::io::stderr().is_terminal().then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr));
-    let file_layer = flotilla_tracing::json_layer(file_appender);
+    let stderr_layer = std::io::stderr()
+        .is_terminal()
+        .then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter_fn(traced)));
+    let subscriber = subscriber(filter, &trace_provider, file_appender).with(stderr_layer);
     with_trace_shutdown(trace_provider, async {
-        init_daemon_tracing(tracing_subscriber::registry().with(filter).with(trace_layer).with(stderr_layer).with(file_layer))?;
+        init_daemon_tracing(subscriber)?;
         raise_file_descriptor_limit();
 
         let timeout = if timeout_secs == 0 { Duration::from_secs(u64::MAX) } else { Duration::from_secs(timeout_secs) };
@@ -170,6 +176,23 @@ pub async fn run(
         result
     })
     .await
+}
+
+/// The daemon's subscriber: what each operation allocates, its spans exported through `traces`, and
+/// its log written to `log`.
+pub fn subscriber<W>(
+    filter: tracing_subscriber::EnvFilter,
+    traces: &SdkTracerProvider,
+    log: W,
+) -> impl for<'a> LookupSpan<'a> + Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(allocations::layer())
+        .with(flotilla_tracing::layer().with_tracer(traces.tracer("flotilla-daemon")).with_filter(filter_fn(traced)))
+        .with(flotilla_tracing::json_layer(log))
 }
 
 /// Always flush after the operation, including initialization errors. The SDK's
