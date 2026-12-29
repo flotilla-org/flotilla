@@ -94,6 +94,49 @@ fn least_from<S: Sorted>(sorted: &S, before: impl Fn(&S::Key) -> bool) -> Option
     probe.least.into_inner()
 }
 
+/// A key between the held keys `within` holds of and the rest.
+struct Reach<K, F> {
+    within: F,
+    /// The greatest key it was compared with that it follows.
+    greatest: RefCell<Option<K>>,
+}
+
+impl<K: Clone, F: Fn(&K) -> bool> Equivalent<K> for Reach<K, F> {
+    fn equivalent(&self, _: &K) -> bool {
+        false
+    }
+}
+
+impl<K: Clone, F: Fn(&K) -> bool> Comparable<K> for Reach<K, F> {
+    fn compare(&self, key: &K) -> Ordering {
+        if !(self.within)(key) {
+            return Ordering::Less;
+        }
+        // The way down only narrows, so each key it follows is greater than the last.
+        *self.greatest.borrow_mut() = Some(key.clone());
+        Ordering::Greater
+    }
+}
+
+/// The last of `sorted` that `within` holds of; `within` holds of some first keys and of none after
+/// them.
+pub(super) fn last_within<S: Sorted>(sorted: &S, within: impl Fn(&S::Key) -> bool) -> Option<S::Held<'_>> {
+    let mut greatest = greatest_within(sorted, within)?;
+    loop {
+        if let Some(held) = sorted.held(&greatest) {
+            return Some(held);
+        }
+        // A removed key can still part two branches: what is held before it is less.
+        greatest = greatest_within(sorted, |key| *key < greatest)?;
+    }
+}
+
+fn greatest_within<S: Sorted>(sorted: &S, within: impl Fn(&S::Key) -> bool) -> Option<S::Key> {
+    let reach = Reach { within, greatest: RefCell::new(None) };
+    sorted.look(&reach);
+    reach.greatest.into_inner()
+}
+
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeSet, ops::Bound};
@@ -101,10 +144,10 @@ mod tests {
     use hegel::generators;
     use imbl::OrdSet;
 
-    use super::first_from;
+    use super::{first_from, last_within};
 
-    // Behaviour: stepping through a set by lookups finds what a plain sorted set holds next, from
-    // every place, after any inserts and removals.
+    // Behaviour: stepping through a set by lookups finds what a plain sorted set holds next, up
+    // and down, from every place, after any inserts and removals.
     #[hegel::test(test_cases = 60)]
     fn steps_find_what_is_held_next(tc: hegel::TestCase) {
         let count = tc.draw(generators::integers::<usize>().min_value(0).max_value(600));
@@ -125,6 +168,8 @@ mod tests {
         for from in 0..=span {
             let next = model.range((Bound::Included(Box::new(from)), Bound::Unbounded)).next();
             assert_eq!(first_from(&held, |value| **value < from), next, "from {from}");
+            let last = model.range(..Box::new(from)).next_back();
+            assert_eq!(last_within(&held, |value| **value < from), last, "before {from}");
         }
     }
 }

@@ -27,12 +27,15 @@ use flotilla_resources::{
     engine_records::UnloggedRead,
     lifecycle_reads::LifecycleReads,
 };
-use flotilla_schema::{CreatedAt, Describe, Described, Kind, KindCode, RowWriter, TableSet};
+use flotilla_schema::{
+    read::{thaw, EngineRead, HeldRecord, Record, RefIn},
+    CreatedAt, Describe, Described, Kind, KindCode, ReadError, RowWriter, TableSet,
+};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionSpec},
-        convoy::{Convoy, ConvoyId, ConvoySpec},
-        message::{Expectation, Message, MessageBody, MessageRef, MessageSpec, MessageState, Relation},
+        agent_session::AgentSessionSpec,
+        convoy::{Convoy, ConvoySpec, SubjectLink},
+        message::{Expectation, Message, MessageBody, MessageSpec, MessageState, Relation},
     },
     Resource,
 };
@@ -41,7 +44,9 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::{
+    address_in,
     attention::{answer_receiver, convoy_of, drifted_convoy},
+    attentions::replied_to,
     line::{self, Stop},
     moot,
     roles::{FleetRoles, TURN_RULES},
@@ -162,10 +167,15 @@ struct Place {
     id: Id,
 }
 
+/// What the table keeps of a message: what its indexes order it by, and the columns decided from
+/// other records. What it says is read as its row is.
 struct Entry {
     place: Arc<Place>,
     address: Address,
-    message: Arc<Resource<Message>>,
+    sender: Address,
+    receiver: Address,
+    in_reply_to: Option<String>,
+    expects: String,
     state: State,
     kind: &'static str,
     subject: Option<Address>,
@@ -196,7 +206,7 @@ impl Entry {
     fn column(&self, name: &str) -> Option<String> {
         match name {
             "address" => Some(self.address.to_string()),
-            "in_reply_to" => self.message.spec().in_reply_to.as_ref().map(|original| original.name.to_string()),
+            "in_reply_to" => self.in_reply_to.clone(),
             "from" => Some(self.from.clone()),
             "to" => Some(self.to.clone()),
             "subject" => self.subject.as_ref().map(Address::to_string),
@@ -213,8 +223,14 @@ impl Entry {
         })
     }
 
-    fn row(&self) -> Row {
-        let spec = self.message.spec();
+    /// What the message says, read from `read`; none where that holds it no longer.
+    fn said(&self, read: &ViewRead) -> Result<Option<String>, String> {
+        let (home, name) = &self.place.id;
+        said(&read.in_place(), name, home).map_err(|error| error.to_string())
+    }
+
+    /// Its row, the message saying `body`.
+    fn row(&self, body: String) -> Row {
         let row = InboxRow {
             home: self.place.id.0.clone(),
             address: self.address.clone(),
@@ -224,31 +240,39 @@ impl Entry {
             place: self.called.clone(),
             subject: self.subject.clone(),
             convoy: self.convoy.clone(),
-            sender: spec.sender.clone(),
-            receiver: spec.inbox.clone(),
+            sender: self.sender.clone(),
+            receiver: self.receiver.clone(),
             from: self.from.clone(),
             to: self.to.clone(),
             to_person: self.to_person,
             answerable: self.answerable,
             relaunches: self.relaunches.clone(),
             waits_on: (self.state == State::Waiting).then(|| self.to.clone()),
-            expects: match &spec.expectation {
-                Expectation::Nothing => "nothing".to_owned(),
-                Expectation::Reply => "a reply".to_owned(),
-                Expectation::Outcome { condition } => format!("the outcome {condition}"),
-            },
+            expects: self.expects.clone(),
             at: CreatedAt(self.place.at.0).to_datetime(),
-            in_reply_to: self.column("in_reply_to"),
-            body: body(spec),
+            in_reply_to: self.in_reply_to.clone(),
+            body,
             evidence: self.evidence.clone(),
         };
         RowWriter::rows(INBOX, [&row]).remove(INBOX).and_then(|mut rows| rows.pop()).unwrap_or_default()
     }
 }
 
-/// What a message says, as Markdown: a typed request as the JSON of its fields.
-fn body(spec: &MessageSpec) -> String {
-    match spec.body.value() {
+/// What message `name` of `home` says, as [`markdown`] writes it. `None` where the message is not held, or what it says does not read.
+pub fn said(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<String>, ReadError> {
+    let Some(message) = read.get::<MessageSpec>(name, home)? else { return Ok(None) };
+    let document = match message.get(MessageSpec::BODY) {
+        Ok(document) => read.document(document)?,
+        Err(ReadError::Unreadable { .. }) => None,
+        Err(error) => return Err(error),
+    };
+    let body: Option<MessageBody> = document.and_then(|document| thaw(&document).ok());
+    Ok(body.as_ref().map(markdown))
+}
+
+/// `body` as Markdown: a typed request as the JSON of its fields.
+fn markdown(body: &MessageBody) -> String {
+    match body {
         MessageBody::Text(text) => text.clone(),
         MessageBody::Request(request) => {
             format!("A request to act on\n\n```json\n{}\n```", serde_json::to_string_pretty(request).unwrap_or_default())
@@ -274,13 +298,77 @@ fn standing_role(spec: &MessageSpec) -> Option<String> {
 }
 
 /// The name `convoy` was given, before its title, which may be the first words of its brief.
-fn started_as(convoy: &Address, launch: Option<&ConvoySpec>) -> String {
-    launch.and_then(|spec| spec.role.as_ref().or(spec.title.as_ref())).map_or_else(|| convoy.name().to_owned(), |name| name.to_string())
+fn started_as(convoy: &Address, launch: Option<&Launch>) -> String {
+    launch.and_then(|launch| launch.role.as_ref().or(launch.title.as_ref())).map_or_else(|| convoy.name().to_owned(), String::clone)
+}
+
+/// What is told of the convoy a message is about.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Launch {
+    name: String,
+    home: String,
+    project: Address,
+    title: Option<String>,
+    role: Option<String>,
+    seats: usize,
+    /// What it works on, linked still.
+    subjects: Vec<Address>,
+}
+
+/// The newest launch of `convoy` any home holds, of those that read.
+pub fn newest_launch(read: &impl EngineRead, convoy: &Address) -> Result<Option<Launch>, ReadError> {
+    let mut newest: Option<(Option<CreatedAt>, Launch)> = None;
+    for name in convoy_records(convoy) {
+        for launch in read.named::<ConvoySpec>(&name)? {
+            let launch = launch?;
+            let created = launch.created()?;
+            if newest.as_ref().is_some_and(|(at, _)| *at > created) {
+                continue;
+            }
+            match launched(&launch) {
+                Ok(launch) => newest = Some((created, launch)),
+                Err(ReadError::Unreadable { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(newest.map(|(_, launch)| launch))
+}
+
+fn launched(launch: &Record<ConvoySpec, impl HeldRecord>) -> Result<Launch, ReadError> {
+    let mut subjects = Vec::new();
+    for subject in launch.rows(ConvoySpec::SUBJECTS)? {
+        if !subject.get(SubjectLink::UNLINKED)? {
+            subjects.push(address_in(subject.get(SubjectLink::SUBJECT)?.as_str(), launch, "subjects")?);
+        }
+    }
+    Ok(Launch {
+        name: launch.name().to_owned(),
+        home: launch.home().to_owned(),
+        project: address_in(launch.get(ConvoySpec::PROJECT)?.as_str(), launch, "project")?,
+        title: launch.get(ConvoySpec::TITLE)?.map(str::to_owned),
+        role: launch.get(ConvoySpec::ROLE)?.map(str::to_owned),
+        seats: launch.rows(ConvoySpec::SEATS)?.count(),
+        subjects,
+    })
+}
+
+/// The newest session of `role`'s crew in `launch` that reads.
+pub fn last_session(read: &impl EngineRead, launch: &Launch, role: &str) -> Result<Option<String>, ReadError> {
+    let mut newest: Option<(Option<CreatedAt>, String)> = None;
+    for session in read.walk(AgentSessionSpec::by_convoy(RefIn::new(&launch.name, &launch.home)))? {
+        let session = session?;
+        let created = session.created()?;
+        if session.get(AgentSessionSpec::ROLE).is_ok_and(|of| of == Some(role)) && newest.as_ref().is_none_or(|(at, _)| created >= *at) {
+            newest = Some((created, session.name().to_owned()));
+        }
+    }
+    Ok(newest.map(|(_, session)| session))
 }
 
 /// `name`, a convoy's, with the role of `crew` where the convoy launched as `launch` has several.
-fn with_crew(name: &str, crew: Option<&Address>, launch: Option<&ConvoySpec>) -> String {
-    let crew = crew.filter(|crew| crew.kind() == AddressKind::Role && launch.is_some_and(|launch| launch.seats.iter().count() > 1));
+fn with_crew(name: &str, crew: Option<&Address>, launch: Option<&Launch>) -> String {
+    let crew = crew.filter(|crew| crew.kind() == AddressKind::Role && launch.is_some_and(|launch| launch.seats > 1));
     crew.map_or_else(|| name.to_owned(), |crew| format!("{name}, {}", crew.name()))
 }
 
@@ -324,16 +412,21 @@ impl Judge<'_> {
             answerable: !withdrawn && answer_receiver(self.roles, spec).is_ok(),
             relaunches: drifted_convoy(self.roles, spec).filter(|_| !withdrawn).and_then(|_| standing_role(spec)),
             stalled,
-            message,
+            sender: spec.sender.clone(),
+            receiver: spec.inbox.clone(),
+            expects: match &spec.expectation {
+                Expectation::Nothing => "nothing".to_owned(),
+                Expectation::Reply => "a reply".to_owned(),
+                Expectation::Outcome { condition } => format!("the outcome {condition}"),
+            },
+            in_reply_to: spec.in_reply_to.as_ref().map(|original| original.name.to_string()),
         }))
     }
 
     fn state(&self, message: &Resource<Message>, home: &str, tells: Option<&moot::Tells>) -> Result<State, String> {
         let answerable = !matches!(message.spec().expectation, Expectation::Outcome { .. });
-        let original = MessageRef::new(message.name(), home);
-        // A reply that cannot be read is still the reply.
-        let replies = || self.read.select::<_, Resource<Message>>(&MessageSpec::by_reply(&original)).map_err(|error| error.to_string());
-        if matches!(message.state(), MessageState::Dropped { .. }) || (answerable && !replies()?.is_empty()) {
+        let replied = || replied_to(&self.read.in_place(), message.name(), home).map_err(|error| error.to_string());
+        if matches!(message.state(), MessageState::Dropped { .. }) || (answerable && replied()?) {
             return Ok(State::Over);
         }
         if !matches!(message.state(), MessageState::Settled { .. }) {
@@ -341,7 +434,7 @@ impl Judge<'_> {
         }
         let holds = message.spec().expectation == Expectation::Nothing
             && moot::acknowledged(message).zip(tells).is_some_and(|(at, tells)| {
-                let running = tells.while_running.as_ref().filter(|convoy| !ended_convoy(self.read, convoy));
+                let running = tells.while_running.as_ref().filter(|convoy| !ended_convoy(&self.read.in_place(), convoy).unwrap_or(false));
                 running.zip(self.notes).is_some_and(|(convoy, (notes, here))| {
                     convoy_records(convoy)
                         .iter()
@@ -371,29 +464,25 @@ impl Judge<'_> {
     }
 
     /// The newest launch of `convoy` any home holds, of those that read.
-    fn launch(&self, convoy: &Address) -> Option<Found<Resource<Convoy>>> {
-        let names = convoy_records(convoy);
-        names.iter().flat_map(|name| self.read.named::<Resource<Convoy>>(name).found).max_by_key(|launch| launch.created_at)
+    fn launch(&self, convoy: &Address) -> Option<Launch> {
+        newest_launch(&self.read.in_place(), convoy).unwrap_or_else(|error| {
+            tracing::debug!(%convoy, %error, "the convoy a message is about could not be read");
+            None
+        })
     }
 
     /// What the message asks, or why the crew it is about stopped, in a line.
     fn title(&self, name: &str, spec: &MessageSpec, stall: Option<&Address>) -> String {
-        let said = body(spec);
+        let said = markdown(spec.body.value());
         let line = if let Some(receiver) = flotilla_inbox::undelivered_to(name, spec) {
             let whom = convoy_of(&receiver).map_or_else(
                 || receiver.name().to_owned(),
-                |convoy| {
-                    format!(
-                        "{} in {}",
-                        receiver.name(),
-                        started_as(&convoy, self.launch(&convoy).as_ref().map(|launch| launch.value.spec()))
-                    )
-                },
+                |convoy| format!("{} in {}", receiver.name(), started_as(&convoy, self.launch(&convoy).as_ref())),
             );
             let undelivered = format!("Not delivered to {whom}");
             let original = spec.subject().and_then(|original| {
                 let name = original.address.as_str();
-                let original = self.read.named::<Resource<Message>>(name).found.into_iter().next()?.value;
+                let original = self.read.named::<Resource<Message>>(name).ok()?.found.into_iter().next()?.value;
                 let stall = moot::Tells::of(self.roles, name, original.spec()).and_then(|tells| tells.stall);
                 Some(self.title(name, original.spec(), stall.as_ref()))
             });
@@ -420,18 +509,14 @@ impl Judge<'_> {
     fn work(&self, crew: &Address, convoy: Option<&Address>) -> String {
         let Some(convoy) = convoy else { return "its work".to_owned() };
         let launch = self.launch(convoy);
-        let spec = launch.as_ref().map(|launch| launch.value.spec());
-        with_crew(&started_as(convoy, spec), Some(crew), spec)
+        with_crew(&started_as(convoy, launch.as_ref()), Some(crew), launch.as_ref())
     }
 
     fn called(&self, subject: Option<&Address>, convoy: Option<&Address>) -> Option<String> {
         let Some(convoy) = convoy else { return subject.map(|subject| subject.name().to_owned()) };
         let launch = self.launch(convoy);
-        let spec = launch.as_ref().map(|launch| launch.value.spec());
-        let name = spec
-            .and_then(|spec| spec.title.as_ref().or(spec.role.as_ref()))
-            .map_or_else(|| convoy.name().to_owned(), |name| name.to_string());
-        Some(with_crew(&name, subject, spec))
+        let name = launch.as_ref().and_then(|launch| launch.title.as_ref().or(launch.role.as_ref()));
+        Some(with_crew(name.map_or_else(|| convoy.name(), String::as_str), subject, launch.as_ref()))
     }
 
     /// What to look at of the crew stopped at `stall`: its session, its convoy and what that works
@@ -441,21 +526,12 @@ impl Judge<'_> {
         let mut link = |rel: &str, address: Address| links.push(json!({"rel": rel, "address": address.to_string()}));
         let Some(launch) = convoy_of(stall).and_then(|convoy| self.launch(&convoy)) else { return Ok(json!([])) };
         if stall.kind() == AddressKind::Role {
-            let convoy = ConvoyId::new(launch.name.as_str(), launch.home.as_ref());
-            let sessions =
-                self.read.select::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(|error| error.to_string())?;
-            let session = sessions
-                .found
-                .into_iter()
-                .filter(|session| session.value.spec().role.as_deref() == Some(stall.name()))
-                .max_by_key(|session| session.created_at);
-            let address = session.and_then(|session| session_address(&launch.home, &launch.name, stall.name(), &session.name));
+            let session = last_session(&self.read.in_place(), &launch, stall.name()).map_err(|error| error.to_string())?;
+            let address = session.and_then(|session| session_address(&launch.home, &launch.name, stall.name(), &session));
             address.into_iter().for_each(|address| link("session", address));
         }
-        let spec = launch.value.spec();
-        launch_address(&spec.project, &launch.name).into_iter().for_each(|address| link("convoy", address));
-        let subjects = spec.subjects.iter().map(|row| &row.record).filter(|subject| !subject.unlinked);
-        subjects.for_each(|subject| link("subject", subject.subject.clone()));
+        launch_address(&launch.project, &launch.name).into_iter().for_each(|address| link("convoy", address));
+        launch.subjects.into_iter().for_each(|subject| link("subject", subject));
         Ok(Value::Array(links))
     }
 }
@@ -495,7 +571,7 @@ impl Index {
         for convoy in &entry.stalled {
             take(&mut self.stalled, convoy, id);
         }
-        for party in [&entry.message.spec().sender, &entry.message.spec().inbox] {
+        for party in [&entry.sender, &entry.receiver] {
             take(&mut self.parties, party, id);
         }
         Some(entry)
@@ -509,13 +585,13 @@ impl Index {
         for convoy in &entry.stalled {
             self.stalled.entry(convoy.clone()).or_default().insert(id.clone());
         }
-        for party in [&entry.message.spec().sender, &entry.message.spec().inbox] {
+        for party in [&entry.sender, &entry.receiver] {
             self.parties.entry(party.clone()).or_default().insert(id.clone());
         }
         self.entries.insert(id, entry);
     }
 
-    fn read(&self, KeyedRead { selections, after, take }: &KeyedRead) -> Result<KeyedRows, String> {
+    fn read(&self, read: &ViewRead, KeyedRead { selections, after, take }: &KeyedRead) -> Result<KeyedRows, String> {
         let after = after.as_ref().map(|values| placed(values).ok_or("the cursor names no place in the inbox")).transpose()?;
         let mut count = 0;
         let mut places: Vec<(usize, &Arc<Place>)> = Vec::new();
@@ -532,7 +608,10 @@ impl Index {
         places.sort();
         places.dedup();
         places.truncate(*take);
-        Ok(KeyedRows { rows: places.iter().filter_map(|(_, place)| self.entries.get(&place.id)).map(Entry::row).collect(), count })
+        let entries = places.iter().filter_map(|(_, place)| self.entries.get(&place.id));
+        // One expunged since the table was brought up is passed over, as the next read passes it.
+        let rows = entries.filter_map(|entry| Some(entry.said(read).transpose()?.map(|body| entry.row(body))));
+        Ok(KeyedRows { rows: rows.collect::<Result<_, _>>()?, count })
     }
 
     /// The addresses `parties` reads as another party than the last did.
@@ -657,7 +736,7 @@ impl InboxView {
                 Some(Ok(changed)) => {
                     for identity in changed {
                         if identity.kind == Resource::<Message>::CODE {
-                            let answered = replies_to(&read, &identity.name, &home);
+                            let answered = replies_to(&read.in_place(), &identity.name, &home);
                             due.extend(answered.map(|original| (original.home, original.name)));
                             due.insert((home.clone(), identity.name));
                         } else {
@@ -692,9 +771,11 @@ impl InboxView {
                 index.entries.range((home.clone(), String::new())..).map(|(id, _)| id).take_while(|id| id.0 == *home).cloned().collect();
             gone.iter().for_each(|id| drop(index.remove(id)));
             // One that cannot be read is in no inbox, as the listing leaves it out.
-            for found in read.every::<Resource<Message>>(home).found {
-                if let Some(entry) = judge.entry(found)? {
-                    index.insert(entry);
+            for name in read.names(Resource::<Message>::CODE, "", home) {
+                match read.found::<Resource<Message>>(name, home) {
+                    Ok(Some(found)) => judge.entry(found)?.into_iter().for_each(|entry| index.insert(entry)),
+                    Ok(None) | Err(StoreError::Unreadable { .. }) => {}
+                    Err(error) => return Err(error.to_string()),
                 }
             }
         }
@@ -710,8 +791,14 @@ impl InboxView {
                 (None, None) => true,
                 _ => false,
             };
-            let rows = (!same && loaded.is_empty() && self.changes.receiver_count() > 0)
-                .then(|| (before.as_ref().map(Entry::row), next.as_ref().map(Entry::row)));
+            let rows = match before.as_ref().or(next.as_ref()) {
+                Some(entry) if !same && loaded.is_empty() && self.changes.receiver_count() > 0 => {
+                    // What it says never changes; one expunged says nothing now, and its row leaves.
+                    let body = entry.said(&read)?.unwrap_or_default();
+                    Some((before.as_ref().map(|entry| entry.row(body.clone())), next.as_ref().map(|entry| entry.row(body.clone()))))
+                }
+                _ => None,
+            };
             if let Some(next) = next {
                 index.insert(next);
             }
@@ -785,8 +872,9 @@ impl KeyedTable for InboxView {
 
     async fn read(&self, reads: &[KeyedRead]) -> Result<(Vec<KeyedRows>, u64), String> {
         self.catch_up().await?;
+        let views = self.views()?;
         let index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok((reads.iter().map(|read| index.read(read)).collect::<Result<_, _>>()?, index.sequence))
+        Ok((reads.iter().map(|read| index.read(&views, read)).collect::<Result<_, _>>()?, index.sequence))
     }
 
     fn changes(&self) -> broadcast::Receiver<Arc<KeyedChange>> {

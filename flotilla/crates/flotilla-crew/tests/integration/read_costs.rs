@@ -30,14 +30,6 @@ use flotilla_provisioning::engine::artifacts::EngineArtifactChanges;
 
 const NAMESPACE: &str = "flotilla";
 
-/// The keyed gets made so far through `convoys`' reads, with the convoy records `engine`'s
-/// vessels read by name for `of_convoy` counted as convoy gets.
-fn keyed_gets(convoys: &EngineConvoysHome, engine: &EngineFixture) -> KeyedGets {
-    let mut gets = convoys.keyed_gets();
-    gets.convoys += engine.vessels.vessels.convoys_read();
-    gets
-}
-
 /// The launches read, and the keyed gets made, by one convoy's `of_convoy`, with `others` other
 /// convoys each holding a launch of its work.
 async fn launches_read_by_of_convoy(others: usize) -> (u64, KeyedGets) {
@@ -52,10 +44,10 @@ async fn launches_read_by_of_convoy(others: usize) -> (u64, KeyedGets) {
     }
 
     let vessels = &engine.vessels.vessels;
-    let before = (vessels.launches_read(), keyed_gets(convoys, engine));
+    let before = (vessels.launches_read(), convoys.keyed_gets());
     let read = convoys.reads().vessels().expect("vessels").of_convoy(&launches[0]).expect("of convoy");
     assert_eq!(read.iter().map(|launch| launch.convoy.as_str()).collect::<Vec<_>>(), [launches[0].as_str()]);
-    (vessels.launches_read() - before.0, keyed_gets(convoys, engine) - before.1)
+    (vessels.launches_read() - before.0, convoys.keyed_gets() - before.1)
 }
 
 // Behaviour: a convoy's vessel launches are read by its works' launch index, not by reading every
@@ -66,7 +58,7 @@ async fn a_convoys_vessels_are_read_without_the_others() {
     let (large, large_gets) = launches_read_by_of_convoy(60).await;
     assert_eq!(small, 1, "only the convoy's one launch is read");
     assert_eq!(large, small, "the cost does not grow with the other convoys' launches");
-    assert_eq!(small_gets, KeyedGets { convoys: 1, ..KeyedGets::default() }, "only the convoy's own record is got, for its works");
+    assert_eq!(small_gets, KeyedGets::default(), "its vessels are found by the convoy they name: no record is got");
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
 }
 
@@ -92,9 +84,9 @@ async fn launches_read_by_a_pass(others: usize) -> (u64, KeyedGets) {
     );
 
     let vessels = &engine.vessels.vessels;
-    let before = (vessels.launches_read(), keyed_gets(convoys, engine));
+    let before = (vessels.launches_read(), convoys.keyed_gets());
     reconciler.pass(&passed).await.expect("prepare");
-    (vessels.launches_read() - before.0, keyed_gets(convoys, engine) - before.1)
+    (vessels.launches_read() - before.0, convoys.keyed_gets() - before.1)
 }
 
 // Behaviour: a pass finds whether its convoy has a vessel by its works' launch index, not by
@@ -105,7 +97,7 @@ async fn a_pass_reads_its_convoys_vessels_without_the_others() {
     let (large, large_gets) = launches_read_by_a_pass(60).await;
     assert_eq!(small, 1, "only the convoy's one launch is read");
     assert_eq!(large, small, "the cost does not grow with the other convoys' launches");
-    assert_eq!(small_gets, KeyedGets { convoys: 1, ..KeyedGets::default() }, "only the convoy's own record is got, for its works");
+    assert_eq!(small_gets, KeyedGets::default(), "its vessels are found by the convoy they name: no record is got");
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
 }
 
@@ -175,7 +167,7 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     while queued.try_recv().is_ok() {}
 
     let vessels = &engine.vessels.vessels;
-    let before = (vessels.launches_read(), keyed_gets(convoys, engine));
+    let before = (vessels.launches_read(), convoys.keyed_gets());
     let (changed, _) = &launches[1];
     publish_brief(&home, changed, "coder").await;
     let mut names = vec![tokio::time::timeout(Duration::from_secs(5), queued.recv()).await.expect("queued").expect("open queue")];
@@ -184,7 +176,7 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
         names.push(name);
     }
     waking.abort();
-    (names, vessels.launches_read() - before.0, keyed_gets(convoys, engine) - before.1)
+    (names, vessels.launches_read() - before.0, convoys.keyed_gets() - before.1)
 }
 
 // Behaviour: a convoy change that leaves what its vessels' plans read where it was, such as a
@@ -286,9 +278,9 @@ async fn vessels_in_one_environment(others: usize) -> (Vec<EnvironmentVessel>, u
     }
 
     let launches = engine.vessels.vessels.launches_read();
-    let gets = keyed_gets(convoys, engine);
+    let gets = convoys.keyed_gets();
     let found = environment_vessels(convoys.reads().as_ref(), Some(&BTreeSet::from(["shared".to_owned()])));
-    (found.expect("vessels").vessels, engine.vessels.vessels.launches_read() - launches, keyed_gets(convoys, engine) - gets)
+    (found.expect("vessels").vessels, engine.vessels.vessels.launches_read() - launches, convoys.keyed_gets() - gets)
 }
 
 // Behaviour: credential delivery to one environment reads that environment's vessels and their
@@ -352,14 +344,14 @@ async fn read_by_cards(others: usize, scope: impl FnOnce(&[String]) -> CardScope
     let cards = CardRecords { fulfilment_kinds: home.keyed() };
     let scope = scope(&launches);
 
-    let before = (engine.terminals.terminals.launches_read(), engine.vessels.vessels.launches_read(), keyed_gets(convoys, engine));
+    let before = (engine.terminals.terminals.launches_read(), engine.vessels.vessels.launches_read(), convoys.keyed_gets());
     refresh_cards(&cards, NAMESPACE, &NothingDelivered, &tracker, Arc::clone(convoys.reads()), &*home.engine.ports.accounts, &scope)
         .await
         .expect("the cards are refreshed");
     (
         engine.terminals.terminals.launches_read() - before.0,
         engine.vessels.vessels.launches_read() - before.1,
-        keyed_gets(convoys, engine) - before.2,
+        convoys.keyed_gets() - before.2,
     )
 }
 
@@ -403,8 +395,8 @@ async fn a_convoys_cards_are_refreshed_without_the_others() {
     assert_eq!(large_vessels, small_vessels, "the vessel launches read do not grow with the other convoys");
     assert_eq!(
         small_gets,
-        KeyedGets { vessels: 1, convoys: 2, environments: 1, terminals: 1 },
-        "the convoy is got once for its works and once as its view is composed, with its work's newest launch by key; the card \
+        KeyedGets { vessels: 1, convoys: 1, environments: 1, terminals: 1 },
+        "the convoy is got once as its view is composed, with its work's newest launch by key; the card \
          gets its session's newest launch and its environment once, and reuses the vessel its index read"
     );
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
@@ -420,7 +412,7 @@ async fn a_brief_queues_only_its_convoys_vessels() {
     assert_eq!(large.len(), 1, "only the brief's convoy's vessel is queued: {large:?}");
     assert_eq!(small_read, 1, "only that convoy's launch is read");
     assert_eq!(large_read, small_read, "the cost does not grow with the other convoys");
-    assert_eq!(small_gets, KeyedGets { convoys: 1, ..KeyedGets::default() }, "only that convoy's record is got, for its works");
+    assert_eq!(small_gets, KeyedGets::default(), "its vessels are found by the convoy they name: no record is got");
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
 }
 

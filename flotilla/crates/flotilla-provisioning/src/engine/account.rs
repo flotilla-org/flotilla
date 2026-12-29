@@ -22,7 +22,7 @@ use flotilla_engine_store::{
     StoreLog,
 };
 use flotilla_engine_store::{
-    store::{ChangeId, Write},
+    store::{ChangeId, StoreError, Write},
     stream::Service,
 };
 use flotilla_resources::account_access::{
@@ -34,8 +34,8 @@ use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_resources::CONVOY_LABEL;
-use flotilla_schema::{Address, Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp, Value};
-use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec};
+use flotilla_schema::{read::EngineRead, Address, Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp, Value};
+use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec, AgentSessionState};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
 
@@ -79,7 +79,11 @@ pub struct EngineAccounts {
     clock: Arc<dyn flotilla_resources::Clock>,
 }
 
-fn store_error(error: flotilla_engine_store::store::StoreError) -> String {
+fn store_error(error: StoreError) -> String {
+    error.to_string()
+}
+
+fn in_place_error(error: flotilla_schema::ReadError) -> String {
     error.to_string()
 }
 
@@ -88,7 +92,11 @@ fn store_error(error: flotilla_engine_store::store::StoreError) -> String {
 /// the open one.
 fn requester_bindings(read: &ViewRead, convoy: &str, role: &str, access: &AccessName) -> Result<Vec<Binding>, String> {
     let openings = format!("{}.", binding_name(convoy, role, access));
-    let bindings: Selected<Binding> = read.homes().map(|home| read.prefixed::<Resource<AccountBinding>>(&openings, home)).collect();
+    let bindings: Selected<Binding> = read
+        .homes()
+        .map(|home| read.prefixed::<Resource<AccountBinding>>(&openings, home))
+        .collect::<Result<_, _>>()
+        .map_err(store_error)?;
     let mut bindings = bindings.whole().map_err(store_error)?;
     bindings.retain(|binding| {
         let spec = binding.value.spec();
@@ -98,7 +106,7 @@ fn requester_bindings(read: &ViewRead, convoy: &str, role: &str, access: &Access
 }
 
 /// Every home's bindings, by home, then name.
-fn bindings_in(read: &ViewRead) -> Selected<Binding> {
+fn bindings_in(read: &ViewRead) -> Result<Selected<Binding>, StoreError> {
     read.homes().map(|home| read.every::<Resource<AccountBinding>>(home)).collect()
 }
 
@@ -118,7 +126,7 @@ fn may_provision(held: &Unreadable, named: impl Fn(&str) -> bool) -> bool {
 }
 
 /// Every home's provisions, by home, then name.
-fn provisions_in(read: &ViewRead) -> Selected<Provision> {
+fn provisions_in(read: &ViewRead) -> Result<Selected<Provision>, StoreError> {
     read.homes().map(|home| read.every::<ProvisionSpec>(home)).collect()
 }
 
@@ -442,6 +450,7 @@ fn ran_on(read: &ViewRead, session: &Found<Resource<AgentSession>>, binding: &Bi
         .map(|launch| (launch.value.spec().environment.clone(), launch.value.state().live(), launch.created_at))
         .chain(processes.iter().map(|launch| (launch.value.spec().environment.clone(), launch.value.state().live(), launch.created_at)));
     let delivered: Vec<Provision> = provisions_in(read)
+        .map_err(store_error)?
         .unless(|held| may_provision(held, |name| name == binding.name))
         .map_err(store_error)?
         .into_iter()
@@ -467,7 +476,7 @@ fn current(bindings: impl Iterator<Item = Binding>) -> Option<Binding> {
 #[async_trait::async_trait]
 impl AccountRecords for EngineAccounts {
     async fn binding(&self, _namespace: &str, name: &str) -> Result<Option<BindingRecord>, String> {
-        let held = self.reads.viewed()?.named::<Resource<AccountBinding>>(name);
+        let held = self.reads.viewed()?.named::<Resource<AccountBinding>>(name).map_err(store_error)?;
         let held = held.whole().map_err(store_error)?.into_iter().next();
         Ok(held.map(|binding| record(&binding.value, &binding.home)))
     }
@@ -490,6 +499,7 @@ impl AccountRecords for EngineAccounts {
 
     async fn convoy_bindings(&self, _namespace: &str, convoy: &str, local: bool) -> Result<Vec<BindingRecord>, String> {
         let bindings = bindings_in(&self.reads.viewed()?)
+            .map_err(store_error)?
             .unless(|held| (!local || held.identity.home == self.home) && may_bind(held, convoy))
             .map_err(store_error)?;
         Ok(bindings
@@ -501,7 +511,7 @@ impl AccountRecords for EngineAccounts {
 
     async fn bound_convoys(&self, _namespace: &str, credentials: &[String]) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         // One unreadable is of no convoy here: its convoy is looked at, and refused by name there.
-        let local = self.reads.viewed()?.every::<Resource<AccountBinding>>(&self.home).found;
+        let local = self.reads.viewed()?.every::<Resource<AccountBinding>>(&self.home).map_err(store_error)?.found;
         let mut using = BTreeSet::new();
         let mut bound = BTreeSet::new();
         for binding in local.iter().map(|binding| &binding.value) {
@@ -547,12 +557,18 @@ impl AccountRecords for EngineAccounts {
         let Some((convoy, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
         let read = self.reads.viewed()?;
         let convoy = Ref::new(convoy, self.home.clone());
-        let sessions = read.query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(store_error)?;
+        // Only a session of that role with a notice that states a reset is read whole.
+        let mut sessions = Vec::new();
+        for session in read.in_place().walk(AgentSessionSpec::by_convoy(&convoy)).map_err(in_place_error)? {
+            let session = session.map_err(in_place_error)?;
+            let of_role = session.get(AgentSessionSpec::ROLE).map_err(in_place_error)? == Some(role.as_str());
+            if of_role && session.datum(AgentSessionSpec::STATE, AgentSessionState::STOP_RESETS_AT).map_err(in_place_error)?.is_some() {
+                let found = read.found::<Resource<AgentSession>>(session.name(), session.home()).map_err(store_error)?;
+                sessions.extend(found);
+            }
+        }
         let mut latest: Option<UsageLimitEntry> = None;
         for session in sessions {
-            if session.value.spec().role.as_deref() != Some(role.as_str()) {
-                continue;
-            }
             let Some(observation) = session.value.state().observation() else { continue };
             let Some(stop) = observation.stop else { continue };
             let Some(resets_at) = stop.resets_at else { continue };
@@ -578,7 +594,7 @@ impl AccountRecords for EngineAccounts {
 
     async fn credential_limits(&self, _namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String> {
         let mut limits = BTreeMap::<CredentialName, UsageLimitEntry>::new();
-        for binding in bindings_in(&self.reads.viewed()?).found {
+        for binding in bindings_in(&self.reads.viewed()?).map_err(store_error)?.found {
             let spec = binding.value.spec();
             let Some(latest) = spec.limits.last().map(|row| &row.record) else { continue };
             if limits.get(&spec.credential).is_none_or(|held| held.observed_at < latest.observed_at) {
@@ -624,6 +640,7 @@ impl AccountRecords for EngineAccounts {
 
     async fn binding_provisions(&self, _namespace: &str, bindings: &[String], local: bool) -> Result<Vec<ProvisionRecord>, String> {
         let provisions = provisions_in(&self.reads.viewed()?)
+            .map_err(store_error)?
             .unless(|held| {
                 (!local || held.identity.home == self.home) && may_provision(held, |name| bindings.iter().any(|binding| binding == name))
             })
@@ -638,12 +655,12 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn local_provisions(&self, _namespace: &str) -> Result<Vec<ProvisionRecord>, String> {
-        Ok(self.reads.viewed()?.every::<ProvisionSpec>(&self.home).found.iter().map(provision_record).collect())
+        Ok(self.reads.viewed()?.every::<ProvisionSpec>(&self.home).map_err(store_error)?.found.iter().map(provision_record).collect())
     }
 
     async fn provisions_at(&self, _namespace: &str, place: &str, home: &str) -> Result<Vec<ProvisionRecord>, String> {
         let elsewhere = |held: &Unreadable, column, value| held.text::<ProvisionSpec>(column).is_some_and(|held| held != value);
-        let provisions = self.reads.viewed()?.every::<ProvisionSpec>(&self.home);
+        let provisions = self.reads.viewed()?.every::<ProvisionSpec>(&self.home).map_err(store_error)?;
         let provisions =
             provisions.unless(|held| !elsewhere(held, "place", place) && !elsewhere(held, "home", home)).map_err(store_error)?;
         Ok(provisions.iter().filter(|held| held.value.place == place && held.value.home == home).map(provision_record).collect())
@@ -712,7 +729,10 @@ impl AccountRecords for EngineAccounts {
                     for followed in followed {
                         match followed {
                             Followed::Changed(identity) => queue.extend(change(&read, &identity)),
-                            Followed::Rescan(home) => queue.extend(rescanned(&read, &home)),
+                            Followed::Rescan(home) => match rescanned(&read, &home) {
+                                Ok(changes) => queue.extend(changes),
+                                Err(error) => return Some((Err(store_error(error)), (watch, reads, queue))),
+                            },
                         }
                     }
                 }
@@ -736,10 +756,7 @@ fn change(read: &ViewRead, identity: &Identity) -> Option<AccountChange> {
         return Some(AccountChange::Binding { name: identity.name.clone(), convoy });
     }
     if identity.kind == SESSION {
-        let session = readable::<Resource<AgentSession>>(read, &identity.name, &identity.home)?;
-        session.state().observation()?.stop?.resets_at?;
-        let convoy = session.spec().convoy.as_ref()?.name.to_string();
-        return Some(AccountChange::Limit { convoy });
+        return limited(&read.in_place(), &identity.name, &identity.home).ok().flatten().map(|convoy| AccountChange::Limit { convoy });
     }
     Some(match readable::<ProvisionSpec>(read, &identity.name, &identity.home) {
         Some(provision) => AccountChange::Provision {
@@ -753,21 +770,31 @@ fn change(read: &ViewRead, identity: &Identity) -> Option<AccountChange> {
     })
 }
 
+/// The convoy of AgentSession `name` at `home`, where it holds a stop notice that states a reset.
+pub fn limited(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<String>, flotilla_schema::ReadError> {
+    let Some(session) = read.get::<AgentSessionSpec>(name, home)? else { return Ok(None) };
+    let noticed = session.datum(AgentSessionSpec::STATE, AgentSessionState::STOP_NOTICE)?.is_some();
+    if !noticed || session.datum(AgentSessionSpec::STATE, AgentSessionState::STOP_RESETS_AT)?.is_none() {
+        return Ok(None);
+    }
+    Ok(session.get(AgentSessionSpec::CONVOY)?.map(|convoy| convoy.name.to_owned()))
+}
+
 /// The convoy of a provision's binding, if the views hold the binding.
 fn provision_convoy(read: &ViewRead, provision: &ProvisionSpec) -> Option<String> {
     readable::<Resource<AccountBinding>>(read, &provision.binding.name, &provision.binding.home).and_then(|binding| convoy_of(&binding))
 }
 
 /// A change for every account record homed at `home`.
-fn rescanned(read: &ViewRead, home: &str) -> Vec<AccountChange> {
-    let bindings = read.every::<Resource<AccountBinding>>(home).found;
+fn rescanned(read: &ViewRead, home: &str) -> Result<Vec<AccountChange>, StoreError> {
+    let bindings = read.every::<Resource<AccountBinding>>(home)?.found;
     let mut changes: Vec<_> =
         bindings.into_iter().map(|binding| AccountChange::Binding { convoy: convoy_of(&binding.value), name: binding.name }).collect();
-    for provision in read.every::<ProvisionSpec>(home).found {
+    for provision in read.every::<ProvisionSpec>(home)?.found {
         let convoy = provision_convoy(read, &provision.value);
         changes.push(AccountChange::Provision { name: provision.name, binding: provision.value.binding.name.to_string(), convoy });
     }
-    changes
+    Ok(changes)
 }
 
 impl std::fmt::Debug for EngineAccounts {
@@ -828,8 +855,8 @@ impl EngineAccounts {
     fn bindings(&self, name: Option<&str>) -> Result<Vec<Record<BindingResource>>, String> {
         let read = self.reads.viewed()?;
         let held = match name {
-            Some(name) => read.named::<Resource<AccountBinding>>(name).resolving(&self.home).map_err(store_error)?,
-            None => bindings_in(&read).found,
+            Some(name) => read.named::<Resource<AccountBinding>>(name).and_then(|held| held.resolving(&self.home)).map_err(store_error)?,
+            None => bindings_in(&read).map_err(store_error)?.found,
         };
         Ok(held.iter().map(binding_object).collect())
     }
@@ -838,8 +865,8 @@ impl EngineAccounts {
     fn provisions(&self, name: Option<&str>) -> Result<Vec<Record<ProvisionResource>>, String> {
         let read = self.reads.viewed()?;
         let held = match name {
-            Some(name) => read.named::<ProvisionSpec>(name).resolving(&self.home).map_err(store_error)?,
-            None => provisions_in(&read).found,
+            Some(name) => read.named::<ProvisionSpec>(name).and_then(|held| held.resolving(&self.home)).map_err(store_error)?,
+            None => provisions_in(&read).map_err(store_error)?.found,
         };
         Ok(held.iter().map(|provision| provision_object(&read, provision)).collect())
     }
@@ -908,7 +935,7 @@ impl KindRecords<BindingResource> for EngineAccounts {
 
     async fn positioned(&self) -> Result<(Vec<Record<BindingResource>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        let bindings = bindings_in(&read).found.iter().map(binding_object).collect();
+        let bindings = bindings_in(&read).map_err(store_error)?.found.iter().map(binding_object).collect();
         Ok((bindings, LogPosition::logged(read.watermarks())))
     }
 
@@ -983,7 +1010,8 @@ impl KindRecords<ProvisionResource> for EngineAccounts {
 
     async fn positioned(&self) -> Result<(Vec<Record<ProvisionResource>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        let provisions = provisions_in(&read).found.iter().map(|provision| provision_object(&read, provision)).collect();
+        let provisions =
+            provisions_in(&read).map_err(store_error)?.found.iter().map(|provision| provision_object(&read, provision)).collect();
         Ok((provisions, LogPosition::logged(read.watermarks())))
     }
 
