@@ -174,6 +174,7 @@ path = "lib.rs"
 "webpki-root-certs" = {version = "=1.0.12"}
 "webpki-roots" = {version = "=1.0.12"}
 "wgpu" = {version = "=31.0.1", default-features = false, features = ["dx12", "metal", "noop", "std", "vulkan", "wgsl"]}
+"worker-macros" = {version = "=0.9.0", features = ["queue"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 
 [target."cfg(any(unix, windows))".dependencies]
@@ -230,7 +231,6 @@ path = "lib.rs"
 "netlink-packet-route" = {version = "=0.34.0"}
 "netlink-sys" = {version = "=0.9.0", default-features = false}
 "tokio-vsock" = {version = "=0.7.3"}
-"worker-macros" = {version = "=0.9.0", features = ["queue"]}
 "zbus" = {version = "=6.6.0", default-features = false, features = ["proxy", "tokio"]}
 
 [target."cfg(target_os = \"macos\")".dependencies]

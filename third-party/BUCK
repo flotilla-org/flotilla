@@ -34711,6 +34711,7 @@ third_party.rust_library(
     ],
     platform = {
         "linux-x86_64": dict(),
+        "macos-arm64": dict(),
         "wasm32": dict(
             features = [
                 "BlobPropertyBag",
@@ -34736,6 +34737,7 @@ third_party.rust_library(
                 "WritableStreamDefaultController",
             ],
         ),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
@@ -37088,7 +37090,9 @@ third_party.rust_library(
     features = ["queue"],
     platform = {
         "linux-x86_64": dict(),
+        "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     proc_macro = True,
     visibility = [],
@@ -37142,7 +37146,9 @@ third_party.rust_library(
     ],
     platform = {
         "linux-x86_64": dict(),
+        "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
