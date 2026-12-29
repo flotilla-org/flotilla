@@ -17,6 +17,7 @@ use flotilla_engine_store::{
     stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
 };
 use flotilla_protocol::{versions::Interface, NodeId};
+use flotilla_provisioning::engine::controller::DoorChanges;
 use flotilla_schema::{
     reads::{carry, operation},
     Code, KindCode, Timestamp,
@@ -43,6 +44,10 @@ fn transport(error: impl std::fmt::Display) -> StoreError {
 }
 
 pub(super) const CONTENT_TYPE: &str = "application/vnd.flotilla.log+cbor";
+
+/// The response header in which a home that serves a round of its log names its daemon's run, which
+/// each start of flotillad makes anew.
+pub(super) const RUN_HEADER: &str = "flotilla-run";
 
 /// The body of one round of this home's log: the producer's frames as they come.
 pub(super) fn body(
@@ -264,8 +269,10 @@ impl Replication {
     }
 
     /// Follows `home` through the front door whose local endpoint is `door`, unless it is followed
-    /// there already. The home is linked while it is followed.
-    pub async fn follow(&self, home: &str, door: PathBuf) {
+    /// there already. The home is linked while it is followed. `doors` is told of the home when a run
+    /// of its daemon first answers there: a restart that Tender does not see leaves the door's
+    /// Binding as it was, and a call the earlier run left unanswered waits on nothing else.
+    pub async fn follow(&self, home: &str, door: PathBuf, doors: &DoorChanges) {
         if home == self.daemon.node_id().as_str() {
             return;
         }
@@ -275,7 +282,14 @@ impl Replication {
                 return;
             }
             info!(%home, door = %door.display(), "following a home through its front door");
-            let following = follow(Arc::clone(&self.daemon), home.to_owned(), door.clone(), self.holds.clone(), Arc::clone(&self.metrics));
+            let following = follow(
+                Arc::clone(&self.daemon),
+                home.to_owned(),
+                door.clone(),
+                self.holds.clone(),
+                Arc::clone(&self.metrics),
+                doors.clone(),
+            );
             let task = tokio::spawn(following.instrument(operation("replication follower")));
             followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
         }
@@ -382,16 +396,35 @@ fn backoff(failures: u32, retry_after: Option<Duration>) -> Duration {
 /// available Binding of the door. After a round succeeds the next starts at once from the last
 /// committed prefix, since the home holds a round open until its log advances. After a failure,
 /// the door is asked again after a backoff, because a door that stays published may have an
-/// unhealthy home behind it.
-async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds: StreamHolds, metrics: Arc<ReplicationLoadMetrics>) {
+/// unhealthy home behind it. `doors` is told as each run of the home's daemon first answers, whether
+/// or not the round it opens can then be installed.
+async fn follow(
+    daemon: Arc<InProcessDaemon>,
+    home: String,
+    door: PathBuf,
+    holds: StreamHolds,
+    metrics: Arc<ReplicationLoadMetrics>,
+    doors: DoorChanges,
+) {
     use flotilla_projections::fleet::ChangeStreamUpdate;
     let service = daemon.decided_store();
     let node = NodeId::new(&home);
     daemon.report_change_stream(&node, ChangeStreamUpdate::Progress(service.watermark(&home).expect("cached watermark").home_seq));
     let mut failures: u32 = 0;
+    let mut answering = None;
     loop {
         holds.released(&home).await;
-        let result = round(Arc::clone(&service), &home, &door, &holds, daemon.fleet_name()).await;
+        let result = match open(&service, &home, &door, daemon.fleet_name()).await {
+            Ok(opened) => {
+                let run = opened.headers().get(RUN_HEADER).cloned();
+                if run != answering {
+                    answering = run;
+                    doors.changed(&home);
+                }
+                receive(Arc::clone(&service), &home, opened, &holds).await
+            }
+            Err(unanswered) => Err(unanswered),
+        };
         count(&metrics, &result);
         let wait = match &result {
             Ok(_) => Duration::ZERO,
@@ -415,6 +448,7 @@ async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds
 }
 
 /// One round of `home`'s log through its front door at `door`, staged on disk and installed.
+#[cfg(test)]
 pub(super) async fn round(
     service: Arc<Service>,
     home: &str,
@@ -422,17 +456,36 @@ pub(super) async fn round(
     holds: &StreamHolds,
     fleet: Option<&str>,
 ) -> Result<Round, Unanswered> {
+    let opened = open(&service, home, door, fleet).await?;
+    receive(service, home, opened, holds).await
+}
+
+/// Asks `home`, through its front door at `door`, for a round of its log from the last committed
+/// prefix: the answer's head, its frames still to come.
+async fn open(
+    service: &Service,
+    home: &str,
+    door: &Path,
+    fleet: Option<&str>,
+) -> Result<hyper::Response<hyper::body::Incoming>, Unanswered> {
     let after =
         service.has_watermark(home).then(|| service.watermark(home)).transpose().map_err(|e| e.to_string())?.map(|mark| mark.home_seq);
     let target = match after {
         Some(after) => format!("{}?after={after}", stream::PATH),
         None => stream::PATH.to_owned(),
     };
-    let response = {
-        // The home may answer through another process (Tender): its answer is the runtime's own work.
-        let _busy = rigging_process::busy::busy();
-        get(door, &target, fleet).await?
-    };
+    // The home may answer through another process (Tender): its answer is the runtime's own work.
+    let _busy = rigging_process::busy::busy();
+    get(door, &target, fleet).await
+}
+
+/// Takes the round of `home`'s log that `response` opened, staged on disk and installed.
+async fn receive(
+    service: Arc<Service>,
+    home: &str,
+    response: hyper::Response<hyper::body::Incoming>,
+    holds: &StreamHolds,
+) -> Result<Round, Unanswered> {
     // Stage a complete round on disk before acquiring the writer. This keeps frame memory
     // bounded and preserves atomic snapshot install without holding a lock over network waits.
     let mut spool = tokio::fs::File::from_std(tempfile::tempfile().map_err(|e| e.to_string())?);

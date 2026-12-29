@@ -3133,6 +3133,55 @@ async fn serve_front_door(runtime: &tokio::runtime::Runtime, home: Arc<InProcess
     ready.await.unwrap();
 }
 
+// A home's daemon restarts behind a door that never changed, as Tender leaves the Binding of one that
+// is back before a call finds it gone. What waits on the home is told as each run first answers,
+// and by no later round of the same run.
+#[tokio::test(start_paused = true)]
+async fn a_home_that_restarts_behind_its_door_is_told_of_once_by_each_run() {
+    use flotilla_provisioning::engine::controller::{DoorChanges, DoorListener};
+    let (_home_dir, home) = empty_daemon_named("home").await;
+    let (_local_dir, local) = empty_daemon_named("local").await;
+    let sockets = TestSocketDir::new();
+    let door = sockets.socket_path("home.sock");
+    let caller = flotilla_protocol::CallerHost { name: "local".into(), instance: "local-instance".into() };
+    // One run of the home's daemon: dropping it ends its connections, as its process's end does.
+    let run = || {
+        let _ = std::fs::remove_file(&door);
+        let listener = tokio::net::UnixListener::bind(&door).expect("the home's main socket");
+        let logins = Arc::new(super::http::LoginStore::new(home.clock_for_scenarios()));
+        let router = super::http::HttpRouter::for_daemon(Arc::clone(&home), logins, Default::default()).into_router();
+        let caller = caller.clone();
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (router, caller) = (router.clone(), caller.clone());
+                connections.spawn(async move {
+                    let first = super::connection_preface(&mut stream).await.expect("a request");
+                    super::http::serve_sniffed(stream, first, router, |_| super::http::CallerAuth::Host(caller), std::future::pending())
+                        .await
+                });
+            }
+        }))
+    };
+    let doors = DoorChanges::default();
+    let (tell, mut told) = mpsc::unbounded_channel();
+    let listener: Arc<DoorListener> = Arc::new(move |home: &str| tell.send(home.to_owned()).expect("the test listens"));
+    doors.listen(Arc::downgrade(&listener));
+    let replication = super::change_stream::Replication::new(local, Default::default(), Arc::default());
+
+    let mut serving = run();
+    replication.follow("home", door.clone(), &doors).await;
+    for _ in 0..2 {
+        let next = tokio::time::timeout(Duration::from_secs(60), told.recv()).await;
+        assert_eq!(next.expect("the run's first answer is told").as_deref(), Some("home"));
+        // Long enough for several quiet rounds.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(told.try_recv().is_err(), "a later answer of the same run is not told");
+        drop(serving);
+        serving = run();
+    }
+}
+
 // A home is followed through its front door: a snapshot, then a tail, each round staged and
 // installed whole. A refused or damaged round installs nothing; a point read reaches the home; a
 // resource the home cannot serve is the follower's failure and the home's, until it goes.
@@ -3268,7 +3317,7 @@ async fn a_home_is_followed_through_its_front_door() {
     }
     let metrics = Arc::new(flotilla_store::load_metrics::ReplicationLoadMetrics::default());
     let replication = super::change_stream::Replication::new(Arc::clone(&local), Default::default(), Arc::clone(&metrics));
-    replication.follow("home", door.clone()).await;
+    replication.follow("home", door.clone(), &Default::default()).await;
     let failure = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(replica) = local
@@ -3318,7 +3367,7 @@ async fn a_home_is_followed_through_its_front_door() {
         .unwrap();
     let metrics = Arc::new(flotilla_store::load_metrics::ReplicationLoadMetrics::default());
     let replication = super::change_stream::Replication::new(Arc::clone(&local), Default::default(), Arc::clone(&metrics));
-    replication.follow("home", door.clone()).await;
+    replication.follow("home", door.clone(), &Default::default()).await;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if fresh.has_watermark("home")
