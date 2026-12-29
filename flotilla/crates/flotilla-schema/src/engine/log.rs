@@ -264,6 +264,9 @@ pub enum LogError {
     Unlinked { link: u64, taken: u64 },
     #[error("the log file's format is {found}, newer than this build's {known}")]
     Format { found: i64, known: i64 },
+    /// The file is not an engine log, or is a damaged one.
+    #[error("log storage: {0}")]
+    Unreadable(String),
     #[error("the log is closed")]
     Closed,
     #[error("log storage: {0}")]

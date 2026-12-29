@@ -61,7 +61,7 @@ pub use engine_state::{
     Earlier, FlatRow as MemoryRow, MemoryHeld, MemoryReading, MemoryState, SqliteHeld, SqliteReading, SqliteState, STATE_HOME,
 };
 mod entry_log;
-pub use entry_log::{LogOptions, LogReading, LogStats, SqliteLog, WriterHold, ENGINE_LOG_DDL, ENGINE_LOG_FORMAT};
+pub use entry_log::{SqliteLog, ENGINE_LOG_DDL, ENGINE_LOG_FORMAT};
 
 pub mod stream;
 
@@ -80,5 +80,4 @@ pub use store::{LogReads, Read, Store, Write, MAX_CHANGES_PAGE_BYTES};
 mod table_read;
 pub use table_read::TableRead;
 
-mod wal;
-pub use wal::{WalCheckpoints, WalPolicy, WalReading};
+pub use rigging_sqlite::file::{SharedOptions, WalCheckpoints, WalPolicy, WalReading};

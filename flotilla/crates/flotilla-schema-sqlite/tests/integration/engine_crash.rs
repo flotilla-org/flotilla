@@ -14,7 +14,7 @@ use std::{
 };
 
 use flotilla_schema::engine::{Batch, Entry, EntryLog, PageLimit};
-use flotilla_schema_sqlite::{LogOptions, MemoryState, SqliteLog};
+use flotilla_schema_sqlite::{MemoryState, SharedOptions, SqliteLog};
 
 use crate::{
     engine_durable::{full_replay, open},
@@ -44,7 +44,7 @@ fn crash_child() {
     let Some(dir) = std::env::var_os(DIR) else { return };
     let path = std::path::Path::new(&dir).join("engine.sqlite");
     let entries = crash_entries();
-    let log = Arc::new(SqliteLog::open(&path, LogOptions::default()).expect("open"));
+    let log = Arc::new(SqliteLog::open(&path, SharedOptions::default()).expect("open"));
     let (engine, _) = open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), 2048);
     let mut next = log.info(LOCAL).expect("info").map_or(1, |info| info.next);
     let rest: Vec<Entry> = entries.into_iter().filter(|entry| entry.position() >= next).collect();
@@ -132,7 +132,7 @@ fn a_killed_writer_loses_nothing_reported_done() {
         let snapshot = lines.iter().filter_map(|line| line.strip_prefix("snapshot ")?.parse::<u64>().ok()).max();
         finished = lines.iter().any(|line| line == "finished");
 
-        let log = Arc::new(SqliteLog::open(&temp.path().join("engine.sqlite"), LogOptions::default()).expect("reopen"));
+        let log = Arc::new(SqliteLog::open(&temp.path().join("engine.sqlite"), SharedOptions::default()).expect("reopen"));
         let mut held_entries = Vec::new();
         let mut from = 1;
         loop {

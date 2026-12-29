@@ -3817,6 +3817,83 @@ rust_test(
 )
 
 rust_test(
+    name = "rigging-sqlite-test-shared",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    crate = "shared",
+    crate_root = "crates/rigging-sqlite/tests/shared.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "shared",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+        ":rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
     name = "rigging-sqlite-test-suite",
     srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
     crate = "suite",
@@ -3897,7 +3974,7 @@ rustfmt_check(
     name = "rigging-sqlite-rustfmt",
     srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/rigging-sqlite/src/lib.rs", "crates/rigging-sqlite/tests/file.rs", "crates/rigging-sqlite/tests/full_disk.rs", "crates/rigging-sqlite/tests/suite.rs"],
+        "2024": ["crates/rigging-sqlite/src/lib.rs", "crates/rigging-sqlite/tests/file.rs", "crates/rigging-sqlite/tests/full_disk.rs", "crates/rigging-sqlite/tests/shared.rs", "crates/rigging-sqlite/tests/suite.rs"],
     },
     config = "rustfmt.toml",
 )

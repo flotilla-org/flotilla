@@ -4,16 +4,20 @@
 
 use std::{
     ffi::{c_int, c_void},
-    fs, mem, ptr,
+    fs, mem,
+    path::Path,
+    ptr,
     sync::atomic::{AtomicI64, Ordering},
 };
 
 use rigging_sqlite::{
     Database, Error, Store,
-    file::{File, Options, look, upgrade_copy},
+    file::{File, Options, SharedOptions, look, upgrade_copy},
     params,
 };
 use rusqlite::ffi;
+
+mod adding;
 
 /// The bytes left on the disk.
 static ROOM: AtomicI64 = AtomicI64::new(i64::MAX);
@@ -124,4 +128,29 @@ fn a_full_disk_never_loses_what_was_reported_written() {
     let db = File::open(&path, &NOTES, Options::default()).expect("open");
     assert_eq!(notes(&db), reported);
     assert!(look(&path).expect("look").problems.is_empty());
+
+    a_shared_writer_answers_each_job_with_what_the_disk_took(&directory.path().join("numbers.sqlite"));
+}
+
+/// Jobs that share a commit the disk has no room for are all refused, and the writer goes on.
+fn a_shared_writer_answers_each_job_with_what_the_disk_took(path: &Path) {
+    let (store, published) = adding::open(path, SharedOptions::default());
+    let held = |numbers: &[i64]| {
+        let read = store.readers().read(|read| read.query("SELECT n FROM number ORDER BY n", &[], |row| row.get::<i64>(0)));
+        assert_eq!(read.expect("a read carries on"), numbers);
+        assert_eq!(*published.lock().expect("sum"), numbers.iter().sum::<i64>());
+    };
+    assert_eq!(adding::send(&store, 1).recv().expect("answer"), Ok(1));
+    ROOM.store(0, Ordering::SeqCst);
+    let waiting = store.hold();
+    let answers: Vec<_> = (2..10).map(|n| adding::send(&store, n)).collect();
+    drop(waiting);
+    for answer in answers {
+        answer.recv().expect("answer").expect_err("no room");
+    }
+    held(&[1]);
+    assert_eq!(store.queued(), 0);
+    ROOM.store(i64::MAX, Ordering::SeqCst);
+    assert_eq!(adding::send(&store, 5).recv().expect("answer"), Ok(6));
+    held(&[1, 5]);
 }

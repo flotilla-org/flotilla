@@ -90,6 +90,7 @@ PLATFORMS = {
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),
+            ("//rigging:rigging-sqlite-test-shared", []),
             # Connecting to this host's daemon, whose service on macOS is launchd's.
             ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
         ],
@@ -118,6 +119,7 @@ PLATFORMS = {
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),
+            ("//rigging:rigging-sqlite-test-shared", []),
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
