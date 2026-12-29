@@ -61,6 +61,12 @@ mod unix {
         #[arg(long)]
         check_config: bool,
 
+        /// Record which code allocates from the start of the process, until `flotilla allocations
+        /// stop`: a stack about once in this many bytes a thread allocates
+        #[arg(long, value_name = "BYTES", num_args = 0..=1, require_equals = true,
+            default_missing_value = flotilla_tracing::pprof::EVERY.to_string())]
+        record_allocations: Option<u64>,
+
         #[command(subcommand)]
         command: Option<Command>,
     }
@@ -142,7 +148,12 @@ mod unix {
     }
 
     pub(super) fn run() -> Result<(), String> {
-        daemon_runtime()?.block_on(async_main())
+        let cli = Cli::parse();
+        // Before the runtime, so that nothing the daemon goes on to hold is missed.
+        if let Some(every) = cli.record_allocations {
+            flotilla_tracing::pprof::start(every, chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+        }
+        daemon_runtime()?.block_on(async_main(cli))
     }
 
     /// Reports a refusal as `flotilla` reports its errors, whole and over several lines: a roll's
@@ -166,9 +177,8 @@ mod unix {
         }
     }
 
-    async fn async_main() -> Result<(), String> {
+    async fn async_main(mut cli: Cli) -> Result<(), String> {
         rigging_tls::install_default_provider();
-        let mut cli = Cli::parse();
         match cli.command.take() {
             Some(Command::Validate(args)) => {
                 run_validate(&cli, args).await;
