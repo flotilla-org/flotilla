@@ -304,3 +304,49 @@ fn a_stopping_daemon_keeps_its_lock_until_its_process_ends() {
     assert!(daemon.wait().expect("the process").success());
     lock.try_lock().expect("the lock went with the process");
 }
+
+/// `method target` on the daemon's socket, as its user: the answer's status line and its body.
+fn asked(socket: &Path, method: &str, target: &str) -> Option<(String, Vec<u8>)> {
+    use std::io::{Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    stream.write_all(format!("{method} {target} HTTP/1.1\r\nHost: flotilla.local\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).ok()?;
+    let end = answer.windows(4).position(|bytes| bytes == b"\r\n\r\n")?;
+    let head = String::from_utf8(answer[..end].to_vec()).ok()?;
+    Some((head.lines().next()?.to_owned(), answer[end + 4..].to_vec()))
+}
+
+// Behaviour: a daemon told to record from its start is recording before it opens its store, and one
+// that is not told to is not recording.
+#[test]
+fn a_daemon_records_its_allocations_from_its_start_only_when_told_to() {
+    let stopped = |arguments: &[&str]| {
+        let host = Host::new();
+        let mut daemon = host.command(arguments).spawn().expect("flotillad runs");
+        let socket = host.config().join("run/flotilla.sock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let answer = loop {
+            if let Some(answer) = asked(&socket, "DELETE", "/v1/allocations/recording") {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < deadline, "the daemon answers on its socket");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        daemon.kill().expect("the daemon is stopped");
+        daemon.wait().expect("the process");
+        let opened = std::fs::read_dir(host.state()).expect("the state directory").map(|entry| {
+            let metadata = entry.expect("an entry").metadata().expect("its metadata");
+            metadata.modified().expect("when it was written").duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos()
+        });
+        (answer, opened.min().expect("the daemon keeps state"))
+    };
+    let ((status, body), opened) = stopped(&["--record-allocations=4096"]);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let profile = flotilla_tracing::pprof::Profile::from_file(&body).expect("a profile");
+    assert!((profile.time_nanos as u128) < opened, "recording since {}, and the first state was written at {opened}", profile.time_nanos);
+    assert_eq!(profile.period, 4096);
+    assert!(profile.totals().1 > 0, "the daemon holds some of what it allocated");
+    let ((status, _), _) = stopped(&[]);
+    assert_eq!(status, "HTTP/1.1 409 Conflict");
+}

@@ -111,6 +111,9 @@ struct UIShell_TerminalCellCache
   cleat_cursor cursor;
   cleat_terminal_scrollbar_state scrollbar;
   U64 render_generation;
+  // The background most cells along the edge have: what surrounds the cells
+  // is filled with it, so it reads as part of the terminal.
+  cleat_rgb edge_background;
 };
 
 typedef struct UIShell_TerminalCursorArray UIShell_TerminalCursorArray;
@@ -218,6 +221,7 @@ internal cleat_snapshot uishell_terminal_fixture_snapshot(Arena *arena, U16 cols
 internal UIShell_TerminalCursorArray uishell_terminal_fixture_cursor_array(Arena *arena, U16 cols, U16 rows);
 internal UIShell_TerminalCellFeed uishell_terminal_cell_feed_from_cleat_snapshot(cleat_snapshot const *snapshot);
 internal UIShell_TerminalCellFeed uishell_terminal_cell_feed_from_cache(UIShell_TerminalCellCache *cache);
+internal cleat_rgb uishell_terminal_edge_background(cleat_cell const *cells, U64 cols, U64 rows);
 internal void uishell_terminal_cell_cache_apply_render_update(UIShell_TerminalCellCache *cache, cleat_render_update const *update);
 internal void uishell_terminal_image_cache_apply_render_update(UIShell_TerminalImageCache *cache, cleat_session *session, cleat_view *view, cleat_render_update const *update);
 internal B32 uishell_terminal_write_fixture_ppm(String8 path, FNT_Tag primary_font, FNT_Tag main_fallback_font, F32 font_size, FNT_RasterFlags raster_flags, String8 **embedded_color_emoji_data, U64 embedded_color_emoji_count, String8 **embedded_fallback_data, U64 embedded_fallback_count);
