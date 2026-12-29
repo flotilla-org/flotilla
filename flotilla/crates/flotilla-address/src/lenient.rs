@@ -57,7 +57,7 @@ fn resolve_segments(input: &str, forges: &dyn ForgeLookup) -> Result<Address, Er
         if of.is_some() {
             return Err(Error::OfNotLast);
         }
-        if token == Qualifier::Of.as_str() {
+        if Qualifier::read(token).is_some() {
             of = Some(value);
         } else {
             segments.push((token.to_ascii_lowercase().parse::<Kind>()?, value));

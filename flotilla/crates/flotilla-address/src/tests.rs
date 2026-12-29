@@ -798,3 +798,35 @@ fn convoy_addresses_complete_from_a_checkout_or_a_vessel() {
     );
     assert_eq!(complete(&parse("project:other/convoy:lander"), Some(&vessel), &candidates), Ok(candidates[1].clone()));
 }
+
+// Shim `address-about-qualifier`: an artifact's `about:`, which a later build writes, is the
+// address its `of:` is, wherever one is read, and is written `of:`. Nothing else may end so.
+#[test]
+fn an_artifacts_about_is_its_of() {
+    let subject = "forge%3Agithub%2Frepo%3Ao%252Fr%2Fcr%3A1";
+    let ending = |qualifier: &str| format!("convoy:c/role:r/artifact:report/{qualifier}:{subject}");
+    let (of, about) = (ending("of"), ending("about"));
+    let read: Address = about.parse().unwrap();
+    assert_eq!(read, of.parse().unwrap());
+    assert_eq!(std::collections::HashSet::from([read.clone()]).get(&of.parse().unwrap()), Some(&read));
+    assert_eq!(read.to_string(), of);
+    assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::json!(of));
+    assert_eq!(serde_json::from_value::<Address>(serde_json::json!(about)).unwrap(), read);
+    assert_eq!(record_name(&read), record_name(&of.parse().unwrap()));
+    assert_eq!(resolve(&about, &BuiltinForges), Ok(read));
+
+    let reference = |address: &str| format!("{address}@abc").parse::<Reference>().unwrap();
+    assert_eq!(reference(&about), reference(&of));
+    assert_eq!(reference(&about).to_string(), format!("{of}@abc"));
+    let condition = |address: &str| format!("{address} .phase == Done").parse::<Condition>().unwrap();
+    assert_eq!(condition(&about), condition(&of));
+    assert_eq!(condition(&about).to_string(), format!("{of} .phase == Done"));
+
+    assert_eq!(respell(&about), Some(of.clone()));
+    assert_eq!(respell(&format!("{about} .phase == Done")), Some(format!("{of} .phase == Done")));
+    for same in [&of, "convoy:c/role:r", "words with /about: in them"] {
+        assert_eq!(respell(same), None);
+    }
+    assert_eq!("convoy:demo/about:x".parse::<Address>(), Err(Error::OfNotAfterArtifact));
+    assert_eq!("convoy:demo/role:r/artifact:k/about:x/of:x".parse::<Address>(), Err(Error::OfNotLast));
+}

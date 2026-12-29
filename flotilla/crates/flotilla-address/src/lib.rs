@@ -12,7 +12,8 @@
 //! each may hold, forges, lenient input and record names.
 //!
 //! - Canonical text parses with no lookups ([`Address::from_str`]) and refuses
-//!   any other spelling.
+//!   any other spelling, but for an artifact's `about:`, read as its `of:`.
+//!   Text compared without parsing it goes through [`respell`] first.
 //! - Typed input (short forms, URLs, hosts, mixed case) goes through
 //!   [`resolve`], which may need a [`ForgeLookup`].
 //! - Normalisation happens only in the constructors: a forge is named by its
@@ -36,6 +37,7 @@ mod kind;
 mod lenient;
 mod record;
 mod reference;
+mod respell;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +51,7 @@ pub use kind::Kind;
 pub use lenient::resolve;
 pub use record::{message_record_name, record_name};
 pub use reference::{Reference, Revision};
+pub use respell::respell;
 pub use rigging_address::encode;
 
 /// Why text did not parse or a value was refused.

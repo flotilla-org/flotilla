@@ -5,6 +5,7 @@
 
 use std::{
     any::Any,
+    collections::BTreeMap,
     future::Future,
     ops::{Deref, DerefMut},
     pin::Pin,
@@ -16,9 +17,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flotilla_schema::reads;
+use flotilla_schema::{engine::DocumentSource, reads, Hash};
 
-use crate::{line::Core, stream::CommitListener, Store, StoreError};
+use crate::{
+    engine_state::{MemoryReading, MemoryState},
+    line::Core,
+    store::Read,
+    stream::CommitListener,
+    Store, StoreError,
+};
 
 /// One released hold of a [`StoreHandle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +97,36 @@ impl Future for WaitingFor<'_> {
     }
 }
 
+/// One state of a store, which later writes do not move: a [`Read`] that its holder owns, for a
+/// reader that comes back to it. Keeping it keeps what later writes replace.
+pub struct Kept {
+    core: Arc<Core>,
+    state: MemoryState,
+}
+
+impl DocumentSource for Kept {
+    fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, String> {
+        self.read().documents(hashes)
+    }
+}
+
+impl Kept {
+    /// The state as a read.
+    pub fn read(&self) -> Read<'_> {
+        Read::of(&self.core, self.state.clone())
+    }
+
+    /// The state read in place: see [`flotilla_schema::read`].
+    pub fn in_place(&self) -> MemoryReading<'_> {
+        self.state.reading(self)
+    }
+
+    /// The position each home's log is held through, by home.
+    pub fn positions(&self) -> impl Iterator<Item = (&Arc<str>, u64)> {
+        self.state.log_names().map(|log| (log, self.state.through(log)))
+    }
+}
+
 impl StoreHandle {
     pub fn new(store: Store) -> Self {
         Self::over(Arc::clone(store.core()))
@@ -101,6 +138,11 @@ impl StoreHandle {
 
     pub(crate) fn core(&self) -> &Arc<Core> {
         &self.core
+    }
+
+    /// The store as of the last write reported done, held for as long as its holder keeps it.
+    pub fn keep(&self) -> Kept {
+        Kept { core: Arc::clone(&self.core), state: self.core.published() }
     }
 
     /// The home the store writes as.
