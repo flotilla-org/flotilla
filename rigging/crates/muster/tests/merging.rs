@@ -302,20 +302,23 @@ impl World {
                     // On one of the recoveries, whoever settles may turn out to have been removed.
                     devices.iter().flat_map(|device| recoveries.iter().map(move |recovery| (device, *recovery))).find_map(
                         |(device, recovery)| {
-                            let settle = |keep: &[ChangeId]| settlement(keeper, &self.fleet, (person, device), about, recovery, keep);
-                            match settle(&[]) {
-                                Err(Refusal::KeepsAlso { left_out, kept }) => settle(&left_out).ok().or_else(|| {
-                                    let end = kept.into_iter().collect();
-                                    let choices = Choices { recovery: recovery.cloned(), end, ..Choices::default() };
-                                    choose(keeper, &self.fleet, (person, device), about, &choices).ok()
-                                }),
+                            let choose = |keep: BTreeSet<ChangeId>, end: BTreeSet<ChangeId>| {
+                                let choices = Choices { recovery: recovery.cloned(), keep, end };
+                                choose(keeper, &self.fleet, (person, device), about, &choices)
+                            };
+                            let set = |ids: Vec<ChangeId>| ids.into_iter().collect::<BTreeSet<_>>();
+                            let none = BTreeSet::new;
+                            // Each refusal says what can be named to be kept, or ended.
+                            match choose(none(), none()) {
+                                Err(Refusal::KeepsAlso { left_out, kept }) => {
+                                    choose(set(left_out), none()).or_else(|_| choose(none(), set(kept))).ok()
+                                }
+                                Err(Refusal::SettlesOtherwise(these)) => {
+                                    choose(set(these.clone()), none()).or_else(|_| choose(none(), set(these))).ok()
+                                }
                                 // What a device did before it was gone can be what removes whoever
                                 // settles. Then they have to end that.
-                                Err(Refusal::WouldNotCount) => {
-                                    let end = keeper.left_out(&self.fleet, about);
-                                    let choices = Choices { recovery: recovery.cloned(), end, ..Choices::default() };
-                                    choose(keeper, &self.fleet, (person, device), about, &choices).ok()
-                                }
+                                Err(Refusal::WouldNotCount) => choose(none(), keeper.left_out(&self.fleet, about)).ok(),
                                 settled => settled.ok(),
                             }
                         },
@@ -362,17 +365,16 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         }
     }
     // The first person's place in the fleet rests on nobody's word, so while every keeper has them
-    // there, with a device and no dispute of their own, they can settle anything. But whoever's
+    // there, with a device and no code of their own used twice, they can settle anything. But whoever's
     // recovery they would settle may have removed them, or have vouched for someone who did, and
     // then that is for someone else to settle.
     let founder = &world.people[0];
     let can_settle = |keeper: &Memory| {
-        let theirs = |unsettled: &Unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if person == founder);
         let disputed = keeper.unsettled(&world.fleet).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. }));
         let mut changes = keeper.roster_changes(&world.fleet);
         let removed = changes.any(|(_, change, _)| matches!(&change.action, RosterAction::RemovePerson { person } if person == founder));
         !(removed && disputed)
-            && !keeper.unsettled(&world.fleet).any(theirs)
+            && !twice(&world, founder)
             && keeper.member(&world.fleet, founder).is_some_and(|member| !member.devices.is_empty())
     };
     let answers: Vec<_> = keepers.iter().map(|keeper| world.answers(keeper)).collect();
