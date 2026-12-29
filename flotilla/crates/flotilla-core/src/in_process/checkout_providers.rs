@@ -2,7 +2,7 @@
 //! retain leases; presentation rows retain descriptors, never provider instances.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -108,8 +108,7 @@ impl CheckoutProviders {
         if let Some(provider) = self.cached_checkout_provider(&namespace, env_id, path).await? {
             return Ok(provider);
         }
-        let checkouts = self.checkout_provider_facts(&namespace).await?;
-        let Some(key) = checkouts.iter().find(|key| key.path == path && key.environment == *env_id) else {
+        let Some(key) = self.lifetime_at(&namespace, env_id, path)? else {
             let clone_url = self.clone_url(&namespace, env_id, path).await?;
             return discover_vcs_for_checkout(
                 &self.environment_manager,
@@ -124,11 +123,7 @@ impl CheckoutProviders {
             .await
             .map(Arc::new);
         };
-        let cell = {
-            let mut cache = self.checkout_vcs.lock().await;
-            Self::retain_checkout_providers(&mut cache, &checkouts);
-            cache.entry(key.clone()).or_insert_with(|| Arc::new(OnceCell::new())).clone()
-        };
+        let cell = self.checkout_vcs.lock().await.entry(key.clone()).or_insert_with(|| Arc::new(OnceCell::new())).clone();
         // A hit has already been validated against the current Checkout instance.
         // Avoid fetching Repository settings and repeating the inventory read.
         if let Some(provider) = cell.get() {
@@ -195,15 +190,8 @@ impl CheckoutProviders {
             return Ok(None);
         };
         // Validate the checkout instance synchronously: change delivery may lag behind its
-        // release and a new launch. The engine's checkouts here take precedence.
-        let checkout = match self.lifecycle_reads.checkouts()?.launches(Launches::Named { name: &key.name, home: None })?.pop() {
-            Some(record) => LiveCheckout::launched(record),
-            None => match self.discovered_checkouts.view(namespace, &key.name) {
-                Some(checkout) => LiveCheckout::discovered(checkout),
-                None => return Ok(None),
-            },
-        };
-        Ok((self.checkout_lifetime_key(namespace, checkout).as_ref() == Some(&key)).then_some(provider))
+        // release and a new launch.
+        Ok((self.lifetime_of(namespace, &key.name)?.as_ref() == Some(&key)).then_some(provider))
     }
 
     fn checkout_environment(&self, spec: &ResourceCheckoutSpec) -> Option<EnvironmentId> {
@@ -226,20 +214,26 @@ impl CheckoutProviders {
         }
     }
 
-    /// The lifetimes of the ready checkouts here: this host's discovered checkouts, each
-    /// overridden by the engine's checkout of its name.
-    async fn checkout_provider_facts(&self, namespace: &str) -> Result<Vec<CheckoutLifetimeKey>, String> {
-        let mut checkouts = self
-            .discovered_checkouts
-            .views(namespace)
-            .into_iter()
-            .map(|checkout| (checkout.metadata.name.clone(), LiveCheckout::discovered(checkout)))
-            .collect::<BTreeMap<_, _>>();
-        // The engine's checkouts here override the discovered ones by name (#3108).
-        for (name, record) in latest_launches(self.lifecycle_reads.checkouts()?.launches(Launches::Here)?) {
-            checkouts.insert(name, LiveCheckout::launched(record));
+    /// The lifetime of the checkout `name` here, while it is ready: the engine's checkout of the
+    /// name, in any state, overrides this host's discovery of it.
+    fn lifetime_of(&self, namespace: &str, name: &str) -> Result<Option<CheckoutLifetimeKey>, String> {
+        let launched = self.lifecycle_reads.checkouts()?.launches(Launches::Named { name, home: None })?.pop().map(LiveCheckout::launched);
+        let checkout = launched.or_else(|| self.discovered_checkouts.view(namespace, name).map(LiveCheckout::discovered));
+        Ok(checkout.and_then(|checkout| self.checkout_lifetime_key(namespace, checkout)))
+    }
+
+    /// The lifetime of the ready checkout here at `path` in `environment`.
+    fn lifetime_at(&self, namespace: &str, environment: &EnvironmentId, path: &Path) -> Result<Option<CheckoutLifetimeKey>, String> {
+        let there = |key: &CheckoutLifetimeKey| key.path == path && key.environment == *environment;
+        for checkout in self.discovered_checkouts.views(namespace) {
+            let discovered = self.checkout_lifetime_key(namespace, LiveCheckout::discovered(checkout));
+            let Some(discovered) = discovered.filter(there) else { continue };
+            if let Some(key) = self.lifetime_of(namespace, &discovered.name)?.filter(there) {
+                return Ok(Some(key));
+            }
         }
-        Ok(checkouts.into_values().filter_map(|checkout| self.checkout_lifetime_key(namespace, checkout)).collect())
+        let live = latest_launches(self.lifecycle_reads.checkouts()?.launches(Launches::Live)?).into_values().map(LiveCheckout::launched);
+        Ok(live.filter_map(|checkout| self.checkout_lifetime_key(namespace, checkout)).find(there))
     }
 
     /// The lifetime a checkout's cached provider belongs to: a ready checkout at its path in an
@@ -256,16 +250,20 @@ impl CheckoutProviders {
         })
     }
 
-    fn retain_checkout_providers(cache: &mut CheckoutVcsCache, checkouts: &[CheckoutLifetimeKey]) {
-        let live: HashSet<_> = checkouts.iter().collect();
-        cache.retain(|key, _| live.contains(key));
-    }
-
+    /// Drops each cached provider whose checkout is no longer the instance it was discovered for,
+    /// reading only the checkouts that have one. One that cannot be read is dropped, and refused
+    /// once the others are judged.
     pub(super) async fn retire_checkout_providers(&self) -> Result<(), String> {
         let namespace = self.provisioning_namespace().await;
-        let checkouts = self.checkout_provider_facts(&namespace).await?;
-        Self::retain_checkout_providers(&mut *self.checkout_vcs.lock().await, &checkouts);
-        Ok(())
+        let mut refused = Ok(());
+        self.checkout_vcs.lock().await.retain(|key, _| match self.lifetime_of(&namespace, &key.name) {
+            Ok(current) => current.as_ref() == Some(key),
+            Err(error) => {
+                refused = Err(error);
+                false
+            }
+        });
+        refused
     }
 
     /// Resolve capabilities through discovery once for each observed Checkout.
@@ -398,13 +396,15 @@ mod lifecycle_contract {
             }),
             None,
         );
-        assert!(daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect("requested").is_empty());
+        let lifetime = || daemon.checkout_providers.lifetime_of("flotilla", "checkout");
+        assert_eq!(lifetime().expect("requested"), None);
         engine.finish(&launch, Ending::Ready("/engine-path"));
-        let facts = daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect("ready");
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].path, PathBuf::from("/engine-path"));
+        let ready = lifetime().expect("ready").expect("a lifetime");
+        assert_eq!(ready.path, PathBuf::from("/engine-path"));
+        let at = daemon.checkout_providers.lifetime_at("flotilla", &daemon.local_environment_id, Path::new("/engine-path"));
+        assert_eq!(at.expect("ready"), Some(ready));
         engine.finish(&launch, Ending::Lost("/engine-path"));
-        assert!(daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect("lost").is_empty());
+        assert_eq!(lifetime().expect("lost"), None);
     }
 
     // Startup: a daemon's composition observes checkouts before its runtime installs the engine's

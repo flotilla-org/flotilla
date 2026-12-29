@@ -4639,7 +4639,7 @@ mod tests {
             use flotilla_resources::checkout_records::Launches;
             match which {
                 Launches::Held(_) | Launches::Every => {}
-                Launches::Here => return Ok(Vec::new()),
+                Launches::Live => return Ok(Vec::new()),
                 Launches::Named { .. } => return Err("readiness reads checkouts by holder".into()),
             }
             let checkouts = self.checkouts.lock().expect("checkouts").clone();

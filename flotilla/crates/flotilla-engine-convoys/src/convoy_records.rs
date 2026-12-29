@@ -218,6 +218,10 @@ impl ConvoyRecords for EngineConvoyRecords {
         self.listing_of(&read, named, Retired::Read)
     }
 
+    fn copies(&self, name: &str) -> Result<Vec<ListedConvoy>, String> {
+        in_place(&self.service, |read| reads::copies(read, name))?.map_err(|error| format!("engine convoys {name}: {error}"))
+    }
+
     fn archived(&self, name: &str, home: &str) -> Result<bool, String> {
         let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: name.to_owned(), home: home.to_owned() };
         self.service

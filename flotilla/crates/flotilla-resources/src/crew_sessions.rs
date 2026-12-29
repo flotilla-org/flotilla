@@ -750,16 +750,22 @@ pub fn holder(reads: &dyn LifecycleReads, launch: &CrewLaunch) -> Result<Option<
     }
 }
 
-/// The environments one read's sessions run in, by name and home, each read once.
+/// The environments one read's sessions run in, by name and home, each read once: none for one that
+/// is ready, not held, or does not read.
 #[derive(Default)]
 struct Environments(BTreeMap<(String, String), Option<EnvironmentRecord>>);
 
 impl Environments {
-    /// The environment `launch` runs in; one that cannot be read is of unknown health, not bad.
-    fn of(&mut self, reads: &dyn LifecycleReads, launch: &CrewLaunch) -> Option<&EnvironmentRecord> {
-        let key = (launch.environment().to_owned(), launch.environment_home().to_owned());
+    /// The environment `launch` runs in, where it is not ready; one that cannot be read is of
+    /// unknown health, not bad.
+    fn unready(&mut self, reads: &dyn LifecycleReads, launch: &CrewLaunch) -> Option<&EnvironmentRecord> {
+        let (name, home) = (launch.environment(), launch.environment_home());
+        let key = (name.to_owned(), home.to_owned());
         let read = || {
-            reads.environments().ok()?.get(launch.environment(), Some(launch.environment_home())).unwrap_or_else(|error| {
+            let environments = reads.environments().ok()?;
+            // Only one that is not ready is read whole, for why.
+            let read = environments.ready(name, home).and_then(|ready| if ready { Ok(None) } else { environments.get(name, Some(home)) });
+            read.unwrap_or_else(|error| {
                 tracing::debug!(environment = %launch.environment(), %error, "a crew session's environment could not be read");
                 None
             })
@@ -773,7 +779,7 @@ fn join(reads: &dyn LifecycleReads, environments: &mut Environments, launch: Cre
     let screen = || reads.terminals(TerminalsOnly::CREW_SESSIONS).ok()?.observations().get(launch.name());
     let observation = launch.terminal().filter(|_| here).and_then(|_| screen()).unwrap_or_default();
     let delivery = reads.deliveries().ok().filter(|_| here).and_then(|deliveries| deliveries.get(launch.name())).unwrap_or_default();
-    let environment_unavailable = launch.environment_unavailable(environments.of(reads, &launch));
+    let environment_unavailable = launch.environment_unavailable(environments.unready(reads, &launch));
     CrewSession { launch, here, holder, delivery, observation, environment_unavailable }
 }
 

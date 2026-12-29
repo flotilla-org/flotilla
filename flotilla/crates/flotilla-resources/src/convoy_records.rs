@@ -641,7 +641,7 @@ pub enum Over {
     AsItsWorksRead,
 }
 
-/// A convoy not yet retired, as a listing tells it.
+/// A convoy as a listing tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedConvoy {
     pub name: String,
@@ -694,6 +694,13 @@ pub trait ConvoyRecords: Send + Sync {
     /// read nor hides the others. A port that reads one home reads this home's for `None`.
     fn named(&self, name: &str, home: Option<&str>) -> Result<ConvoyListing, String> {
         Ok(ConvoyListing { records: self.get(name, home)?.into_iter().collect(), unreadable: Vec::new() })
+    }
+    /// What a listing tells of launch `name` at each home that holds it, retired or not: what a
+    /// reader that needs no whole record asks. The default tells [`ConvoyRecords::named`]'s.
+    fn copies(&self, name: &str) -> Result<Vec<ListedConvoy>, String> {
+        let ConvoyListing { records, unreadable } = self.named(name, None)?;
+        let unread = unreadable.into_iter().map(|launch| ListedConvoy { name: launch.name, home: launch.home, read: None });
+        Ok(records.iter().map(ListedConvoy::from).chain(unread).collect())
     }
     /// Whether launch `name` homed at `home` was archived: its record is gone, and its home's
     /// archive left its tombstone. A launch never read here, or whose replica is missing, was not.

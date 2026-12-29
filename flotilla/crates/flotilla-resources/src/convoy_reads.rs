@@ -276,11 +276,18 @@ pub fn held(reads: &dyn LifecycleReads, name: &str) -> Result<ConvoyRead, String
 
 /// The project of launch `name` as [`get`] finds it, whether or not the rest of it can be read.
 pub fn project_of(reads: &dyn LifecycleReads, name: &str) -> Result<Option<String>, String> {
-    let here = reads.convoys()?.home();
-    let ConvoyListing { records, unreadable } = reads.convoys()?.named(name, None)?;
-    let read = records.into_iter().map(|launch| (launch.home, launch.project));
-    let held = read.chain(unreadable.into_iter().map(|launch| (launch.home, launch.project)));
-    Ok(held.min_by_key(|(home, _)| (home != here, home.clone())).map(|(_, project)| project))
+    let convoys = reads.convoys()?;
+    let here = convoys.home();
+    let mut copies = convoys.copies(name)?;
+    copies.sort_unstable_by_key(|copy| (copy.home != here, copy.home.clone()));
+    let Some(copy) = copies.into_iter().next() else { return Ok(None) };
+    if let Some(record) = copy.read {
+        return Ok(Some(record.project));
+    }
+    let ConvoyListing { records, unreadable } = convoys.named(name, Some(&copy.home))?;
+    let read = records.into_iter().map(|launch| launch.project);
+    let mut held = read.chain(unreadable.into_iter().map(|launch| launch.project));
+    Ok(held.next())
 }
 
 /// Every home's launch `name`, or `home`'s alone, retired or not.

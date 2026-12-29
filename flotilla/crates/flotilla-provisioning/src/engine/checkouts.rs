@@ -40,9 +40,9 @@ use flotilla_state_machines::{
 
 use super::{
     launch_log::StagedFacts,
-    reads::{indexed, keyed, latest, scan, ReadError, Reading, Scan, StoreReads, View},
+    reads::{indexed, keyed, latest, scan, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
-    EngineError, Lifecycles,
+    EngineError, Lifecycles, LiveKind,
 };
 use crate::stored::{
     checkout::{Checkout, CheckoutFacts, CheckoutIntegration, CheckoutKind, CheckoutRequest, LandedEvidence, Source},
@@ -343,7 +343,7 @@ impl EngineCheckouts {
         let (what, homes) = match which {
             Launches::Named { name, home } => (format!("engine Checkout/{name}"), vec![home.unwrap_or(self.home()).to_owned()]),
             Launches::Held(holder) => (format!("engine checkouts held for {}", holder_of(holder).0), Vec::new()),
-            Launches::Here => (format!("engine checkouts at {}", self.home()), vec![self.home().to_owned()]),
+            Launches::Live => (format!("engine live checkouts at {}", self.home()), Vec::new()),
             Launches::Every => ("engine checkouts at every home".to_owned(), (self.homes)()),
         };
         self.reads
@@ -354,17 +354,38 @@ impl EngineCheckouts {
                     }
                     Launches::Named { name, .. } => latest::<CheckoutKind>(read, name, &homes[0])?.into_iter().collect(),
                     Launches::Held(holder) => indexed(read, &CheckoutRequest::by_holder(&holder_of(holder)))?,
-                    Launches::Here | Launches::Every => {
-                        let mut records = Vec::new();
-                        for home in &homes {
-                            records.extend(scan(read, home, Scan::Listing, |view| each(self, read, view))?);
+                    Launches::Live => {
+                        let live = read.views().select_at::<_, Resource<Checkout>>(&CheckoutKind::live(), self.home())?;
+                        let mut records = Vec::with_capacity(live.found.len());
+                        for found in live.found {
+                            match view(read, found).and_then(|view| each(self, read, view)) {
+                                Ok(record) => records.push(record),
+                                // Its facts do not read.
+                                Err(error) if error.unreadable.is_some() => {}
+                                Err(error) => return Err(error),
+                            }
                         }
                         return Ok(records);
                     }
+                    Launches::Every => return self.scanned(read, &homes, each),
                 };
                 views.into_iter().map(|view| each(self, read, view)).collect()
             })
             .map_err(|error| format!("{what}: {error}"))
+    }
+
+    /// Every launch at `homes` that can be read, each read by `each`.
+    fn scanned<T>(
+        &self,
+        read: &Reading,
+        homes: &[String],
+        each: fn(&Self, &Reading, View<CheckoutKind>) -> Result<T, ReadError>,
+    ) -> Result<Vec<T>, ReadError> {
+        let mut records = Vec::new();
+        for home in homes {
+            records.extend(scan(read, home, Scan::Listing, |view| each(self, read, view))?);
+        }
+        Ok(records)
     }
 
     /// One try at the launch that serves `request` for `checkout`; a launch it creates is created
@@ -448,7 +469,10 @@ impl CheckoutRecords for EngineCheckouts {
     }
 
     fn here(&self) -> Result<Vec<CheckoutRecord>, String> {
-        self.selected(Launches::Here, Self::record)
+        let home = [self.home().to_owned()];
+        self.reads
+            .read(|read| self.scanned(read, &home, Self::record))
+            .map_err(|error| format!("engine checkouts at {}: {error}", home[0]))
     }
 
     fn every(&self) -> Result<Vec<CheckoutRecord>, String> {

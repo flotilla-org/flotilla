@@ -15,7 +15,7 @@ use flotilla_schema::{Frozen, Identity, Kind, Ref, Text, Timestamp};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    reads::{indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     Lifecycles, LiveKind,
 };
@@ -336,6 +336,12 @@ impl EnvironmentRecords for EngineEnvironments {
         let home = home.unwrap_or(self.home()).to_owned();
         self.reads
             .read(|read| keyed::<EnvironmentKind>(read, name, &home)?.map(|view| record(read, view)).transpose())
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
+    fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
+        self.reads
+            .read(|read| Ok(ready_of::<EnvironmentKind>(&read.in_place(), name, home)?))
             .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 

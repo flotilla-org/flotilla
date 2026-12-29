@@ -63,6 +63,11 @@ pub trait EnvironmentRecords: Send + Sync {
     fn codes(&self) -> Vec<flotilla_schema::KindCode>;
     /// `name` held at `home`, or at this home when `None`.
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<EnvironmentRecord>, String>;
+    /// Whether `name` held at `home` is ready: its launch runs, or is being released while it still
+    /// does. `false` when no such environment is held. The default reads the whole record.
+    fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
+        Ok(self.get(name, Some(home))?.is_some_and(|environment| environment.reading.is_ready()))
+    }
     /// Whether this home held `name` and archived it: its record is gone, and the archive left its
     /// tombstone. One this home never held was not. It reads the store's log, not only its views.
     fn archived(&self, name: &str) -> Result<bool, String>;

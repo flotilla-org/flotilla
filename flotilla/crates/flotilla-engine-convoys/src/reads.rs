@@ -259,6 +259,16 @@ pub fn unretired(read: &impl EngineRead) -> Result<Vec<ListedConvoy>, ReadError>
     Ok(listed)
 }
 
+/// Every home's convoy `name`, retired or not.
+pub fn copies(read: &impl EngineRead, name: &str) -> Result<Vec<ListedConvoy>, ReadError> {
+    let mut copies = Vec::new();
+    for convoy in read.named::<ConvoySpec>(name)? {
+        let convoy = convoy?;
+        copies.push(ListedConvoy { name: name.to_owned(), home: convoy.home().to_owned(), read: listed_record(&convoy)? });
+    }
+    Ok(copies)
+}
+
 /// What a listing tells of `convoy`; `None` when some of it does not read.
 fn listed_record(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<ListedRecord>, ReadError> {
     let read = || {

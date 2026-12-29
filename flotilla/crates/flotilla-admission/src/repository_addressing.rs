@@ -128,17 +128,22 @@ pub async fn local_checkouts_with_lifecycle_reads(
 ) -> Result<Vec<ResourceObject<Checkout>>, String> {
     let mut checkouts =
         discovered.views(namespace).into_iter().map(|checkout| (checkout.metadata.name.clone(), checkout)).collect::<BTreeMap<_, _>>();
-    let held = flotilla_resources::checkout_records::latest_launches(reads.checkouts()?.launches(Launches::Here)?);
+    let engine = reads.checkouts()?;
+    let live = flotilla_resources::checkout_records::latest_launches(engine.launches(Launches::Live)?);
     // The engine's checkout of a name, in any state, wins over the observation of it: an ended
     // checkout's stale observation cannot resurrect it.
-    for name in held.keys() {
-        checkouts.remove(name);
+    let mut held = BTreeSet::new();
+    for name in checkouts.keys() {
+        if live.contains_key(name) || !engine.launches(Launches::Named { name, home: None })?.is_empty() {
+            held.insert(name.clone());
+        }
     }
+    checkouts.retain(|name, _| !held.contains(name));
     // One that does not read is still the engine's (#5339).
     for unread in reads.unreadable(&record_codes(reads, &[RecordSet::Checkouts]))? {
         checkouts.remove(LaunchName::launch_of(&unread.name));
     }
-    let ready = held.into_values().filter(|record| record.reading.is_ready()).collect::<Vec<_>>();
+    let ready = live.into_values().filter(|record| record.reading.is_ready()).collect::<Vec<_>>();
     // The environments those checkouts stand on that run directly on this host.
     let mut local_environments = BTreeSet::new();
     let standing_on = ready.iter().filter_map(|record| record.spec.env_ref()).collect::<BTreeSet<_>>();

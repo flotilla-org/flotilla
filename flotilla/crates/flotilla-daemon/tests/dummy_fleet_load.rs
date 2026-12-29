@@ -778,7 +778,7 @@ impl FleetTarget for InProcessFleet {
                 }
             }
             // A checkout launch held for an ended convoy that has not ended itself remains.
-            for checkout in lifecycle.checkouts()?.launches(Launches::Here)? {
+            for checkout in lifecycle.checkouts()?.launches(Launches::Live)? {
                 if let Some(convoy) = checkout.convoy().filter(|convoy| ended.contains(*convoy) && !checkout.reading.ended()) {
                     errors.push(format!("{convoy}: checkout {} remains: reading={:?}", checkout.name, checkout.reading));
                 }

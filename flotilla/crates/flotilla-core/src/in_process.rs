@@ -3334,9 +3334,8 @@ impl InProcessDaemon {
         // ended namesake of its own beside it.
         let reads = self.lifecycle_reads();
         let convoys = reads.convoys()?;
-        let held = convoys.named(&record_name, None)?;
-        let names = held.records.iter().map(|record| &record.home).chain(held.unreadable.iter().map(|launch| &launch.home));
-        let Some(node_id) = names.filter(|held_at| held_at.as_str() != convoys.home()).min().map(NodeId::new) else {
+        let held_at = convoys.copies(&record_name)?.into_iter().map(|copy| copy.home);
+        let Some(node_id) = held_at.filter(|held_at| held_at != convoys.home()).min().map(NodeId::new) else {
             return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
         };
         let last_seen_at = projection_ports::agent_sessions::heard_from(&self.decided_store()).remove(&node_id);
@@ -3344,7 +3343,9 @@ impl InProcessDaemon {
     }
 
     pub async fn has_authoritative_convoy(&self, name: &str) -> Result<bool, String> {
-        Ok(convoy_reads::here(self.lifecycle_reads().as_ref(), name)?.is_some())
+        let reads = self.lifecycle_reads();
+        let convoys = reads.convoys()?;
+        Ok(convoys.copies(name)?.iter().any(|copy| copy.home == convoys.home()))
     }
 
     async fn local_host_counts(&self) -> HashMap<EnvironmentId, HostCounts> {

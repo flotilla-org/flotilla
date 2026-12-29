@@ -259,8 +259,8 @@ pub enum Launches<'a> {
     Named { name: &'a str, home: Option<&'a str> },
     /// Every launch held for a holder, across homes.
     Held(&'a CheckoutHolder),
-    /// Every launch at this home.
-    Here,
+    /// Every launch at this home that has not ended and can be read, by the kind's `live` index.
+    Live,
     /// Every launch at every home this one follows.
     Every,
 }
@@ -286,9 +286,7 @@ pub trait CheckoutRecords: Send + Sync {
     fn home(&self) -> &str;
     /// Every launch at every home this one follows that can be read, ended or not.
     fn every(&self) -> Result<Vec<CheckoutRecord>, String>;
-    /// The launches `which` selects, as [`CheckoutRecords::get`], [`CheckoutRecords::held`],
-    /// [`CheckoutRecords::here`] and [`CheckoutRecords::every`] read them, without reading their
-    /// integration.
+    /// The launches `which` selects, without reading their integration.
     fn launches(&self, which: Launches<'_>) -> Result<Vec<CheckoutLaunch>, String>;
     /// The launch that serves a request for checkout `name` with `spec`, held for `holder`, at
     /// this home: the latest launch of `name` when that has not ended, else its next launch,

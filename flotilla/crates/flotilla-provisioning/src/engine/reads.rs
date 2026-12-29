@@ -749,6 +749,17 @@ pub(crate) fn label_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &s
     Ok(Some(held.get(K::STATE)?))
 }
 
+/// Whether the `K` resource `name` at `home` is ready, as [`judge`] says of its whole record: it is
+/// Realised, or Releasing what it realised.
+pub(crate) fn ready_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<bool, Unread> {
+    let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(false) };
+    Ok(match held.get(K::STATE)? {
+        LifecycleLabel::Realised => true,
+        LifecycleLabel::Releasing => held.datum(K::STATE, LifecycleState::IDENTITY)?.is_some(),
+        LifecycleLabel::Requested | LifecycleLabel::Gone | LifecycleLabel::GaveUp => false,
+    })
+}
+
 /// The counted failures of the `K` resource `name` at `home`, while it is Requested.
 pub(crate) fn failures_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<u32, Unread> {
     let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(0) };
