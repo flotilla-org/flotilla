@@ -99,7 +99,8 @@ uishell_list_add_settings(UIShell_List *list, CFG_Node *cfg)
     String8 report = uishell_you_report();
     if(report.size != 0)
     {
-      WheelhouseListItem item = uishell_list_item(0, str8_lit(UISHELL_YOU_FILE_NAME), str8_lit(UISHELL_YOU_FILE_NAME " has a problem"), report);
+      U64 line = str8_find_needle(report, 0, str8_lit("\n"), 0);
+      WheelhouseListItem item = uishell_list_item(0, str8_lit(UISHELL_YOU_FILE_NAME), str8_prefix(report, line), str8_skip(report, line+1));
       wheelhouse_list_item(list->core, WHEELHOUSE_LIST_NOTICE, &item);
     }
     for(RD_TweakNode *tweak = rd_state->first_tweak; tweak != 0; tweak = tweak->order_next)

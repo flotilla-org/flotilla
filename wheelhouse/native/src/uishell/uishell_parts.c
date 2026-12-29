@@ -1445,18 +1445,31 @@ uishell_list_row_button(RD_IconKind icon, String8 id, String8 tip)
 }
 
 // Where the row's value comes from, and on a row in use, the button that
-// changes that. A device that differs always has the way back.
+// changes that: below it where the row is tall enough. A device that differs
+// always has the way back.
 internal B32
-uishell_list_row_from(UIShell_ListRow *row)
+uishell_list_row_offers_here(UIShell_ListRow *row)
+{ return row->here == UIShell_ListHere_Differs || (row->here == UIShell_ListHere_CanDiffer && row->selected); }
+
+internal B32
+uishell_list_row_from(UIShell_ListRow *row, B32 tall)
 {
   B32 pressed = 0;
   F32 size = ui_top_font_size();
-  UI_TagF("weak") UI_FontSize(size*0.85f) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f)) UI_TextAlignment(UI_TextAlign_Center)
+  String8 from = push_str8f(ui_build_arena(), "%S###from", row->from);
+  UI_TagF("weak") UI_FontSize(size*0.85f) UI_TextAlignment(UI_TextAlign_Center)
   {
-    ui_build_box_from_string(UI_BoxFlag_DrawText, push_str8f(ui_build_arena(), "%S###from", row->from));
-    if(row->here == UIShell_ListHere_Differs || (row->here == UIShell_ListHere_CanDiffer && row->selected))
-      UI_Column UI_Padding(ui_pct(1, 0)) UI_PrefHeight(ui_px(floor_f32(size*1.75f), 1.f)) UI_CornerRadius(size*0.5f)
-    { pressed = ui_clicked(ui_button(row->here == UIShell_ListHere_Differs ? str8_lit("Same as everywhere###here") : str8_lit("Only on this device###here"))); }
+    if(!uishell_list_row_offers_here(row)) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f)) { ui_build_box_from_string(UI_BoxFlag_DrawText, from); }
+    else
+    {
+      if(!tall) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f)) { ui_build_box_from_string(UI_BoxFlag_DrawText, from); }
+      UI_PrefWidth(ui_children_sum(1.f)) UI_Column UI_Padding(ui_pct(1, 0)) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f))
+      {
+        if(tall) UI_PrefHeight(ui_px(floor_f32(size*1.25f), 1.f)) { ui_build_box_from_string(UI_BoxFlag_DrawText, from); }
+        UI_PrefHeight(ui_px(floor_f32(size*1.6f), 1.f)) UI_CornerRadius(size*0.5f)
+        { pressed = ui_clicked(ui_button(row->here == UIShell_ListHere_Differs ? str8_lit("Same as everywhere###here") : str8_lit("Only on this device###here"))); }
+      }
+    }
   }
   return pressed;
 }
@@ -1637,7 +1650,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
       }
       else if(sets) UI_FocusHot(UI_FocusKind_Off)
       {
-        if(row->from.size != 0) { result.here = uishell_list_row_from(row); }
+        if(row->from.size != 0) { result.here = uishell_list_row_from(row, height > size*3.5f); }
         if(row->value.size != 0)
         {
           DR_FStrList value = {0};
@@ -1664,7 +1677,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
               result.moves = uishell_list_row_switch(box->key, row->along != 0, control);
               if(result.moves) { result.along = row->along == 0; }
             }
-            else UI_PrefWidth(ui_px(floor_f32(dim_2f32(outer->rect).x*0.3f), 0.f))
+            else UI_PrefWidth(ui_px(floor_f32(dim_2f32(outer->rect).x*(uishell_list_row_offers_here(row) ? 0.2f : 0.3f)), 0.f))
             {
               result.along = uishell_list_row_slider(row->along, control);
               result.moves = result.along != row->along;

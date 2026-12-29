@@ -140,13 +140,16 @@ impl You {
     pub fn report(&self, file: &str) -> Option<String> {
         let first = self.problems.first()?;
         let mut text = format!("{file}, line {}: {}", first.line, first.message);
-        match self.problems.len() - 1 {
-            0 => {}
-            1 => text.push_str(" There is 1 more like it."),
-            more => text.push_str(&format!(" There are {more} more like it.")),
-        }
-        if self.stops_saving() {
-            text.push_str(" The rest is in use, and nothing is saved there until it's fixed.");
+        let more = match self.problems.len() - 1 {
+            0 => None,
+            1 => Some("There is 1 more like it.".to_owned()),
+            more => Some(format!("There are {more} more like it.")),
+        };
+        let stops = self.stops_saving().then(|| "The rest is in use, and nothing is saved there until it's fixed.".to_owned());
+        let rest: Vec<_> = stops.into_iter().chain(more).collect();
+        if !rest.is_empty() {
+            text.push('\n');
+            text.push_str(&rest.join(" "));
         }
         Some(text)
     }

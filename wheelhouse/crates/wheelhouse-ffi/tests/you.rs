@@ -81,7 +81,7 @@ fn a_file_reads_as_it_does_in_the_browser() {
                     let expected = (command.to_owned(), key.to_owned(), modifiers.sum());
                     assert!(shortcuts.contains(&expected), "{rest}");
                 }
-                _ => assert_eq!(string(wheelhouse_you_report(h, text("you.kdl"))), rest),
+                _ => assert_eq!(string(wheelhouse_you_report(h, text("you.kdl"))).replace('\n', " "), rest),
             }
         }
         assert!(!shortcuts.iter().any(|(command, ..)| command == "search_backwards"));
