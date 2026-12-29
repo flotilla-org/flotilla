@@ -15,14 +15,7 @@ use flotilla_state_machines::{
 };
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    sync::{
-        atomic::{AtomicIsize, AtomicUsize, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -32,38 +25,17 @@ use tokio_tungstenite::{
     WebSocketStream,
 };
 
-struct Counting;
-/// The bytes held now, the most held since [`peak`] last began, and every byte allocated.
-static HELD: AtomicIsize = AtomicIsize::new(0);
-static PEAK: AtomicIsize = AtomicIsize::new(0);
-static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
-
-fn grown(bytes: isize) {
-    let held = HELD.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK.fetch_max(held, Ordering::Relaxed);
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        grown(layout.size() as isize);
-        ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        HELD.fetch_sub(layout.size() as isize, Ordering::Relaxed);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        grown(size as isize - layout.size() as isize);
-        ALLOCATED.fetch_add(size, Ordering::Relaxed);
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: rigging_alloc::PeakAllocator = rigging_alloc::PeakAllocator;
 
-fn held() -> isize {
-    HELD.load(Ordering::Relaxed)
+/// The bytes the process holds.
+fn held() -> i64 {
+    rigging_alloc::process().sum().live_bytes()
+}
+
+/// The bytes it has allocated so far.
+fn allocated_bytes() -> u64 {
+    rigging_alloc::process().sum().allocated_bytes
 }
 
 /// A message whose body alone is over 600 bytes.
@@ -146,17 +118,17 @@ impl Served {
     }
 
     /// The bytes of the table's first answer, and how much more was held at most while a client read it.
-    async fn first_answer(&self, query: &str) -> (usize, isize) {
+    async fn first_answer(&self, query: &str) -> (usize, i64) {
         let mut client = self.connect().await;
         let request = format!("GET /tables/message/rows?limit=10000{query} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\nConnection: close\r\n\r\n");
         let mut read = 0;
         let mut buffer = vec![0; 1 << 16];
-        let before = held();
-        PEAK.store(before, Ordering::Relaxed);
+        rigging_alloc::reset_peak();
+        let before = rigging_alloc::peak_bytes();
         client.write_all(request.as_bytes()).await.expect("ask");
         loop {
             match client.read(&mut buffer).await.expect("read") {
-                0 => return (read, PEAK.load(Ordering::Relaxed) - before),
+                0 => return (read, rigging_alloc::peak_bytes() - before),
                 more => read += more,
             }
         }
@@ -199,7 +171,7 @@ async fn settled() {
 
 /// What each of [`WATCHES`] watches of `served`'s `table` holds beyond their one connection, once
 /// open and after a change; and what telling them all of one change allocates.
-async fn watched(served: &Served, table: &str, summary: &Value) -> (isize, isize, usize) {
+async fn watched(served: &Served, table: &str, summary: &Value) -> (i64, i64, u64) {
     let mut socket = served.socket().await;
     let (mut each, mut allocated) = (Vec::new(), 0);
     for changes in [0, 2] {
@@ -212,7 +184,7 @@ async fn watched(served: &Served, table: &str, summary: &Value) -> (isize, isize
         settled().await;
         // The first change also makes what is made once.
         for change in 0..changes {
-            let from = ALLOCATED.load(Ordering::Relaxed);
+            let from = allocated_bytes();
             let said = format!("{summary}{change}");
             match table {
                 "projects" => served.project(3, &said).await,
@@ -220,7 +192,7 @@ async fn watched(served: &Served, table: &str, summary: &Value) -> (isize, isize
             }
             until(&mut socket, "upsert", WATCHES).await;
             settled().await;
-            allocated = ALLOCATED.load(Ordering::Relaxed) - from;
+            allocated = allocated_bytes() - from;
         }
         // The connection's buffers stay when its watches end.
         let open = held();
@@ -228,7 +200,7 @@ async fn watched(served: &Served, table: &str, summary: &Value) -> (isize, isize
             send(&mut socket, json!({"type": "unsubscribe", "id": format!("w{index}")})).await;
         }
         settled().await;
-        each.push((open - held()) / WATCHES as isize);
+        each.push((open - held()) / WATCHES as i64);
     }
     (each[0], each[1], allocated)
 }
