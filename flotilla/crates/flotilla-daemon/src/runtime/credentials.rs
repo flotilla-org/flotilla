@@ -111,8 +111,8 @@ impl WorkCredentialReconciler for RuntimeWorkCredentialReconciler {
     async fn ledger_delivery_environment(&self, _namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
         let state = self.state.upgrade().ok_or_else(|| "credential controller is unavailable".to_string())?;
         let store = state.credential_store.as_ref().ok_or("credential store is unavailable")?;
-        if state.credential_events.deliver_once_started(environment_ref).await? == Delivery::Owed {
-            return Err(format!("environment {environment_ref} cannot be reached yet; its credentials are not delivered"));
+        if let Delivery::Owed(why) = state.credential_events.deliver_once_started(environment_ref).await? {
+            return Err(format!("the credentials of environment {environment_ref} are not delivered yet: {why}"));
         }
         store.ledger_delivery_environment(environment_ref).await
     }

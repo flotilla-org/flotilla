@@ -597,8 +597,8 @@ pub(super) struct Shippers {
     answers: (mpsc::UnboundedSender<Answer>, mpsc::UnboundedReceiver<Answer>),
     /// Each open stream's flushes as they begin and stop failing.
     flushes: (mpsc::UnboundedSender<Flushed>, mpsc::UnboundedReceiver<Flushed>),
-    /// The streams whose transcripts were last unreadable, by launch name and what does not save it.
-    /// While one is not known to be its vessel's fault, a person told before is not told it is over.
+    /// The streams whose transcripts were last unreadable, by launch name and what does not save it:
+    /// a person is told of one once its vessel answers and still cannot give it.
     unread: BTreeMap<(String, By), Unread>,
     looks: (mpsc::UnboundedSender<Looked>, mpsc::UnboundedReceiver<Looked>),
     /// The stopped crews' logs whose last lines were not read, as each stops.
@@ -859,7 +859,7 @@ impl Shippers {
         let home = self.state.daemon.message_primitives().home().to_owned();
         let attentions = self.state.daemon.attentions();
         if names.is_empty() {
-            if !self.undecided.is_empty() || !self.unread.is_empty() || self.told == Told::Nothing {
+            if !self.undecided.is_empty() || self.told == Told::Nothing {
                 return;
             }
             match attentions.clear(&self.state.namespace, Sender::Vessels, &Subject::Host { host: home }).await {

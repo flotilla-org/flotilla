@@ -460,3 +460,27 @@ async fn a_store_that_refuses_logs_reaches_a_person_once_for_all_its_crews_until
     store.refusing.store(false, Ordering::SeqCst);
     told_once(&daemon, "the store takes its lines", |told| told.is_empty()).await;
 }
+
+// Behaviour: a person told of a store that refuses one crew's log is told no more once the store takes
+// it, though another crew's vessel does not answer.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_works_again_is_told_no_more_while_another_crews_vessel_is_silent() {
+    let store = Arc::new(Store { held: InMemory::new(), refusing: AtomicBool::new(false) });
+    let logs = Arc::clone(&store) as Arc<dyn ObjectStore>;
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_logs_in(logs).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let silent = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    for convoy in [&convoy, &silent] {
+        thread_of(&daemon, convoy).await;
+        shipped(&daemon, convoy).await;
+    }
+    store.refusing.store(true, Ordering::SeqCst);
+    send(&daemon, &convoy, "refused").await;
+    told_once(&daemon, "the store refuses the log", |told| !told.is_empty()).await;
+
+    let environment = environment_of(&daemon, &silent).await;
+    assert!(daemon.vendor().drop_link(&environment, true));
+    tokio::time::sleep(MINUTE).await;
+    store.refusing.store(false, Ordering::SeqCst);
+    told_once(&daemon, "the store takes the log", |told| told.is_empty()).await;
+}

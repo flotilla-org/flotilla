@@ -107,9 +107,9 @@ pub(super) struct CredentialEvents {
     /// Whether a controller over this state has made its start pass: from then it holds the grants.
     started: tokio::sync::watch::Sender<bool>,
     /// The environments a request was answered for while this daemon could not reach them: not taken
-    /// up again yet (#5559), or their agent not answering. What the request went on to send waits for
-    /// that delivery.
-    owed: StdMutex<BTreeSet<String>>,
+    /// up again yet (#5559), their agent not answering, or a delivery over a link that had dropped.
+    /// What the request went on to send waits for that delivery. Each with why it is not made.
+    owed: StdMutex<BTreeMap<String, String>>,
 }
 
 impl CredentialEvents {
@@ -139,8 +139,9 @@ impl CredentialEvents {
     /// when no controller is built to deliver.
     pub(super) async fn deliver(&self, environment: &str) -> Result<Delivery, String> {
         let deliveries = self.deliveries().ok_or_else(|| "the credential delivery controller is not running".to_string())?;
-        deliveries.request(environment).instrument(info_span!("credential_delivery.request_wait", environment)).await?;
-        Ok(if locked(&self.owed).contains(environment) { Delivery::Owed } else { Delivery::Made })
+        let requested = deliveries.request(environment, Occasion::Request);
+        requested.instrument(info_span!("credential_delivery.request_wait", environment)).await?;
+        Ok(locked(&self.owed).get(environment).cloned().map_or(Delivery::Made, Delivery::Owed))
     }
 
     /// [`Self::deliver`], on a host with a credential store: a request that comes after a restart
@@ -161,31 +162,29 @@ impl CredentialEvents {
     pub(super) async fn deliver_owed(&self, environment: &str) -> Result<(), String> {
         let Some(deliveries) = self.deliveries() else { return Ok(()) };
         // Not tried while its agent is known not to answer: the next that finds it answering says so.
-        if locked(&self.owed).contains(environment) {
+        if locked(&self.owed).contains_key(environment) {
             if let Some(silent) = deliveries.state.waits_for_agent(environment) {
                 return Err(format!("{silent}; its credentials are delivered before its turn"));
             }
         }
         // Owed until it is tried: one that fails is the controller's to retry, and holds no turn back for it.
-        if !locked(&self.owed).remove(environment) {
+        if locked(&self.owed).remove(environment).is_none() {
             return Ok(());
         }
-        deliveries.request(environment).instrument(info_span!("credential_delivery.owed", environment)).await?;
-        match locked(&self.owed).contains(environment) {
-            true => Err(format!(
-                "environment {environment} is not taken up or does not answer yet; its credentials are delivered before its turn"
-            )),
-            false => Ok(()),
+        deliveries.request(environment, Occasion::Owed).instrument(info_span!("credential_delivery.owed", environment)).await?;
+        match locked(&self.owed).get(environment) {
+            Some(why) => Err(format!("{why}; its credentials are delivered before its turn")),
+            None => Ok(()),
         }
     }
 }
 
 /// How a request to deliver an environment was answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Delivery {
     Made,
-    /// This daemon cannot reach the environment yet: delivered once it does, and before any turn there.
-    Owed,
+    /// Not made yet, for this reason: retried on its own, and tried before the next turn there.
+    Owed(String),
 }
 
 /// An environment's failing delivery: how many attempts in a row, and when the next timed one
@@ -217,6 +216,15 @@ enum Occasion {
     Event,
     /// Crew operations or a person asked, and are told how it went.
     Request,
+    /// A turn is due where an earlier request was answered with its delivery owed.
+    Owed,
+}
+
+impl Occasion {
+    /// Whether someone waits for the answer.
+    fn asked(self) -> bool {
+        matches!(self, Self::Request | Self::Owed)
+    }
 }
 
 /// Why an environment's delivery failed.
@@ -239,7 +247,7 @@ enum Answers {
 }
 
 /// One environment's wanted delivery, from the crews standing on it.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct Wanted {
     /// Every credential granted to a crew on it, running or settled: what may need withdrawing.
     granted: BTreeSet<String>,
@@ -537,12 +545,12 @@ impl CredentialDelivery {
 impl Deliveries {
     /// A request to deliver `environment` now, whatever its backoff, run in the requester's task.
     /// Its cards follow what was delivered at the loop's next pass.
-    async fn request(&self, environment: &str) -> Result<(), String> {
+    async fn request(&self, environment: &str, occasion: Occasion) -> Result<(), String> {
         let started = tokio::time::Instant::now();
         self.metrics.wakes.increment();
         self.metrics.woke(environment);
         locked(&self.failures).remove(environment);
-        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, Occasion::Request)).await;
+        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, occasion)).await;
         self.metrics.reconcile.record(started.elapsed());
         if result.is_err() {
             self.metrics.failures.increment();
@@ -617,15 +625,20 @@ impl Deliveries {
                     }
                 }
             };
-            let mut delivered = self.deliver_environment(environment, wanted.clone(), occasion).await;
-            // A person or a crew waits on a request: one that finds the link down is delivered over the
-            // restored link, or owed and answered while the vessel cannot be reached.
-            let mut unreachable = None;
-            if occasion == Occasion::Request && matches!(delivered, Err((_, Fault::Inside))) {
-                match self.answers(environment).await {
-                    Answers::Yes => delivered = self.deliver_environment(environment, wanted, occasion).await,
-                    Answers::No(reason) => unreachable = Some(reason),
-                    Answers::Moot => {}
+            let delivered = self.deliver_environment(environment, wanted, occasion).await;
+            // A person or a crew waits on a request: one that finds the link down is answered, and owed.
+            let mut owed = None;
+            if let Err((error, Fault::Inside)) = &delivered {
+                if occasion.asked() {
+                    owed = match self.answers(environment).await {
+                        Answers::No(reason) => {
+                            self.state.agent_silent(&flotilla_protocol::EnvironmentId::new(environment), &reason);
+                            Some(reason)
+                        }
+                        // The link is back. What was owed and fails over it is the controller's to retry.
+                        Answers::Yes if occasion == Occasion::Request => Some(error.clone()),
+                        Answers::Yes | Answers::Moot => None,
+                    };
                 }
             }
             let number = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
@@ -643,10 +656,9 @@ impl Deliveries {
                 }
                 Err((error, fault)) => {
                     self.fail(environment, &error, !matches!(fault, Fault::Conflict));
-                    let Some(reason) = unreachable else { return Err(error) };
-                    info!(%environment, %reason, "a request's credentials are delivered once its environment answers");
-                    self.state.agent_silent(&flotilla_protocol::EnvironmentId::new(environment), &reason);
-                    locked(&self.events.owed).insert(environment.to_owned());
+                    let Some(reason) = owed else { return Err(error) };
+                    info!(%environment, %reason, "a request's credentials are owed, and delivered before the next turn there");
+                    locked(&self.events.owed).insert(environment.to_owned(), reason);
                     Ok(())
                 }
             }
@@ -708,7 +720,7 @@ impl Deliveries {
                 // A live record not registered here has yet to be made or taken up, which names it again.
                 let live = found.filter(|found| !found.reading.ended());
                 return match live {
-                    Some(_) if occasion != Occasion::Request => {
+                    Some(_) if !occasion.asked() => {
                         debug!(%environment, "an environment not registered here yet has its credentials delivered once it is");
                         Ok(())
                     }
@@ -717,7 +729,8 @@ impl Deliveries {
                     // ([`CredentialEvents::deliver_owed`]).
                     Some(found) if found.spec.docker.is_some() || found.spec.cloud_sandbox.is_some() => {
                         info!(%environment, "a request's credentials are delivered once its environment is taken up again");
-                        locked(&self.events.owed).insert(environment.to_owned());
+                        let why = format!("environment {environment} is not taken up again yet");
+                        locked(&self.events.owed).insert(environment.to_owned(), why);
                         Ok(())
                     }
                     // The environment and its filesystem are gone: forget its registrations and material.

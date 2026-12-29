@@ -102,7 +102,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
             "credentialdelivery" | "workcredential" | "workcredentials" => {
                 Ok(match self.state.credential_events.deliver(name).await? {
                     Delivery::Made => format!("CredentialDelivery/{name} reconciled"),
-                    Delivery::Owed => format!("CredentialDelivery/{name}: its environment cannot be reached yet; delivered once it can be"),
+                    Delivery::Owed(why) => format!("CredentialDelivery/{name} is not delivered yet, and is tried again on its own: {why}"),
                 })
             }
             // Convoy is woken by the daemon itself (`InProcessDaemon::wake_convoy`).

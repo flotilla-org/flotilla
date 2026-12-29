@@ -338,6 +338,20 @@ fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
     });
 }
 
+// Behaviour: a stall told of as its convoy ends, whatever its teller last read, is never a message:
+// the person's inbox holds none, not even one withdrawn.
+#[tokio::test(start_paused = true)]
+async fn a_stall_of_a_convoy_that_ended_is_never_sent() {
+    let engine = Engine::open().await;
+    let stall = Fact::Stalled { convoy: engine.demo.clone(), role: Some("coder".into()), person: None };
+    let stall = Attention::new(stall, "stopped", episode_start().await);
+    let launch = engine.home.convoy(&engine.demo).launch;
+    let before = engine.stored().await;
+    engine.home.convoys.path().abandon(&launch, "operator", "abandoned").await.expect("abandoned");
+    engine.attentions().raise(NAMESPACE, &stall).await.expect("nothing to tell is no error");
+    assert_eq!(engine.stored().await, before, "no message is stored");
+}
+
 // Behaviour: an acknowledgement answers its episode's raises, a clear leaves it as it is, and the
 // next episode is told again.
 #[tokio::test(start_paused = true)]
