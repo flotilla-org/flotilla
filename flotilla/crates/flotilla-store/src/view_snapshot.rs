@@ -5,7 +5,11 @@ use crate::{
     ResourceKind, SerializedResource, StoreQuery,
 };
 use flotilla_protocol::NodeId;
-use flotilla_resources::{engine_records::PatchStatus, unreadable::UnreadableRecord, *};
+use flotilla_resources::{
+    engine_records::{Change, PatchStatus},
+    unreadable::UnreadableRecord,
+    *,
+};
 use futures::stream::BoxStream;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -337,7 +341,7 @@ impl<T: Resource> KindQueried<T> for SnapshotKind<T> {
         read_only(T::API_PATHS.kind)
     }
 
-    async fn changed_names(&self, _namespace: &str) -> Result<BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
+    async fn record_changes(&self, _namespace: &str) -> Result<BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
         read_only(T::API_PATHS.kind)
     }
 

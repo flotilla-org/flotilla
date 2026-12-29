@@ -25,7 +25,7 @@ use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
 
-use super::reads::{by_name, logged_since, resolvable, resolved, StoreReads};
+use super::reads::{by_name, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::repository::{RepositoryRecord, VerificationProvenance};
 use chrono::{DateTime, Utc};
@@ -249,7 +249,7 @@ impl KindRecords<Repository> for EngineRepositories {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(logged_since(&self.reads.viewed()?, &[CODE], position))
+        self.reads.logged_since(CODE, position).await
     }
 
     /// Every home's record `name`.

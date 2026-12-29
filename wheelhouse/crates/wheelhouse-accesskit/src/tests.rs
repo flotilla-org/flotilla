@@ -2,8 +2,6 @@
 //! as the endpoint names them, actions drained by route, and what a frame
 //! allocates (AGENTS.md, "Allocation"), counted by this test binary's
 //! global allocator on the measuring thread only.
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::mem::{align_of, offset_of, size_of};
 use std::ptr::{null, null_mut};
 
@@ -19,6 +17,7 @@ use crate::fixture::{example, Row, Walk, Window};
 use crate::records::{
     node_id, Props, CARD, MARK, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, TAB, TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
 };
+use rigging_alloc::allocations;
 
 // The records are the ingress's, read in place: same size, alignment and
 // field offsets.
@@ -182,49 +181,8 @@ fn a_call_during_another_is_refused() {
     }
 }
 
-struct Counting;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static COUNT: Cell<u64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
-        System.alloc(layout)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count();
-        System.alloc_zeroed(layout)
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count();
-        System.realloc(ptr, layout, size)
-    }
-}
-
-fn count() {
-    let _ = COUNTING.try_with(|on| {
-        if on.get() {
-            let _ = COUNT.try_with(|n| n.set(n.get() + 1));
-        }
-    });
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn allocations(f: impl FnOnce()) -> u64 {
-    COUNT.with(|n| n.set(0));
-    COUNTING.with(|on| on.set(true));
-    f();
-    COUNTING.with(|on| on.set(false));
-    COUNT.with(Cell::get)
-}
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 // An idle frame allocates nothing in Rust, with a tool connected or not:
 // the walk is taken into buffers kept from the last frame, compared, and
