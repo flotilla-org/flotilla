@@ -80,7 +80,7 @@ impl Left {
         }
         let checkouts = releasing::<CheckoutKind, _>(state, home)?.iter().map(|checkout| launched(checkout.name()).to_owned()).collect();
         let mut convoys = Vec::new();
-        for delivery in state.every::<AccessDeliverySpec>(home)? {
+        for delivery in state.every_at::<AccessDeliverySpec>(home)? {
             convoys.extend(convoy_of_access(delivery?.get(AccessDeliverySpec::ACCESS)?));
         }
         Ok(Self { home: home.to_owned(), vessels, archived_vessels, checkouts, convoys })
@@ -108,7 +108,7 @@ type Held<'s, K, R> = Record<<K as LifecycleKind>::Request, <R as EngineRead>::H
 /// be one.
 fn releasing<'s, K: LiveKind, R: EngineRead>(read: &'s R, home: &'s str) -> Result<Vec<Held<'s, K, R>>, ReadError> {
     let mut releasing = Vec::new();
-    for held in read.every::<K::Request>(home)? {
+    for held in read.every_at::<K::Request>(home)? {
         let held = held?;
         if held.get(K::STATE)? == LifecycleLabel::Releasing {
             releasing.push(held);
