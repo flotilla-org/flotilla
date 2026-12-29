@@ -327,7 +327,7 @@ impl Connection {
                 Ok(())
             }
             // Its own explanation beats that the stream ended.
-            Err(HandshakeError::Failed(reason)) => {
+            Err(HandshakeError::Failed(reason) | HandshakeError::Unreached(reason)) => {
                 let stopped = self.lock().stop;
                 let reason = if stopped { reason } else { link.ended().map_or(reason, |ended| ended.reason) };
                 Err(HandshakeError::Failed(reason))
