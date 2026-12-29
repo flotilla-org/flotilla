@@ -40,7 +40,7 @@ if [ -z "$app" ]; then
   [ -z "$(git -C "$tree" status --porcelain)" ] || dirty=true
   app="$work/built/Wheelhouse.app"
   mkdir -p "$work/built"
-  (cd "$tree" && PATH="$tree/.tools/bin:$PATH" buck2 build -c flotilla.release=true \
+  (cd "$tree" && PATH="$tree/.tools/bin:$PATH" buck2 build --materializations all -c flotilla.release=true \
     -c flotilla.tree_commit="$(git rev-parse HEAD)" -c flotilla.tree_dirty="$dirty" \
     //wheelhouse:Wheelhouse.app --out "$app")
 fi
