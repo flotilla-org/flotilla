@@ -30,6 +30,7 @@ use flotilla_vcs::vcs::CheckoutRegistration;
 use flotilla_vcs::vcs::{GitToken, WorktreeMetadata};
 use tracing::warn;
 
+use super::credential_delivery::Delivery;
 use super::state::ControllerRuntimeState;
 use crate::resource_manifest::ResourceManifestReconciler;
 
@@ -99,8 +100,10 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                 })
             }
             "credentialdelivery" | "workcredential" | "workcredentials" => {
-                self.state.credential_events.deliver(name).await?;
-                Ok(format!("CredentialDelivery/{name} reconciled"))
+                Ok(match self.state.credential_events.deliver(name).await? {
+                    Delivery::Made => format!("CredentialDelivery/{name} reconciled"),
+                    Delivery::Owed => format!("CredentialDelivery/{name}: its environment cannot be reached yet; delivered once it can be"),
+                })
             }
             // Convoy is woken by the daemon itself (`InProcessDaemon::wake_convoy`).
             _ => Err(format!(

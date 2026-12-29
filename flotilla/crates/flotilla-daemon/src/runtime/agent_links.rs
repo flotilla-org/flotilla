@@ -46,8 +46,9 @@ impl AgentLinks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn up(&self, environment: &str, vessel: Option<&str>) {
-        self.links().insert(agent_of(environment, vessel), Link::Up);
+    /// The agent answers: whether it was last seen not to.
+    pub(super) fn up(&self, environment: &str, vessel: Option<&str>) -> bool {
+        matches!(self.links().insert(agent_of(environment, vessel), Link::Up), Some(Link::Down { .. }))
     }
 
     pub(super) fn down(&self, environment: &str, vessel: Option<&str>, reason: &str) {
