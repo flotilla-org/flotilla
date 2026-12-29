@@ -33,6 +33,11 @@ impl Cause {
         Self { why: format!("the log could not be shipped to {store}"), detail: Some(error) }
     }
 
+    /// The transcript could not be read where the vessel answers, which said `error`.
+    pub(super) fn unread(error: String) -> Self {
+        Self { why: "the transcript could not be read from the crew's vessel".to_owned(), detail: Some(error) }
+    }
+
     fn said(&self) -> String {
         match &self.detail {
             Some(detail) => format!("{}: {detail}", self.why),
@@ -153,6 +158,16 @@ impl NotSaved {
 pub(super) struct Hit {
     crews: BTreeSet<String>,
     detail: Option<String>,
+}
+
+/// What a person reads once a crew's vessel was lost with the end of its conversation: what was
+/// saved of it, up to `saved`.
+pub(super) fn end_lost(saved: Option<chrono::DateTime<chrono::Utc>>, gone: &str) -> String {
+    let kept = match saved {
+        Some(at) => format!("What it said and did up to {} is saved; what came after is lost.", at.format("%Y-%m-%d %H:%M:%S UTC")),
+        None => "None of it was saved.".to_owned(),
+    };
+    format!("The end of this crew's conversation was lost with its vessel: {gone}.\n{kept}")
 }
 
 /// What a person reads: the host, then a line a cause with how many crews it hits and which.
