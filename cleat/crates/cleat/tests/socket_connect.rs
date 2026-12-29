@@ -31,8 +31,10 @@ fn no_local_state(directory: &Path) {
     assert!(!directory.join("absent-runtime").exists(), "socket mode must never create a runtime layout");
 }
 
-// Both public commands must fail at the socket boundary without consulting
-// invalid ambient coordinates or spawning a replacement daemon.
+// Each command must fail at the socket boundary without consulting invalid
+// ambient coordinates or spawning a replacement daemon. What forwards the
+// socket may be restarting, so an attachment is told that a fresh connect could
+// reach the session (flotilla-org/flotilla#5575).
 #[test]
 fn unavailable_socket_never_spawns_or_creates_runtime() {
     for verb in ["attach", "watch", "packets"] {
@@ -44,10 +46,44 @@ fn unavailable_socket_never_spawns_or_creates_runtime() {
                 command.env_remove("CLEAT_DAEMON").env_remove("CLEAT_SESSION").env_remove("CLEAT_OUTPUT_DAEMON");
             }
             let output = command.output().unwrap();
-            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(output.status.code(), Some(if verb == "packets" { 1 } else { 75 }));
             no_local_state(directory.path());
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(error.contains("connect") && error.contains("missing.sock"), "{error}");
+        }
+    }
+}
+
+/// Answers each connection to `socket` with `reply`, then closes it.
+fn answering(socket: &Path, reply: &'static [u8]) {
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            // The request is read first: closing over unread bytes would reset the connection.
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let _ = std::io::Write::write_all(&mut stream, reply);
+        }
+    });
+}
+
+// A socket whose far end is not back closes a connection without a word, and
+// one that a dead process left behind refuses it: the session may be live
+// behind either. A daemon that answers with a refusal has settled it.
+#[test]
+fn a_socket_that_does_not_answer_can_be_connected_later_and_a_refusal_cannot() {
+    for verb in ["attach", "watch"] {
+        let directory = tempfile::tempdir().unwrap();
+        let [stale, silent, refusing] = ["stale", "silent", "refusing"].map(|name| directory.path().join(name));
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        answering(&silent, b"");
+        answering(&refusing, b"HTTP/1.1 409 Conflict\r\n\r\n{\"error\":\"it shows its own output\"}");
+        for (socket, status, says) in [(&stale, 75, "refused"), (&silent, 75, "closed"), (&refusing, 1, "its own output")] {
+            let output = client(verb, socket, directory.path()).output().unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(status), "{verb}: {error}");
+            assert!(error.contains(says), "{verb}: {error}");
+            no_local_state(directory.path());
         }
     }
 }

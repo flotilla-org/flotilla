@@ -5,6 +5,7 @@
 
 pub(crate) mod http;
 pub(super) mod select;
+mod socket_watch;
 pub(super) mod tables;
 mod view;
 
