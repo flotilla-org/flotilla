@@ -8,13 +8,14 @@ use flotilla_engine_convoys::{
         ended_at, holding, holds_vessel, may_have_failed_since, open_without_role, over, over_named, role, unretired, unretired_names,
         unretired_of, unstored_roles, Holding,
     },
+    retire::provisioned_names,
 };
 use flotilla_provisioning::stored::decided_registry;
 use flotilla_resources::{
     convoy::{admission::AdmissionDocument, WorkflowSnapshot},
     convoy_records::{ListedConvoy, ListedRecord, Over},
 };
-use flotilla_schema::{read::EngineRead, CreatedAt, Frozen, KindRegistry, ReadError, State, Timestamp};
+use flotilla_schema::{read::EngineRead, CreatedAt, Frozen, Identity, Kind, KindRegistry, ReadError, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{convoy, engine::resource, later_build::Cell, on_both_states, origin, states::TwoHomes};
 use flotilla_state_machines::{
     machines::{
@@ -358,4 +359,25 @@ fn a_convoy_holds_the_role_stored_or_admitted() {
         answers.push((of("coder", None), admitted));
     });
     assert_eq!(answers[0], answers[1], "both states answer alike");
+}
+
+// Behaviour: a write names the convoy it may have freed: a checkout's by its holder, a vessel's by
+// what it serves, and only of this home. A field that does not read refuses it, so each convoy is tried.
+#[test]
+fn a_write_names_the_convoy_it_may_have_freed() {
+    let of = || {
+        held(
+            &[],
+            &[
+                ("c-work#1", HERE, a_vessel(("c#1", HERE), "work", 1, realised())),
+                ("d-work#1", HERE, a_vessel(("d#1", THERE), "work", 1, realised())),
+            ],
+        )
+    };
+    let vessel = |name: &str| Identity { kind: <Resource<Vessel> as Kind>::CODE, name: name.into(), home: HERE.into() };
+    on_both_states!(&mut of().states(), |backend, read| {
+        assert_eq!(provisioned_names(read, &vessel("c-work#1"), HERE), Ok(Some(vec!["c#1".to_owned()])), "{backend}");
+        assert_eq!(provisioned_names(read, &vessel("d-work#1"), HERE), Ok(Some(vec![])), "{backend}");
+        assert_eq!(provisioned_names(read, &vessel("none"), HERE), Ok(None), "{backend}");
+    });
 }
