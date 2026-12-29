@@ -478,6 +478,54 @@ mod flows {
         assert!(!open(&late));
     }
 
+    /// What a thief's friend says about the list, which counts for nothing, changes none of that.
+    #[test]
+    fn a_settlement_that_doesnt_count_leaves_nothing_out_and_nothing_open() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        let mut thiefs = copy(&keeper);
+        let mut late = copy(&keeper);
+        let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        let real = keep(&mut keeper, real);
+        let work = RosterAction::RenamePerson { person: robert.clone(), name: name("rob") };
+        let work = roster_change(&keeper, &lab, &robert, "laptop", work).expect("a draft");
+        let work = keep(&mut keeper, work);
+        let stolen = recover(&thiefs, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        let stolen = keep(&mut thiefs, stolen);
+        let friend = person(&mut thiefs, "friend");
+        add_person(&mut thiefs, &lab, (&robert, "thief"), (&friend, "friend"), "friend");
+        settle(&mut thiefs, &lab, (&friend, "friend"), &robert, Some(&stolen));
+        late.receive([everything(&keeper), everything(&thiefs)].concat()).expect("memory");
+        settle(&mut late, &lab, (&james, "studio"), &robert, Some(&real));
+        assert_eq!(standing(&late, &lab, &work), Standing::Counts);
+        assert_eq!(late.unsettled(&lab).count(), 0);
+    }
+
+    /// Nor does it use up the room there is for naming changes.
+    #[test]
+    fn a_long_history_can_be_settled_past_a_settlement_that_doesnt_count() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let sam = person(&mut keeper, "sam");
+        let sam_in = add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let mut last = joined;
+        let mut history = Vec::new();
+        for n in 0..300 {
+            let rename = RosterAction::RenamePerson { person: james.clone(), name: name(&format!("j{n}")) };
+            history.push(raw_roster(&lab, &[&last], &robert, "phone", rename));
+            last = history[n].id();
+        }
+        keeper.receive(history).expect("memory");
+        let gone = remove_device(&mut keeper, &robert, "kiwi", "phone");
+        let remove = roster_change(&keeper, &lab, &robert, "kiwi", RosterAction::RemovePerson { person: sam.clone() });
+        keep(&mut keeper, remove.expect("a draft"));
+        let about = RosterAction::Settle { person: robert.clone(), heads: [gone].into() };
+        let sams = keep(&mut keeper, raw_roster(&lab, &[&sam_in], &sam, "sam", about));
+        assert_ne!(standing(&keeper, &lab, &sams), Standing::Counts);
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
+        assert_eq!(standing(&keeper, &lab, &last), Standing::Counts);
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
+    }
+
     /// Whoever settles james's list doesn't have to keep his joining for him: he has said so.
     #[test]
     fn someones_own_agreement_is_in_nobodys_way() {
