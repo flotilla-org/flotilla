@@ -176,7 +176,9 @@ Two rules on top:
 - **The key names the algorithm,** and an unknown one is refused. A second algorithm can be added
   without a message ever choosing how it is checked.
 
-The CBOR is `flotilla-cbor`, a rigging crate despite its name.
+The CBOR is `flotilla-cbor`, a rigging crate despite its name. Each content has one encoding, the
+[deterministic](https://www.rfc-editor.org/rfc/rfc8949#section-4.2.1) one with every field as in the
+vectors, and any other is refused. So no two programs can read the same bytes differently.
 
 **The recovery code** is 12 words from the [BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)
 list: 128 random bits and a checksum that catches most mistyped words. An Ed25519 key is made from
@@ -249,7 +251,9 @@ One message goes each way, so it fits the invite and reply of flotilla-org/floti
 2. The device makes its own key and an offer, then a new code, and shows its 12 words.
 3. It writes `Recover`, listing only itself. **The change is signed by the old code; the offer
    inside is signed by the new device.**
-4. It writes `Settle` in each fleet. **Signed by the new device.**
+4. It writes `Settle` in each fleet. **Signed by the new device.** A device that has only just got
+   the records can't tell what the lost ones did before they were lost, so it shows the person
+   those changes and they say which to keep.
 
 The id, memberships and names are unchanged, and every earlier device is off the list. The old
 words are spent and should be destroyed. This needs one surviving copy of the device list, which
@@ -331,8 +335,9 @@ removal. If a person has no device left, their code puts them back.
 
 **Where changes can't show the order.** Two cases need to know what really came first:
 
-- **A roster change by a device since removed from its person's list.** Was it made before the
-  removal, or made later and dated back?
+- **A roster change signed by a device since removed from its person's list,** whether as its author
+  or, inside, as agreeing to a membership. Was it made before the removal, or made later and dated
+  back? For a membership the person's own `Settle` after it is an answer too: they agree to be there.
 - **Two `Recover`s from one code.** One may come from someone who found the old paper.
 
 In both, a keeper **stays with what it already counted, sets the newcomer aside without counting it,
@@ -341,17 +346,16 @@ here for a while. A `Settle` ends that: every keeper then counts only what the s
 include. A current member signs it, and for a disputed recovery it must be someone else. If two
 `Settle`s disagree, only what both include counts, until a later one follows both.
 
+**A device approved again** speaks for what it does from then on. What a `Settle` left out while it
+was gone stays out.
+
 **A newcomer has no "first".** A keeper that gets everything at once needs the `Settle` for either
 case. One knot remains: if the lost devices are also what added the person settling it, their
-standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, unless
-another that holds up as well picks a different `Recover`. If two do, it shows no devices for that
-person. The fleet then starts a new roster.
-
-**A disputed recovery is settled fleet by fleet.** It is the one time a person's device list can
-differ between two fleets: each might settle on a different `Recover`. The device list can't decide
-it by itself, because whoever holds the old words can sign anything the person can. Each fleet
-instead asks someone who knows them. A keeper that serves both fleets reports the difference, and a
-new `Settle` in one of them ends it. Everything else in the device list reads the same everywhere.
+standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, but never
+one by someone whom only a disputed `Recover` could have added. If two hold up and pick different
+`Recover`s, it shows no devices for that person, and the fleet starts a new roster. A thief who has
+both the old words and a lost device can still mislead a newcomer until an honest `Settle` reaches
+it.
 
 **A replayed, moved or old record:**
 
@@ -368,8 +372,9 @@ new `Settle` in one of them ends it. Everything else in the device list reads th
 
 **What this can't do.** A keeper that has not heard of a removal can't act on it. It shows how old
 its copy is, and asks other keepers when it connects. Changes are never deleted, so labels and names
-once written stay. Muster doesn't limit how many valid changes someone who was once listed can add, so
-whatever carries them between keepers should.
+once written stay. Muster doesn't limit how many valid changes someone who was once listed can add, or how
+many wait, so whatever carries them between keepers should. A flood can't stop anyone removing whoever
+made it: a new change names at most 256 it follows, those it needs first.
 
 ## What a keeper needs from storage
 
@@ -398,7 +403,8 @@ Not designed here, only given room:
   expects who may remove whom to change eventually, and it changes here.
 - **Rights would be new kinds of `RosterAction`,** about a person, agent or service by id. They
   belong in the fleet's roster, never the person's device list. A change that older builds must not
-  skip takes a new payload type.
+  skip takes a new payload type. Older builds have kept a new kind without checking what it says, so
+  a build that knows it must also keep one that breaks its rules, uncounted, and not refuse it.
 - **Approving agents could be delegated.** Only people's devices sign today. Later a person may be
   able to let an agent or a rule approve for them.
 - **An agent's rights can be limited by `works_for`,** which is always recorded and never guessed.
