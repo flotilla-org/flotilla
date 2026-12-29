@@ -42,6 +42,7 @@ use flotilla_state_machines::{
 };
 
 use super::{
+    address_in,
     awaiting::AwaitingReplies,
     crews, moot,
     phase_changes::{Changed, PhaseChanges},
@@ -583,8 +584,7 @@ pub fn withdrawn(read: &impl EngineRead, record: &Identity, own: &str) -> Result
     if record.get(AwaitingReplySpec::STATE)? != AwaitingReplyLabel::Withdrawn || message.home != own {
         return Ok(None);
     }
-    let sender = record.get(AwaitingReplySpec::SENDER)?.as_str().parse();
-    let sender = sender.map_err(|_| ReadError::Unreadable { record: record.identity(), field: "sender" })?;
+    let sender = address_in(record.get(AwaitingReplySpec::SENDER)?.as_str(), &record, "sender")?;
     Ok(Some((message.name.to_owned(), sender)))
 }
 

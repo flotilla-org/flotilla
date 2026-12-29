@@ -60,9 +60,9 @@ use flotilla_resources::{
 };
 use flotilla_schema::Text;
 use flotilla_schema::{
-    read::EngineRead,
+    read::{EngineRead, HeldRecord, Record},
     reads::{self, carry},
-    CreatedAt, Identity, IndexQuery, Kind as StoredKind, ReadError, Ref, Timestamp,
+    CreatedAt, Identity, Kind as StoredKind, ReadError, Ref, Timestamp,
 };
 use flotilla_state_machines::{
     machines::{
@@ -931,14 +931,18 @@ pub fn newest_aboard(
     Ok(newest.map(|(_, session)| session))
 }
 
+/// `text`, `field` of `record`, as the address it is.
+pub fn address_in<K>(text: &str, record: &Record<K, impl HeldRecord>, field: &'static str) -> Result<Address, ReadError> {
+    text.parse().map_err(|_| ReadError::Unreadable { record: record.identity(), field })
+}
+
 /// The replies homed at `home` to `message`, each with the inbox it is in.
 pub fn replies_at(read: &impl EngineRead, message: &MessageRef, home: &str) -> Result<Vec<(MessageRef, Address)>, ReadError> {
     let mut replies = Vec::new();
     for reply in read.walk(MessageSpec::by_reply(message))? {
         let reply = reply?;
         if reply.home() == home {
-            let inbox = reply.get(MessageSpec::INBOX)?.as_str().parse();
-            let inbox = inbox.map_err(|_| ReadError::Unreadable { record: reply.identity(), field: "inbox" })?;
+            let inbox = address_in(reply.get(MessageSpec::INBOX)?.as_str(), &reply, "inbox")?;
             replies.push((MessageRef::new(reply.name(), home), inbox));
         }
     }
@@ -950,6 +954,33 @@ pub fn delivered_last(read: &impl EngineRead, inbox: &Address) -> Result<Option<
     for message in read.walk_down(MessageSpec::delivered_by_inbox(inbox))? {
         let message = message?;
         if message.get(MessageSpec::STATE)? != MessageLabel::Dropped {
+            return Ok(Some((message.name().to_owned(), message.home().to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// The message of `inbox` delivered last, after `after` when given, that a supervisor sent and no fleet
+/// role did, as `by_role` tells its sender: its name and home. One dropped since is delivered after no
+/// moment unless its receiver is kept.
+pub fn last_guidance(
+    read: &impl EngineRead,
+    inbox: &Address,
+    after: Option<chrono::DateTime<chrono::Utc>>,
+    by_role: impl Fn(&Address) -> bool,
+) -> Result<Option<(String, String)>, ReadError> {
+    for message in read.walk_down(MessageSpec::delivered_by_inbox(inbox))? {
+        let message = message?;
+        if let Some(after) = after {
+            let received = message.datum(MessageSpec::STATE, MessageState::RECEIVER.then(Receiver::KIND))?.is_some();
+            let delivered = message.datum(MessageSpec::STATE, MessageState::DELIVERED_AT)?.and_then(|at| at.to_datetime());
+            if !received || delivered.is_none_or(|delivered| delivered <= after) {
+                return Ok(None);
+            }
+        }
+        if message.get(MessageSpec::RELATION)? == Relation::Supervisor
+            && !by_role(&address_in(message.get(MessageSpec::SENDER)?.as_str(), &message, "sender")?)
+        {
             return Ok(Some((message.name().to_owned(), message.home().to_owned())));
         }
     }
@@ -2387,10 +2418,12 @@ impl MessagePrimitives {
     /// [`Self::in_admission_order`]: read through the inbox's index, loading only those rows.
     pub fn in_inbox(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut out = Vec::new();
-        self.walk(&MessageSpec::by_inbox(inbox, &label), false, |home, message| {
-            out.push((home, message));
+        let read = self.read().map_err(|error| error.to_string())?;
+        read.walk::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &label), false, |message| {
+            out.push((message.home.to_string(), Resource::clone(&message.value)));
             true
-        })?;
+        })
+        .map_err(|error| error.to_string())?;
         self.in_admission_order(&mut out, |message| message.spec().admitted_seq);
         Ok(out)
     }
@@ -2483,17 +2516,6 @@ impl MessagePrimitives {
         })
         .map_err(|error| error.to_string())?;
         Ok(settled)
-    }
-
-    /// Walks `query`'s messages, ascending or from the top when `down`, handing each to `take`
-    /// with its home until it answers false or the index ends. Each one it reaches is read and
-    /// counted; none beyond. Refused at one it reaches that cannot be read.
-    fn walk<K>(&self, query: &IndexQuery<K>, down: bool, mut take: impl FnMut(String, Resource<Message>) -> bool) -> Result<(), String> {
-        self.read()
-            .and_then(|read| {
-                read.walk::<_, Resource<Message>>(query, down, |message| take(message.home.to_string(), Resource::clone(&message.value)))
-            })
-            .map_err(|error| error.to_string())
     }
 
     /// The store's views as of now, this home's writes in them.
@@ -2856,20 +2878,11 @@ impl MessagePrimitives {
                 return Ok(None);
             }
         };
-        let mut found = None;
-        self.walk(&MessageSpec::delivered_by_inbox(&inbox), true, |home, message| {
-            if after.is_some_and(|after| view::delivered_at(&message).is_none_or(|delivered| delivered <= after)) {
-                return false;
-            }
-            let spec = message.spec();
-            if spec.relation == Relation::Supervisor && roles.role_of(&spec.sender).is_none() {
-                found = Some((home, message));
-                return false;
-            }
-            true
-        })
-        .map_err(ResourceError::other)?;
-        let Some(row) = found else { return Ok(None) };
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let found = last_guidance(&read.in_place(), &inbox, after, |sender| roles.role_of(sender).is_some());
+        let Some((name, home)) = found.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
+        let held = read.get::<Resource<Message>>(&name, &home).map_err(|error| ResourceError::other(error.to_string()))?;
+        let Some(row) = held.map(|message| (home, Arc::unwrap_or_clone(message))) else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
         Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.0, &row.1, created, None)))
     }

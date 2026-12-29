@@ -8,7 +8,7 @@
 use std::{borrow::Cow, collections::BTreeSet};
 
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_messages::awaiting::STALL;
+use flotilla_engine_messages::{address_in, awaiting::STALL};
 use flotilla_engine_store::{store::MemoryReading, stream::Service};
 use flotilla_resources::{
     convoy::admission::admitted_role,
@@ -176,7 +176,7 @@ pub fn holding<'h>(
                 if matches!(holds, Ok(false)) {
                     return Ok(None);
                 }
-                let address = address(convoy.get(ConvoySpec::PROJECT)?.as_str(), &convoy, "project")?;
+                let address = address_in(convoy.get(ConvoySpec::PROJECT)?.as_str(), &convoy, "project")?;
                 let Some(held_in) = address.get(AddressKind::Project).filter(|held_in| !held_in.is_empty()) else { return Ok(None) };
                 if project.is_some_and(|project| project != held_in) {
                     return Ok(None);
@@ -240,13 +240,8 @@ pub fn stalled_convoy(read: &impl EngineRead, name: &str, home: &str) -> Result<
     if stall.get(AwaitingReplySpec::KIND_)? != STALL {
         return Ok(None);
     }
-    let subject = stall.get(AwaitingReplySpec::SUBJECT)?.map(|subject| address(subject.as_str(), &stall, "subject")).transpose()?;
+    let subject = stall.get(AwaitingReplySpec::SUBJECT)?.map(|subject| address_in(subject.as_str(), &stall, "subject")).transpose()?;
     Ok(subject.and_then(|subject| subject.get(AddressKind::Convoy).map(str::to_owned)))
-}
-
-/// `text`, `field` of `record`, as the address it is.
-pub(crate) fn address<K>(text: &str, record: &Record<K, impl HeldRecord>, field: &'static str) -> Result<Address, ReadError> {
-    text.parse().map_err(|_| ReadError::Unreadable { record: record.identity(), field })
 }
 
 /// Every convoy not yet retired, at every home, by home then name.

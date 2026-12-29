@@ -44,8 +44,9 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::reads::{address, in_place};
+use super::reads::in_place;
 use super::session_holds::{holds, holds_disconnected, received_by};
+use flotilla_engine_messages::address_in;
 
 /// The homes the fleet lists, as this host knows them: `None` while it does not know them all.
 pub type FleetHomes = tokio::sync::watch::Receiver<Option<BTreeSet<String>>>;
@@ -389,9 +390,9 @@ fn names(
     }
     if kind == <Resource<AwaitingReply> as Kind>::CODE {
         let Some(record) = read.get::<AwaitingReplySpec>(name, at)? else { return Ok(None) };
-        let sender = address(record.get(AwaitingReplySpec::SENDER)?.as_str(), &record, "sender")?;
+        let sender = address_in(record.get(AwaitingReplySpec::SENDER)?.as_str(), &record, "sender")?;
         let subject = record.get(AwaitingReplySpec::SUBJECT)?;
-        let subject = subject.map(|subject| address(subject.as_str(), &record, "subject")).transpose()?;
+        let subject = subject.map(|subject| address_in(subject.as_str(), &record, "subject")).transpose()?;
         return Ok(Some(where_seat(&|seat| seat.named_by(&sender) || subject.as_ref().is_some_and(|subject| seat.named_by(subject)))));
     }
     // The held session a launch was made for, when it is homed here.

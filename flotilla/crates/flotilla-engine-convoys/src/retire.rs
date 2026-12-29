@@ -10,6 +10,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use flotilla_engine_messages::address_in;
 use flotilla_engine_store::{
     follow::Followed,
     store::StoreError,
@@ -36,7 +37,7 @@ use flotilla_state_machines::{
 
 use super::{
     convoys::{Convoys, Retirement},
-    reads::{address, ended_at, role},
+    reads::{ended_at, role},
 };
 
 /// The kinds whose writes can retire a convoy: the convoy's own, which ends it and keeps or
@@ -236,7 +237,7 @@ fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
 pub fn subject_names(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<Vec<String>>, ReadError> {
     let Some(record) = read.get::<AwaitingReplySpec>(name, home)? else { return Ok(None) };
     let Some(subject) = record.get(AwaitingReplySpec::SUBJECT)? else { return Ok(Some(Vec::new())) };
-    let subject = address(subject.as_str(), &record, "subject")?;
+    let subject = address_in(subject.as_str(), &record, "subject")?;
     Ok(Some(convoy_records(&subject)))
 }
 

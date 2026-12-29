@@ -9,7 +9,7 @@ use flotilla_engine_messages::{
     crews::{live_parents, pending_for, sessions_holding, sessions_in, sessions_of, threads_of_launches},
     delivered_last,
     inbox_view::{last_session, newest_launch, said},
-    last_pending, newest_aboard, replies_at,
+    last_guidance, last_pending, newest_aboard, replies_at,
     session_inbox::{asked, outside_at},
     sweep::{ended_convoy, ended_seat, replies_to, withdrawn},
     unconfirmed::seat_run,
@@ -266,6 +266,43 @@ fn an_inbox_is_told_from_its_messages() {
     on_both_states!(&mut messages().held().later("message", "m3", "state", Cell::Text("zz")).states(), |backend, read| {
         assert_eq!(said(read, "m3", HERE), Ok(Some("three".to_owned())), "what it says reads, though its state does not: {backend}");
         refused(dropped_from(read, &MessageRef::new("m3", HERE)), "state");
+    });
+}
+
+// Behaviour: a supervisor's guidance is found past what others and the fleet's roles sent since, and
+// not once what was delivered after the moment asked about is passed. What a passed message's own
+// fields say, where they do not read, is not asked; one that decides the answer refuses it.
+#[test]
+fn guidance_is_the_last_a_supervisor_sent() {
+    let inbox = address("project:p");
+    let from = |sender: &str, relation, state| {
+        let message = a_message(&inbox, "go on", state, 1);
+        let spec = MessageSpec { sender: address(sender), relation, ..message.spec().clone() };
+        message.with_spec(spec)
+    };
+    let messages = || {
+        let messages = vec![
+            ("older", HERE, from("person:x", Relation::Supervisor, received(10_000_000))),
+            ("guides", THERE, from("person:x", Relation::Supervisor, dropped(20_000_000))),
+            ("role", HERE, from("project:role", Relation::Supervisor, received(30_000_000))),
+            ("peer", HERE, from("person:x", Relation::Peer, received(40_000_000))),
+        ];
+        Held { messages, ..Default::default() }.held()
+    };
+    let after = |seconds| chrono::DateTime::from_timestamp(seconds, 0);
+    let by_role = |sender: &Address| *sender == address("project:role");
+    let guides = Ok(Some(("guides".to_owned(), THERE.to_owned())));
+    on_both_states!(&mut messages().states(), |backend, read| {
+        assert_eq!(last_guidance(read, &inbox, None, by_role), guides, "{backend}");
+        assert_eq!(last_guidance(read, &inbox, after(19), by_role), guides, "{backend}");
+        assert_eq!(last_guidance(read, &inbox, after(20), by_role), Ok(None), "{backend}");
+        assert_eq!(last_guidance(read, &address("project:empty"), None, by_role), Ok(None), "{backend}");
+    });
+    on_both_states!(&mut messages().later("message", "peer", "admitted_seq", Cell::Int(-1)).states(), |backend, read| {
+        assert_eq!(last_guidance(read, &inbox, None, by_role), guides, "{backend}");
+    });
+    on_both_states!(&mut messages().later("message", "peer", "relation", Cell::Text("zz")).states(), |_backend, read| {
+        refused(last_guidance(read, &inbox, None, by_role), "relation");
     });
 }
 

@@ -33,7 +33,7 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::{attentions::replied_to, awaiting::QUESTION, crews::Waiting, roles::STARTED_CONVOYS, MessagePrimitives};
+use super::{address_in, attentions::replied_to, awaiting::QUESTION, crews::Waiting, roles::STARTED_CONVOYS, MessagePrimitives};
 
 impl MessagePrimitives {
     /// The messages waiting for the session at `address`, connected here, in the order they were
@@ -179,9 +179,8 @@ fn taken(message: &Record<MessageSpec, impl HeldRecord>) -> Result<bool, ReadErr
 pub fn outside_at(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<OutsideSession>, ReadError> {
     let Some(session) = read.get::<AgentSessionSpec>(name, home)? else { return Ok(None) };
     let claimed = session.get(AgentSessionSpec::ON_BEHALF_OF)?;
-    let on_behalf_of = claimed.map(|claimed| claimed.as_str().parse::<Address>()).transpose();
     Ok(Some(OutsideSession {
-        on_behalf_of: on_behalf_of.map_err(|_| ReadError::Unreadable { record: session.identity(), field: "on_behalf_of" })?,
+        on_behalf_of: claimed.map(|claimed| address_in(claimed.as_str(), &session, "on_behalf_of")).transpose()?,
         ended: session.get(AgentSessionSpec::STATE)? != AgentSessionLabel::Live,
     }))
 }

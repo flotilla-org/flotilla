@@ -22,6 +22,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::address_in;
 use flotilla_address::Address;
 use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
@@ -229,8 +230,7 @@ pub fn dropped_from(read: &impl EngineRead, message: &MessageRef) -> Result<Opti
     if held.get(MessageSpec::STATE)? != MessageLabel::Dropped {
         return Ok(None);
     }
-    let sender = held.get(MessageSpec::SENDER)?.as_str().parse();
-    sender.map(Some).map_err(|_| ReadError::Unreadable { record: held.identity(), field: "sender" })
+    address_in(held.get(MessageSpec::SENDER)?.as_str(), &held, "sender").map(Some)
 }
 
 /// The open records of `kind` homed at `home` about `subject`: each its name and its sender.
@@ -241,8 +241,7 @@ pub fn open_about(read: &impl EngineRead, home: &str, subject: &Address, kind: &
         if record.home() != home || record.get(AwaitingReplySpec::KIND_)? != kind {
             continue;
         }
-        let sender = record.get(AwaitingReplySpec::SENDER)?.as_str().parse();
-        let sender = sender.map_err(|_| ReadError::Unreadable { record: record.identity(), field: "sender" })?;
+        let sender = address_in(record.get(AwaitingReplySpec::SENDER)?.as_str(), &record, "sender")?;
         about.push((record.name().to_owned(), sender));
     }
     Ok(about)

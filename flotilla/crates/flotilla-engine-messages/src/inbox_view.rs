@@ -44,6 +44,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::{
+    address_in,
     attention::{answer_receiver, convoy_of, drifted_convoy},
     attentions::replied_to,
     line::{self, Stop},
@@ -335,17 +336,16 @@ pub fn newest_launch(read: &impl EngineRead, convoy: &Address) -> Result<Option<
 }
 
 fn launched(launch: &Record<ConvoySpec, impl HeldRecord>) -> Result<Launch, ReadError> {
-    let unread = |field| ReadError::Unreadable { record: launch.identity(), field };
     let mut subjects = Vec::new();
     for subject in launch.rows(ConvoySpec::SUBJECTS)? {
         if !subject.get(SubjectLink::UNLINKED)? {
-            subjects.push(subject.get(SubjectLink::SUBJECT)?.as_str().parse().map_err(|_| unread("subjects"))?);
+            subjects.push(address_in(subject.get(SubjectLink::SUBJECT)?.as_str(), launch, "subjects")?);
         }
     }
     Ok(Launch {
         name: launch.name().to_owned(),
         home: launch.home().to_owned(),
-        project: launch.get(ConvoySpec::PROJECT)?.as_str().parse().map_err(|_| unread("project"))?,
+        project: address_in(launch.get(ConvoySpec::PROJECT)?.as_str(), launch, "project")?,
         title: launch.get(ConvoySpec::TITLE)?.map(str::to_owned),
         role: launch.get(ConvoySpec::ROLE)?.map(str::to_owned),
         seats: launch.rows(ConvoySpec::SEATS)?.count(),
