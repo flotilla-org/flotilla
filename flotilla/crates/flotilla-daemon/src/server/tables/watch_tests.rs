@@ -274,6 +274,16 @@ fn owner(name: &str, label: &str) -> Write {
     Write::Owner { name: name.into(), label: label.into() }
 }
 
+// A home first written while a watch is open, with nothing the watch's rows are read from, moves the
+// watch's position: one that stayed behind would start again once the log dropped what it is past.
+#[test]
+fn a_home_that_writes_nothing_of_the_table_moves_the_watchs_position() {
+    for away in [false, true] {
+        let before = if away { vec![item("i0", "o0", "a")] } else { Vec::new() };
+        follows("watched_item_tags", &before, &[(away, vec![owner("o0", "L")]), (away, vec![item("i1", "o0", "a")])], &[]);
+    }
+}
+
 // A record deleted and made again under one name between two wakes is one change to a client: the
 // key it holds, with the new row.
 #[test]
