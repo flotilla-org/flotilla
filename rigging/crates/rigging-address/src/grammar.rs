@@ -13,6 +13,12 @@ pub trait Grammar {
         Qualifier::About
     }
 
+    /// The qualifier an address read with `read` at its end is held with, so that a publisher
+    /// changing from one spelling to the other reads both as one address.
+    fn held_as(&self, read: Qualifier) -> Qualifier {
+        read
+    }
+
     /// Whether a segment of `kind` may follow `parent`, or start an address when there is none.
     fn may_follow(&self, _parent: Option<&Address>, _kind: Kind<'_>) -> Result<(), Self::Error> {
         Ok(())

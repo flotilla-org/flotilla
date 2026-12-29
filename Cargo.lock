@@ -11999,6 +11999,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "insta",
  "kdl",
+ "rigging-address",
  "rigging-alloc",
  "serde",
  "serde_json",

@@ -17,6 +17,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
+| `address-about-qualifier` | `crates/flotilla-address/src/address.rs`, `Shape::held_as`; `crates/flotilla-address/src/respell.rs`; `crates/flotilla-schema-sqlite/src/effect.rs`, `held`; `crates/flotilla-schema/src/filter.rs`, address literals | An artifact's address ending `about:<subject>`, the spelling a later build writes, read and held as `of:<subject>`, the one this build writes, wherever an address is stored, sent or typed (flotilla-org/rigging#93) | Turns round when builds write `about:`: `of:` is then the old spelling, read until no log entry on any host holds it, as the log is never rewritten |
 | `agent-adapter-baseline-fallback` | `crates/flotilla-provisioning/src/engine/host_observation.rs` | A Host status without an agent adapter baseline, compared against its adapters | Every Host status carries a baseline |
 | `agentless-capability-key` | `crates/flotilla-provisioning/src/engine/host_observation.rs`, capability keys | The `agentless` capability key older SSH hosts publish | No Host status carries it |
 | `clone-discovered-stored-default` | `crates/flotilla-provisioning/src/stored/clone.rs`, `CloneKind::STORED_DEFAULTS` | A clone row without `discovered`, read as not discovered | Every stored clone holds the column |

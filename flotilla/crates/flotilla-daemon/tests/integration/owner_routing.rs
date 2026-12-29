@@ -368,6 +368,18 @@ async fn a_call_sharing_no_host_interface_version_is_refused_naming_both() {
     assert!(refusal.contains("1-1") && refusal.contains(&Interface::Hosts.range().to_string()), "{refusal}");
 }
 
+// A call from the build before `about:` was read, which stated 23-24, is served.
+#[tokio::test(start_paused = true)]
+async fn a_call_from_the_build_before_about_was_read_is_served() {
+    let daemon = TestDaemon::builder().start().await;
+    let sockets = tempfile::Builder::new().prefix("oc-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = daemon.serve_socket(&socket);
+    let call = CommandCall { command: Command::builder().action(CommandAction::QueryHostList {}).build(), on_behalf_of: None };
+    let (status, body) = post_call(&socket, "23-24", &call).await;
+    assert_eq!(status, hyper::StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+}
+
 // A home asked to run a command whose record is homed elsewhere refuses, naming the real home: a
 // call is not forwarded.
 #[tokio::test(start_paused = true)]

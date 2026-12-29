@@ -10,13 +10,20 @@ use super::{
 use axum::{http::StatusCode, Router};
 use flotilla_address::{Address, Forge, Kind as AddressKind};
 use flotilla_engine_store::views::Views;
-use flotilla_engine_store::{store::Store, stream::Service};
+use flotilla_engine_store::{
+    store::Store,
+    stream::{Service, Watermark},
+};
 use flotilla_protocol::table::{Message, Row};
 use flotilla_read_surface::ResourceReads;
-use flotilla_schema::{Described, Edge, Filterable, Kind, KindRegistry, NewChange, Table};
+use flotilla_schema::{Described, Edge, Filterable, Kind, KindRegistry, NewChange, Table, Timestamp};
 use flotilla_schema_sqlite_testkit::{
-    self as fixtures, convoy, origin, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message as MessageKind, Person, Pick,
-    Referral, Resource, Service as ServiceKind, TerminalSession, Ticket, Vessel, LOCAL,
+    self as fixtures, convoy, later_build::spelled, message, origin, AgentSession, AwaitingReply, Convoy, Dossier, Fixture,
+    Message as MessageKind, Person, Pick, Referral, Resource, Service as ServiceKind, TerminalSession, Ticket, Vessel, LOCAL,
+};
+use flotilla_state_machines::machines::{
+    convoy::{SeatName, Submission},
+    message::MessageReference,
 };
 use hegel::{generators as gs, TestCase};
 use rigging_condition::{Checked, Condition, Field, Literal, Operand, Relop, Values};
@@ -508,5 +515,52 @@ fn a_kind_named_by_address_filters_its_address() {
             let expected: BTreeSet<String> = pulls().iter().filter(|pull| kept(pull)).map(|pull| pull.as_str().to_owned()).collect();
             assert_eq!(addresses, expected, "{text}");
         }
+    });
+}
+
+// Behaviour (rigging#93; shim `address-about-qualifier`): a submission and a turn about an
+// artifact, with a delivery condition on it, that arrived ending `about:` are shown ending `of:`,
+// and a `where` naming the artifact either way keeps them.
+#[test]
+fn an_artifacts_about_is_shown_and_filtered_as_its_of() {
+    let report = "convoy:c/role:coder/artifact:report/of:project%3Ap";
+    let address: Address = report.parse().expect("the report");
+    let condition = format!("{report} .phase == Done");
+    let served = served(fixtures::registry(), |store| {
+        let sample = convoy::sample();
+        let mut spec = sample.spec().clone();
+        let mut promise = spec.promises.iter().next().expect("a promise").record.clone();
+        let submission = Submission { address: address.clone(), revision: "abc".into(), by: SeatName::new("coder", "") };
+        promise.submissions.append(0, submission).expect("room");
+        spec.promises = Default::default();
+        spec.promises.append(0, promise).expect("room");
+        let mut turn = message::sample_spec();
+        turn.references = vec![MessageReference { address: address.clone(), revision: "abc".into(), subject: true }];
+        turn.delivery_condition = Some(condition.parse().expect("a condition"));
+        let mut far = Store::in_memory("far", fixtures::registry()).expect("the later home");
+        let mut write = far.write().expect("write");
+        write.insert("submitted", &sample.with_spec(spec), &origin()).expect("convoy");
+        write.insert("turn", &message::sample().with_spec(turn), &origin()).expect("message");
+        write.commit().expect("commit");
+        let written = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+        let sent: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/of:", "/about:"))).collect();
+        let mut write = store.write().expect("write");
+        for event in &sent {
+            fixtures::carry(&mut far, &mut write, event).expect("applied");
+        }
+        for home_seq in 1..=sent.last().expect("entries").home_seq {
+            write.advance_watermark("far", Watermark { home_seq, applied_through: Timestamp(1) }).expect("watermark");
+        }
+        write.commit().expect("commit");
+    });
+    served.run(|router| async move {
+        for table in ["convoy_promises_submissions", "message_references"] {
+            for named in [report.to_owned(), report.replace("/of:", "/about:")] {
+                let read = rows(&router, table, Some(&format!("address == {named:?}"))).await;
+                assert_eq!(read.iter().map(|row| &row["address"]).collect::<Vec<_>>(), [report], "{table}, {named}");
+            }
+        }
+        let turns = rows(&router, "message", None).await;
+        assert_eq!(turns.iter().map(|row| &row["delivery_condition"]).collect::<Vec<_>>(), [&condition]);
     });
 }
