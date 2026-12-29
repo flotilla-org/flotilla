@@ -177,7 +177,15 @@ pub const GRAVEL_LAYERS: [(f32, i32); 5] =
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GrainAnchor {
     pub centre: [f32; 4],
+    /// Tile x, z, layer and signed-normalized stereographic support normal.
+    /// A zero fourth word keeps the historical upright orientation.
     pub cell: [i32; 4],
+}
+impl GrainAnchor {
+    pub fn orientation(up: glam::Vec3) -> i32 {
+        let encode = |v: f32| (v * (32767. / (1. + up.y))).round() as i16 as u16 as u32;
+        (encode(up.x) | (encode(up.z) << 16)) as i32
+    }
 }
 #[derive(Default, Debug, PartialEq)]
 pub struct GravelPatch {

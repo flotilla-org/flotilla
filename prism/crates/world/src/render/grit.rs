@@ -149,18 +149,28 @@ fn tile_residency_survives_cuts() -> Result<(), Box<dyn std::error::Error>> {
         mapped_at_creation: false,
     });
     let mut original = Vec::new();
+    let up = Vec3::new(-0.5, 0.6, 0.7).normalize();
+    let rotation = glam::Quat::from_rotation_arc(Vec3::Y, up);
+    assert_eq!(crate::GrainAnchor::orientation(Vec3::Y), 0);
     // A cold frame outruns the admission limit. After six stationary frames
     // all tiles should hit. A jump forces replacement of the same ring slots.
     for (frame, x) in [0., 0., 0., 0., 0., 0., 0., 0., -128., 0.]
         .into_iter()
         .enumerate()
     {
+        // Tip the same tiles on both a cold miss and a cache hit, then
+        // return upright to prove that placement never mutated a shape.
+        let tilt = if frame == 1 || frame == 7 {
+            crate::GrainAnchor::orientation(up)
+        } else {
+            0
+        };
         let anchors = crate::GRAVEL_LAYERS
             .iter()
             .enumerate()
             .map(|(level, (pitch, _))| crate::GrainAnchor {
                 centre: [x, 0.5, 0., 0.2],
-                cell: [(x / pitch).floor() as i32, -1, level as i32, 0],
+                cell: [(x / pitch).floor() as i32, -1, level as i32, tilt],
             })
             .collect();
         let patch = crate::GravelPatch {
@@ -199,7 +209,18 @@ fn tile_residency_survives_cuts() -> Result<(), Box<dyn std::error::Error>> {
             if frame == 0 {
                 original = output.to_vec();
             }
-            if x == 0. {
+            if tilt != 0 {
+                let centre = Vec3::new(0., 0.5, 0.);
+                let before: &[Vertex] = bytemuck::cast_slice(&original);
+                let after: &[Vertex] = bytemuck::cast_slice(output);
+                for (a, b) in before.iter().zip(after) {
+                    let p = rotation * (Vec3::from_slice(&a.position) - centre) + centre;
+                    let n = rotation * Vec3::from_slice(&a.normal);
+                    assert!(p.distance(Vec3::from_slice(&b.position)) < 2e-5);
+                    assert!(n.distance(Vec3::from_slice(&b.normal)) < 6e-5);
+                    assert_eq!(a.color, b.color);
+                }
+            } else if x == 0. {
                 assert!(
                     output == original,
                     "cache changed geometry on frame {frame}"
