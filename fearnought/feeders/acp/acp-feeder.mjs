@@ -81,11 +81,9 @@ createInterface({ input: harness.stdout }).on('line', (line) => {
   const waiting = pending.get(msg.id);
   pending.delete(msg.id);
   if (msg.error) waiting?.reject(new Refused(msg.error)); else waiting?.resolve(msg.result ?? {});
-}).on('close', async () => {
-  // Its exit says more than its closed output, and follows it.
-  const code = harness.exitCode ?? harness.signalCode ?? await Promise.race([new Promise((r) => harness.once('exit', (c, s) => r(c ?? s))), sleep(1000)]);
-  fail(`${entry.name} exited${code == null ? '' : ` (${code})`}`, 1);
 });
+// `close` rather than `exit`: it comes once what the harness last said has been read.
+harness.once('close', (code, signal) => fail(`${entry.name} exited (${code ?? signal})`, 1));
 
 // ---- threads: the session, and its subagents' as the harness tells of them.
 const threads = new Map();
@@ -235,6 +233,8 @@ function toolCall(thread, u) {
 // harness goes on by itself, as when a background subagent reports, and names neither its start nor
 // its end. Any output outside a prompt starts one; `watch` finds its end.
 let prompting = false;
+// The last prompt given: settled once its turn has ended.
+let prompted = null;
 let unprompted = false;
 // A subagent ended, whose report the harness may be answering without having said anything yet.
 let expecting = false;
@@ -260,7 +260,7 @@ const outstanding = () => [...subagents.values()].some((s) => s.task.status === 
 function rest() {
   if (turning() || steering || stopping || waits.size) return;
   const next = queued.shift();
-  if (next) return void prompt(next);
+  if (next) { prompted = prompt(next); return; }
   if (expecting) { setStatus(main, 'running'); return void watch(); }
   setStatus(main, outstanding() ? 'running' : 'idle');
 }
@@ -277,10 +277,7 @@ const QUIET = entry.quiet ?? 10_000;
 async function turnRuns() {
   if (!offers.probe) return undefined;
   try {
-    const { outcome } = await steer(entry.turnProbe);
-    // Taken, it isn't the content the entry says: it is never sent again.
-    if (outcome === 'injected') { say(`[turn probe] ${entry.name} took it\n`); offers.probe = false; }
-    return outcome !== 'promptRequired';
+    return (await steer(entry.turnProbe)).outcome !== 'promptRequired';
   } catch { return true; }
 }
 
@@ -526,7 +523,7 @@ async function run(input) {
 // A prompt starts a turn, or joins the one running: at once where the harness steers, and otherwise
 // once that turn has ended, as with `queue`.
 async function given(next, mode) {
-  if (!turning() && !steering && !stopping && !waits.size) return void prompt(next);
+  if (!turning() && !steering && !stopping && !waits.size) { prompted = prompt(next); return; }
   if (mode === 'queue' || !offers.steer || !turning() || stopping) return void queued.push(next);
   steering++;
   try {
@@ -542,8 +539,6 @@ async function given(next, mode) {
 
 // Ends the turn, and the subagents that would start another. ACP cancels a prompt only: a turn
 // nobody prompted ends with its session, closed and then taken up again.
-// How long a cancelled prompt has to end before its session is closed instead.
-const CANCELLED = 10_000;
 async function stop() {
   queued.length = 0;
   const running = [...subagents.values()].filter((s) => s.task.status === 'running');
@@ -552,17 +547,18 @@ async function stop() {
   if (!whole && !prompting) return { stopped: false };
   stopping = true;
   try {
-    if (prompting) notify('session/cancel', { sessionId: main.id });
+    const cancelling = prompting;
+    if (cancelling) notify('session/cancel', { sessionId: main.id });
     // Whatever waits for an answer gets one, as the protocol asks of a cancel.
     if (waits.size) answer([...waits.keys()].map((interruptId) => ({ interruptId, status: 'cancelled' })), false);
-    for (const until = Date.now() + CANCELLED; prompting && Date.now() < until;) await sleep(20);
-    if (whole && (turning() || running.length || expecting)) {
+    if (cancelling) await prompted;
+    if (whole && (unprompted || running.length || expecting)) {
       for (const s of running) await endSubagent(s);
       await request('session/close', { sessionId: main.id });
       await request('session/resume', { sessionId: main.id, cwd, mcpServers: [] });
       expecting = unprompted = false;
     }
-    if (main.runOpen && !turning()) endRun(main, { cancelled: true });
+    if (main.runOpen) endRun(main, { cancelled: true });
   } finally {
     stopping = false;
     if (unprompted) watch();
@@ -679,8 +675,8 @@ async function open() {
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} }, session: { compaction: {} },
       ...(subagentsAs ? { _meta: { [subagentsAs]: true } } : {}) } });
   const session = can.sessionCapabilities ?? {};
-  offers = { load: !!can.loadSession, resume: !!session.resume, close: !!session.close, steer: !!(_meta ?? can._meta)?.steering?.supported,
-    probe: !!(_meta ?? can._meta)?.steering?.supported && !!entry.turnProbe,
+  offers = { load: !!can.loadSession, resume: !!session.resume, close: !!session.close, steer: !!_meta?.steering?.supported,
+    probe: !!_meta?.steering?.supported && !!entry.turnProbe,
     subagents: !!subagentsAs && !!can._meta?.[subagentsAs] };
   let id = resumed;
   let opened;
