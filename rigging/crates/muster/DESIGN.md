@@ -379,9 +379,11 @@ differ.) Four things follow:
 - Everyone's place goes back to the first person's. If they are removed and one of their devices is
   gone, a newcomer can't tell whether they or that device added the others. It believes the first
   person over those others, and once they settle, it reports nothing. Keepers that were there stay
-  with the removal and keep reporting it. The same goes if a lost device of theirs removes them, and
-  someone it added settles that it did: nothing shows a newcomer which is right. A fleet that has
-  removed its first person should start a new roster before it takes in new keepers.
+  with the removal and keep reporting it. If a lost device of theirs removes them, and someone it
+  added settles that this stands, those two can't close it between them, even once they agree: a
+  newcomer shows neither in the fleet, and reports it, until someone settles whose place doesn't
+  rest on that device. A fleet that has removed its first person should start a new roster before it
+  takes in new keepers.
 
 **A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
 shows it back, and only for what it does after that. The device can write that `Settle` itself: it

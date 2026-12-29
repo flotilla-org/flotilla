@@ -1531,6 +1531,40 @@ mod flows {
         assert_eq!(keeper.unsettled(&lab).count(), 0);
     }
 
+    /// anna's lost tablet added james and removed anna, and james settled that this stands. Taking that
+    /// back isn't enough, as his own place rests on the tablet. tim's doesn't.
+    #[test]
+    fn whom_a_lost_device_added_cannot_close_what_it_did_to_the_first_person() {
+        for settles in ["studio", "tim"] {
+            let mut keeper = common::keeper();
+            let anna = person(&mut keeper, "anna");
+            add_device(&mut keeper, &anna, "anna", "tablet");
+            let lab = fleet(&mut keeper, "lab", &anna, "anna", "anna");
+            let (james, tim) = (person(&mut keeper, "studio"), person(&mut keeper, "tim"));
+            add_person(&mut keeper, &lab, (&anna, "anna"), (&tim, "tim"), "tim");
+            let added = add_person(&mut keeper, &lab, (&anna, "tablet"), (&james, "studio"), "james");
+            let gone = remove_device(&mut keeper, &anna, "anna", "tablet");
+            let remove = RosterAction::RemovePerson { person: anna.clone() };
+            let removed = keep(&mut keeper, raw_roster(&lab, &[&added], &anna, "tablet", remove));
+            settle_keeping(&mut keeper, &lab, (&anna, "anna"), &anna, None, std::slice::from_ref(&added));
+            let stands = RosterAction::Settle { person: anna.clone(), heads: [gone].into() };
+            keep(&mut keeper, raw_roster(&lab, &[&removed], &james, "studio", stands));
+            let choices = Choices { keep: [added].into(), end: [removed.clone()].into(), ..Choices::default() };
+            let by = if settles == "tim" { &tim } else { &james };
+            let settled = choose(&keeper, &lab, (by, settles), &anna, &choices).expect("a draft");
+            keep(&mut keeper, settled);
+            settle_keeping(&mut keeper, &lab, (&anna, "anna"), &anna, None, &[]);
+            let mut late = common::keeper();
+            late.receive(everything(&keeper)).expect("memory");
+            assert_eq!(standing(&keeper, &lab, &removed), Standing::Ended);
+            assert!([&anna, &james].iter().all(|person| keeper.member(&lab, person).is_some()));
+            for keeper in [&keeper, &late] {
+                assert_eq!(keeper.unsettled(&lab).next().is_none(), settles == "tim");
+            }
+            assert!([&anna, &james].iter().all(|person| late.member(&lab, person).is_some() == (settles == "tim")));
+        }
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {

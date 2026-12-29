@@ -382,10 +382,25 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         let disputed = keeper.unsettled(&world.fleet).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. }));
         let mut changes = keeper.roster_changes(&world.fleet);
         let removed = changes.any(|(_, change, _)| matches!(&change.action, RosterAction::RemovePerson { person } if person == founder));
-        // Someone else's word on the founder's list can be that their lost device did remove them.
-        let mut changes = keeper.roster_changes(&world.fleet);
-        let vouched = changes.any(|(_, change, _)| {
-            matches!(&change.action, RosterAction::Settle { person, .. } if person == founder) && change.by.person != *founder
+        // Someone the founder's lost device added can have settled that it did remove the founder.
+        // Those two can't close that, so it can be for someone else to.
+        let changes: BTreeMap<_, _> = keeper.roster_changes(&world.fleet).map(|(id, change, _)| (id, change)).collect();
+        let follows_removal = |change: &RosterChange| {
+            let (mut seen, mut next) = (BTreeSet::new(), change.after.iter().collect::<Vec<_>>());
+            while let Some(id) = next.pop() {
+                let before = changes[id];
+                if matches!(&before.action, RosterAction::RemovePerson { person } if person == founder) {
+                    return true;
+                }
+                if seen.insert(id) {
+                    next.extend(&before.after);
+                }
+            }
+            false
+        };
+        let vouched = changes.values().any(|change| {
+            let about = matches!(&change.action, RosterAction::Settle { person, .. } if person == founder);
+            about && change.by.person != *founder && follows_removal(change)
         });
         !(removed && (disputed || vouched))
             && !twice(&world, founder)
