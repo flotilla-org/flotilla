@@ -16,6 +16,8 @@ use flotilla_resources::{
     Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, ConvoyLeafSubject, ForgeSpec, Issue, IssueLeafSubject,
     LeafMaker, ReadResourceList, ResourceError, ResourceObject, ThreeValue, VesselLeafSubject, WorkLeafSubject,
 };
+use flotilla_store::load_metrics::operation;
+use tracing::Instrument;
 
 use super::routing::{ObjectAddress, ObjectKind, RowDependencies};
 use super::sources::{change_request_sources, freshest_change_requests, freshest_issues, issue_sources, LeafObservationStaleness};
@@ -83,7 +85,7 @@ impl LeafSubscriptionTable {
             return Err(error);
         }
         let table = self.clone();
-        let task = tokio::spawn(async move {
+        let watching = async move {
             if let Err(reason) = table.watch_row(row).await {
                 tracing::warn!(subscription_id = %id, %reason, "leaf subscription watch ended");
                 table.inner.event_sink.emit(DaemonEvent::LeafWaitFailed(LeafWaitFailure {
@@ -93,7 +95,8 @@ impl LeafSubscriptionTable {
                 }));
                 table.finish(id).await;
             }
-        });
+        };
+        let task = tokio::spawn(watching.instrument(operation("leaf subscription")));
         self.inner.tasks.lock().await.insert(id, task);
         Ok(id)
     }
