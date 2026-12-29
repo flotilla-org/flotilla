@@ -260,3 +260,18 @@ fn bass_exposes_more_board_without_replacing_controls() {
         assert!(s.size(id) >= old_growth[&id]);
     }
 }
+
+#[test]
+fn orrery_clears_the_dial_and_fits_the_stream() {
+    let mut instrument = Instrument::new(1);
+    let mut mesh = Vec::new();
+    for i in 0..64 {
+        instrument.phase = i as f32 * std::f32::consts::TAU / (64. * 0.6);
+        instrument.bands = glam::Vec3::ONE;
+        let anchors = crate::rotor::rotor(&mut mesh, &instrument);
+        assert!(std::mem::size_of_val(mesh.as_slice()) <= crate::rotor::STREAM_BYTES as usize);
+        assert!(((anchors.red_bead - anchors.hub).length() - 0.55).abs() < 1e-5);
+        let lowest = mesh.iter().map(|v| v[0][1]).fold(f32::INFINITY, f32::min);
+        assert!(lowest > 0.22, "dial penetration at step {i}, y={lowest}");
+    }
+}

@@ -72,6 +72,9 @@ float2 model(float3 p){
     var hit=float2(bevel(rim,abs(p.y+.224)-.224,.105),1.);
     hit=nearer(hit,bevel(r-1.25,abs(p.y+.15)-.31,.06),2.);
     hit=nearer(hit,bevel(r-1.147,abs(p.y-.17)-.05,.028),3.);
+    // Turned foot and bearing below the rotating sphere.
+    hit=nearer(hit,bevel(r-.285,abs(p.y-.235)-.036,.012),2.);
+    hit=nearer(hit,bevel(r-.182,abs(p.y-.274)-.032,.011),2.);
     let t=tile(q);
     let k=t.data.x;
     if(k==0.)return hit;
@@ -89,8 +92,14 @@ float2 model(float3 p){
         let b=k==1.?a:a.yx;
         let z=k==1.?h:h.yx;
         let v=(u*2.-1.)*z.y*.70;
+        // Cut the well into the switch plate, leaving a chamfer at the lip.
+        let slot=box(b,float2(.028,z.y*.71))-.029;
+        let well=max(slot-max(0.,height-.054)*.45,.034-height);
+        if(-well>part.x)part=float2(-well,9.);
+        let stem=box(b-float2(0,v),float2(.021,.039))-.008;
+        part=nearer(part,bevel(stem,abs(height-.068)-.043,.006),2.);
         let cap=box(b-float2(0,v),float2(z.x*.69,.107))-.035;
-        part=nearer(part,bevel(cap,abs(height-.158)-.09,.036),5.);
+        part=nearer(part,bevel(cap,abs(height-.177)-.09,.036),5.);
     }else if(k==3.){
         let rho=length(a);
         part=nearer(part,bevel(rho-h.x*.71,abs(height-.165)-.12,.032),6.);
@@ -103,7 +112,7 @@ float2 model(float3 p){
 }
 float line(float d,float radius){return 1.-smoothstep(radius-.006,radius+.006,abs(d));}
 float marks(float a,float n){return abs(frac(a*n/6.2831853+.5)-.5);}
-float3 paint(float3 p,float id){
+float3 paint(float3 p,float id,float detail){
     let q=p.xz;
     let t=tile(q);
     let a=(q-t.rect.xy)/max(t.life.x,.001);
@@ -143,7 +152,19 @@ float3 paint(float3 p,float id){
     if(id==3.){
         let r=length(q);
         let angle=atan2(q.y,q.x);
-        return lerp(ink,brass,line(r-.91,.009)+line(r-.52,.008)+step(1.,r)*step(marks(angle,60.),.085));
+        // Rose-engine engraving between the two chapter rings.
+        let rose=.715+.147*cos(12.*angle);
+        let cut=line(r-rose,.009)+line(r-(1.43-rose),.009);
+        let face=ink+float3(.032,.008,.001)+brass*.22*cut*detail;
+        let major=step(marks(angle,12.),.032);
+        return lerp(face,brass,line(r-.91,.009)+line(r-.52,.008)+step(1.-.055*major,r)*step(marks(angle,60.),.085+.056*major));
+    }
+    if(id==9.){
+        let b=k==1.?a:a.yx;
+        let z=k==1.?h:h.yx;
+        let y=b.y/z.y;
+        return ink*.15+brass*.29*smoothstep(.044,.058,abs(b.x))
+             +glow*step(y,1.4*u-.7)*step(abs(y),.72)*line(b.x,.023);
     }
     if(id==4.){
         let d=box(a,h-.099)-.078;
@@ -156,7 +177,7 @@ float3 paint(float3 p,float id){
             let slot=box(b,float2(.023,z.y*.71))-.026;
             c=lerp(c,float3(.001),step(slot,0.));
             c+=cream*step(abs(y),.74)*step(abs(abs(b.x)-z.x*.60),.045)*line(frac(y*7.+.5)-.5,.067);
-            c+=glow*step(y,1.4*u-.7)*step(abs(y),.72)*line(b.x,.012);
+
             let meter=sin(state.clock.y*2.+theme*15.)*.27+u-.5;
             c+=glow*step(y,meter)*step(abs(y),.74)*step(abs(b.x+z.x*.60),.05)*line(frac(y*7.+.5)-.5,.106);
         }
@@ -217,6 +238,7 @@ Pixel studio(Screen o){
     var dir=farPoint.xyz-frame.eye.xyz*farPoint.w;
     if(o.mode==1u)dir.y=-dir.y;
     let ray=normalize(spin(guest()?rotateIn(dir):dir,state.pose.zw*float2(1.,-1.)));
+    let radiansPerPixel=max(length(ddx(ray)),length(ddy(ray)));
     var p=eye+ray*((.34-eye.y)/ray.y);
     if(guest()){
         // Enter the local volume from any side, including grazing lenses.
@@ -283,7 +305,20 @@ Pixel studio(Screen o){
         let ao=saturate(.18+.82*model(p+n*.14).x/.14);
         let spot=exp(-.04*dot(p.xz+float2(2.,-1.),p.xz+float2(2.,-1.)));
         if(guest())vis*=visibility(toWorld(p),worldNormal(n));
-        c=enamel(paint(p,id),worldNormal(n),worldNormal(-ray),saturate(vis))*ao*(.42+.86*spot);
+        let pitch=radiansPerPixel*length(p-eye);
+        let surface=paint(p,id,1.-smoothstep(.018,.042,pitch));
+        var finish=n;
+        // Chase the dial cap on a lathe, fade tool marks on small projections.
+        if(id==7. && n.y>.95){
+            let t=tile(p.xz);
+            let a=p.xz-t.rect.xy;
+            let r=length(a);
+            let tool=sin(r*132.)*.066+sin(r*69.)*.047;
+            let slope=(tool*(1.-smoothstep(.012,.024,pitch))+.09*r)*smoothstep(.06,.12,r);
+            finish=normalize(n+float3(a.x,0.,a.y)*(slope/max(r,.01)));
+        }
+        c=enamel(surface,worldNormal(finish),worldNormal(-ray),saturate(vis))*ao*(.42+.86*spot);
+        if(id==9.)c+=surface*.44;
         if(id>=4.){
             let g=tile(p.xz).life.x;
             let heat=4.*g*(1.-g);
@@ -313,7 +348,19 @@ float4 jewellery(Surface v):SV_Target{
     let n=normalize(v.n);
     let delta=float3(0.,.79,0.)-v.p;
     let lit=enamel(v.c,worldNormal(n),normalize(reflectY(frame.eye.xyz,v.mode)-toWorld(v.p)),guest()?visibility(toWorld(v.p),worldNormal(n)):1.);
-    return float4(lit+float3(1.,.28,.038)*(.09+state.clock.z)*(length(delta)<.33?1.5:saturate(dot(n,normalize(delta)))*.6),coverage(toWorld(v.p).y,v.mode));
+    let detail=1.-smoothstep(.024,.057,max(length(ddx(v.p)),length(ddy(v.p))));
+    var c=lit+float3(1.,.28,.038)*(.09+state.clock.z)*saturate(dot(n,normalize(delta)))*.6;
+    if(dot(n,delta)<-.29 && dot(delta,delta)<.18){
+        let az=atan2(n.z,n.x)-state.clock.y;
+        let spiral=sin(8.*az+5.*n.y);
+        let heat=.5+.5*spiral*(1.-n.y*n.y);
+        let band=line(n.y,.045)+line(abs(n.y)-.69,.022);
+        let vein=1.-smoothstep(.03,.14,marks(az,8.)*length(n.xz));
+        let fire=float3(1.,.23+.22*heat,.036)*(.45+state.clock.z);
+        let etched=lerp(lit*(.42+.52*heat)+fire,brass*.5+lit*.09,saturate(band+vein));
+        c=lerp(lit+fire,etched,detail);
+    }
+    return float4(c,coverage(toWorld(v.p).y,v.mode));
 }
 
 // The sun sees the animated outline at the centre of the backing plate.

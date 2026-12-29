@@ -2,6 +2,7 @@ use crate::instrument::Instrument;
 use glam::{vec3, Vec3};
 use std::f32::consts::TAU;
 pub type Vertex = [[f32; 3]; 3];
+pub(crate) const STREAM_BYTES: u64 = 1024 * 1024;
 
 fn surface(
     v: &mut Vec<Vertex>,
@@ -44,15 +45,26 @@ pub fn rotor(v: &mut Vec<Vertex>, s: &Instrument) -> Rotor {
         0.32 + s.bands.x * 0.085,
         vec3(2.8, 0.52, 0.056) * (0.44 + energy),
     );
+    // A central spindle runs through the bearing to the sun.
+    surface(v, 24, 1, gold, |u, t| {
+        let (x, z) = (u * TAU).sin_cos();
+        let n = vec3(x, 0., z);
+        (centre + n * 0.081 - Vec3::Y * (0.25 + t * 0.25), n)
+    });
     let mut red_bead = Vec3::ZERO;
     for i in 0..3 {
         let f = i as f32;
         let angle = s.phase * (1. - 0.23 * f) + f * 2.094;
         let axis = vec3(angle.sin(), 0., angle.cos());
-        let tilt =
-            ((s.channel(1) * 0.86 + 0.12) * (1. - s.bands.y) + 1.06 * s.bands.y) * (1. - f * 0.27);
-        let other = axis.cross(Vec3::Y) * tilt.cos() + Vec3::Y * tilt.sin();
         let radius = 0.55 + f * 0.23;
+        // The sum of adjacent bead radii must fit the 0.23 ring spacing.
+        let bead = [0.10, 0.108, 0.116][i];
+        // Scale the full control range into the available headroom above
+        // the chapter ring, leaving a 0.012 running clearance at nadir.
+        let limit = ((centre.y - 0.22 - bead - 0.012) / radius).asin();
+        let drive = (s.channel(1) * 0.86 + 0.12) * (1. - s.bands.y) + 1.06 * s.bands.y;
+        let tilt = drive * (1. - f * 0.27).min(limit / 1.06);
+        let other = axis.cross(Vec3::Y) * tilt.cos() + Vec3::Y * tilt.sin();
         let radial = |a: f32| axis * a.cos() + other * a.sin();
         surface(v, 88, 8, gold, |u, t| {
             let r = radial(u * TAU);
@@ -60,13 +72,25 @@ pub fn rotor(v: &mut Vec<Vertex>, s: &Instrument) -> Rotor {
             (centre + radius * r + n * 0.023, n)
         });
         let pos = centre + radial(f * 2.1 + s.phase * 0.6) * radius;
+        // Ferrules capture the bead on the orbit wire at both poles.
+        let half_arc = bead / radius;
+        for side in [-1., 1.] {
+            surface(v, 4, 10, gold, |u, t| {
+                let r = radial(
+                    f * 2.1 + s.phase * 0.6 + side * (half_arc + (u - 0.5) * 0.069 / radius),
+                );
+                let n = r * (t * TAU).cos() + axis.cross(other) * (t * TAU).sin();
+                let collar = [0.023, 0.058, 0.058, 0.033, 0.023][(u * 4.) as usize];
+                (centre + radius * r + n * collar, n)
+            });
+        }
         if i == 0 {
             red_bead = pos;
         }
         ball(
             v,
             pos,
-            0.10 + 0.025 * f,
+            bead,
             [
                 vec3(1., 0.12, 0.025),
                 vec3(0.02, 1.3, 0.99),
