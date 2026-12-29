@@ -144,14 +144,14 @@ async fn a_convoy_left_unanswered_by_a_host_that_restarts_unseen_by_its_tender_f
     observer.stop_answering();
     let name = dispatch(&third, "asks").await;
     third.wait_row("its lookup unanswered", "checkout", "", |row| text(row, "last_failure_cause_detail").contains("is unreachable")).await;
+    // Tender marks a door gone once its connections to the socket fail for long enough. From before
+    // the daemon dies until it is back, this takes them, and leaves them unanswered as it did.
     let socket = observer.main_socket();
-    let died = observer.crash().await;
-    // Tender marks a door gone once its connections to the socket fail for long enough. Until the
-    // daemon is back, this takes them and answers nothing.
-    std::fs::remove_file(&socket).expect("the dead daemon's socket");
-    let unseen = std::os::unix::net::UnixListener::bind(&socket).expect("hold the socket");
-    let observer = died.start().await;
-    drop(unseen);
+    std::fs::remove_file(&socket).expect("the daemon's socket");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("hold the socket");
+    let unseen = tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    let observer = observer.crash().await.start().await;
+    unseen.abort();
     worked_once(&third, &name).await;
     agree(&[&observer, &second, &third]).await;
 }
