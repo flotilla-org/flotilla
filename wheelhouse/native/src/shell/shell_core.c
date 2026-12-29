@@ -5818,6 +5818,20 @@ rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_Vie
   return width;
 }
 
+// The margin around a terminal in a rounded panel, in the terminal's color.
+typedef struct RD_ViewMarginDraw RD_ViewMarginDraw;
+struct RD_ViewMarginDraw
+{
+  F32 margin;
+  Vec4F32 color;
+};
+
+internal UI_BOX_CUSTOM_DRAW(rd_view_margin_draw)
+{
+  RD_ViewMarginDraw *d = (RD_ViewMarginDraw *)user_data;
+  dr_rect(pad_2f32(box->rect, d->margin), d->color, 0, 0, 0);
+}
+
 // A panel's corners, over all it holds: the ground shows through them, so
 // whatever draws in the panel is clipped to its rounding. And its border.
 typedef struct RD_PanelCornersDraw RD_PanelCornersDraw;
@@ -6999,9 +7013,10 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             
             // A terminal's cells would start in a card's corners: it keeps a
             // margin there, as one alone does not need to.
+            F32 margin = 0;
             if(rounded && str8_match(selected_tab_cfg->string, str8_lit("terminal"), 0))
             {
-              F32 margin = floor_f32(look.radius_panel*0.5f);
+              margin = floor_f32(look.radius_panel*0.5f);
               view_rect = pad_2f32(view_rect, -margin);
               ui_spacer(ui_px(margin, 1));
               ui_set_next_fixed_x(margin);
@@ -7056,6 +7071,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               rd_view_ui(view_rect);
               ui_state->events = events;
               ui_state->mouse = mouse;
+              RD_ViewMarginDraw drawn = {margin};
+              if(margin > 0 && uishell_terminal_view_background(rd_view_state_from_view(selected_tab), &drawn.color))
+              {
+                RD_ViewMarginDraw *draw = push_array(ui_build_arena(), RD_ViewMarginDraw, 1);
+                *draw = drawn;
+                ui_box_equip_custom_draw(view_container_box, rd_view_margin_draw, draw);
+              }
             }
             
             //- rjf: accept expression drops
