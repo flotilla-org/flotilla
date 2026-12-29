@@ -1,5 +1,11 @@
-#ifndef CLEAT_PROVIDER_H
-#define CLEAT_PROVIDER_H
+#ifndef CLEAT_CLIENT_H
+#define CLEAT_CLIENT_H
+
+/*
+ * A client of a Cleat daemon: its connection, its directory, and attachments
+ * with their views. cleat_host.h adds starting and ending sessions and running
+ * terminals in this process, to the same handles.
+ */
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -9,17 +15,11 @@
 extern "C" {
 #endif
 
-#define CLEAT_PROVIDER_ABI_VERSION 12u
-#define CLEAT_PROVIDER_BACKEND_MOCK 0u
-#define CLEAT_PROVIDER_BACKEND_IN_PROCESS 1u
-#define CLEAT_PROVIDER_BACKEND_DAEMON 2u
+#define CLEAT_PROVIDER_ABI_VERSION 13u
 /* Explicit daemon transports (cleat_provider_transport.kind). */
 #define CLEAT_TRANSPORT_UNIX_SOCKET 1u
 #define CLEAT_TRANSPORT_COMMAND 2u
 
-#define CLEAT_PROVIDER_VT_DEFAULT 0u
-#define CLEAT_PROVIDER_VT_PASSTHROUGH 1u
-#define CLEAT_PROVIDER_VT_GHOSTTY 2u
 /* Transport state of a session (cleat_session_connection_state). */
 #define CLEAT_SESSION_CONNECTING 0u
 #define CLEAT_SESSION_STREAMING 1u
@@ -30,11 +30,11 @@ extern "C" {
 #define CLEAT_PROGRAM_RUNNING 1u
 #define CLEAT_PROGRAM_EXITED 2u
 #define CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN 3u
-/* Attachment role (cleat_session_role / cleat_session_desc.role). */
+/* Attachment role (cleat_session_role / cleat_attach_desc.role). */
 #define CLEAT_ROLE_UNKNOWN 0u
 #define CLEAT_ROLE_WATCHER 1u
 #define CLEAT_ROLE_CONTROLLER 2u
-/* cleat_session_desc.role only: attach with no default view. */
+/* cleat_attach_desc.role only: attach with no default view. */
 #define CLEAT_ROLE_NO_VIEW 3u
 #define CLEAT_ATTACHMENT_PRINCIPAL 0u
 #define CLEAT_ATTACHMENT_SUPERVISOR 1u
@@ -166,27 +166,17 @@ typedef struct cleat_str {
     size_t len;
 } cleat_str;
 
-typedef struct cleat_provider_desc {
+/* Set abi_version to CLEAT_PROVIDER_ABI_VERSION. */
+typedef struct cleat_connection_desc {
     uint32_t abi_version;
-    uint32_t requested_features;
-    uint32_t backend;
-    const uint8_t *runtime_root;
-    size_t runtime_root_len;
     /*
-     * Daemon-backend only: name of the daemon under the runtime root (NULL for
-     * the default daemon). One provider talks to one daemon over one
-     * multiplexed packet connection; open one provider per daemon.
-     */
-    const uint8_t *daemon_name;
-    size_t daemon_name_len;
-    /*
-     * Daemon-backend only: optional directory subscription tag selectors.
-     * AND-only exact match against opaque session tags; empty subscribes to
-     * every session on the daemon.
+     * Optional directory subscription tag selectors. AND-only exact match
+     * against opaque session tags; empty subscribes to every session on the
+     * daemon.
      */
     const cleat_str *directory_selectors;
     size_t directory_selector_count;
-} cleat_provider_desc;
+} cleat_connection_desc;
 
 /*
  * How a daemon provider reaches a daemon it does not manage. Set size to
@@ -205,25 +195,6 @@ typedef struct cleat_provider_transport {
     const cleat_str *argv;
     size_t argc;
 } cleat_provider_transport;
-
-/*
- * Which daemon `cleat proxy` relays to and which Cleat runs it
- * (cleat_proxy_command). Set size to sizeof(cleat_proxy_target); later
- * versions may append fields. Empty strings are absent.
- */
-typedef struct cleat_proxy_target {
-    size_t size;
-    /*
-     * The far end's Cleat, as one path (a leading "~/" is that end's home);
-     * empty for cleat on its PATH. A path, not a command line: a route that
-     * needs a wrapper puts it around the whole command.
-     */
-    cleat_str cleat;
-    /* The daemon's name; empty for the default daemon. */
-    cleat_str daemon;
-    /* The daemon's runtime root; empty for the one Cleat discovers. */
-    cleat_str runtime_root;
-} cleat_proxy_target;
 
 /*
  * A daemon provider's transport state (cleat_provider_transport_state). Set
@@ -247,64 +218,37 @@ typedef struct cleat_transport_state {
     size_t warning_len;
 } cleat_transport_state;
 
-typedef struct cleat_session_desc {
+/* Which session to attach to, and as whom. */
+typedef struct cleat_attach_desc {
+    /* The daemon's session id (UTF-8, not NUL-terminated). */
+    const uint8_t *id;
+    size_t id_len;
+    /* The default view's window. */
     uint16_t cols;
     uint16_t rows;
     float cell_width_px;
     float cell_height_px;
-    uint32_t vt_engine;
-    const uint8_t *command;
-    size_t command_len;
-    const uint8_t *cwd;
-    size_t cwd_len;
     /*
-     * Optional client-supplied session id (UTF-8, not NUL-terminated). When set,
-     * the session reuses this durable identity across recreations; when id is
-     * NULL the provider allocates one. Pair the pointer with id_len.
-     */
-    const uint8_t *id;
-    size_t id_len;
-    bool record;
-    const struct cleat_session_colors *colors;
-    /*
-     * Daemon-backend only: opaque tags attached at creation (client convention
-     * is key=value, e.g. "project=uishell"). Ignored by other backends.
-     */
-    const cleat_str *tags;
-    size_t tag_count;
-    /*
-     * Daemon-backend only: requested attachment role. CLEAT_ROLE_UNKNOWN and
-     * CLEAT_ROLE_CONTROLLER request control (the daemon may grant watcher if
-     * another controller holds exclusive control); CLEAT_ROLE_WATCHER attaches
-     * read-only. The granted role is reported by cleat_session_role.
+     * CLEAT_ROLE_UNKNOWN and CLEAT_ROLE_CONTROLLER request control (the daemon
+     * may grant watcher if another controller holds exclusive control);
+     * CLEAT_ROLE_WATCHER attaches read-only. The granted role is reported by
+     * cleat_session_role.
      * CLEAT_ROLE_NO_VIEW attaches with no default view: nothing renders and
      * nothing votes until cleat_session_open_view, and the session handle's
      * per-view calls fail as after cleat_session_close_default_view. It never
      * falls back to a default view: against a daemon already known to predate
-     * views (protocol 16) the create or attach returns NULL; one not yet
-     * connected closes the attachment when it connects, so its views report
-     * CLOSED with the reason (cleat_view_close_reason) and later
-     * cleat_session_open_view calls return NULL.
+     * views (protocol 16) the attach returns NULL; one not yet connected
+     * closes the attachment when it connects, so its views report CLOSED with
+     * the reason (cleat_view_close_reason) and later cleat_session_open_view
+     * calls return NULL.
      */
     uint32_t role;
-    /*
-     * Daemon-backend attachment identity. The name is UTF-8 and paired with
-     * attachment_name_len; kind is one of CLEAT_ATTACHMENT_*.
-     */
+    /* UTF-8 name shown to others attached, "provider" when absent. */
     const uint8_t *attachment_name;
     size_t attachment_name_len;
+    /* CLEAT_ATTACHMENT_*. */
     uint32_t attachment_kind;
-    /*
-     * Creation only (ABI 12): when argc is nonzero, run argv[0] with these
-     * arguments directly, with no shell and no login profile. The program is
-     * searched on the child environment's PATH. command must then be empty.
-     * When argc is zero, command runs through the platform shell
-     * ($SHELL -lc, or cmd.exe /D /C on Windows), and with neither the
-     * session runs the user's shell.
-     */
-    const cleat_str *argv;
-    size_t argc;
-} cleat_session_desc;
+} cleat_attach_desc;
 
 /*
  * One entry of the daemon directory subscription. All cleat_str pointers
@@ -334,31 +278,6 @@ typedef struct cleat_rgb {
     uint8_t g;
     uint8_t b;
 } cleat_rgb;
-
-/*
- * Optional terminal default colours for session creation. Set size to
- * sizeof(cleat_session_colors). A false has_* flag leaves that default unset.
- * Snapshots still contain resolved RGB cells after the provider applies these
- * defaults.
- */
-typedef struct cleat_session_colors {
-    size_t size;
-    bool has_foreground;
-    cleat_rgb foreground;
-    bool has_background;
-    cleat_rgb background;
-    bool has_cursor;
-    cleat_rgb cursor;
-} cleat_session_colors;
-
-typedef struct cleat_cell {
-    const uint32_t *graphemes;
-    size_t grapheme_count;
-    cleat_rgb fg;
-    cleat_rgb bg;
-    uint32_t flags;
-    uint32_t width;
-} cleat_cell;
 
 typedef struct cleat_cursor {
     uint16_t col;
@@ -396,23 +315,6 @@ typedef struct cleat_terminal_mode_state {
     bool application_cursor_keys;
     bool alternate_scroll;
 } cleat_terminal_mode_state;
-
-typedef struct cleat_snapshot {
-    uint16_t cols;
-    uint16_t rows;
-    cleat_terminal_geometry geometry;
-    uint32_t viewport_kind;
-    uint64_t scrollback_offset_rows;
-    cleat_terminal_scrollbar_state scrollbar;
-    cleat_terminal_mode_state terminal_modes;
-    uint64_t render_generation;
-    const cleat_cell *cells;
-    size_t cell_count;
-    const uint16_t *dirty_rows;
-    size_t dirty_row_count;
-    cleat_cursor cursor;
-    cleat_dirty_state dirty;
-} cleat_snapshot;
 
 typedef struct cleat_style_color {
     size_t size;
@@ -609,11 +511,6 @@ typedef struct cleat_scrollback_extent {
     bool alternate_screen;
 } cleat_scrollback_extent;
 
-typedef struct cleat_viewport_request {
-    uint32_t kind;
-    uint64_t scrollback_offset_rows;
-} cleat_viewport_request;
-
 typedef struct cleat_viewport_command {
     uint32_t kind;
     int64_t delta_rows;
@@ -625,19 +522,17 @@ typedef struct cleat_viewport_command_result {
 
 uint32_t cleat_provider_abi_version(void);
 
-cleat_provider *cleat_provider_open(const cleat_provider_desc *desc);
 /*
- * Daemon provider over an explicit transport. Nothing is discovered, started
- * or recovered locally, and the output context declared to the daemon is
- * remote. desc->backend must be CLEAT_PROVIDER_BACKEND_DAEMON; its runtime
- * root and daemon name only label the connection. Sessions can be attached;
- * cleat_session_create, cleat_session_end and cleat_session_adopt fail, and a
- * session transferred to another daemon closes instead of being followed.
+ * Open a connection to a daemon this process does not manage. Nothing is
+ * discovered, started or recovered, and the output context declared to the
+ * daemon is remote. Sessions can be attached; cleat_host.h's
+ * cleat_session_create, cleat_session_end and cleat_session_adopt fail.
  * A unix-socket transport reconnects with backoff. A command transport is
- * spawned once: when it fails or exits, sessions report
- * CLEAT_SESSION_DISCONNECTED and it is not respawned.
+ * started again only when it ended without an error, as an update of its
+ * daemon makes it; once it has failed, sessions report
+ * CLEAT_SESSION_DISCONNECTED and it is not started again.
  */
-cleat_provider *cleat_provider_open_transport(const cleat_provider_desc *desc, const cleat_provider_transport *transport);
+cleat_provider *cleat_provider_open_transport(const cleat_connection_desc *desc, const cleat_provider_transport *transport);
 /*
  * Transport state as UTF-8 JSON, no NUL:
  * {"kind","connected","error","warning","retrying"}. error says why the
@@ -653,16 +548,6 @@ bool cleat_provider_transport_state_json(const cleat_provider *provider, uint8_t
  * providers or a state->size too small for this ABI.
  */
 bool cleat_provider_transport_state(const cleat_provider *provider, cleat_transport_state *state);
-/*
- * The `cleat proxy [--daemon=<d>] [--runtime-root=<r>]` command line for
- * target, each word quoted for a POSIX shell, as UTF-8 with no NUL: what the
- * far end of a route runs (ssh host <command>, an exec into a VM, ...). Cleat
- * chooses no route: build the argv around this and pass it to
- * cleat_provider_open_transport. NULL buffer queries the size. False for a
- * target that isn't UTF-8, holds a NUL or has too small a size, or when
- * capacity is too small.
- */
-bool cleat_proxy_command(const cleat_proxy_target *target, uint8_t *buffer, size_t capacity, size_t *out_len);
 /*
  * Registers an edge-triggered provider wake callback. The callback is a
  * scheduling nudge, not a rendering callback: it may be invoked synchronously
@@ -684,47 +569,13 @@ uint64_t cleat_provider_directory_generation(const cleat_provider *provider);
 bool cleat_provider_directory_snapshot(cleat_provider *provider, cleat_directory *out);
 void cleat_provider_directory_release(cleat_provider *provider, cleat_directory *directory);
 
-cleat_session *cleat_session_create(cleat_provider *provider, const cleat_session_desc *desc);
 /*
- * Attach to an existing daemon session by id instead of creating one. Honors
- * only id, cols, rows, and cell pixel sizes of the desc. If the session does
- * not exist the daemon closes the channel and the session reports
- * CLEAT_SESSION_CLOSED.
+ * Attach to a daemon's session. If the session does not exist the daemon
+ * closes the channel and the session reports CLEAT_SESSION_CLOSED. NULL for a
+ * provider with no daemon.
  */
-cleat_session *cleat_session_attach(cleat_provider *provider, const cleat_session_desc *desc);
+cleat_session *cleat_session_attach(cleat_provider *provider, const cleat_attach_desc *desc);
 void cleat_session_destroy(cleat_session *session);
-/* Request daemon TERM-to-KILL escalation for the whole child tree. Only a
- * granted CONTROLLER may end a session; WATCHER and UNKNOWN return false.
- * This library checks the latest locally observed role grant; the daemon's
- * same-user HTTP authorization is unchanged. The daemon acknowledges the
- * request after initiating termination, without waiting for escalation/exit.
- * The recording is kept and the handle stays valid: observe SESSION_CLOSED
- * through cleat_session_connection_state, then call cleat_session_destroy.
- * Serialize this blocking request with other session operations. There is no
- * HTTP response timeout: an unresponsive daemon can block this call indefinitely.
- * In-process and mock sessions return false with an unsupported reason.
- * Additive exports; no public struct layout or ABI version change. */
-bool cleat_session_end(cleat_session *session);
-/* Error from the last end attempt; empty after success. Borrowed until the
- * next end attempt or destruction. False for invalid session/out pointers. */
-bool cleat_session_end_error(const cleat_session *session, cleat_str *out);
-
-/* Unix hosting changes on one stable handle. Serialize these blocking calls
- * with other session operations. The daemon must already be reachable. A false
- * result preserves the previous hosting; read cleat_session_transfer_error for
- * unsupported-platform, unreachable-daemon, manifest refusal, or stale-holder
- * errors. Successful changes invoke the existing wake callback. Release live
- * render/snapshot borrows before moving; callbacks need no re-registration.
- * Windows returns false with an unsupported-platform error.
- * No public struct layout changed; these exports are additive to the current ABI. */
-bool cleat_session_transfer(cleat_session *session, const uint8_t *daemon_name, size_t daemon_name_len);
-bool cleat_session_adopt(cleat_session *session);
-/* Borrowed until the next query/move or destruction: in_process or
- * daemon:<name>, which an update of the daemon does not change. */
-bool cleat_session_hosting(cleat_session *session, cleat_str *out);
-/* Borrowed until the next move attempt or destruction; empty after success. */
-bool cleat_session_transfer_error(const cleat_session *session, cleat_str *out);
-
 /*
  * Daemon session id for attach-by-id and directory correlation (borrows from
  * the session; valid until destroy). False for non-daemon sessions.
@@ -795,8 +646,9 @@ cleat_dirty_state cleat_session_poll(cleat_session *session);
  */
 cleat_dirty_state cleat_session_dirty(const cleat_session *session);
 /*
- * Marks a render_generation returned by cleat_session_snapshot as observed.
- * Snapshots do not clear dirty state by themselves.
+ * Marks the render_generation of a session this process runs as observed:
+ * neither a snapshot nor a render update of one clears its dirty state by
+ * itself. A daemon's session is observed by cleat_session_render_update.
  */
 bool cleat_session_mark_observed(cleat_session *session, uint64_t generation);
 /*
@@ -811,18 +663,6 @@ bool cleat_session_scroll_viewport(cleat_session *session,
                                    cleat_viewport_command_result *out);
 
 /*
- * Only one snapshot may be live per session. Call
- * cleat_session_release_snapshot before requesting another snapshot for the
- * same session.
- * dirty_rows is populated only when dirty is CLEAT_DIRTY_PARTIAL and the
- * provider knows exact dirty rows; otherwise dirty_row_count is zero.
- * Always returns false for daemon-backed sessions: they are fed by render
- * updates rather than snapshots, and no full-grid state is held client-side.
- * Use cleat_session_render_update instead; the first update after a channel
- * opens is full-dirty and carries the complete grid.
- */
-bool cleat_session_snapshot(cleat_session *session, cleat_snapshot *out);
-/*
  * Returns a versioned, operation-shaped render update. The initial/full-dirty
  * path uses CLEAT_RENDER_OP_FULL_VISIBLE_REPLACE. Partial dirty rows use
  * CLEAT_RENDER_OP_ROW_REPLACE when the VT backend exposes exact row damage.
@@ -830,7 +670,7 @@ bool cleat_session_snapshot(cleat_session *session, cleat_snapshot *out);
  * exposes scroll/copy damage.
  */
 bool cleat_session_render_update(cleat_session *session, cleat_render_update *out);
-/* Complete declaration set for an outstanding snapshot/render update. Borrowed
+/* Complete declaration set for an outstanding render update. Borrowed
  * until its corresponding release or session destruction. Empty sets return
  * NULL and count=0. Read arrays with sizeof(cleat_virtual_placement) stride.
  * handle is session-local, stable until deletion; creation_order is monotonic.
@@ -841,7 +681,6 @@ bool cleat_session_render_update(cleat_session *session, cleat_render_update *ou
  * generation must also match. Original fragments and ABI-11 structs are intact.
  * Only sessions connected with declaration capability receive daemon metadata.
  */
-const cleat_virtual_placement *cleat_session_snapshot_virtual_placements(cleat_session *session, size_t *count);
 const cleat_virtual_placement *cleat_session_render_update_virtual_placements(cleat_session *session, size_t *count);
 /* Acquire backing for a committed daemon generation. FILE borrows the existing
  * private path and retains it until release/session destruction and at least
@@ -876,12 +715,6 @@ bool cleat_session_with_image_resource_data(cleat_session *session,
                                             uint64_t generation,
                                             cleat_image_resource_data_fn *callback,
                                             void *user_data);
-/*
- * Returns a snapshot for a requested terminal viewport. Unsupported viewport
- * kinds or offsets return false.
- */
-bool cleat_session_viewport_snapshot(cleat_session *session, const cleat_viewport_request *request, cleat_snapshot *out);
-void cleat_session_release_snapshot(cleat_session *session, cleat_snapshot *snapshot);
 void cleat_session_release_render_update(cleat_session *session, cleat_render_update *update);
 
 /*

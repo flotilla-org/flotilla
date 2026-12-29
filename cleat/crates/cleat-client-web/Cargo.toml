@@ -1,0 +1,15 @@
+[package]
+name = "cleat-client-web"
+version = "0.1.0"
+description = "A terminal on a page through cleat-client: the browser's proof of it, not a product"
+publish = false
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cleat-client.workspace = true
+cleat-protocol.workspace = true
+wasm-bindgen.workspace = true

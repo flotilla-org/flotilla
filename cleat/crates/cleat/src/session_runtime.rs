@@ -8,6 +8,7 @@ use std::{
 };
 
 use cleat_protocol::{
+    protocol::ChildExit,
     protocol::InspectResult,
     provider::{
         DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, ViewportCommand,
@@ -19,7 +20,7 @@ use cleat_protocol::{
 use crate::{
     conpty_startup::{ConptyStartup, StartupStep},
     da::DeviceAttributeTracker,
-    platform::{pty::PtyChild, ChildExit},
+    platform::pty::PtyChild,
     protocol::SignalTarget,
     recording::SessionRecorder,
     runtime::{normalize_tags, AmbientSessionCoordinates, SessionMetadata},
@@ -882,7 +883,7 @@ impl SessionRuntime {
         self.vt_engine.clipboard_supported()
     }
 
-    pub(crate) fn drain_clipboard(&mut self) -> (Vec<crate::clipboard::ClipboardEvent>, u64) {
+    pub(crate) fn drain_clipboard(&mut self) -> (Vec<cleat_protocol::clipboard::ClipboardEvent>, u64) {
         self.vt_engine.drain_clipboard()
     }
 

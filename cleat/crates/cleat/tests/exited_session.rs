@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{provider_ffi::*, runtime::RuntimeLayout, server::SessionService};
+use cleat::{host_ffi::*, runtime::RuntimeLayout, server::SessionService};
 
 /// Enters the alternate screen and draws a marker at column 50 of row 0 and
 /// another on row 20, redrawing after every resize while it runs (recording

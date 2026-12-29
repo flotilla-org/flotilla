@@ -1,5 +1,6 @@
 use std::io::{Error, ErrorKind, Read, Write};
 
+use cleat_client::handshake::{refusal, ResponseHead, MAX_HEADER_BYTES, REMOTE_OUTPUT_CONTEXT};
 use cleat_protocol::provider::{
     DirtyState, TerminalCellWidth, TerminalCursorStyle, TerminalGeometry, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
 };
@@ -9,7 +10,6 @@ use http::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Marks a connection from a newer process of the same daemon.
 pub(crate) const RELAY_HEADER: &str = "x-cleat-relay";
@@ -417,25 +417,6 @@ pub(crate) struct SessionListResponse {
     pub sessions: Vec<cleat_protocol::protocol::InspectResult>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub(crate) struct PacketSubscribeRequest {
-    #[serde(default)]
-    pub recognizer_roles: bool,
-    /// Opt in to session-attributed ProgramStatusChanged activity events (protocol 14).
-    #[serde(default)]
-    pub program_status: bool,
-    /// Opt in to atomic render envelopes carrying original virtual declarations.
-    #[serde(default)]
-    pub virtual_placements: bool,
-    /// Opt in to several views per attachment (protocol 16).
-    #[serde(default)]
-    pub views: bool,
-    #[serde(default)]
-    pub selectors: Vec<String>,
-    #[serde(default)]
-    pub screen_activity_stable_ms: Option<u64>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct CreateSessionResponse {
     pub session: crate::runtime::SessionMetadata,
@@ -741,13 +722,14 @@ pub(crate) fn write_relayed_request(writer: &mut impl Write, request: &HttpReque
             head.push_str(&format!("{name}: {}\r\n", value.to_str().map_err(Error::other)?));
         }
     }
-    let context = crate::output_admission::remote_client_header().map_err(Error::other)?;
+    let context = REMOTE_OUTPUT_CONTEXT;
     head.push_str(&format!("{}: {context}\r\n{RELAY_HEADER}: 1\r\n\r\n", crate::output_admission::HEADER));
     writer.write_all(head.as_bytes())?;
     writer.write_all(request.body())
 }
 
-/// The response head as sent, with its blank line, and nothing after it.
+/// The response head as sent, with its blank line, and nothing after it: what
+/// follows belongs to the stream that an upgrade opened.
 pub(crate) fn read_raw_head(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -778,10 +760,7 @@ pub(crate) fn is_superseded(status: StatusCode, body: &[u8]) -> bool {
 pub(crate) fn upgrade_error(reader: &mut impl Read, status: StatusCode) -> String {
     let mut body = Vec::new();
     let _ = reader.take(65536).read_to_end(&mut body);
-    serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("error").and_then(serde_json::Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| format!("output upgrade rejected: {status}"))
+    refusal(status, &body)
 }
 
 pub(crate) fn read_response_head(reader: &mut impl Read) -> std::io::Result<HttpResponse> {
@@ -794,47 +773,15 @@ pub(crate) fn read_transfer_response_head(reader: &mut impl Read) -> std::io::Re
 }
 
 fn read_response_head_for(reader: &mut impl Read, requires_output_admission: bool) -> std::io::Result<HttpResponse> {
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        if let Some(header_end) = header_end_index(&bytes) {
-            break header_end;
-        }
-        if bytes.len() >= MAX_HEADER_BYTES {
-            return Err(Error::new(ErrorKind::InvalidData, "HTTP response headers exceeded maximum size"));
-        }
-        // Used for the attach upgrade handshake. Do not stage larger reads
-        // here: bytes after the header already belong to the upgraded frame
-        // stream and must stay unread for the attach relay.
-        let mut buf = [0; 1];
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            return Err(Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed"));
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    };
-
-    let mut headers = [httparse::EMPTY_HEADER; 64];
-    let mut parsed = httparse::Response::new(&mut headers);
-    let status = parsed.parse(&bytes[..header_end + 4]).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
-    if status.is_partial() {
-        return Err(Error::new(ErrorKind::UnexpectedEof, "partial HTTP response headers"));
+    let invalid = |err: String| Error::new(ErrorKind::InvalidData, err);
+    let head = ResponseHead::parse(&read_raw_head(reader)?).map_err(invalid)?;
+    if requires_output_admission {
+        head.require_admission().map_err(invalid)?;
     }
-    let code = parsed.code.ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing HTTP response status"))?;
-    if code == 101
-        && requires_output_admission
-        && !parsed.headers.iter().any(|header| header.name.eq_ignore_ascii_case("x-cleat-output-admission") && header.value == b"1")
-    {
-        return Err(Error::new(ErrorKind::InvalidData, "daemon lacks output cycle admission; upgrade/restart the daemon"));
-    }
-    let output_warning = parsed
-        .headers
-        .iter()
-        .find(|header| header.name.eq_ignore_ascii_case("x-cleat-output-warning"))
-        .map(|header| String::from_utf8_lossy(header.value).chars().filter(|c| !c.is_control()).collect());
     Ok(HttpResponse {
-        status: StatusCode::from_u16(code).map_err(|err| Error::new(ErrorKind::InvalidData, err))?,
+        status: StatusCode::from_u16(head.status).map_err(|err| Error::new(ErrorKind::InvalidData, err))?,
         body: Vec::new(),
-        output_warning,
+        output_warning: head.output_warning,
     })
 }
 

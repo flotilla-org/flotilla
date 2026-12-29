@@ -45,7 +45,15 @@ impl SessionIdentity {
 }
 
 /// `external` is an explicit assertion by an upgraded local client, never the
-/// default for omitted metadata. Remote relationships are admitted untracked.
+/// default for omitted metadata.
+///
+/// A client that reached the daemon through a socket alone declares a remote
+/// sink ([`cleat_client::handshake::REMOTE_OUTPUT_CONTEXT`]), even without SSH
+/// environment variables. The daemon checks the declaration's schema and
+/// version, but cannot corroborate the ultimate peer through a forwarding
+/// process's /proc environment, so remote edges are untracked: no local cycle
+/// protection or source identity verification. Socket access remains the trust
+/// boundary; local External/Session declarations keep peer corroboration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OutputContext {
@@ -65,16 +73,6 @@ impl OutputContext {
 struct Declaration {
     version: u32,
     context: OutputContext,
-}
-
-/// Socket-only clients explicitly declare a remote sink even without SSH
-/// environment variables. The daemon validates the declaration schema and
-/// version, but cannot corroborate the ultimate peer through a forwarding
-/// process's /proc environment. Remote edges are untracked: no local cycle
-/// protection or source identity verification. Socket access remains the trust
-/// boundary; local External/Session declarations retain peer corroboration.
-pub(crate) fn remote_client_header() -> Result<String, String> {
-    serde_json::to_string(&Declaration { version: 1, context: OutputContext::Remote }).map_err(|e| e.to_string())
 }
 
 pub(crate) fn client_header() -> Result<String, String> {

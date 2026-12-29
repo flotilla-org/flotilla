@@ -43,11 +43,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLATFORMS = {
     "macos": {
         "clippy": [
-            "cleat--no-vt", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
+            "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
-        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
+        "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -73,6 +73,8 @@ PLATFORMS = {
             ("//wheelhouse:wheelhouse-text-test-parity", []),
             # Wheelhouse.app's setup: ditto and quarantine, and starting from a bundle.
             "wheelhouse-suite", ("//wheelhouse:wheelhouse-ffi-test-suite", []),
+            # The client, and the shared memory it lends images in.
+            ("//cleat:cleat-client-unittest", []),
             # cleat's transfer primitives without ghostty-vt; the lab's Darwin
             # runner tests cleat with it (.forgejo/workflows/cleat-ci.yml).
             ("//cleat:cleat--no-vt-test-fd_transfer", []),
@@ -94,7 +96,7 @@ PLATFORMS = {
     },
     "windows": {
         "clippy": [
-            "cleat", "cleat--no-vt", "cleat-protocol", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
+            "cleat", "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
             "flotilla-client", "flotilla-manifest", "flotilla-transport",
             "jackstay", "//jackstay:d3d11-source", "jackstay-producer", "luchs",
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
@@ -104,7 +106,7 @@ PLATFORMS = {
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
         ],
         "test": [
-            "cleat", "cleat-protocol",
+            "cleat", "cleat-client", "cleat-protocol",
             ("//cleat:cleat--no-vt-unittest", []),
             ("//cleat:cleat--no-vt-test-windows_daemon_launch", []),
             ("//cleat:cleat--no-vt-test-attach_existing", []),

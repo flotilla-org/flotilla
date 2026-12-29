@@ -1,4 +1,4 @@
-use cleat::provider_ffi::*;
+use cleat::host_ffi::*;
 
 #[test]
 fn older_abi_is_rejected_and_mock_reports_no_clipboard_capability() {

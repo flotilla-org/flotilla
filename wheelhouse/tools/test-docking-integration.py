@@ -28,8 +28,9 @@ parser.add_argument('core_lib', type=Path)
 parser.add_argument('cleat_lib', type=Path)
 parser.add_argument('--core-include', type=Path,
                     default=ROOT/'crates/wheelhouse-ffi/include')
-parser.add_argument('--cleat-include', type=Path,
-                    default=Path(os.environ.get('WHEELHOUSE_CLEAT_DIR', ROOT.parent/'cleat'))/'crates/cleat/include')
+parser.add_argument('--cleat-include', type=Path, nargs='+',
+                    default=[Path(os.environ.get('WHEELHOUSE_CLEAT_DIR', ROOT.parent/'cleat'))/'crates'/crate/'include'
+                             for crate in ('cleat', 'cleat-client')])
 parser.add_argument('--harness', choices=['docking_integration', 'frame_loop'], default='docking_integration')
 args = parser.parse_args()
 andamento = args.core_lib.resolve()
@@ -46,7 +47,7 @@ command = compiler + [
     '-Wno-initializer-overrides', '-Wno-unused-value',
     '-Wno-incompatible-pointer-types-discards-qualifiers',
     '-I'+str(ROOT/'native/src'), '-I'+str(args.core_include.resolve()), '-I'+str(ROOT/'crates/wheelhouse-ingress/include'), '-I'+BINNACLE_INCLUDE,
-    '-I'+str(args.cleat_include.resolve()), str(source), str(shell_embed_object(compiler)),
+    *('-I'+str(path.resolve()) for path in args.cleat_include), str(source), str(shell_embed_object(compiler)),
     '-L'+str(andamento), '-lwheelhouse_ffi', '-lwheelhouse_ingress', '-Wl,-rpath,'+str(andamento),
     '-L'+str(cleat), '-lcleat', '-Wl,-rpath,'+str(cleat), '-lpthread', '-lm', '-ldl',
     '-Wl,--gc-sections', '-o', str(BUILD/args.harness)]
