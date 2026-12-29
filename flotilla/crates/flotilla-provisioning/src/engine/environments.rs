@@ -349,7 +349,7 @@ impl EnvironmentRecords for EngineEnvironments {
         self.reads
             .read(|read| {
                 let mut found = None;
-                for candidate in read.views().named::<Resource<Environment>>(name).resolving(&local)? {
+                for candidate in read.views().named::<Resource<Environment>>(name)?.resolving(&local)? {
                     let view = view::<EnvironmentKind>(read, candidate)?;
                     let here = view.home == local;
                     if found.is_none() || here {
@@ -400,8 +400,8 @@ impl EnvironmentRecords for EngineEnvironments {
                 let mut records = Vec::new();
                 for home in &homes {
                     // The home's launch facts and powers in one scan each, joined here.
-                    let mut facts = Joined::<EnvironmentLaunchFacts>::at(read, home);
-                    let mut powers = Joined::<EnvironmentPower>::at(read, home);
+                    let mut facts = Joined::<EnvironmentLaunchFacts>::at(read, home)?;
+                    let mut powers = Joined::<EnvironmentPower>::at(read, home)?;
                     records.extend(scan::<EnvironmentKind, _>(read, home, Scan::Listing, |view| {
                         let launch = facts.take(&view.name)?.map(|found| facts_of(&found.value));
                         let power = powers.take(&view.name)?.and_then(|found| power_of(&found.value));

@@ -5,19 +5,24 @@
 //! A record's field this build cannot read is never taken for an absent record: it is refused, or
 //! counted as the reader says.
 
+use std::{borrow::Cow, collections::BTreeSet};
+
 use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_engine_messages::{address_in, awaiting::STALL};
 use flotilla_engine_store::{store::MemoryReading, stream::Service};
 use flotilla_resources::{
+    convoy::admission::admitted_role,
     convoy_records::{ListedConvoy, ListedRecord, Over},
     launch_name::LaunchName,
 };
 use flotilla_schema::{
-    read::{EngineRead, HeldRecord, Record, RefIn},
-    ReadError,
+    read::{thaw, EngineRead, HeldRecord, Record, RefIn},
+    CreatedAt, IndexQuery, ReadError,
 };
 use flotilla_state_machines::machines::{
     agent_session::StartedBy,
-    convoy::{ConvoyLabel, ConvoySpec, Seat},
+    awaiting_reply::AwaitingReplySpec,
+    convoy::{AbandonCause, AdmissionBytes, ConvoyLabel, ConvoySpec, ConvoyState, Seat},
     lifecycle::{Ending, LifecycleLabel, LifecycleState},
     vessel::VesselSpec,
 };
@@ -40,6 +45,203 @@ pub fn over_named(read: &impl EngineRead, name: &str, here: &str) -> Result<Opti
     }
     let Some(convoy) = nearest else { return Ok(None) };
     Ok(Some((convoy.home().to_owned(), over_of(read, &convoy)?)))
+}
+
+/// The home and name of every convoy not yet retired, at `home` or, where none is given, at every
+/// home: by home, then name. One whose state this build does not know is among them.
+pub fn unretired_names(read: &impl EngineRead, home: Option<&str>) -> Result<Vec<(String, String)>, ReadError> {
+    let mut names = Vec::new();
+    let mut take = |convoy: &Record<ConvoySpec, _>| {
+        if home.is_none_or(|home| home == convoy.home()) {
+            names.push((convoy.home().to_owned(), convoy.name().to_owned()));
+        }
+    };
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        take(&convoy?);
+    }
+    for convoy in read.undeclared::<ConvoySpec>()? {
+        take(&convoy?);
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// The home and name of each convoy `query` selects that has not retired, in its index's order.
+pub fn unretired_of(read: &impl EngineRead, query: IndexQuery<'_, ConvoySpec>) -> Result<Vec<(String, String)>, ReadError> {
+    let mut names = Vec::new();
+    for convoy in read.walk(query)? {
+        let convoy = convoy?;
+        if !is(convoy.get(ConvoySpec::STATE), ConvoyLabel::Retired)? {
+            names.push((convoy.home().to_owned(), convoy.name().to_owned()));
+        }
+    }
+    Ok(names)
+}
+
+/// Whether `field` reads and is `value`.
+pub(crate) fn is<T: PartialEq>(field: Result<T, ReadError>, value: T) -> Result<bool, ReadError> {
+    match field {
+        Ok(field) => Ok(field == value),
+        Err(ReadError::Unreadable { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The convoys homed at `home` that have ended and not retired, by name. One whose state does not
+/// read is not known to have ended.
+pub fn ended_at(read: &impl EngineRead, home: &str) -> Result<BTreeSet<String>, ReadError> {
+    let mut ended = BTreeSet::new();
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        let convoy = convoy?;
+        if convoy.home() == home && convoy.get(ConvoySpec::STATE)? != ConvoyLabel::Open {
+            ended.insert(convoy.name().to_owned());
+        }
+    }
+    Ok(ended)
+}
+
+/// The home and name of each convoy at `homes`, admitted at `since` or later, that failed, and of
+/// each that has retired, which may have: its record no longer says how it ended. Whether it has
+/// retired is told with it. One that does not read is passed over.
+pub fn may_have_failed_since<'h>(
+    read: &impl EngineRead,
+    homes: impl Iterator<Item = &'h str>,
+    since: CreatedAt,
+) -> Result<Vec<(String, String, bool)>, ReadError> {
+    let mut names = Vec::new();
+    for home in homes {
+        for convoy in read.every_at::<ConvoySpec>(home)? {
+            let convoy = convoy?;
+            let retired = || {
+                if convoy.created()?.is_none_or(|created| created < since) {
+                    return Ok(None);
+                }
+                Ok(match convoy.get(ConvoySpec::STATE)? {
+                    ConvoyLabel::Open | ConvoyLabel::Delivered => None,
+                    ConvoyLabel::Abandoned => {
+                        let failed = convoy.datum(ConvoySpec::STATE, ConvoyState::CAUSE)? == Some(AbandonCause::Failed);
+                        failed.then_some(false)
+                    }
+                    ConvoyLabel::Retired => Some(true),
+                })
+            };
+            match retired() {
+                Ok(Some(retired)) => names.push((home.to_owned(), convoy.name().to_owned(), retired)),
+                Ok(None) | Err(ReadError::Unreadable { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The role `convoy` was admitted for, stored with it; its admission says it for one admitted before
+/// roles were stored. `None` when that does not decode.
+pub fn role<'c>(read: &impl EngineRead, convoy: &'c Record<ConvoySpec, impl HeldRecord>) -> Result<Option<Cow<'c, str>>, ReadError> {
+    match convoy.get(ConvoySpec::ROLE)? {
+        Some(role) if !role.is_empty() => return Ok(Some(role.into())),
+        _ => {}
+    }
+    let Some(admission) = convoy.get(ConvoySpec::ADMISSION)? else { return Ok(Some(Cow::Borrowed(""))) };
+    let Some(document) = read.document(admission)? else { return Ok(None) };
+    let Ok(document) = thaw::<AdmissionBytes>(&document) else { return Ok(None) };
+    Ok(admitted_role(document.bytes()).map(Cow::Owned))
+}
+
+/// A convoy that holds a role, or may.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holding {
+    pub home: String,
+    pub name: String,
+    pub created: Option<CreatedAt>,
+    /// The project it is in, by name; the error of one whose project or role does not read.
+    pub project: Result<String, ReadError>,
+}
+
+/// The convoys at `homes` admitted for `role` in `project`, or in any when `None`, ended or not. No
+/// index names a convoy by its role.
+pub fn holding<'h>(
+    read: &impl EngineRead,
+    homes: impl Iterator<Item = &'h str>,
+    wanted: &str,
+    project: Option<&str>,
+) -> Result<Vec<Holding>, ReadError> {
+    let mut found = Vec::new();
+    for home in homes {
+        for convoy in read.every_at::<ConvoySpec>(home)? {
+            let convoy = convoy?;
+            let holds = || {
+                // One whose role does not read is still told apart by its project.
+                let holds = role(read, &convoy).map(|role| role.as_deref() == Some(wanted));
+                if matches!(holds, Ok(false)) {
+                    return Ok(None);
+                }
+                let address = address_in(convoy.get(ConvoySpec::PROJECT)?.as_str(), &convoy, "project")?;
+                let Some(held_in) = address.get(AddressKind::Project).filter(|held_in| !held_in.is_empty()) else { return Ok(None) };
+                if project.is_some_and(|project| project != held_in) {
+                    return Ok(None);
+                }
+                holds.map(|_| Some(held_in.to_owned()))
+            };
+            let project = match holds() {
+                Ok(None) => continue,
+                Ok(Some(project)) => Ok(project),
+                Err(error @ ReadError::Unreadable { .. }) => Err(error),
+                Err(error) => return Err(error),
+            };
+            found.push(Holding { home: home.to_owned(), name: convoy.name().to_owned(), created: convoy.created()?, project });
+        }
+    }
+    Ok(found)
+}
+
+/// Whether an open convoy was stored without its role, or one does not say. Part of shim
+/// `convoy-unstored-role`.
+pub fn unstored_roles(read: &impl EngineRead) -> Result<bool, ReadError> {
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        let convoy = convoy?;
+        if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open && without_role(&convoy)? {
+            return Ok(true);
+        }
+    }
+    for convoy in read.undeclared::<ConvoySpec>()? {
+        if without_role(&convoy?)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The open convoys of `project` stored without their role, by home and name. Part of shim
+/// `convoy-unstored-role`.
+pub fn open_without_role(read: &impl EngineRead, project: &Address) -> Result<Vec<(String, String)>, ReadError> {
+    let mut names = Vec::new();
+    for convoy in read.walk(ConvoySpec::open_by_project(project))? {
+        let convoy = convoy?;
+        if without_role(&convoy)? {
+            names.push((convoy.home().to_owned(), convoy.name().to_owned()));
+        }
+    }
+    Ok(names)
+}
+
+fn without_role(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<bool, ReadError> {
+    match convoy.get(ConvoySpec::ROLE) {
+        Ok(role) => Ok(role.is_none()),
+        Err(ReadError::Unreadable { .. }) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// The convoy a stall record is about, where it is about one or one of its seats; `None` for any
+/// other record, and one no longer held.
+pub fn stalled_convoy(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<String>, ReadError> {
+    let Some(stall) = read.get::<AwaitingReplySpec>(name, home)? else { return Ok(None) };
+    if stall.get(AwaitingReplySpec::KIND_)? != STALL {
+        return Ok(None);
+    }
+    let subject = stall.get(AwaitingReplySpec::SUBJECT)?.map(|subject| address_in(subject.as_str(), &stall, "subject")).transpose()?;
+    Ok(subject.and_then(|subject| subject.get(AddressKind::Convoy).map(str::to_owned)))
 }
 
 /// Every convoy not yet retired, at every home, by home then name.

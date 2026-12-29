@@ -167,7 +167,10 @@ impl EngineManifestRoots {
 fn live_roots(read: &ViewRead, name: Option<&str>) -> Result<Vec<Root>, String> {
     let mut chosen = BTreeMap::<(String, String), Root>::new();
     for home in read.homes() {
-        let roots = read.every::<Resource<ManifestRoot>>(home).unless(|held| name.is_some_and(|name| base(&held.identity.name) == name));
+        let roots = read
+            .every::<Resource<ManifestRoot>>(home)
+            .map_err(|error| error.to_string())?
+            .unless(|held| name.is_some_and(|name| base(&held.identity.name) == name));
         for root in roots.map_err(|error| error.to_string())? {
             if name.is_some_and(|name| base(&root.name) != name) || !matches!(root.value.state(), RootState::Bound { .. }) {
                 continue;

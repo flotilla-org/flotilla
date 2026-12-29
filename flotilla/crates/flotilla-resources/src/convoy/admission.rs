@@ -145,6 +145,19 @@ struct EnsuredRole {
     role: String,
 }
 
+/// The role admission `document` says its convoy was admitted for: its ensure's, where one admitted
+/// or adopted it. `None` when it does not decode.
+pub fn admitted_role(document: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Admitted {
+        role: String,
+        #[serde(default)]
+        ensure_admission: Option<EnsuredRole>,
+    }
+    let read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
+    Some(read.ensure_admission.map_or(read.role, |ensure| ensure.role))
+}
+
 /// The standing role a convoy is a run of, and the ConvoyEnsure that admitted or adopted it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandingRun {

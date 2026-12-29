@@ -24,87 +24,101 @@ use std::collections::BTreeSet;
 
 use flotilla_address::Address;
 use flotilla_engine_messages::session_inbox::owes_its_end;
-use flotilla_engine_store::store::StoreError;
-use flotilla_engine_store::views::ViewRead;
-use flotilla_provisioning::stored::{
-    process::{Process, ProcessRequest},
-    terminal_session::{TerminalSession, TerminalSessionRequest},
-};
+use flotilla_provisioning::stored::{process::ProcessRequest, terminal_session::TerminalSessionRequest};
 use flotilla_resources::{convoy::engine::seat_address, promises::PromiseKind};
-use flotilla_schema::{read::EngineRead, IndexQuery, Kind, ReadError};
+use flotilla_schema::{
+    read::{EngineRead, HeldRecord, Record},
+    ReadError,
+};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, StartedBy},
-        awaiting_reply::{AwaitingReply, AwaitingReplySpec},
+        awaiting_reply::AwaitingReplySpec,
         consumer::{ConsumerKind, Receiver},
-        convoy::{Convoy, ConvoyLabel, ConvoySpec, Progress},
-        message::{Message, MessageLabel, MessageRef, MessageSpec, MessageState},
+        convoy::{ConvoyLabel, ConvoySpec, Progress, Promise, SeatName, Submission},
+        message::{MessageLabel, MessageRef, MessageSpec, MessageState},
     },
     Resource,
 };
 
-use super::holds::first;
+use super::holds::{first, live, HoldsError};
 
 /// What holds `session`, homed at `home`, which has a receipt for each of `received`: empty when
 /// nothing does, `None` when its convoy's record is not here, so its seat is unknown. `fleet` is the
-/// homes the fleet lists, where they are known. Refused while a record it reads is unreadable: that
-/// one may hold it.
+/// homes the fleet lists, where they are known. Refused while a field it asks for does not read: that
+/// record may hold it.
 pub fn holds(
-    read: &ViewRead,
+    read: &impl EngineRead,
     session: &Resource<AgentSession>,
     home: &str,
     received: &[MessageRef],
     fleet: Option<&BTreeSet<String>>,
-) -> Result<Option<BTreeSet<String>>, StoreError> {
+) -> Result<Option<BTreeSet<String>>, HoldsError> {
     let name = session.name();
     let spec = session.spec();
     let mut holds = BTreeSet::new();
 
     if let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) {
-        let Some(loaded) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home)? else { return Ok(None) };
-        let convoy_spec = loaded.spec();
-        let seat = seat_address(&convoy_spec.project, &convoy.name, role)
-            .map_err(|error| StoreError::Stream(format!("session {name}'s seat: {error}")))?;
+        let Some(held) = read.get::<ConvoySpec>(&convoy.name, &convoy.home)? else { return Ok(None) };
+        let refused = |reason: String| HoldsError::Convoy { convoy: convoy.name.to_string(), reason };
+        let project: Address = held.get(ConvoySpec::PROJECT)?.as_str().parse().map_err(|error| refused(format!("its project: {error}")))?;
+        let seat = seat_address(&project, &convoy.name, role).map_err(|error| refused(format!("session {name}'s seat: {error}")))?;
 
-        let pr = PromiseKind::Pr.as_str();
-        for row in convoy_spec.promises.iter().filter(|row| row.record.kind == pr && row.record.progress.value == Progress::Submitted) {
-            if let Some(submission) = row.record.submissions.iter().last().filter(|submission| submission.record.by.role == *role) {
-                holds.insert(format!("change-request:{}", submission.record.address));
+        for promise in held.rows(ConvoySpec::PROMISES)? {
+            if promise.get(Promise::KIND)? != PromiseKind::Pr.as_str() || promise.get(Promise::PROGRESS)? != Progress::Submitted {
+                continue;
+            }
+            if let Some(submission) = promise.rows(Promise::SUBMISSIONS)?.last() {
+                if submission.get(Submission::BY.then(SeatName::ROLE))? == &**role {
+                    holds.insert(format!("change-request:{}", submission.get(Submission::ADDRESS)?.as_str()));
+                }
             }
         }
 
-        let receiver = Receiver { kind: ConsumerKind::AgentSession, id: name.into(), host: home.into() };
-        for message in read.query::<_, Resource<Message>>(&MessageSpec::by_inbox(&seat, &MessageLabel::Awaiting))? {
-            if message.value.state().receiver() == Some(&receiver) {
-                holds.insert(format!("message:{}", message.name));
+        for message in read.walk(MessageSpec::by_inbox(&seat, &MessageLabel::Awaiting))? {
+            let message = message?;
+            if received_by(&message)? == Some((ConsumerKind::AgentSession, name, home)) {
+                holds.insert(format!("message:{}", message.name()));
             }
         }
-        first_in::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
-        first_in::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
+        first(read, AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
+        first(read, AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
     }
 
     for message in received {
         if *message.home != *home && fleet.is_some_and(|homes| !homes.contains(&*message.home)) {
             continue;
         }
-        let held = read.get::<Resource<Message>>(&message.name, &message.home)?;
-        if held.is_some_and(|held| *held.state() == MessageState::Pending) {
-            holds.insert(format!("message:{}", message.name));
+        if let Some(held) = read.get::<MessageSpec>(&message.name, &message.home)? {
+            if held.get(MessageSpec::STATE)? == MessageLabel::Pending {
+                holds.insert(format!("message:{}", message.name));
+            }
         }
     }
 
     let reference = flotilla_schema::Ref::new(name, home);
-    for terminal in read.query::<_, Resource<TerminalSession>>(&TerminalSessionRequest::by_agent_session(&reference))? {
-        if terminal.value.state().live() {
-            holds.insert(format!("terminal-session:{}", terminal.name));
+    for terminal in read.walk(TerminalSessionRequest::by_agent_session(&reference))? {
+        let terminal = terminal?;
+        if live(terminal.get(TerminalSessionRequest::STATE)?) {
+            holds.insert(format!("terminal-session:{}", terminal.name()));
         }
     }
-    for process in read.query::<_, Resource<Process>>(&ProcessRequest::by_agent_session(&reference))? {
-        if process.value.state().live() {
-            holds.insert(format!("process:{}", process.name));
+    for process in read.walk(ProcessRequest::by_agent_session(&reference))? {
+        let process = process?;
+        if live(process.get(ProcessRequest::STATE)?) {
+            holds.insert(format!("process:{}", process.name()));
         }
     }
     Ok(Some(holds))
+}
+
+/// Who received `message`: its kind, id and home; `None` for one received by nobody.
+pub fn received_by<H: HeldRecord>(message: &Record<MessageSpec, H>) -> Result<Option<(ConsumerKind, &str, &str)>, ReadError> {
+    let state = MessageSpec::STATE;
+    let Some(kind) = message.datum(state, MessageState::RECEIVER.then(Receiver::KIND))? else { return Ok(None) };
+    let id = message.datum(state, MessageState::RECEIVER.then(Receiver::ID))?;
+    let host = message.datum(state, MessageState::RECEIVER.then(Receiver::HOST))?;
+    Ok(id.zip(host).map(|(id, host)| (kind, id, host)))
 }
 
 /// What keeps `address`, a disconnected session flotilla did not start, live: a convoy it started
@@ -128,22 +142,4 @@ pub fn holds_disconnected(read: &impl EngineRead, address: &Address) -> Result<B
         first(read, MessageSpec::by_inbox(address, &label), &mut holds, "message")?;
     }
     Ok(holds)
-}
-
-/// Whether the session at `address` started `convoy`.
-pub fn started_by(convoy: &Resource<Convoy>, address: &Address) -> bool {
-    convoy.spec().started_by.as_ref().is_some_and(|starter| starter.session == *address)
-}
-
-/// Names the first resource of kind `K` `query` finds as `<label>:<name>`.
-fn first_in<Q, K: Kind + Send + Sync + 'static>(
-    read: &ViewRead,
-    query: &IndexQuery<Q>,
-    holds: &mut BTreeSet<String>,
-    label: &str,
-) -> Result<(), StoreError> {
-    if let Some(found) = read.query::<_, K>(query)?.into_iter().next() {
-        holds.insert(format!("{label}:{}", found.name));
-    }
-    Ok(())
 }

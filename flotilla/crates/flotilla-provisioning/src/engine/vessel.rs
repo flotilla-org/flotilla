@@ -36,14 +36,13 @@ use flotilla_engine_store::{store::StoreHandle, stream::Service};
 use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
-    convoy::admission::AdmissionDocument,
     lifecycle_reads::RecordChange,
     vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Identity, Kind, Timestamp};
+use flotilla_schema::{read::EngineRead, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy, ConvoyId, Priority, VesselClass},
+        convoy::{Convoy, ConvoyId, ConvoySpec, Priority, VesselClass},
         lifecycle::{BeginRelease, Lifecycle, LifecycleEdge, Realise, Release, Vanish, VanishCause},
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
@@ -203,8 +202,6 @@ pub struct EngineVessels {
     feed: RecordFeed,
     /// Launches read into records by listing, index and scan reads, the cost of those reads.
     launches_read: AtomicU64,
-    /// Convoy records [`VesselRecords::of_convoy`] reads by name, for its works.
-    convoys_read: AtomicU64,
 }
 
 impl EngineVessels {
@@ -222,7 +219,6 @@ impl EngineVessels {
             homes: Arc::new(homes),
             feed: RecordFeed::new([<Resource<Vessel> as Kind>::CODE]),
             launches_read: AtomicU64::new(0),
-            convoys_read: AtomicU64::new(0),
         }
     }
 
@@ -235,11 +231,6 @@ impl EngineVessels {
     /// How many launches listing, index and scan reads have read, for read-cost tests.
     pub fn launches_read(&self) -> u64 {
         self.launches_read.load(Ordering::Relaxed)
-    }
-
-    /// How many convoy records [`VesselRecords::of_convoy`] has read by name, for read-cost tests.
-    pub fn convoys_read(&self) -> u64 {
-        self.convoys_read.load(Ordering::Relaxed)
     }
 
     /// The port over `service`'s store and homes.
@@ -312,34 +303,20 @@ impl VesselRecords for EngineVessels {
             .map_err(|error| format!("engine Vessel/{name}: {error}"))
     }
 
-    /// Read by the `by_launch` index, once for each work of each home's launch `convoy`: its works
-    /// are those its admission froze. Where a home's launch of that name is not held (it is gone,
-    /// or only named by its vessels' references), its vessels are found by a scan, so the
-    /// launches it leaves behind are still read.
+    /// Read by the `by_launch` index, once for each home's launch `convoy`, a work's launches
+    /// together. Where no home holds a launch of that name (it is gone, or only named by its vessels'
+    /// references), its vessels are found by a scan, so the launches it leaves behind are still read.
     fn of_convoy(&self, convoy: &str) -> Result<Vec<VesselRecord>, String> {
         let launches = self
             .reads
             .read(|read| {
-                let convoys = read.views().named::<Resource<Convoy>>(convoy).whole()?;
-                if convoys.is_empty() {
-                    return Ok(None);
+                let mut launches = None;
+                for held in read.views().in_place().named::<ConvoySpec>(convoy)? {
+                    let of = ConvoyId::new(convoy, held?.home());
+                    let vessels = indexed::<VesselKind, _>(read, &VesselSpec::of_convoy(&of))?;
+                    launches.get_or_insert_with(Vec::new).extend(vessels.into_iter().map(record));
                 }
-                let mut launches = Vec::new();
-                for found in convoys {
-                    self.convoys_read.fetch_add(1, Ordering::Relaxed);
-                    let admission = found
-                        .value
-                        .admission(|bytes| AdmissionDocument::decode(convoy, bytes))
-                        .map_err(|error| ReadError::new(format!("convoy {convoy}'s admission: {error}")))?;
-                    let id = ConvoyId::new(convoy, &*found.home);
-                    for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
-                        let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
-                        for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, launch_of.as_str()))? {
-                            launches.push(record(view));
-                        }
-                    }
-                }
-                Ok(Some(launches))
+                Ok(launches)
             })
             .map_err(|error| format!("engine vessels of convoy {convoy}: {error}"))?;
         match launches {
