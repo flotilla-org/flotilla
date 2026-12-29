@@ -30,6 +30,7 @@ flotilla-build-features-logging = {workspace = true}
 flotilla-replay-testkit = {workspace = true}
 hegeltest = {workspace = true}
 http.workspace = true
+rigging-alloc = {workspace = true}
 tempfile.workspace = true
 tokio = {workspace = true, features = ["full", "test-util"]}
 

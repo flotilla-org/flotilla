@@ -1,6 +1,6 @@
 //! Retained occurrence checks against cold frames.
 use super::*;
-use crate::testing::ALLOCS;
+use rigging_alloc::allocations;
 
 fn model_stage(gpu: bool) -> Stage {
     let mut stage = Stage::default();
@@ -29,12 +29,13 @@ fn status_update_on_first_root_member_with_shared_platform() {
     assert_eq!(shown.boxes, other.boxes);
     assert!(mesh.vertices == cold.vertices);
     drop(shown);
-    ALLOCS.set(0);
-    for n in 0..24 {
-        scene.spatial_mut()[0].status = n % 3;
-        stage.draw(&mut mesh, &scene);
-    }
-    assert_eq!(ALLOCS.get(), 0);
+    let allocated = allocations(|| {
+        for n in 0..24 {
+            scene.spatial_mut()[0].status = n % 3;
+            stage.draw(&mut mesh, &scene);
+        }
+    });
+    assert_eq!(allocated, 0);
 }
 
 #[test]
@@ -122,12 +123,13 @@ fn regrouping_matches_fresh_poses_and_keeps_only_surviving_platforms() {
             assert_eq!(boxes.as_slice(), first.boxes.as_ref());
             assert!(!first.compatible(&scene));
             let builds = stage.builds;
-            ALLOCS.set(0);
-            for i in 0..48 {
-                scene.pose.yaw = (i / 2) as f32 * 0.01;
-                assert!(!stage.draw(&mut mesh, &scene).1);
-            }
-            assert_eq!(ALLOCS.get(), 0);
+            let allocated = allocations(|| {
+                for i in 0..48 {
+                    scene.pose.yaw = (i / 2) as f32 * 0.01;
+                    assert!(!stage.draw(&mut mesh, &scene).1);
+                }
+            });
+            assert_eq!(allocated, 0);
             assert_eq!(stage.builds, builds);
         }
     }
@@ -167,9 +169,7 @@ fn backdrop_matches_inline_geometry_and_retains_the_source_over_edits() {
         drop(frame);
         scene.spatial_mut()[0].item = 9;
         assert!(stage.draw(&mut mesh, &scene).1);
-        ALLOCS.set(0);
-        assert!(!stage.draw(&mut mesh, &scene).1);
-        assert_eq!(ALLOCS.get(), 0);
+        assert_eq!(allocations(|| assert!(!stage.draw(&mut mesh, &scene).1)), 0);
         assert!(Arc::ptr_eq(&mesh.assemblies.get(id).unwrap().source, &bg));
         assert_eq!(stage.terrain_builds, u64::from(mode == 2));
     }

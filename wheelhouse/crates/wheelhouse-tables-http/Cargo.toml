@@ -24,5 +24,6 @@ http-body-util = {workspace = true}
 [dev-dependencies]
 binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 hegeltest = {workspace = true}
+rigging-alloc = {workspace = true}
 # A fake Tender serving its feed and carrying a Binding's connections.
 tokio = {workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"]}
