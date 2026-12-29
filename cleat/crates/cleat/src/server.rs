@@ -602,12 +602,7 @@ impl SessionService {
     /// answers in its place: nothing when it is gone. One that runs and does not
     /// answer fails the list: its sessions are not known to have ended.
     fn list_numbered(&self) -> Result<Vec<SessionInfo>, String> {
-        let listed = self.daemon_exchange(Method::GET, "/sessions", &[], None).and_then(|response| {
-            if response.status != StatusCode::OK {
-                return Err(http_error_message(response));
-            }
-            serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
-        });
+        let listed = self.daemon_exchange(Method::GET, "/sessions", &[], None).and_then(json_body);
         match listed {
             Ok(listed) => Ok(self.hosted_sessions(listed)),
             Err(_) if daemon_control_is_unavailable(&self.layout) => Ok(Vec::new()),
@@ -1249,10 +1244,7 @@ impl SessionService {
 
     fn http_json<T: serde::Serialize, R: DeserializeOwned>(&self, id: &str, method: Method, path: &str, body: &T) -> Result<R, String> {
         let response = self.http_request(id, method.clone(), path, body)?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        json_body(response)
     }
 
     fn http_json_with_read_timeout<T: serde::Serialize, R: DeserializeOwned>(
@@ -1264,10 +1256,7 @@ impl SessionService {
         read_timeout: Duration,
     ) -> Result<R, String> {
         let response = self.http_request_with_read_timeout(id, method, path, body, Some(read_timeout))?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        json_body(response)
     }
 
     fn http_no_content<T: serde::Serialize>(&self, id: &str, method: Method, path: &str, body: &T) -> Result<(), String> {
@@ -1285,10 +1274,7 @@ impl SessionService {
 
     fn http_json_daemon<T: serde::Serialize, R: DeserializeOwned>(&self, method: Method, path: &str, body: &T) -> Result<R, String> {
         let response = self.http_request_with_read_timeout("", method, path, body, None)?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        json_body(response)
     }
 
     fn http_request_with_read_timeout<T: serde::Serialize>(
@@ -1319,6 +1305,14 @@ impl SessionService {
             http_uds::read_response(&mut stream).map_err(|err| format!("read HTTP response: {err}"))
         })
     }
+}
+
+/// The body of a successful answer, or the error of any other.
+fn json_body<R: DeserializeOwned>(response: http_uds::HttpResponse) -> Result<R, String> {
+    if response.status != StatusCode::OK {
+        return Err(http_error_message(response));
+    }
+    serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
 }
 
 fn session_matches_selectors(session: &SessionInfo, selectors: &[String]) -> bool {

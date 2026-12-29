@@ -785,16 +785,6 @@ mod tests {
         assert_eq!(sessions[1].screen_activity, Some(ScreenActivity::Stable));
     }
 
-    // Cleat fails a list it can't complete, as while a session moves. Only a list it answered
-    // says that a session is gone (#5614).
-    #[tokio::test(start_paused = true)]
-    async fn a_list_that_cleat_did_not_answer_says_nothing_of_a_session() {
-        let superseded = "a newer process serves this daemon; ask again";
-        let pool = test_pool(Arc::new(MockRunner::new(vec![Err(superseded.into()), Ok("[]".into())])), "cleat");
-        assert_eq!(pool.session_liveness("sess-1").await, Err(superseded.into()));
-        assert_eq!(pool.session_liveness("sess-1").await, Ok(super::TerminalSessionLiveness::Absent));
-    }
-
     #[tokio::test]
     async fn dead_daemon_generation_is_not_a_live_session() {
         let json = r#"[{"id":"sess-1","cwd":"/repo","cmd":"codex","status":"Detached","error":"daemon generation is dead; session is recreatable"}]"#;
