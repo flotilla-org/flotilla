@@ -14,3 +14,9 @@ def targets():
         actual = ":tender-client--no-local[static]",
         platform = "toolchains//ios:ios",
     )
+    # A person's devices use Muster too, and a browser can be one.
+    native.configured_alias(
+        name = "muster-wasm32",
+        actual = ":muster[static]",
+        platform = "toolchains//wasm32:wasm32",
+    )

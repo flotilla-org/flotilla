@@ -1,7 +1,8 @@
 # Muster: design
 
-Status: a design for flotilla-org/rigging#115, with Robert's [decisions](#decisions) of 29 December
-2026 worked in. Nothing here is built.
+This is the design of the `muster` crate, with Robert's [decisions](#decisions) of 29 December 2026
+worked in. The crate has the records, the signing and the rules. It has no network, clock or
+database, and nothing uses it yet.
 
 Muster answers one question: **which person, agent or service does this key belong to?** It says
 who exists, not what they may do.
@@ -44,45 +45,28 @@ flotilla already has `person:`, and would add the other three kinds to its own g
 
 ## Records
 
-Ids and keys below are shortened. The examples come from a throwaway program that built and
-signed these types. They are shown as JSON; what is signed is CBOR.
+Their exact shapes, with what each field means, are in [`src/records.rs`](src/records.rs); the keys
+and ids are in [`src/ids.rs`](src/ids.rs). Ids and keys below are shortened. The examples are shown
+as JSON; what is signed is CBOR. The [test vectors](tests/vectors.json) hold one of every record,
+byte for byte.
 
 ### Common parts
 
-```rust
-struct Key(String);        // "ed25519:<64 hex>"; the key fixes the algorithm
-struct ChangeId(String);   // 64 hex: SHA-256 of the exact bytes that were signed
-struct PersonId(ChangeId); // the first change in the person's device list
-struct FleetId(ChangeId);  // the first change in the fleet's roster
-struct ShortName(String);  // 1–32 of a-z 0-9 -, starting with a letter
-
-struct Signed {           // a DSSE envelope
-    payload_type: String, // "application/vnd.muster.device-change.v1+cbor", or roster-change, or offer
-    payload: Bytes,       // kept and copied exactly as signed, never re-encoded
-    signatures: Vec<Signature>,
-}
-struct Signature { key: Key, sig: Bytes }
-
-struct Offer<T> {         // "I agree to be added here", signed by whoever is being added
-    to: ChangeId,         // the person or fleet it is for; no other accepts it
-    nonce: String,        // each offer is used once
-    offer: T,
-}
-```
+- A **key** is `ed25519:<64 hex>`. The key fixes the algorithm.
+- An **id** is 64 hex digits: the SHA-256 of the exact bytes that were signed. A person's id is that
+  of the first change in their device list, a fleet's of the first in its roster, and an agent's or
+  service's of the change that added it.
+- A **short name** is 1 to 32 of `a-z 0-9 -`, starting with a letter.
+- **`Signed`** is a DSSE envelope. Its payload is kept and copied exactly as signed, never encoded
+  again. Its type is `application/vnd.muster.device-change.v1+cbor`, or `roster-change`, or `offer`.
+- **`Offer`** says "I agree to be added here" and is signed by whoever is being added. It names the
+  person or fleet it is for, which no other accepts, and each is used once.
 
 ### Person and device
 
-```rust
-struct Person {           // worked out from the changes, never signed itself
-    id: PersonId,
-    devices: Vec<Device>,
-}
-struct Device {
-    label: String,        // every fleet the person joins can see it
-    key: Key,             // signs changes
-    seen_as: Vec<Key>,    // other keys it connects with, such as its Tender instance's
-}
-```
+A person is worked out from the changes, and never signed itself. A device's `key` signs changes;
+`seen_as` lists other keys it connects with, such as its Tender instance's. Every fleet the person
+joins can see its label.
 
 ```json
 {"id": "ea60e659…", "devices": [
@@ -98,13 +82,6 @@ that isn't theirs.
 Agents and services have one shape, a *worker*. `kind` decides its address, `agent:` or `service:`,
 and so what people are told they are dealing with.
 
-```rust
-struct Membership { person: PersonId, name: ShortName }
-
-struct Worker { kind: WorkerKind, label: String, works_for: Address, keys: Vec<Key> }
-enum WorkerKind { Agent, Service }
-```
-
 ```json
 {"person": "ea60e659…", "name": "rob"}
 {"kind": "agent",   "label": "Claude on kiwi", "works_for": "person:ea60e659…", "keys": ["ed25519:3e77e508…"]}
@@ -117,21 +94,9 @@ being added again, with a new id. Every worker has at least one key.
 
 ### Changes to a device list
 
-```rust
-struct DeviceChange {
-    list: Option<PersonId>,    // whose; none only in the first change
-    after: BTreeSet<ChangeId>, // the newest changes its author had seen
-    by: Key,                   // who made it: a device's key or the recovery code's
-    at: String,                // the author's clock; shown, never used to decide anything
-    action: DeviceAction,
-}
-enum DeviceAction {
-    Begin        { device: Device, code: Key },      // `code`: the recovery code's public key
-    AddDevice    { offer: Signed },                  // an Offer<Device>
-    RemoveDevice { device: Key },
-    Recover      { devices: Vec<Signed>, code: Key } // replaces the whole device list and the code
-}
-```
+`list` is missing only in the first change. `after` holds the newest changes the author had seen, `by`
+is a device's key or the recovery code's, and `at` is the author's clock, shown but never used to
+decide anything. `recover` replaces the whole device list and the code.
 
 One whole change, then the `action` of the others:
 
@@ -148,20 +113,7 @@ One whole change, then the `action` of the others:
 
 ### Changes to a roster
 
-```rust
-struct RosterChange { roster: Option<FleetId>, after: BTreeSet<ChangeId>, by: Author, at: String, action: RosterAction }
-struct Author       { person: PersonId, device: Key }
-
-enum RosterAction {
-    Begin         { label: String, nonce: String, first: Membership },
-    AddPerson     { offer: Signed },                 // Offer<Membership>, signed by their device
-    RenamePerson  { person: PersonId, name: ShortName },
-    RemovePerson  { person: PersonId },
-    AddWorker     { offer: Signed },                 // Offer<Worker>, signed by each of its keys
-    RemoveWorker  { worker: ChangeId },
-    Settle        { person: PersonId, heads: BTreeSet<ChangeId> }, // "we take their device list as of here"
-}
-```
+The same, made by one of a person's devices. A `settle` means "we take their device list as of here".
 
 ```json
 {"roster": null, "after": [], "at": "2027-01-04T10:13:00Z",
@@ -186,15 +138,12 @@ rule is one function in one place, so it can be replaced without touching the re
 
 ### The answer
 
-```rust
-enum Who {
-    Person  { person: PersonId, device: Key, name: Option<ShortName> }, // no name: not in this fleet
-    Worker  { worker: ChangeId, kind: WorkerKind, works_for: Address },
-    NotKnown,
-    Contested, // two people or workers list this key
-}
-fn who(&self, fleet: &FleetId, key: &Fingerprint) -> Who // SHA-256 of the key, as Tender has it
-```
+`who(fleet, key)` takes the SHA-256 of a key, as Tender has it, and answers with one of:
+
+- a **person**, their device, and their short name, which is missing if they aren't in this fleet;
+- a **worker**, its kind and whom it works for;
+- **`NotKnown`**;
+- **`Contested`**: two people or workers list this key.
 
 `NotKnown` and `Contested` are answers in their own right, and no caller may turn them into a
 person. An agent whose person has left the fleet is `NotKnown`.
@@ -221,7 +170,9 @@ Two rules on top:
   [libraries disagree](https://hdevalence.ca/blog/2020-10-04-its-25519am/), and two keepers must not.
   Muster always uses `ed25519-dalek`'s
   [`verify_strict`](https://docs.rs/ed25519-dalek/2.2.0/ed25519_dalek/struct.VerifyingKey.html).
-  Any other implementation has to match its test vectors.
+  It also refuses a key that is weak or spelled a second way. An envelope carries exactly the
+  signatures it needs: one missing, one extra or one twice is refused. Any other implementation has
+  to match the test vectors.
 - **The key names the algorithm,** and an unknown one is refused. A second algorithm can be added
   without a message ever choosing how it is checked.
 
@@ -229,8 +180,8 @@ The CBOR is `flotilla-cbor`, a rigging crate despite its name.
 
 **The recovery code** is 12 words from the [BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)
 list: 128 random bits and a checksum that catches most mistyped words. An Ed25519 key is made from
-those bits with HKDF-SHA256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)). Only its public
-half is recorded.
+those bits with HKDF-SHA256 ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869)), no salt, and
+`muster recovery code v1` as its info. Only the key's public half is recorded.
 
 ### Turned down
 
@@ -250,6 +201,18 @@ Whole identity systems, whose ideas are used but not their code:
 | [KERI](https://trustoverip.github.io/kswg-keri-specification/) | "First seen wins", for the two cases below | Needs witnesses to agree across machines, and is far larger |
 | [Keyhive](https://github.com/inkandswitch/keyhive) | Changes form a graph and merge without a server | Pre-alpha and unaudited; leaves identity and recovery out |
 | [p2panda-auth](https://p2panda.org/2025/07/28/access-control.html) | Its "strong removal" rules, nearly as they stand | Has no recovery code, and brings access levels we aren't deciding yet |
+
+### Limits
+
+These decide what is valid, so changing one changes the format.
+
+| Field | Rule |
+|---|---|
+| A payload | At most 64 KiB, 16 levels deep and 1,024 items in one list or map |
+| `label` | 1 to 64 characters, not all spaces, none invisible or reordering |
+| `nonce` | 32 lowercase hex digits |
+| `at` | 1 to 40 printable ASCII characters |
+| A new recovery code | Not a key that device list has had before |
 
 ## Flows
 
@@ -343,7 +306,11 @@ the fleet can end it with `RemoveWorker`. A service is added the same way, by wh
 
 **Keepers swap changes, never conclusions.** Each keeps every valid change and works out the answer
 from the set. Two keepers with the same set give the same answer whatever order it arrived in, apart
-from the two cases below. A change that follows one the keeper hasn't got waits until that arrives.
+from the two cases below. A change that follows one the keeper hasn't got, or whose author's device
+it hasn't heard of, waits until that arrives.
+
+**Whether a change is refused depends only on the changes it follows,** so no keeper keeps one that
+another refuses. Everything else about a valid change is whether it *counts*.
 
 A change's `after` shows what its author had seen. Two changes are *concurrent* when neither
 follows the other.
@@ -357,6 +324,7 @@ follows the other.
 | `Recover`, and anything any device did | `Recover` counts. Device changes that don't follow it don't |
 | Two people given one short name | Both are in. The name finds nobody until one is renamed; they show as `sam (ea60…)` and `sam (8a1b…)` |
 | Two renames of one person | The change with the lower id wins |
+| One agent's offer approved twice | One agent, with the lower id. Removing either ends both |
 
 "Both are out" is the safe reading: a stolen device can always claim it hadn't heard of its own
 removal. If a person has no device left, their code puts them back.
@@ -373,6 +341,12 @@ here for a while. A `Settle` ends that: every keeper then counts only what the s
 include. A current member signs it, and for a disputed recovery it must be someone else. If two
 `Settle`s disagree, only what both include counts, until a later one follows both.
 
+**A newcomer has no "first".** A keeper that gets everything at once needs the `Settle` for either
+case. One knot remains: if the lost devices are also what added the person settling it, their
+standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, unless
+another that holds up as well picks a different `Recover`. If two do, it shows no devices for that
+person. The fleet then starts a new roster.
+
 **A disputed recovery is settled fleet by fleet.** It is the one time a person's device list can
 differ between two fleets: each might settle on a different `Recover`. The device list can't decide
 it by itself, because whoever holds the old words can sign anything the person can. Each fleet
@@ -388,31 +362,39 @@ new `Settle` in one of them ends it. Everything else in the device list reads th
 | An offer already used | Refused, so a removed device can't return on its old approval |
 | A change altered, or signed by anyone but its author | Refused: the signature or the key doesn't match |
 | A new change from a removed device or person, dated back or not | Not counted, unless it is a removal: then both are out, as above |
+| A change that follows both `Recover`s from one code | Refused: a list goes on from one of them |
 | An old copy of a whole device list or roster | Adds nothing. Sets only grow, so nothing is undone |
 | A kind of change this build doesn't know | Kept and passed on, not counted, and reported |
 
 **What this can't do.** A keeper that has not heard of a removal can't act on it. It shows how old
 its copy is, and asks other keepers when it connects. Changes are never deleted, so labels and names
-once written stay.
+once written stay. Muster doesn't limit how many valid changes someone who was once listed can add, so
+whatever carries them between keepers should.
 
 ## What a keeper needs from storage
 
-Only this. How it is done is for our services' shared answer on storage, not this design.
+Three things, which whatever program uses the library provides (`Store`):
 
-- **Keep every valid change,** exactly as signed, and remember which ones are set aside. That last
-  part can't be worked out again later.
-- **Find a change by its id.**
-- **Find by key:** whose device or worker it is, or which device list has it as its recovery code.
-- **Know what a peer is missing.** Each side names its newest changes, and the other sends what it
-  has beyond them.
+- **Add a change** to one device list or roster.
+- **Read all the changes** of one.
+- **List** the device lists and rosters.
 
-Everything else, such as the current device list, can be worked out from the changes at any time.
+Each change is stored exactly as signed, with its id and an **arrival number**: which delivery to
+this keeper it came in. That is the one thing that can't be worked out again, and what "first" means
+in the two cases above. Changes delivered together have the same number, so none of them was first.
+
+A keeper reads everything when it opens, checks every signature again, and works out the answers in
+memory. `MemoryStore` is the implementation here, and `contract::check` tests any other.
+
+To bring a peer up to date, each side names its newest changes and the other sends what it has beyond
+them. What is asked for is always one fleet's roster and the device lists of the people it names, so
+one fleet doesn't learn of another.
 
 ## Where permissions attach later
 
 Not designed here, only given room:
 
-- **One function decides whether an author may make a change.** Today it says "any member". Robert
+- **One function decides whether an author may make a change:** `may_change` in `src/rules.rs`. Today it says "any member". Robert
   expects who may remove whom to change eventually, and it changes here.
 - **Rights would be new kinds of `RosterAction`,** about a person, agent or service by id. They
   belong in the fleet's roster, never the person's device list. A change that older builds must not
