@@ -4,7 +4,11 @@ use std::{ptr, slice, str::Utf8Error};
 use super::types::CleatStr;
 
 /// `None` for a null pointer or no bytes.
-pub fn read_optional_utf8(ptr: *const u8, len: usize) -> Result<Option<String>, Utf8Error> {
+///
+/// # Safety
+///
+/// A non-null `ptr` must point to `len` readable bytes.
+pub unsafe fn read_optional_utf8(ptr: *const u8, len: usize) -> Result<Option<String>, Utf8Error> {
     if ptr.is_null() || len == 0 {
         return Ok(None);
     }
@@ -12,12 +16,16 @@ pub fn read_optional_utf8(ptr: *const u8, len: usize) -> Result<Option<String>, 
     std::str::from_utf8(bytes).map(|value| Some(value.to_string()))
 }
 
-pub fn read_strings(strings: *const CleatStr, count: usize) -> Result<Vec<String>, Utf8Error> {
+/// # Safety
+///
+/// A non-null `strings` must point to `count` strings, each as
+/// [`read_optional_utf8`] needs.
+pub unsafe fn read_strings(strings: *const CleatStr, count: usize) -> Result<Vec<String>, Utf8Error> {
     if count == 0 || strings.is_null() {
         return Ok(Vec::new());
     }
     let slices = unsafe { slice::from_raw_parts(strings, count) };
-    slices.iter().map(|string| read_optional_utf8(string.ptr, string.len).map(|value| value.unwrap_or_default())).collect()
+    slices.iter().map(|string| unsafe { read_optional_utf8(string.ptr, string.len) }.map(|value| value.unwrap_or_default())).collect()
 }
 
 /// Copy `text` into `buffer`, cut at a character boundary to fit `capacity`;

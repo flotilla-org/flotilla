@@ -95,16 +95,16 @@ fn key_event(event: &CleatInputEvent) -> Result<Option<TerminalKeyEvent>, Utf8Er
     Ok(Some(TerminalKeyEvent {
         key,
         action,
-        physical_key: read_optional_utf8(event.physical_key, event.physical_key_len)?,
+        physical_key: unsafe { read_optional_utf8(event.physical_key, event.physical_key_len) }?,
         modifiers: TerminalModifiers::from_bits_truncate(event.modifiers),
         consumed_modifiers: TerminalModifiers::from_bits_truncate(event.consumed_modifiers),
-        generated_text: read_optional_utf8(event.generated_text, event.generated_text_len)?,
+        generated_text: unsafe { read_optional_utf8(event.generated_text, event.generated_text_len) }?,
         platform_keycode: event.platform_keycode,
     }))
 }
 
 fn read_event_text(event: &CleatInputEvent) -> Result<String, Utf8Error> {
-    read_optional_utf8(event.text, event.text_len).map(Option::unwrap_or_default)
+    unsafe { read_optional_utf8(event.text, event.text_len) }.map(Option::unwrap_or_default)
 }
 
 #[cfg(test)]

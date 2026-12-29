@@ -99,12 +99,16 @@ impl CleatSession {
     }
 
     /// Attach to the session `desc` names.
-    pub fn attach(provider: &CleatProvider, desc: &CleatAttachDesc) -> Result<Self, String> {
+    ///
+    /// # Safety
+    ///
+    /// `desc`'s text must be readable for the lengths it gives.
+    pub unsafe fn attach(provider: &CleatProvider, desc: &CleatAttachDesc) -> Result<Self, String> {
         let connection = provider.connection().ok_or("provider has no daemon connection")?;
-        let id = read_optional_utf8(desc.id, desc.id_len)
+        let id = unsafe { read_optional_utf8(desc.id, desc.id_len) }
             .map_err(|err| format!("id is not valid UTF-8: {err}"))?
             .ok_or("attach requires a session id")?;
-        let identity = attachment_identity(desc)?;
+        let identity = unsafe { attachment_identity(desc) }?;
         let (geometry, size) = view_size(desc.cols, desc.rows, desc.cell_width_px, desc.cell_height_px);
         let view = if desc.role == CLEAT_ROLE_NO_VIEW { None } else { Some((size, channel_role(desc.role)?)) };
         let attached = AttachedSession::open(Arc::clone(connection), id, identity, view)?;
@@ -161,8 +165,12 @@ impl CleatSession {
 }
 
 /// As whom to attach.
-pub fn attachment_identity(desc: &CleatAttachDesc) -> Result<AttachmentIdentity, String> {
-    let name = read_optional_utf8(desc.attachment_name, desc.attachment_name_len)
+///
+/// # Safety
+///
+/// `desc`'s text must be readable for the lengths it gives.
+pub unsafe fn attachment_identity(desc: &CleatAttachDesc) -> Result<AttachmentIdentity, String> {
+    let name = unsafe { read_optional_utf8(desc.attachment_name, desc.attachment_name_len) }
         .map_err(|err| format!("attachment name is not valid UTF-8: {err}"))?
         .unwrap_or_else(|| "provider".to_string());
     let kind = match desc.attachment_kind {
@@ -186,7 +194,7 @@ pub unsafe extern "C" fn cleat_session_attach(provider: *mut CleatProvider, desc
     let (Some(provider), Some(desc)) = (unsafe { provider.as_ref() }, unsafe { desc.as_ref() }) else {
         return ptr::null_mut();
     };
-    CleatSession::attach(provider, desc).map_or(ptr::null_mut(), |session| Box::into_raw(Box::new(session)))
+    unsafe { CleatSession::attach(provider, desc) }.map_or(ptr::null_mut(), |session| Box::into_raw(Box::new(session)))
 }
 
 /// Daemon session id (the identity used for attach-by-id and shown in the

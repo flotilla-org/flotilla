@@ -9,6 +9,9 @@ use cleat_protocol::{
     },
 };
 
+/// What a C caller does with an image's bytes, and whether it could.
+pub type ImageReader = Box<dyn FnMut(&[u8]) -> bool + Send>;
+
 /// A session that runs in this process, behind the same handle as one a daemon
 /// runs. Its handle always controls it.
 pub trait HostedSession: Any {
@@ -24,8 +27,8 @@ pub trait HostedSession: Any {
     fn scrollback_extent(&self) -> TerminalScrollbackExtent;
     fn scrollbar(&self) -> TerminalScrollbarState;
     fn scroll(&mut self, command: ViewportCommand) -> ViewportCommandOutcome;
-    /// Call `read` with an image's bytes. False when there is no such image.
-    fn with_image_data(&self, image_id: u32, generation: u64, read: Box<dyn FnMut(&[u8]) -> bool + Send>) -> bool;
+    /// What `read` says to an image's bytes. False when there is no such image.
+    fn with_image_data(&self, image_id: u32, generation: u64, read: ImageReader) -> bool;
     fn clipboard_supported(&self) -> bool;
     fn take_clipboard(&mut self) -> Option<ClipboardEvent>;
     fn clipboard_dropped(&self) -> u64;

@@ -195,7 +195,8 @@ pub unsafe extern "C" fn cleat_provider_open_transport(
     if desc.abi_version != CLEAT_PROVIDER_ABI_VERSION || transport.size < std::mem::size_of::<CleatProviderTransport>() {
         return ptr::null_mut();
     }
-    let (Some(opener), Ok(selectors)) = (opener_from_ffi(transport), read_strings(desc.directory_selectors, desc.directory_selector_count))
+    let (Some(opener), Ok(selectors)) =
+        (opener_from_ffi(transport), unsafe { read_strings(desc.directory_selectors, desc.directory_selector_count) })
     else {
         return ptr::null_mut();
     };
@@ -205,11 +206,11 @@ pub unsafe extern "C" fn cleat_provider_open_transport(
 fn opener_from_ffi(transport: &CleatProviderTransport) -> Option<Box<dyn Open>> {
     match transport.kind {
         CLEAT_TRANSPORT_UNIX_SOCKET => {
-            let path = read_optional_utf8(transport.socket_path, transport.socket_path_len).ok()??;
+            let path = unsafe { read_optional_utf8(transport.socket_path, transport.socket_path_len) }.ok()??;
             Some(Box::new(Socket(PathBuf::from(path))))
         }
         CLEAT_TRANSPORT_COMMAND => {
-            let argv = read_strings(transport.argv, transport.argc).ok()?;
+            let argv = unsafe { read_strings(transport.argv, transport.argc) }.ok()?;
             argv.first().is_some_and(|program| !program.is_empty()).then(|| Box::new(Command(argv)) as Box<dyn Open>)
         }
         _ => None,

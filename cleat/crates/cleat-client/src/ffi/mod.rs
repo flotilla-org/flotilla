@@ -14,7 +14,7 @@ mod types;
 mod view;
 
 pub use clipboard::*;
-pub use hosted::HostedSession;
+pub use hosted::{HostedSession, ImageReader};
 pub use provider::*;
 pub use session::*;
 pub use text::{copy_whole, read_optional_utf8, read_strings, str_to_ffi};

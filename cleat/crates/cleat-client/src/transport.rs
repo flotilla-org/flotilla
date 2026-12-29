@@ -1,10 +1,12 @@
 //! The streams a desktop client opens: a local socket, and a command's stdin
 //! and stdout. Any other byte stream joins them by implementing [`Open`].
 
+#[cfg(unix)]
+use std::path::Path;
 use std::{
     any::Any,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use crate::{client::Retry, handshake::REMOTE_OUTPUT_CONTEXT};
@@ -80,11 +82,6 @@ pub fn connect_local(path: &Path) -> io::Result<LocalStream> {
 #[cfg(windows)]
 pub use crate::pipe::connect as connect_local;
 
-#[cfg(not(any(unix, windows)))]
-pub fn connect_local(_path: &Path) -> io::Result<std::net::TcpStream> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 #[cfg(unix)]
 fn close_local(stream: &LocalStream) {
     let _ = stream.shutdown(std::net::Shutdown::Both);
@@ -95,17 +92,14 @@ fn close_local(stream: &LocalStream) {
     stream.cancel();
 }
 
-#[cfg(any(unix, windows))]
 struct LocalLink(std::sync::Mutex<LocalStream>);
 
-#[cfg(any(unix, windows))]
 impl Link for LocalLink {
     fn close(&self) {
         close_local(&self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     }
 }
 
-#[cfg(any(unix, windows))]
 impl ByteStream {
     pub fn local(stream: LocalStream) -> io::Result<Self> {
         Ok(Self {
@@ -128,10 +122,7 @@ impl Open for Socket {
 
     fn open(&self) -> Result<ByteStream, String> {
         let failed = |err: io::Error| format!("connect {}: {err}", self.0.display());
-        #[cfg(any(unix, windows))]
-        return connect_local(&self.0).and_then(ByteStream::local).map_err(failed);
-        #[cfg(not(any(unix, windows)))]
-        Err(connect_local(&self.0).map(|_| ()).map_err(failed).expect_err("unsupported"))
+        connect_local(&self.0).and_then(ByteStream::local).map_err(failed)
     }
 }
 

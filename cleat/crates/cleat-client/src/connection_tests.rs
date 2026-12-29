@@ -14,7 +14,9 @@ use cleat_protocol::{
 };
 
 use super::*;
-use crate::{handshake::tests::opening, transport::Command};
+use crate::handshake::tests::opening;
+#[cfg(unix)]
+use crate::transport::Command;
 
 const SOON: Duration = Duration::from_secs(10);
 

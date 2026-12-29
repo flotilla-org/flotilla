@@ -1,5 +1,5 @@
 //! A session with no program, for tests of a host.
-use cleat_client::ffi::{HostedSession, Wake};
+use cleat_client::ffi::{HostedSession, ImageReader, Wake};
 use cleat_protocol::{
     clipboard::ClipboardEvent,
     protocol::ChildExit,
@@ -102,7 +102,7 @@ impl HostedSession for MockSession {
         ViewportCommandOutcome::NoOp
     }
 
-    fn with_image_data(&self, _image_id: u32, _generation: u64, _read: Box<dyn FnMut(&[u8]) -> bool + Send>) -> bool {
+    fn with_image_data(&self, _image_id: u32, _generation: u64, _read: ImageReader) -> bool {
         false
     }
 

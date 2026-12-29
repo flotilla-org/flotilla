@@ -1,7 +1,7 @@
 //! A session whose terminal this process runs.
 use std::path::Path;
 
-use cleat_client::ffi::{geometry_cell_size_to_backend, HostedSession, Wake};
+use cleat_client::ffi::{geometry_cell_size_to_backend, HostedSession, ImageReader, Wake};
 use cleat_protocol::{
     clipboard::ClipboardEvent,
     protocol::ChildExit,
@@ -118,7 +118,7 @@ impl HostedSession for InProcessSession {
         moved.unwrap_or(ViewportCommandOutcome::Unsupported)
     }
 
-    fn with_image_data(&self, image_id: u32, generation: u64, callback: Box<dyn FnMut(&[u8]) -> bool + Send>) -> bool {
+    fn with_image_data(&self, image_id: u32, generation: u64, callback: ImageReader) -> bool {
         self.actor.request_result(|reply| SessionCommand::ImageResourceData { image_id, generation, callback, reply }).unwrap_or(false)
     }
 

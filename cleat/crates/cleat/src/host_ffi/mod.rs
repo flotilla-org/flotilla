@@ -262,12 +262,12 @@ fn open_provider(requested: CleatProviderDesc) -> Option<CleatProvider> {
         CLEAT_PROVIDER_BACKEND_DAEMON => HostBackend::Daemon,
         _ => return None,
     };
-    let runtime_root = match read_optional_utf8(requested.runtime_root, requested.runtime_root_len).ok()? {
+    let runtime_root = match unsafe { read_optional_utf8(requested.runtime_root, requested.runtime_root_len) }.ok()? {
         Some(path) => PathBuf::from(path),
         None => RuntimeLayout::discover().ok()?.root().to_path_buf(),
     };
-    let daemon_name = read_optional_utf8(requested.daemon_name, requested.daemon_name_len).ok()?;
-    let selectors = read_strings(requested.directory_selectors, requested.directory_selector_count).ok()?;
+    let daemon_name = unsafe { read_optional_utf8(requested.daemon_name, requested.daemon_name_len) }.ok()?;
+    let selectors = unsafe { read_strings(requested.directory_selectors, requested.directory_selector_count) }.ok()?;
     let host = Box::new(Host { backend, runtime_root: runtime_root.clone() });
     if backend != HostBackend::Daemon {
         return Some(CleatProvider::new(None, Wake::default(), Some(host)));
@@ -288,7 +288,7 @@ fn proxy_target_from_ffi(target: &CleatProxyTarget) -> Option<ProxyTarget> {
     if target.size < std::mem::size_of::<CleatProxyTarget>() {
         return None;
     }
-    let read = |field: CleatStr| read_optional_utf8(field.ptr, field.len).ok().map(Option::unwrap_or_default);
+    let read = |field: CleatStr| unsafe { read_optional_utf8(field.ptr, field.len) }.ok().map(Option::unwrap_or_default);
     Some(ProxyTarget { cleat: read(target.cleat)?, daemon: read(target.daemon)?, runtime_root: read(target.runtime_root)? })
 }
 
@@ -355,7 +355,7 @@ pub unsafe extern "C" fn cleat_session_create(provider: *mut CleatProvider, desc
 
 fn create_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Result<CleatSession, String> {
     let host = provider.host::<Host>().ok_or("sessions cannot be created over a remote transport; create them on the daemon's host")?;
-    let identity = attachment_identity(&attach_desc(desc, ""))?;
+    let identity = unsafe { attachment_identity(&attach_desc(desc, "")) }?;
     let (cols, rows) = (desc.cols.max(1), desc.rows.max(1));
     let geometry = TerminalGeometry::from_cell_size(cols, rows, desc.cell_width_px, desc.cell_height_px);
     let wake = provider.wake().clone();
@@ -400,14 +400,15 @@ struct Program {
 
 impl Program {
     fn read(desc: CleatSessionDesc) -> Result<Self, String> {
-        let text = |what: &str, ptr, len| read_optional_utf8(ptr, len).map_err(|err| format!("{what} is not valid UTF-8: {err}"));
-        let argv = read_strings(desc.argv, desc.argc).map_err(|err| format!("argv is not valid UTF-8: {err}"))?;
+        let text =
+            |what: &str, ptr, len| unsafe { read_optional_utf8(ptr, len) }.map_err(|err| format!("{what} is not valid UTF-8: {err}"));
+        let argv = unsafe { read_strings(desc.argv, desc.argc) }.map_err(|err| format!("argv is not valid UTF-8: {err}"))?;
         Ok(Self {
             id: text("id", desc.id, desc.id_len)?,
             command: text("command", desc.command, desc.command_len)?,
             argv: (!argv.is_empty()).then_some(argv),
             cwd: text("cwd", desc.cwd, desc.cwd_len)?.map(PathBuf::from),
-            tags: read_strings(desc.tags, desc.tag_count).map_err(|err| format!("tag is not valid UTF-8: {err}"))?,
+            tags: unsafe { read_strings(desc.tags, desc.tag_count) }.map_err(|err| format!("tag is not valid UTF-8: {err}"))?,
             vt_engine: vt_engine_from_tag(desc.vt_engine)?,
             colors: session_colors_from_desc(desc),
         })
@@ -434,7 +435,7 @@ fn create_daemon_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Re
             argv: program.argv,
         },
     )?;
-    CleatSession::attach(provider, &attach_desc(desc, &metadata.id))
+    unsafe { CleatSession::attach(provider, &attach_desc(desc, &metadata.id)) }
 }
 
 fn vt_engine_from_tag(tag: u32) -> Result<VtEngineKind, String> {

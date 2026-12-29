@@ -55,7 +55,7 @@ pub unsafe extern "C" fn cleat_session_transfer(session: *mut CleatSession, daem
     let Some(session) = (unsafe { session.as_mut() }) else {
         return false;
     };
-    let result = read_optional_utf8(daemon_name, daemon_name_len)
+    let result = unsafe { read_optional_utf8(daemon_name, daemon_name_len) }
         .map_err(|err| err.to_string())
         .and_then(|name| name.ok_or_else(|| "daemon name is required".to_string()))
         .and_then(|name| transfer_session(session, name));
