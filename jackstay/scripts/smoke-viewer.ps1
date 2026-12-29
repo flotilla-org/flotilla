@@ -34,7 +34,7 @@ Set-Location $root
 
 function Get-BuckOutput([string]$Target) {
   # `--show-full-output` prints "<target> <absolute path>" per target.
-  $line = & buck2 build $Target --show-full-output | Select-Object -Last 1
+  $line = & buck2 build --materializations all $Target --show-full-output | Select-Object -Last 1
   if ($LASTEXITCODE -ne 0) { throw "buck2 build $Target failed with exit code $LASTEXITCODE" }
   return ($line -split ' ', 2)[1]
 }

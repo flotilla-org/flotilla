@@ -13,11 +13,17 @@
 #
 # Usage:
 #   build-generation --commit SHA --work DIR [--run N] [--image IMAGE] [--event-logs DIR]
-#     [--mattpocock-skills SHA] [--rjw-skills SHA]
+#     [--min-free GIB] [--keep-packages N] [--mattpocock-skills SHA] [--rjw-skills SHA]
 #
 # --work holds a bare clone (repo.git), the orchestration tree (orch/), the build (cand/, with its
 # toolchains in cand/.fleet-cache), Buck's
 # action cache kept between builds (buck2-cache/) and the staged packages (packages/<generation>/).
+# One build uses a work directory at a time: a second waits for the first.
+# --min-free (default 40): with less than this free on the work directory's disk, the build first
+# removes buck-out, which grows with every build. The action cache stays, so the build takes from it
+# what it holds. --keep-packages (default 5): after the build, only this many of the newest packages
+# stay, and those that packages/published names, which `publish` writes. Until it has, all stay.
+# Each removal is a line of the output, with what it freed.
 # --event-logs is where the build's Buck event logs are copied, beside the driver's build log.
 # --run is the generation's run number (default: minutes since the epoch, so later builds sort
 # later). The skill pins default to the fleet's current
@@ -30,7 +36,7 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "build-generation: $*" >&2; exit 1; }
 
-commit="" work="" run="" event_logs=""
+commit="" work="" run="" event_logs="" min_free=40 keep_packages=5
 # The lab runner's `debian-12` label (cheddar's runner configuration).
 image="docker.io/library/debian@sha256:9344f8b8992482f80cba753f323adeaf17690076c095ccff6cc9536be98185dc"
 mattpocock=823f27d38d82c6a1da91c6c8936d6edf6b6116f7
@@ -40,6 +46,8 @@ while (($#)); do
     --commit) commit=${2:?}; shift 2 ;;
     --work) work=${2:?}; shift 2 ;;
     --run) run=${2:?}; shift 2 ;;
+    --min-free) min_free=${2:?}; shift 2 ;;
+    --keep-packages) keep_packages=${2:?}; shift 2 ;;
     --mattpocock-skills) mattpocock=${2:?}; shift 2 ;;
     --rjw-skills) rjw=${2:?}; shift 2 ;;
     --image) image=${2:?}; shift 2 ;;
@@ -53,11 +61,49 @@ done
 [[ -z $run ]] && run=$(($(date +%s) / 60))
 [[ -z $event_logs || $event_logs == /* ]] || die "--event-logs must be an absolute path"
 [[ $run =~ ^[1-9][0-9]*$ ]] || die "--run takes a positive number"
+[[ $min_free =~ ^(0|[1-9][0-9]*)$ ]] || die "--min-free takes a whole number of GiB"
+[[ $keep_packages =~ ^[1-9][0-9]*$ ]] || die "--keep-packages takes a positive number"
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 command -v docker >/dev/null || die "docker is required: the build runs in the lab runner's image"
 
+# The lock covers this script and what it starts. A build's container outlives the script when the
+# script is killed, so wait for one that still has the work directory too.
+exec 9>"$work/lock"
+if ! flock -n 9; then
+  echo "build-generation: waiting for another build in $work"
+  flock 9
+fi
+containers=$(docker ps -q --filter "volume=$work") || die "cannot ask Docker for builds in $work"
+if [[ -n $containers ]]; then
+  echo "build-generation: waiting for a build container left running in $work"
+  # shellcheck disable=SC2086
+  docker wait $containers >/dev/null || [[ -z $(docker ps -q --filter "volume=$work") ]] \
+    || die "cannot wait for the build container in $work: $containers"
+fi
+
 started=$(date +%s)
+# What is removed moves to removed/ first, so a removal cut short leaves no half of it where a build
+# or `publish` would read it; the next build finishes the removal.
+gib() { awk -v bytes="$1" 'BEGIN { printf "%.1f GiB", bytes / 1024 ^ 3 }'; }
+size_of() { du -s --block-size=1 -- "$1" 2>/dev/null | cut -f1 || true; }
+free_bytes() { df --output=avail --block-size=1 -- "$work" | tail -n 1; }
+empty_removed() { rm -rf -- "$work/removed" || echo "build-generation: could not remove all of $work/removed; the next build tries again"; }
+remove() { mkdir -p "$work/removed" && mv -T -- "$1" "$work/removed/$(basename "$1").$(date +%s%N)"; }
+empty_removed
+buck_out="$work/cand/sources/tree/buck-out"
+free=$(free_bytes)
+if ((free < min_free * 1024 ** 3)); then
+  if [[ -d $buck_out ]]; then
+    size=$(size_of "$buck_out")
+    remove "$buck_out" || die "cannot remove $buck_out"
+    empty_removed
+    echo "build-generation: removed buck-out, $(gib "${size:-0}"): $(gib "$free") was free, under --min-free $min_free GiB; now $(gib "$(free_bytes)")"
+  else
+    echo "build-generation: $(gib "$free") is free, under --min-free $min_free GiB, and there is no buck-out to remove"
+  fi
+fi
+
 repo="$work/repo.git"
 [[ -d $repo ]] || git init -q --bare "$repo"
 git -C "$repo" fetch -q https://github.com/flotilla-org/flotilla.git "$commit"
@@ -122,7 +168,7 @@ buck_timing() {
 trap buck_timing EXIT
 "$scripts/build-candidate.sh"
 cd sources/tree
-.tools/bin/buck2 build -c flotilla.release=true -c "flotilla.tree_commit=$FLEET_FLOTILLA_SHA" -c flotilla.tree_dirty=false \
+.tools/bin/buck2 build --materializations all -c flotilla.release=true -c "flotilla.tree_commit=$FLEET_FLOTILLA_SHA" -c flotilla.tree_dirty=false \
   -c flotilla.incremental=false //flotilla:flotilla-dummy-fleet-bin-dummy-fleet-catalog --out "$CATALOG"
 .tools/bin/buck2 kill
 SH
@@ -136,5 +182,26 @@ built=$(date +%s)
 generation=$(python3 "$work/orch/flotilla/scripts/staging-lane/stage-generation" \
   --dist "$work/cand/dist" --run "$run" --packages "$work/packages" \
   --extra "$work/dummy-fleet-catalog")
+
+# Removes all but the newest packages (their names start with the time) and the published ones. The
+# generation is made by now: nothing here fails it.
+prune_packages() {
+  local packages="$work/packages" names=() name size freed=0 removed=()
+  if [[ ! -s $packages/published ]]; then
+    echo "build-generation: kept every package: $packages/published does not name the published one yet"
+    return
+  fi
+  mapfile -t names < <(cd "$packages" && LC_ALL=C ls -r | grep -E '^[0-9]{8}T[0-9]{6}Z-r')
+  for name in "${names[@]:keep_packages}"; do
+    if [[ $name == "$generation" ]] || grep -Fxq -- "$name" "$packages/published"; then continue; fi
+    size=$(size_of "$packages/$name")
+    remove "$packages/$name" || continue
+    removed+=("$name") freed=$((freed + ${size:-0}))
+  done
+  ((${#removed[@]})) || return 0
+  empty_removed
+  echo "build-generation: removed ${#removed[@]} packages, $(gib "$freed"): ${removed[*]}"
+}
+prune_packages || echo "build-generation: removing old packages failed"
 echo "build-generation: candidate $((built - started))s, total $(($(date +%s) - started))s"
 echo "$generation"
