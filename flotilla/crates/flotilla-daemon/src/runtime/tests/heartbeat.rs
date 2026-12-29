@@ -1187,6 +1187,51 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
     assert_eq!(written, 0, "an idle probe wrote");
 }
 
+/// A Docker that answers nothing, and what it was asked.
+#[derive(Default)]
+struct UnansweringDocker(std::sync::Mutex<Vec<Vec<String>>>);
+
+#[async_trait]
+impl CommandRunner for UnansweringDocker {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await.map(|output| output.stdout)
+    }
+    async fn run_output(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.0.lock().expect("asked").push(args.iter().map(|arg| (*arg).to_owned()).collect());
+        Err("no answer".into())
+    }
+    async fn exists(&self, _: &str, _: &[&str]) -> bool {
+        false
+    }
+}
+
+// Behaviour: the fulfilment probe's first pass has Docker look for the observation containers this
+// host's earlier runs left, before it starts one, and a pass that gets no answer is followed by
+// another look.
+#[tokio::test(start_paused = true)]
+async fn a_fulfilment_probe_first_clears_what_this_hosts_earlier_runs_left() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"clearing-probe-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    let docker = Arc::new(UnansweringDocker::default());
+    let probe = LocalFulfilmentProbe::new(
+        Arc::clone(&daemon),
+        NAMESPACE.to_string(),
+        LocalHost::fixed(detection_registry(docker.clone()), manual_profile(&host_id, false)),
+        None,
+        temp.path().join("probe-cwd"),
+        RuntimeHealth::default().host_observations.clone(),
+    );
+    let its_own = format!("label=flotilla.observation.owner={host_id}");
+    for passes in 1..=2 {
+        probe.tick().await;
+        let asked = docker.0.lock().expect("asked").clone();
+        assert!(asked[0].contains(&its_own), "{asked:?}");
+        assert_eq!(asked.iter().filter(|args| args.contains(&its_own)).count(), passes, "{asked:?}");
+    }
+}
+
 fn host_direct_kind_spec(host_id: &str, platform: &str) -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder()
         .host_ref(host_id.to_string())
