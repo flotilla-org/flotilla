@@ -29,6 +29,7 @@ use flotilla_resources::{
 };
 use serde_json::Value;
 use tender_types::api::Instance;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A person's machine: a home directory, Tender when it runs one, and `FLOTILLA_DAEMON` when it is
 /// set there.
@@ -247,7 +248,14 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
 async fn a_listed_person_opens_a_terminal_through_a_home() {
     let sessions = tempfile::Builder::new().prefix("fs").tempdir_in("/tmp").expect("sessions directory");
     std::fs::create_dir_all(sessions.path().join("default")).expect("session daemon's directory");
-    let _sessions = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
+    let session_daemon = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
+    // Attaching opens the client only once the session daemon answers.
+    let _answering = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = session_daemon.accept().await {
+            let _ = stream.read(&mut [0; 1024]).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        }
+    });
     let root = format!("runtime_root = \"{}\"", sessions.path().display());
     let daemon = TestDaemon::builder().host_direct(true).tender(true).terminal(&root).start().await;
     let machine = james_at(&[(&daemon, "kiwi")]).await;

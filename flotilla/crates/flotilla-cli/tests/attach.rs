@@ -626,8 +626,10 @@ async fn a_contained_crews_terminal_comes_back_across_a_flotillad_restart() {
     let clients: [&dyn TerminalClient; 1] = [&client];
     let waits = std::cell::RefCell::new(Vec::new());
     let mut note = |note: Note<'_>| {
-        if let Note::Unbound(_, why) = note {
-            waits.borrow_mut().push(why.to_owned());
+        match note {
+            // Virtual time may pass while Tender answers over its socket.
+            Note::Unbound(_, why) if !why.contains("has not told") => waits.borrow_mut().push(why.to_owned()),
+            _ => {}
         }
     };
     let viewing = view(&attach, &reach, &clients, &mut note);
