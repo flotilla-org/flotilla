@@ -33,9 +33,6 @@ static int send_event(viewer_input *input, ft_input_event *event) {
   input->sent = sequence; input->unsettled++;
   return 1;
 }
-static void settle(viewer_input *input, uint64_t count) {
-  input->unsettled -= count < input->unsettled ? count : input->unsettled;
-}
 int viewer_input_open(viewer_input *input, const char *path) {
   struct sockaddr_un addr = {0}; addr.sun_family = AF_UNIX;
   if (strlen(path) >= sizeof(addr.sun_path)) return -1;
@@ -235,10 +232,10 @@ static void take_statuses(viewer_input *input) {
     if (s.kind == FT_INPUT_COALESCED) {
       /* Count-only notification: the C ABI stores the count in sequence and
        * carries no failure result. The surviving latest motion completes separately. */
-      if (!input->resetting) settle(input, s.sequence);
+      if (!input->resetting) input->unsettled -= s.sequence;
       continue;
     }
-    if ((s.kind == FT_INPUT_COMPLETED || s.kind == FT_INPUT_REFUSED) && s.sequence > input->cancelled) settle(input, 1);
+    if ((s.kind == FT_INPUT_COMPLETED || s.kind == FT_INPUT_REFUSED) && s.sequence > input->cancelled) input->unsettled--;
     if (s.kind == FT_INPUT_RESET) { input->config.geometry = s.geometry; input->resetting = 0; input->scroll_ready = 0; }
     if (s.kind == FT_INPUT_REFUSED || (s.kind == FT_INPUT_COMPLETED && s.result != FT_INPUT_EXECUTED)) {
       fprintf(stderr, "input operation %llu result=%d\n", (unsigned long long)s.sequence, s.result);
