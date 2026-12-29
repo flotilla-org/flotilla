@@ -535,6 +535,12 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.silence_agent(environment, silent))
     }
 
+    /// The daemon's process ends, and with it the sockets it forwarded from the vessels.
+    #[cfg(unix)]
+    pub fn end_forwards(&self) {
+        self.each().for_each(|vendor| vendor.end_forwards());
+    }
+
     /// [`DummyEnvironmentProvider::drop_link`], of whichever vendor holds the backing.
     pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
         self.each().any(|vendor| vendor.drop_link(environment, dropped))

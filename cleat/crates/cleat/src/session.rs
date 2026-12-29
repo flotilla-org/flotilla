@@ -72,7 +72,7 @@ enum ForegroundTransport {
 }
 
 /// Connects to the daemon's one address, as often as asked.
-pub(crate) type PacketConnect = Box<dyn Fn() -> Result<(SessionStream, cleat_protocol::packet::DirectorySnapshot), String> + Send>;
+pub(crate) type PacketConnect = Box<dyn Fn() -> Result<(SessionStream, cleat_protocol::packet::DirectorySnapshot), AttachError> + Send>;
 
 struct PacketForegroundAttach {
     connect_only: bool,
@@ -1661,11 +1661,16 @@ pub fn attach_packet_foreground(
     take: bool,
 ) -> Result<ForegroundAttach, String> {
     let layout = layout.clone();
-    let connect = Box::new(move || crate::daemon_connection::connect_packet_stream(&layout, &[]));
+    let connect = Box::new(move || Ok(crate::daemon_connection::connect_packet_stream(&layout, &[])?));
     attach_packet_stream(connect, id, PacketAttachOptions { identity, role, strict, take, connect_only: false })
+        .map_err(|err| err.to_string())
 }
 
-pub(crate) fn attach_packet_stream(connect: PacketConnect, id: &str, options: PacketAttachOptions) -> Result<ForegroundAttach, String> {
+pub(crate) fn attach_packet_stream(
+    connect: PacketConnect,
+    id: &str,
+    options: PacketAttachOptions,
+) -> Result<ForegroundAttach, AttachError> {
     let (stream, opened) = open_foreground(&connect, id, &options)?;
     if options.strict && opened.role.role != ChannelRole::Controller {
         let holder = opened
@@ -1674,7 +1679,7 @@ pub(crate) fn attach_packet_stream(connect: PacketConnect, id: &str, options: Pa
             .as_ref()
             .map(|identity| format!("{} ({})", identity.name, identity.kind.as_str()))
             .unwrap_or_else(|| "unknown".to_string());
-        return Err(format!("session {id} controller seat is held by {holder}"));
+        return Err(format!("session {id} controller seat is held by {holder}").into());
     }
     Ok(ForegroundAttach {
         transport: ForegroundTransport::Packet(Box::new(PacketForegroundAttach {
@@ -1693,17 +1698,32 @@ pub(crate) fn attach_packet_stream(connect: PacketConnect, id: &str, options: Pa
 
 const FOREGROUND_CHANNEL: u32 = 1;
 
-fn open_foreground(connect: &PacketConnect, id: &str, options: &PacketAttachOptions) -> Result<(SessionStream, ForegroundChannel), String> {
+fn open_foreground(
+    connect: &PacketConnect,
+    id: &str,
+    options: &PacketAttachOptions,
+) -> Result<(SessionStream, ForegroundChannel), AttachError> {
     let (mut stream, directory) = connect()?;
     if !directory.sessions.iter().any(|entry| entry.session_id == id) {
-        return Err(format!("session {id} was not present in packet directory"));
+        return Err(format!("session {id} was not present in packet directory").into());
     }
     let opened = open_foreground_channel(&mut stream, id, options)?;
     Ok((stream, opened))
 }
 
+/// Why the stream failed before the channel opened. One that broke says nothing of the session,
+/// which may still be live; one that carried what is no frame would again.
+fn channel_broke(doing: &str, err: &std::io::Error) -> AttachError {
+    let message = format!("{doing}: {err}");
+    if err.kind() == std::io::ErrorKind::InvalidData {
+        AttachError::Other(message)
+    } else {
+        AttachError::Reconnect(message)
+    }
+}
+
 /// Open the foreground channel and wait for its role grant and first render.
-fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &PacketAttachOptions) -> Result<ForegroundChannel, String> {
+fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &PacketAttachOptions) -> Result<ForegroundChannel, AttachError> {
     let (cols, rows) = current_terminal_size();
     PacketFrame::new(
         CHANNEL_CONTROL,
@@ -1718,17 +1738,17 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
     )
     .map_err(|err| format!("encode foreground packet channel: {err}"))?
     .write(stream)
-    .map_err(|err| format!("open foreground packet channel: {err}"))?;
+    .map_err(|err| channel_broke("open foreground packet channel", &err))?;
     PacketFrame::new(FOREGROUND_CHANNEL, MSG_SESSION_RESIZE, &Resize { cols, rows })
         .map_err(|err| format!("encode foreground packet resize: {err}"))?
         .write(stream)
-        .map_err(|err| format!("resize foreground packet channel: {err}"))?;
+        .map_err(|err| channel_broke("resize foreground packet channel", &err))?;
 
     let mut images = ImageReceiver::default();
     let mut initial_role = None;
     let mut initial_update = None;
     while initial_role.is_none() || initial_update.is_none() {
-        let frame = PacketFrame::read(stream).map_err(|err| format!("read foreground packet handshake: {err}"))?;
+        let frame = PacketFrame::read(stream).map_err(|err| channel_broke("read foreground packet handshake", &err))?;
         match (frame.channel, frame.msg_type) {
             (FOREGROUND_CHANNEL, MSG_SESSION_ROLE) => {
                 initial_role = Some(frame.decode::<RoleState>().map_err(|err| format!("decode foreground role: {err}"))?);
@@ -1754,7 +1774,7 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
             (CHANNEL_CONTROL, MSG_CONTROL_ERROR) => {
                 let error = frame.decode::<ControlError>().map_err(|err| format!("decode foreground open error: {err}"))?;
                 if error.channel == FOREGROUND_CHANNEL {
-                    return Err(error.message);
+                    return Err(error.message.into());
                 }
             }
             _ => {}

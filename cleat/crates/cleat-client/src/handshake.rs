@@ -98,6 +98,8 @@ pub struct Connected {
 pub enum HandshakeError {
     /// Another process has the address by now: open it again.
     Superseded,
+    /// No daemon was reached, or the stream broke before one answered: it may be opened later.
+    Unreached(String),
     Failed(String),
 }
 
@@ -105,7 +107,7 @@ impl HandshakeError {
     pub fn into_reason(self) -> String {
         match self {
             Self::Superseded => "the daemon's process was replaced as it was asked".into(),
-            Self::Failed(reason) => reason,
+            Self::Unreached(reason) | Self::Failed(reason) => reason,
         }
     }
 }
@@ -227,11 +229,11 @@ impl Handshake {
 
     /// Why a stream that ended here opened no connection.
     pub fn closed(&self) -> HandshakeError {
-        HandshakeError::Failed(match self.step {
-            Step::Refused(status) => refusal(status, &self.buffer),
-            Step::Head => format!("{}: connection closed before HTTP response headers completed", self.step()),
-            _ => format!("{}: connection closed", self.step()),
-        })
+        match self.step {
+            Step::Refused(status) => HandshakeError::Failed(refusal(status, &self.buffer)),
+            Step::Head => HandshakeError::Unreached(format!("{}: connection closed before HTTP response headers completed", self.step())),
+            _ => HandshakeError::Unreached(format!("{}: connection closed", self.step())),
+        }
     }
 
     /// Why a stream that failed here opened no connection. A daemon may reset
@@ -239,7 +241,7 @@ impl Handshake {
     pub fn broken(&self, err: &io::Error) -> HandshakeError {
         match self.step {
             Step::Refused(_) => self.closed(),
-            _ => HandshakeError::Failed(format!("{}: {err}", self.step())),
+            _ => HandshakeError::Unreached(format!("{}: {err}", self.step())),
         }
     }
 

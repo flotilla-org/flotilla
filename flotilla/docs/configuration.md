@@ -2050,7 +2050,9 @@ cannot be reached, as while it restarts, is reached again after the same backoff
 client keeps its seat meanwhile, so a fleet roll does not end the viewer. While this host's
 Tender has no available Binding of the terminal the viewer waits, and after five seconds says what
 it waits for and as much of why as that Tender tells: whether this host publishes the terminal
-itself, or why its Binding is unavailable. `flotilla host list` shows what the host that runs the
+itself, or why its Binding is unavailable. It waits the same way while nothing answers at an
+available Binding: flotillad forwards the terminals of vessels, so they go with it as it restarts,
+and the viewer opens the terminal again as soon as it is forwarded. `flotilla host list` shows what the host that runs the
 terminal reports. When the session
 ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
 waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
