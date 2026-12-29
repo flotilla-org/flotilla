@@ -232,6 +232,7 @@ impl<'a> Ground<'a> {
             single_bank: None,
             travel: 0.,
             banks: None,
+            walls: None,
             basin: false,
             sea: false,
             launch: false,
@@ -255,6 +256,7 @@ impl<'a> Ground<'a> {
             single_bank: None,
             travel: 0.,
             banks: None,
+            walls: None,
             basin: true,
             sea: false,
             launch: false,
@@ -761,6 +763,9 @@ impl Fluid {
         {
             let depth = -sole.y;
             let vertical = velocity.x == 0. && velocity.z == 0.;
+            if vertical && ground.walls.is_some_and(|w| !w.contains(sole.x, sole.z)) {
+                continue;
+            }
             let lifetime = if vertical { 1.6 } else { 0.6 };
             let trace = ground.sea && !vertical && (0.0..1.2).contains(&age);
             if depth <= 0. || (!trace && !(0.0..lifetime).contains(&age)) {
@@ -904,7 +909,9 @@ impl Fluid {
                     }
                     if age < lifetime && elapsed < 0.4 {
                         let hit = origin + launch * flight;
-                        if ground.height(hit.x, hit.z) < 0. {
+                        if ground.height(hit.x, hit.z) < 0.
+                            && ground.walls.is_none_or(|w| w.contains(hit.x, hit.z))
+                        {
                             // Normal momentum relative to a 5 cm drop at 2 m/s.
                             let momentum = (radius * power / 0.05).powi(3) * launch.y * 0.5;
                             let fade = ((lifetime - age) / 0.08).min(1.);
@@ -1187,35 +1194,40 @@ impl Fluid {
                 pulse(lattice, &mut water, x, z, front, half, amplitude);
             }
         }
-        for &[x, z, age, momentum] in &self.landings {
-            // Small depressions push a rim outwards. Saturate to bound
-            // overlapping impacts from neighbouring tyre probes.
-            let front = 0.09 + age * 1.5;
-            let rise = (age * 40.).min(1.);
-            let amplitude = 0.035 * momentum / (1. + momentum) * rise * (1. - age / 0.4).powi(2);
-            pulse(lattice, &mut water, x, z, front, 0.21, amplitude);
-        }
-        for &[x, z, age, power] in &self.strikes {
-            // Damped cylindrical waves, 4 m/s and 5 Hz (8 samples per cycle).
-            // Smooth the leading lip and taper before the history expires.
-            let front = age * Pool::FRONT_SPEED;
-            let reach = front + 0.2;
-            let amplitude = 0.065 * power * ((1.6 - age) / 0.5).min(1.).powi(2);
-            let left = ((x + 6. - reach) / step) as usize;
-            let right = (((x + 6. + reach) / step) as usize).min(width - 1);
-            let top = ((z + 12. - reach) / step) as usize;
-            let bottom = (((z + 12. + reach) / step) as usize).min(rows - 1);
-            for j in top..=bottom {
-                let dz2 = (j as f32 * step - 12. - z).powi(2);
-                for i in left..=right {
-                    let r = ((i as f32 * step - 6. - x).powi(2) + dz2).sqrt();
-                    let lag = front - r;
-                    if (-0.2..3.2).contains(&lag) {
-                        let edge = (1. + lag * 5.).min(1.);
-                        let tail = (1. - (lag.max(0.) / 3.2).powi(2)).powi(2);
-                        let crest = (lag * std::f32::consts::TAU / 0.8).cos();
-                        water[j * width + i] +=
-                            amplitude * edge * tail * crest / (1. + 3. * r).sqrt();
+        if let Some(walls) = ground.walls {
+            walls.solve(&self.strikes, &self.landings, &mut water);
+        } else {
+            for &[x, z, age, momentum] in &self.landings {
+                // Small depressions push a rim outwards. Saturate to bound
+                // overlapping impacts from neighbouring tyre probes.
+                let front = 0.09 + age * 1.5;
+                let rise = (age * 40.).min(1.);
+                let amplitude =
+                    0.035 * momentum / (1. + momentum) * rise * (1. - age / 0.4).powi(2);
+                pulse(lattice, &mut water, x, z, front, 0.21, amplitude);
+            }
+            for &[x, z, age, power] in &self.strikes {
+                // Damped cylindrical waves, 4 m/s and 5 Hz (8 samples per cycle).
+                // Smooth the leading lip and taper before the history expires.
+                let front = age * Pool::FRONT_SPEED;
+                let reach = front + 0.2;
+                let amplitude = 0.065 * power * ((1.6 - age) / 0.5).min(1.).powi(2);
+                let left = ((x + 6. - reach) / step) as usize;
+                let right = (((x + 6. + reach) / step) as usize).min(width - 1);
+                let top = ((z + 12. - reach) / step) as usize;
+                let bottom = (((z + 12. + reach) / step) as usize).min(rows - 1);
+                for j in top..=bottom {
+                    let dz2 = (j as f32 * step - 12. - z).powi(2);
+                    for i in left..=right {
+                        let r = ((i as f32 * step - 6. - x).powi(2) + dz2).sqrt();
+                        let lag = front - r;
+                        if (-0.2..3.2).contains(&lag) {
+                            let edge = (1. + lag * 5.).min(1.);
+                            let tail = (1. - (lag.max(0.) / 3.2).powi(2)).powi(2);
+                            let crest = (lag * std::f32::consts::TAU / 0.8).cos();
+                            water[j * width + i] +=
+                                amplitude * edge * tail * crest / (1. + 3. * r).sqrt();
+                        }
                     }
                 }
             }
@@ -1725,6 +1737,61 @@ mod tests {
         assert!(residual(29, &wet) > 0.001);
         assert_eq!(residual(29, &dry), 0.);
         assert_eq!(residual(80, &wet), 0.);
+    }
+
+    #[test]
+    fn spray_only_lands_on_open_water_in_a_mounted_basin() {
+        let wall = super::super::BasinWalls::new(|x, _| x < 0.05);
+        let mounted = Ground {
+            walls: Some(&wall),
+            ..Ground::basin()
+        };
+        let run = |ground: &Ground| {
+            let mut fluid = Fluid::default();
+            fluid.solve(
+                ground,
+                &[Probe {
+                    sole: Vec3::NEG_Y * 0.15,
+                    velocity: Vec3::NEG_Y * 4.,
+                    age: 0.6,
+                }],
+                36,
+            );
+            fluid.landings
+        };
+        let mut expected = run(&Ground::basin());
+        assert!(expected.iter().any(|hit| !wall.contains(hit[0], hit[1])));
+        expected.retain(|hit| wall.contains(hit[0], hit[1]));
+        assert!(!expected.is_empty());
+        assert_eq!(run(&mounted), expected);
+    }
+
+    #[test]
+    fn spray_ripples_displace_water_without_crossing_a_thin_divider() {
+        let wall = super::super::BasinWalls::new(|x, _| x.abs() > 0.05);
+        let ground = Ground {
+            walls: Some(&wall),
+            ..Ground::basin()
+        };
+        for tick in [0, 3, 12, 23, 24] {
+            let age = tick as f32 / 60.;
+            let fluid = Fluid {
+                landings: vec![[-0.1, 0., age, 1.], [-0.1, 0.6, age, 1.]],
+                ..Fluid::default()
+            };
+            let pool = fluid.pool(&ground);
+            assert!(pool
+                .levels
+                .chunks_exact(STANDARD.width)
+                .all(|row| row[STANDARD.width / 2..].iter().all(|&y| y == 0.)));
+            assert!(pool.levels.iter().sum::<f32>().abs() < 1e-6);
+            if tick == 0 {
+                for z in [0., 0.6] {
+                    assert!((pool.height(-0.1, z) + 0.0045).abs() < 1e-6);
+                }
+            }
+            assert_eq!(pool.levels.iter().any(|&y| y != 0.), tick < 24);
+        }
     }
 
     #[test]
