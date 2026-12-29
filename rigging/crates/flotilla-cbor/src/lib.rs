@@ -18,11 +18,10 @@
 //!
 //! # Read path
 //!
-//! The message limit is checked first, then `cbor2::validate_slice` checks
-//! well-formedness and UTF-8, then one scan of the raw bytes enforces the
-//! profile's rejects and limits, and only then does `cbor2` deserialize, with
-//! its recursion limit set from [`Limits::max_depth`]. The scan never
-//! allocates from a declared length or count, so a short message claiming a
+//! The message limit is checked first, then one scan of the raw bytes checks
+//! well-formedness and UTF-8 and enforces the profile's rejects and limits,
+//! and only then does `cbor2` deserialize, with its recursion limit set from
+//! [`Limits::max_depth`]. The scan never allocates from a declared length or count, so a short message claiming a
 //! huge array fails without allocating for it.
 
 mod frame;
@@ -208,11 +207,6 @@ pub fn to_vec<T: Serialize + ?Sized>(value: &T, limits: &Limits) -> Result<Vec<u
 pub fn check(bytes: &[u8], limits: &Limits) -> Result<(), Error> {
     if bytes.len() > limits.max_message {
         return Err(Error::detail(ErrorKind::MessageLimit, format!("{} bytes, limit {}", bytes.len(), limits.max_message)));
-    }
-    if let Err(error) = cbor2::validate_slice(bytes) {
-        // The scan names the problem more precisely when it finds one.
-        scan::scan(bytes, limits)?;
-        return Err(Error::from_de(error, limits));
     }
     scan::scan(bytes, limits)
 }
