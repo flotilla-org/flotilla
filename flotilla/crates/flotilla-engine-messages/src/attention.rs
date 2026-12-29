@@ -43,8 +43,6 @@ pub enum Cause {
     AgentUnreachable { vessel: Read },
     /// Crews running on a host have conversations it is not saving.
     ConversationsUnsaved { host: Read },
-    /// A convoy role's vessel was lost before the end of its conversation was saved.
-    ConversationEndLost { role: Read },
     /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
     /// about is where the store holds which session each was typed into.
     Unconfirmed { session: Read, messages: Vec<Read> },
@@ -59,7 +57,7 @@ impl Cause {
             Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
             Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } => TURN_RULES,
             Cause::Stalled { .. } | Cause::VesselFailed { .. } => STALL_JUDGE,
-            Cause::AgentUnreachable { .. } | Cause::ConversationsUnsaved { .. } | Cause::ConversationEndLost { .. } => VESSELS,
+            Cause::AgentUnreachable { .. } | Cause::ConversationsUnsaved { .. } => VESSELS,
         }
     }
 
@@ -69,7 +67,7 @@ impl Cause {
             Cause::ReclaimRefused { subject } | Cause::Stalled { subject } => subject,
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
             Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } | Cause::AgentUnreachable { vessel } => vessel,
-            Cause::DeliveryHeld { role } | Cause::AccountLimit { role } | Cause::ConversationEndLost { role } => role,
+            Cause::DeliveryHeld { role } | Cause::AccountLimit { role } => role,
             Cause::Unconfirmed { session, .. } => session,
             Cause::ConversationsUnsaved { host } => host,
         }
@@ -199,11 +197,6 @@ mod tests {
                 "project:flotilla/convoy:demo/vessel:work",
             ),
             (Cause::ConversationsUnsaved { host: read("host:kiwi") }, "fleet:lab/role:vessels", "host:kiwi"),
-            (
-                Cause::ConversationEndLost { role: read("project:flotilla/convoy:demo/role:coder") },
-                "fleet:lab/role:vessels",
-                "project:flotilla/convoy:demo/role:coder",
-            ),
             (
                 Cause::DeliveryHeld { role: read("project:flotilla/convoy:demo/role:coder") },
                 "fleet:lab/role:turn-rules",

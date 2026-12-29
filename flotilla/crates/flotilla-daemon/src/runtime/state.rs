@@ -278,12 +278,7 @@ impl ControllerRuntimeState {
         let accessed = vessels.access(Arc::clone(self) as Arc<dyn super::ssh_host_vessels::VesselPreparer>, profile, vessel).await;
         let environment = profile.environment_id.as_str();
         match &accessed {
-            Ok(_) => {
-                if self.agent_links.up(environment, Some(vessel)) {
-                    // No receiver is nothing waiting.
-                    let _ = self.agents_answering.send(profile.environment_id.clone());
-                }
-            }
+            Ok(_) => self.agent_links.up(environment, Some(vessel)),
             Err(reason) => self.agent_links.down(environment, Some(vessel), reason),
         }
         accessed

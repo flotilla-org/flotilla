@@ -13,7 +13,7 @@ use tokio::{
 
 use crate::{
     source::ByteSource,
-    stream::{FailedAt, ShipError, Stream},
+    stream::{ShipError, Stream},
 };
 
 /// When chunks are written: once `chunk_bytes` are waiting, once `flush_interval` has passed
@@ -40,19 +40,6 @@ impl Default for Settings {
     }
 }
 
-/// Why a stream is not shipping.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Failure {
-    pub at: FailedAt,
-    pub said: String,
-}
-
-impl From<&ShipError> for Failure {
-    fn from(error: &ShipError) -> Self {
-        Self { at: error.at(), said: error.to_string() }
-    }
-}
-
 /// How a stream's shipping stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -65,10 +52,8 @@ pub struct Progress {
     /// When a flush last completed.
     pub flushed_at: Option<SystemTime>,
     /// Why the last flush or close failed, or the transcript was last unreadable; none once a
-    /// flush succeeds, or an unreadable transcript is read again with nothing left to ship.
-    pub failure: Option<Failure>,
-    /// How many bytes of the transcript, as last read, no confirmed flush has shipped.
-    pub unshipped: u64,
+    /// flush succeeds.
+    pub error: Option<String>,
     /// This launch closed its generation.
     pub closed: bool,
 }
@@ -90,8 +75,8 @@ impl Progress {
     fn record(&mut self, stream: &Stream, failed: Option<&ShipError>, now: SystemTime) {
         self.update(stream);
         match failed {
-            None => (self.flushed_at, self.failure, self.unshipped) = (Some(now), None, 0),
-            Some(error) => self.failure = Some(error.into()),
+            None => (self.flushed_at, self.error) = (Some(now), None),
+            Some(error) => self.error = Some(error.to_string()),
         }
     }
 }
@@ -143,33 +128,17 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                     let due = match source.transcript().await {
                         Ok(Some(file)) => {
                             let pending = stream.pending(&file);
-                            let mut unread = false;
-                            progress.send_if_modified(|progress| {
-                                unread = progress.failure.as_ref().is_some_and(|failure| failure.at == FailedAt::Transcript);
-                                let recovered = unread && pending == 0;
-                                if recovered {
-                                    progress.failure = None;
-                                }
-                                std::mem::replace(&mut progress.unshipped, pending) != pending || recovered
-                            });
                             pending >= settings.chunk_bytes as u64
-                                || (pending > 0 && (unread || turn_ended || flushed.elapsed() >= settings.flush_interval))
+                                || (pending > 0 && (turn_ended || flushed.elapsed() >= settings.flush_interval))
                         }
-                        Ok(None) => {
-                            // Read again, and there is nothing to ship.
-                            progress.send_if_modified(|progress| {
-                                let unread = progress.failure.take_if(|failure| failure.at == FailedAt::Transcript).is_some();
-                                std::mem::take(&mut progress.unshipped) > 0 || unread
-                            });
-                            false
-                        }
+                        Ok(None) => false,
                         Err(error) => {
-                            let failure = Failure::from(&ShipError::Source(error));
+                            let error = ShipError::Source(error).to_string();
                             progress.send_if_modified(|progress| {
-                                let changed = progress.failure.as_ref() != Some(&failure);
+                                let changed = progress.error.as_ref() != Some(&error);
                                 if changed {
-                                    tracing::warn!(stream = %stream.key().prefix(), error = %failure.said, "session log: transcript unreadable");
-                                    progress.failure = Some(failure);
+                                    tracing::warn!(stream = %stream.key().prefix(), %error, "session log: transcript unreadable");
+                                    progress.error = Some(error);
                                 }
                                 changed
                             });

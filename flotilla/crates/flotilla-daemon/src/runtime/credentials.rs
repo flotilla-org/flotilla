@@ -22,7 +22,6 @@ use flotilla_resources::{
 };
 use tracing::{info, warn};
 
-use super::credential_delivery::Delivery;
 use super::state::ControllerRuntimeState;
 
 /// Staging and launch resolve the same adapter defaults, delivered values, and
@@ -104,16 +103,13 @@ impl WorkCredentialReconciler for RuntimeWorkCredentialReconciler {
         if state.credential_store.is_none() {
             return Ok(());
         }
-        // One owed is answered: the turn it is for waits for it.
-        state.credential_events.deliver_once_started(environment_ref).await.map(|_| ())
+        state.credential_events.deliver_once_started(environment_ref).await
     }
 
-    async fn ledger_delivery_environment(&self, _namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
+    async fn ledger_delivery_environment(&self, namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
+        self.reconcile(namespace, environment_ref).await?;
         let state = self.state.upgrade().ok_or_else(|| "credential controller is unavailable".to_string())?;
         let store = state.credential_store.as_ref().ok_or("credential store is unavailable")?;
-        if state.credential_events.deliver_once_started(environment_ref).await? == Delivery::Owed {
-            return Err(format!("environment {environment_ref} cannot be reached yet; its credentials are not delivered"));
-        }
         store.ledger_delivery_environment(environment_ref).await
     }
 }

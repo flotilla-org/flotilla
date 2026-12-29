@@ -29,24 +29,6 @@ pub enum ShipError {
     Stopped,
 }
 
-/// What a stream's shipping failed at: what a reader of the failure would look at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FailedAt {
-    /// Reading the transcript where the harness writes it.
-    Transcript,
-    /// Writing to the store, or reading back what it holds of the stream.
-    Store,
-}
-
-impl ShipError {
-    pub fn at(&self) -> FailedAt {
-        match self {
-            Self::Source(_) => FailedAt::Transcript,
-            Self::Store(_) | Self::Unreadable { .. } | Self::Raced | Self::Stopped => FailedAt::Store,
-        }
-    }
-}
-
 impl fmt::Display for ShipError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

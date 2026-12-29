@@ -214,25 +214,3 @@ async fn told_stall_is_noted_again_after_a_restart() {
     assert!(case.stalled().is_none(), "the new turn closes the stall");
     assert!(stall_attentions(&case).await.is_empty(), "and withdraws its attention");
 }
-
-// Behaviour: a convoy that ends while a nudge to its idle crew is on its way leaves nothing behind:
-// the nudge is refused for the convoy's end, which is no stall and nothing a person can act on.
-#[tokio::test(start_paused = true)]
-async fn a_nudge_refused_by_its_convoys_end_tells_no_one() {
-    let case = idle_nudge_scenario().await;
-    *case.delivery.ends.lock().expect("the launch that ends") = Some((case.home.clone(), case.work.clone()));
-    let start = flotilla_resources::clock::now();
-    for second in [0, 900, 960] {
-        // The pass that nudges reads the convoy before it ends.
-        observe_actor(&case, &case.wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
-        if case.convoy().is_over() {
-            break;
-        }
-    }
-    assert!(case.convoy().is_over(), "the convoy ended as its crew was nudged");
-    // A message withdrawn a moment later was still a notice: none is ever sent.
-    let sent = case.surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("stored messages");
-    let sent: Vec<_> = sent.iter().filter(|message| message.spec.sender.ends_with("/role:stall-judge")).collect();
-    assert!(sent.is_empty(), "a person is told of an ended convoy: {sent:?}");
-    assert!(case.convoy().notes.stalls.is_empty(), "an ended convoy is noted stalled: {:?}", case.convoy().notes.stalls);
-}

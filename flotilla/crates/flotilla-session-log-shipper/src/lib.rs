@@ -43,6 +43,6 @@ pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
 pub use read::{read, Generation, ReadError};
 pub use rebuild::{restore_set, Restored};
 pub use shipped::Shipped;
-pub use shipper::{spawn, Failure, Progress, Settings, Shipping};
+pub use shipper::{spawn, Progress, Settings, Shipping};
 pub use source::{ByteSource, SourceFile};
-pub use stream::{FailedAt, ShipError, Stream};
+pub use stream::{ShipError, Stream};
