@@ -76,6 +76,14 @@ EXTRA_FEATURES = {"hegeltest": ["static-engine"]}
 for key, entry in want.items():
     entry["features"].update(EXTRA_FEATURES.get(key[0], []))
 
+# Proc macros that only wasm32 crates use: they run on the machine that builds, and Buck
+# configures a web build's graph on every platform, so Reindeer has to resolve them for all.
+HOST_MACROS = {"worker-macros": ["queue"]}
+for p in everything:
+    if p["name"] in HOST_MACROS:
+        key = (p["name"], p["version"], p["source"])
+        want.setdefault(key, {"features": set(HOST_MACROS[p["name"]]), "default": True, "targets": {None}})
+
 by_name = collections.defaultdict(list)
 for key in want:
     by_name[key[0]].append(key)
