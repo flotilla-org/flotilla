@@ -1030,7 +1030,7 @@ mod flows {
     /// The tablet's side lost, but james kept that it had added sam. Settling again mustn't end that.
     #[test]
     fn what_was_kept_of_the_side_that_lost_stays() {
-        for by in ["james", "robert"] {
+        for (by, left_out_first) in [("james", false), ("james", true), ("robert", false), ("robert", true)] {
             let Lab { mut keeper, robert, james, lab, .. } = lab();
             let mut other = common::keeper();
             other.receive(everything(&keeper)).expect("memory");
@@ -1041,6 +1041,10 @@ mod flows {
             let sams = add_person(&mut other, &lab, (&robert, "tablet"), (&sam, "sam"), "sam");
             let laptops = keep(&mut keeper, laptops);
             keeper.receive(everything(&other)).expect("memory");
+            if left_out_first {
+                settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&laptops));
+                assert_eq!(keeper.member(&lab, &sam), None);
+            }
             settle_keeping(&mut keeper, &lab, (&james, "studio"), &robert, Some(&laptops), &[sams]);
             assert!(keeper.member(&lab, &sam).is_some());
             assert_eq!(keeper.unsettled(&lab).count(), 0);
