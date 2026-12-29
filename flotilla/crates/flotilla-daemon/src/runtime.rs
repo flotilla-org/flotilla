@@ -1652,9 +1652,8 @@ fn spawn_convoy_controller(
             .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
-                daemon.lifecycle_reads(),
-                surface.listed(),
-                surface.listed(),
+                surface.keyed(),
+                surface.keyed(),
                 &namespace_string,
             ));
             let home = Arc::clone(daemon.engine_convoys());
