@@ -223,7 +223,12 @@ Surface budV(uint v,uint i){
     let seed=j+100.*float(kind(l));
     let r=sqrt((j+3.)/float(BUDS+3u))*.97;
     let a=j*2.39996+.6*hash(seed);
-    let d=r*float2(cos(a),sin(a));
+    var d=r*float2(cos(a),sin(a));
+    // Keep the broad harbour crowns either side of the passenger's feet.
+    if(kind(l)==3u&&d.y>0.){
+        let clear=smoothstep(.22,.44,d.y)*(1.-smoothstep(.72,.91,d.y));
+        d.x+=sign(d.x)*clear*max(.25-abs(d.x),0.);
+    }
     let foot=hill(L,d);
     let path=abs(d.x-.16*sin(d.y*4.2)*saturate(d.y*2.));
     var grow=smoothstep(.27,.34,r)*smoothstep(.17,.25,path+(d.y<0.||r>.75?1.:0.));
@@ -288,12 +293,15 @@ Spine spine(uint l,uint j){
     let side=(j&1u)==0u?-1.:1.;
     let up=L.body.w;
     if(j<2u){
-        let shiver=.012*sin(L.beat.w*46.+side)*smoothstep(.9,1.,up);
+        // The paw at the mouth is last up and first down. Keep both
+        // endpoints fixed as the wrists pass through the stretch.
+        let wrist=up+side*.51*up*(1.-up);
+        let shiver=.012*sin(L.beat.w*46.+side)*smoothstep(.9,1.,wrist);
         let wide=L.body.y;
         // The shoulder rides on the skin, clear of whatever is behind the cheek.
         s.a=onto(L,float2(side*2.1,lerp(-.35,.10,up)),1.)+float3(side*.035,0.,0.);
-        s.c=lerp(float3(side*.40*wide,.21,.36),float3(side*(.64+shiver),1.12+.12*L.body.x+shiver,.02),up);
-        s.b=lerp(float3(side*.62*wide,.24,.20),float3(side*.74,.78,.06),up);
+        s.c=lerp(float3(side*.40*wide,.21,.36),float3(side*(.64+shiver),1.12+.12*L.body.x+shiver,.02),wrist);
+        s.b=lerp(float3(side*.62*wide,.24,.20),float3(side*.74,.78,.06),lerp(up,wrist,.55));
         // One paw tries to hold the yawn in. It escapes just before
         // both arms fling wide. Keep the elbow outside the cheek.
         if(j==0u){

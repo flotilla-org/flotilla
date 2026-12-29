@@ -30,14 +30,14 @@ const fn yawn(start: f32, part: f32, full: f32, close: f32) -> Yawn {
 // The sleeper yawns twice a loop: once small, at the start, and once a hundred
 // million times the size, when we arrive outside.
 const SHOW: [&[Yawn]; WORLDS as usize] = [
-    &[yawn(2.6, 1.0, 2.7, 3.7), yawn(19.4, 0.6, 1.9, 4.8)],
-    &[yawn(8.6, 2.5, 3.6, 8.4)],
-    &[yawn(13.2, 0.8, 2.4, 6.0)],
-    &[yawn(15.35, 0.95, 1.95, 5.65)],
-    &[yawn(16.7, 0.6, 1.8, 5.4)],
-    &[yawn(17.5, 0.6, 1.8, 5.4)],
-    &[yawn(18.2, 0.6, 1.8, 5.4)],
-    &[yawn(18.8, 0.6, 1.8, 5.4)],
+    &[yawn(2.1, 1.0, 2.7, 3.7), yawn(19.4, 0.6, 1.9, 4.8)],
+    &[yawn(8.1, 2.5, 3.6, 8.4)],
+    &[yawn(12.7, 0.8, 2.4, 6.0)],
+    &[yawn(14.85, 0.95, 1.95, 5.65)],
+    &[yawn(16.2, 0.6, 1.8, 5.4)],
+    &[yawn(17.0, 0.6, 1.8, 5.4)],
+    &[yawn(17.85, 0.6, 1.8, 5.4)],
+    &[yawn(18.65, 0.6, 1.8, 5.4)],
 ];
 
 pub fn ease(t: f32, a: f32, b: f32) -> f32 {
@@ -122,9 +122,11 @@ pub fn level(n: i32, t: f32) -> [f32; 20] {
     let grow = 7.7 * o.powf(1.25);
     let round = 1. - hole * 1.05 - (o * 0.9).min(0.10);
 
+    // The nightcap drags behind the paws, then the pompom swings back.
     let cap = |s: f32| {
+        let s = if kind == 0 { s - 0.14 } else { s };
         ease(s, 1.0, y.full + 0.1) - ease(s, y.close + 0.05, y.close + 0.7)
-            + 0.22 * spring(s - y.full, 9., 2.4)
+            + 0.22 * spring(s - y.full - 0.06, 9., 2.4)
             - 0.30 * spring(s - y.close - 0.5, 8., 2.2)
     };
     let breath = {
@@ -167,27 +169,29 @@ pub fn level(n: i32, t: f32) -> [f32; 20] {
 /// Roll between one world and the next. The nest coils as it gathers speed.
 pub fn lean(t: f32) -> f32 {
     let t = t.rem_euclid(SECONDS);
-    0.40 * (ease(t, 16.9, 19.8) - ease(t, 21.0, 23.1))
+    0.29 * (ease(t, 16.4, 19.5) - ease(t, 20.5, 23.1))
 }
 
 /// Scale of the picture, in levels. Whole numbers frame one performer.
 pub fn zoom(t: f32) -> f32 {
+    // Spend half a second from the opening hold on the last three
+    // crossings. Give the harbour the longest view before the final climb.
     const KEYS: [(f32, f32); 18] = [
         (0., 0.),
-        (2.4, 0.),
-        (5.4, -0.035),
-        (8., 0.),
-        (11.4, 0.),
-        (12., 0.03),
-        (14.1, 1.),
-        (15.1, 1.045),
-        (16.9, 2.),
-        (17.3, 2.06),
-        (18.6, 3.),
-        (19.5, 4.),
-        (20.2, 5.),
-        (20.85, 6.),
-        (21.5, 7.),
+        (1.9, 0.),
+        (4.9, -0.035),
+        (7.5, 0.),
+        (10.9, 0.),
+        (11.5, 0.03),
+        (13.6, 1.),
+        (14.6, 1.045),
+        (16.4, 2.),
+        (16.8, 2.06),
+        (18.1, 3.),
+        (19.0, 4.),
+        (19.8, 5.),
+        (20.7, 6.),
+        (21.58, 7.),
         (23., 8.),
         (24., 8.),
         (SECONDS, 8.),
@@ -249,6 +253,12 @@ mod tests {
         let run = times().filter(|t| (12. ..=24.).contains(t)).map(zoom);
         let run: Vec<f32> = run.collect();
         assert!(run.windows(2).all(|w| w[1] >= w[0] - 1e-5));
+    }
+
+    #[test]
+    fn harbour_stays_in_frame_on_the_return() {
+        let harbour = times().filter(|&t| (zoom(t) - 6.).abs() <= 0.25);
+        assert!(harbour.count() >= 26);
     }
 
     #[test]
