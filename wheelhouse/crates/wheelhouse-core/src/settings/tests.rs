@@ -411,7 +411,7 @@ fn a_mistake_is_reported_with_its_line_and_the_rest_loads() {
     let settings = loaded(&FILE.replace("main+l", "main+banana").replace("font_size 13", "font_size big"));
     assert_eq!(
         settings.you().report("you.kdl").unwrap(),
-        "you.kdl, line 3: \"font_size big\" can't be read. There is 1 more like it. The rest is in use, and nothing is saved there until it's fixed."
+        "you.kdl, line 3: \"font_size big\" can't be read.\nThe rest is in use, and nothing is saved there until it's fixed. There is 1 more like it."
     );
     assert_eq!(settings.you().problems()[1].line, 10);
     let settings = loaded(FILE.trim_end().trim_end_matches('}'));

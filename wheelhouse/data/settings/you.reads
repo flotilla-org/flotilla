@@ -8,4 +8,4 @@ color tab recessed 191919ff
 shortcut goto_line main+l
 shortcut open ctrl+alt+o
 shortcut open main+o
-report you.kdl, line 6: "tab_width = 4" can't be read. There is 1 more like it. The rest is in use, and nothing is saved there until it's fixed.
+report you.kdl, line 6: "tab_width = 4" can't be read. The rest is in use, and nothing is saved there until it's fixed. There is 1 more like it.

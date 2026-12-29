@@ -393,7 +393,7 @@ fn a_persons_settings_read_as_they_do_in_the_app() {
     for line in include_str!("../../../data/settings/you.reads").lines() {
         let (what, rest) = line.split_once(' ').unwrap();
         match what {
-            "report" => assert_eq!(settings.report("you.kdl").as_deref(), Some(rest)),
+            "report" => assert_eq!(settings.report("you.kdl").map(|report| report.replace('\n', " ")).as_deref(), Some(rest)),
             // A page has no theme colors yet.
             "color" => {}
             "shortcut" => {
