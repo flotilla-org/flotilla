@@ -851,6 +851,33 @@ fn every_list_during_repeated_updates_has_every_session() {
     }
 }
 
+// A client can reach a process just before a newer one takes its place, and be
+// answered just after. What that process has left is not the daemon's list: to
+// Flotilla, a session missing from a list is gone (flotilla-org/flotilla#5614).
+#[test]
+fn a_replaced_process_sends_a_list_to_the_newest_one() {
+    use std::io::{Read, Write};
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    // The one that stays keeps the replaced process running.
+    for id in ["kept", "moved"] {
+        root.launch_shell(id);
+    }
+    let replaced = std::fs::read_link(root.path().join("default/socket")).unwrap();
+    root.run_with(
+        &["server", "handover", "--json"],
+        &[("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not today"), ("CLEAT_TEST_TRANSFER_REFUSE_ID", "kept")],
+    );
+    let mut client = std::os::unix::net::UnixStream::connect(root.path().join("default").join(replaced)).unwrap();
+    client.write_all(b"GET /sessions HTTP/1.1\r\nHost: cleat\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 421 "), "{answer}");
+    // The newest process still learns from it what stayed.
+    let listed = root.listed("default");
+    assert!(listed.contains("kept") && listed.contains("moved"), "{listed}");
+}
+
 #[test]
 fn a_session_that_stays_is_reachable_at_the_same_address() {
     let root = Root::new();
