@@ -28,10 +28,8 @@ struct State<R: Resource> {
     records: BTreeMap<(String, String), Record<R>>,
     /// The version of each record this build cannot read, by name and home: none is in `records`.
     unread: BTreeMap<(String, String), u64>,
-    /// Each home's changes, in order: the name each touched.
+    /// Each home's changes, in order: the name each touched and what happened to it.
     log: BTreeMap<String, Vec<(String, Happened)>>,
-    /// How many of each home's entries are gone from the front of its log.
-    compacted: BTreeMap<String, u64>,
     subscribers: Vec<futures::channel::mpsc::UnboundedSender<()>>,
 }
 
@@ -51,13 +49,7 @@ impl<R: Resource> MemoryRecords<R> {
         Self {
             home: home.to_owned(),
             profile,
-            state: Mutex::new(State {
-                records: BTreeMap::new(),
-                unread: BTreeMap::new(),
-                log: BTreeMap::new(),
-                compacted: BTreeMap::new(),
-                subscribers: Vec::new(),
-            }),
+            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeMap::new(), log: BTreeMap::new(), subscribers: Vec::new() }),
         }
     }
 
@@ -108,12 +100,6 @@ impl<R: Resource> MemoryRecords<R> {
         state.records.remove(&key);
         state.unread.remove(&key);
         Self::logged(&mut state, home, name, Happened::Deleted);
-    }
-
-    /// Every entry in the log so far is gone: a position before now no longer resumes.
-    pub fn compact(&self) {
-        let mut state = self.state();
-        state.compacted = state.log.iter().map(|(home, log)| (home.clone(), log.len() as u64)).collect();
     }
 
     fn logged(state: &mut State<R>, home: &str, name: &str, what: Happened) {
@@ -198,9 +184,6 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
             let read = position.homes.get(home).copied().unwrap_or_default();
             if read > log.len() as u64 {
                 return Ok(Since::Expired(format!("{home}'s log is behind the position")));
-            }
-            if state.compacted.get(home).is_some_and(|floor| read < *floor) {
-                return Ok(Since::Expired(format!("{home}'s log no longer reaches back to the position")));
             }
             let since = log.iter().skip(read as usize).cloned();
             changes.extend(since.map(|(name, what)| Change { name, home: home.clone(), what }));

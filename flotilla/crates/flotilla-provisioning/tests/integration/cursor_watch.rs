@@ -305,5 +305,5 @@ async fn the_resource_watch_says_added_modified_and_deleted() {
     let [Ok(deleted)] = &drain(&mut watch).await[..] else { panic!("one event") };
     assert_eq!((&deleted["type"], &deleted["object"]["metadata"]["name"]), (&"DELETED".into(), &"app".into()));
     let version = deleted["object"]["metadata"]["resourceVersion"].as_str().expect("a version");
-    here.kinds.follow_from(NS, version).await.expect("a watch resumes from a deletion");
+    drop(here.kinds.follow_from(NS, version).await.expect("a watch resumes from a deletion"));
 }
