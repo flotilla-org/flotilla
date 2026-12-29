@@ -504,13 +504,16 @@ impl EngineVessels {
     }
 }
 
-/// The vessels at `home` that serve one of `convoys`.
+/// The vessels at `home` that serve one of `convoys`; one whose convoy does not read is left out, as a
+/// listing leaves it.
 pub(super) fn serving(read: &impl EngineRead, convoys: &HashSet<String>, home: &str) -> Result<Vec<Identity>, flotilla_schema::ReadError> {
     let mut vessels = Vec::new();
     for vessel in read.every_at::<VesselSpec>(home)? {
         let vessel = vessel?;
-        if convoys.contains(vessel.get(VesselSpec::CONVOY)?.name) {
-            vessels.push(vessel.identity());
+        match vessel.get(VesselSpec::CONVOY) {
+            Ok(convoy) if convoys.contains(convoy.name) => vessels.push(vessel.identity()),
+            Ok(_) | Err(flotilla_schema::ReadError::Unreadable { .. }) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(vessels)

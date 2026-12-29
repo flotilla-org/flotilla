@@ -47,9 +47,9 @@ use super::{
     checkouts::spec_of,
     clone_actuator::{classify, environment_host_name, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::live,
+    environment_actuator::{environment_realised, live},
     launch_log::StagedFacts,
-    reads::{failures_of, keyed, label_of, newest_found, ReadError, Reading, StoreReads, View},
+    reads::{failures_of, keyed, newest_found, ReadError, Reading, StoreReads, View},
 };
 use crate::{
     checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
@@ -275,6 +275,7 @@ struct HeldConvoy {
 }
 
 fn held_convoy(read: &Reading, convoy: &Identity) -> Result<Option<HeldConvoy>, ReadError> {
+    read.readable(convoy)?;
     let state = read.views().in_place();
     let Some(held) = state.get::<ConvoySpec>(&convoy.name, &convoy.home)? else { return Ok(None) };
     let written = read.views().cause(CONVOY, &convoy.name, &convoy.home).map(|cause| cause.seq);
@@ -996,8 +997,7 @@ where
 
     fn usability(&self, read: &Reading, request: &CheckoutRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
+        let realised = environment_realised(read, environment)?;
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,

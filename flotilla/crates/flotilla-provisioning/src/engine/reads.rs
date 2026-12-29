@@ -195,6 +195,13 @@ impl Reading {
         Ok(self.read.found(name, home)?)
     }
 
+    /// Refused, naming `record`, while this build cannot decode it. What a judgement leads to reads
+    /// more of a record than the judgement does: a launch let through on its convoy's state alone
+    /// fails for good on what else of the convoy does not read, where a refused one waits for it.
+    pub fn readable(&self, record: &Identity) -> Result<(), ReadError> {
+        self.read.unreadable(record.kind, &record.name, &record.home).map_or(Ok(()), |unreadable| Err(unreadable.error().into()))
+    }
+
     /// Every resource of kind `K` homed at `home`.
     pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Result<Selected<Found<K>>, ReadError> {
         Ok(self.read.every(home)?)
