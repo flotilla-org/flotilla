@@ -47,7 +47,7 @@ mod tests {
         engine::{Batch, Entry, EntryLog},
         ChangeHeader, Timestamp,
     };
-    use flotilla_schema_sqlite::{LogOptions, SqliteLog};
+    use flotilla_schema_sqlite::{SharedOptions, SqliteLog};
 
     use super::Tail;
 
@@ -60,7 +60,7 @@ mod tests {
     #[tokio::test]
     async fn a_tail_wakes_once_the_log_moves_past_the_position() {
         let dir = tempfile::tempdir().expect("temporary directory");
-        let log: Arc<SqliteLog> = Arc::new(SqliteLog::open(&dir.path().join("engine.sqlite"), LogOptions::default()).expect("open"));
+        let log: Arc<SqliteLog> = Arc::new(SqliteLog::open(&dir.path().join("engine.sqlite"), SharedOptions::default()).expect("open"));
         let tail = Arc::new(Tail::new(&*log));
         let waiting = {
             let (log, tail) = (Arc::clone(&log), Arc::clone(&tail));

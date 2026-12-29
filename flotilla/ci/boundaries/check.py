@@ -91,7 +91,9 @@ SCHEMA = SCHEMA_LEAVES | {"flotilla-schema-derive"}
 ONLY_REACHES = {
     "flotilla-schema-derive": SCHEMA_LEAVES,
     "flotilla-schema": SCHEMA,
-    "flotilla-schema-sqlite": SCHEMA | {"flotilla-schema"},
+    # rigging#117: the engine log's file is opened and written through rigging-sqlite, which reaches
+    # rigging-process on Windows for this account's identity. The crates above it hold no file.
+    "flotilla-schema-sqlite": SCHEMA | {"flotilla-schema", "rigging-sqlite", "rigging-process"},
     "flotilla-state-machines": SCHEMA | {"flotilla-schema"},
 }
 ANCHOR = "flotilla-build-features"

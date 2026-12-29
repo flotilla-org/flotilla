@@ -1083,6 +1083,8 @@ struct Rounds {
     /// The PR's record.
     name: String,
     launch: String,
+    /// Holds the directory the store is in: a test that lets go of it early removes the file, and
+    /// a read that then needs another connection fails.
     home: Arc<EngineHome>,
 }
 
@@ -1255,7 +1257,7 @@ fn custom_checks_rules_deliver_pending_once(tc: hegel::TestCase) {
     let predicate = if tc.draw(hegel::generators::booleans()) { "$cr.checks == pending" } else { "$cr.checks != pass" };
     let phase = if tc.draw(hegel::generators::booleans()) { CrewWorkPhase::Working } else { CrewWorkPhase::Interrupted };
     tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime").block_on(async {
-        let Rounds { surface, wake, actuator, name, launch, .. } = review_rounds_fixture(phase, Some(predicate)).await;
+        let Rounds { surface, wake, actuator, name, launch, home: _home } = review_rounds_fixture(phase, Some(predicate)).await;
         let row = turn_row(&wake, "custom-pending").await;
         let records = surface.listed::<ChangeRequest>();
         let record = records.get("flotilla", &name).await.expect("PR");

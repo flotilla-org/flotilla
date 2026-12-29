@@ -70,6 +70,14 @@ class Rules(unittest.TestCase):
         self.refused("flotilla-schema", "flotilla-paths", flotilla_schema={"flotilla-cbor"}, flotilla_cbor={"flotilla-paths"}, flotilla_paths=set())
         self.refused("flotilla-schema-derive", "flotilla-schema", flotilla_schema_derive={"flotilla-schema"}, flotilla_schema=set())
 
+    def test_only_the_sqlite_schema_crate_reaches_rigging_sqlite(self):
+        file = {"rigging_sqlite": {"rigging-process"}, "rigging_process": set()}
+        self.kept(flotilla_schema_sqlite={"rigging-sqlite"}, **file)
+        for schema in ("flotilla_schema_derive", "flotilla_schema"):
+            errors = check.violations(tree(**{schema: {"rigging-sqlite"}}, **file))
+            self.assertEqual([e.split(";")[0] for e in errors],
+                             [f"{schema.replace('_', '-')}: must not reach {name}" for name in ("rigging-process", "rigging-sqlite")])
+
     def test_only_named_crates_may_depend_on_these(self):
         for target, allowed in check.ONLY_FROM.items():
             with self.subTest(target=target):
