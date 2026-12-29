@@ -1141,7 +1141,7 @@ pub struct TerminalHandle {
 struct TerminalEffects {
     reply_buf: Vec<u8>,
     session_reply_buf: Vec<u8>,
-    clipboard: crate::clipboard::ClipboardQueue,
+    clipboard: cleat_protocol::clipboard::ClipboardQueue,
     program_status: crate::program_status::ProgramStatusTracker,
     // A seen flag, not render dirtiness: known empty title is Some(""); unseen is None.
     title_observed: bool,
@@ -1314,7 +1314,7 @@ unsafe extern "C" fn clipboard_write_trampoline(_terminal: GhosttyTerminal, user
             if content.mime.ptr.is_null()
                 || content.mime.len > 64
                 || content.data.ptr.is_null()
-                || content.data.len > crate::clipboard::MAX_CLIPBOARD_PAYLOAD
+                || content.data.len > cleat_protocol::clipboard::MAX_CLIPBOARD_PAYLOAD
             {
                 return 4;
             }
@@ -1336,7 +1336,7 @@ unsafe extern "C" fn clipboard_write_trampoline(_terminal: GhosttyTerminal, user
             }
             Some(text.to_owned())
         };
-        let event = crate::clipboard::ClipboardEvent {
+        let event = cleat_protocol::clipboard::ClipboardEvent {
             session_epoch: [0; 16],
             connection_epoch: 0,
             sequence: 0,
@@ -1632,7 +1632,7 @@ impl TerminalHandle {
         Ok(())
     }
 
-    pub fn drain_clipboard(&mut self) -> (Vec<crate::clipboard::ClipboardEvent>, u64) {
+    pub fn drain_clipboard(&mut self) -> (Vec<cleat_protocol::clipboard::ClipboardEvent>, u64) {
         let events = std::iter::from_fn(|| self.effects.clipboard.pop()).collect();
         let dropped = std::mem::take(&mut self.effects.clipboard.dropped);
         (events, dropped)

@@ -1,3 +1,4 @@
+use cleat_protocol::protocol::ChildExit;
 use std::{
     env,
     ffi::{CString, OsStr, OsString},
@@ -64,7 +65,7 @@ struct AdoptedChild {
 /// thread must not fork in the window where the new master fd exists without
 /// close-on-exec, or its child inherits a copy of this master past its exec
 /// and this master's close is never the PTY's last close. The daemon
-/// serializes session creates in practice, but `provider_ffi` embedders may
+/// serializes session creates in practice, but `host_ffi` embedders may
 /// spawn sessions from multiple threads.
 static SPAWN_CLOEXEC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -128,9 +129,9 @@ impl PtyChild {
 
     /// The child's exit, if it has ended. Owned children are reaped here;
     /// adopted ones are observed.
-    pub fn exit_state(&self) -> Result<Option<super::ChildExit>, String> {
+    pub fn exit_state(&self) -> Result<Option<ChildExit>, String> {
         match &self.ownership {
-            ChildOwnership::Owned => Ok(self.exited()?.as_ref().map(|status| super::ChildExit::Code(exit_code_from_wait_status(status)))),
+            ChildOwnership::Owned => Ok(self.exited()?.as_ref().map(|status| ChildExit::Code(exit_code_from_wait_status(status)))),
             ChildOwnership::Released => Ok(None),
             ChildOwnership::Adopted(adopted) if !adopted.armed => Ok(None),
             ChildOwnership::Adopted(adopted) => adopted.exit_state(self.pid),
@@ -261,8 +262,7 @@ fn killpg_ignoring_dead(pgid: Pid, signal: Signal) -> Result<(), String> {
 }
 
 impl AdoptedChild {
-    fn exit_state(&self, pid: Pid) -> Result<Option<super::ChildExit>, String> {
-        use super::ChildExit;
+    fn exit_state(&self, pid: Pid) -> Result<Option<ChildExit>, String> {
         let Some(observer) = &self.observer else {
             // A vanished pid is the only evidence, and says nothing of a status.
             return Ok(self.observed_exit(pid).then_some(ChildExit::Unknown));

@@ -1,7 +1,7 @@
 // Integration probe for the same C ABI consumed by Wheelhouse.
 // Usage: probe inprocess|daemon 'producer command' [existing-session-id]
 // Daemon mode uses CLEAT_RUNTIME_DIR and daemon name wh-image-baseline.
-#include <cleat_provider.h>
+#include <cleat_host.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,12 +67,16 @@ int main(int argc, char **argv) {
                                      .command = (const uint8_t *)argv[2],
                                      .command_len = strlen(argv[2]),
                                      .record = true};
+  cleat_attach_desc attach_desc = {.cols = 100,
+                                   .rows = 40,
+                                   .cell_width_px = 10,
+                                   .cell_height_px = 20};
   if (argc > 3) {
-    session_desc.id = (const uint8_t *)argv[3];
-    session_desc.id_len = strlen(argv[3]);
+    attach_desc.id = (const uint8_t *)argv[3];
+    attach_desc.id_len = strlen(argv[3]);
   }
   cleat_session *session = argc > 3
-                               ? cleat_session_attach(provider, &session_desc)
+                               ? cleat_session_attach(provider, &attach_desc)
                                : cleat_session_create(provider, &session_desc);
   if (!session)
     return 4;
@@ -94,10 +98,10 @@ int main(int argc, char **argv) {
     if (i == 200 && daemon) {
       cleat_str id = {0};
       cleat_session_id(session, &id);
-      session_desc.id = id.ptr;
-      session_desc.id_len = id.len;
+      attach_desc.id = id.ptr;
+      attach_desc.id_len = id.len;
       second_provider = cleat_provider_open(&provider_desc);
-      second_session = cleat_session_attach(second_provider, &session_desc);
+      second_session = cleat_session_attach(second_provider, &attach_desc);
     }
     if (second_session)
       poll_view(second_session, i < 400 ? &second_counts : &reconnected);
@@ -106,7 +110,7 @@ int main(int argc, char **argv) {
       cleat_session_destroy(second_session);
       cleat_provider_close(second_provider);
       second_provider = cleat_provider_open(&provider_desc);
-      second_session = cleat_session_attach(second_provider, &session_desc);
+      second_session = cleat_session_attach(second_provider, &attach_desc);
     }
     usleep(10000);
   }

@@ -659,7 +659,7 @@ fn a_previous_protocol_peer_keeps_one_view_per_channel() {
 }
 
 mod c_api {
-    use cleat::provider_ffi::*;
+    use cleat::host_ffi::*;
 
     use super::*;
 
@@ -776,7 +776,7 @@ mod c_api {
             // and counts for nothing until its first view opens.
             let attached = cleat_session_attach(
                 provider,
-                &CleatSessionDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), role: CLEAT_ROLE_NO_VIEW, ..Default::default() },
+                &CleatAttachDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), role: CLEAT_ROLE_NO_VIEW, ..Default::default() },
             );
             assert!(!attached.is_null());
             std::thread::sleep(Duration::from_millis(300));

@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{provider_ffi::*, runtime::RuntimeLayout, server::SessionService};
+use cleat::{host_ffi::*, runtime::RuntimeLayout, server::SessionService};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -210,7 +210,7 @@ fn embedded_holder_child() {
         });
         let session = cleat_session_attach(
             provider,
-            &CleatSessionDesc { cols: 80, rows: 24, id: b"moving".as_ptr(), id_len: 6, ..Default::default() },
+            &CleatAttachDesc { cols: 80, rows: 24, id: b"moving".as_ptr(), id_len: 6, ..Default::default() },
         );
         assert!(!session.is_null());
         assert!(cleat_session_adopt(session));

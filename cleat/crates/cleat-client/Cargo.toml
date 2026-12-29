@@ -1,0 +1,25 @@
+[package]
+name = "cleat-client"
+version = "0.1.0"
+edition = "2021"
+description = "A client of a Cleat daemon for the desktop, devices and the browser"
+license = "Apache-2.0 OR MIT"
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+# Open the image files a daemon on this machine offers, and lend images to
+# other processes as shared memory.
+local-images = ["cleat-protocol/local-images", "dep:libc", "dep:uuid"]
+
+[dependencies]
+cleat-protocol = {workspace = true}
+httparse = {workspace = true}
+libc = {workspace = true, optional = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+uuid = {workspace = true, features = ["v4"], optional = true}
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"]}

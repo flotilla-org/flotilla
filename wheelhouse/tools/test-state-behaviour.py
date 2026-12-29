@@ -52,8 +52,9 @@ parser.add_argument('--binary', type=Path, help='the compiled harness (//wheelho
 parser.add_argument('--fake-tables', type=Path, help="binnacle-testkit's fake-tables binary")
 parser.add_argument('--core-include', type=Path,
                     default=ROOT/'crates/wheelhouse-ffi/include')
-parser.add_argument('--cleat-include', type=Path,
-                    default=Path(os.environ.get('WHEELHOUSE_CLEAT_DIR', ROOT.parent/'cleat'))/'crates/cleat/include')
+parser.add_argument('--cleat-include', type=Path, nargs='+',
+                    default=[Path(os.environ.get('WHEELHOUSE_CLEAT_DIR', ROOT.parent/'cleat'))/'crates'/crate/'include'
+                             for crate in ('cleat', 'cleat-client')])
 parser.add_argument('--update-goldens', action='store_true', help='rewrite the goldens from this run')
 args = parser.parse_args()
 if (args.binary is None) == (args.core_lib is None or args.cleat_lib is None):
@@ -75,7 +76,7 @@ def compile_harness():
         '-Wno-initializer-overrides', '-Wno-unused-value',
         '-Wno-incompatible-pointer-types-discards-qualifiers',
         '-I'+str(ROOT/'native/src'), '-I'+str(args.core_include.resolve()), '-I'+str(ROOT/'crates/wheelhouse-ingress/include'), '-I'+binnacle_include,
-        '-I'+str(args.cleat_include.resolve()), str(source), str(shell_embed_object(compiler)),
+        *('-I'+str(path.resolve()) for path in args.cleat_include), str(source), str(shell_embed_object(compiler)),
         '-L'+str(andamento), '-lwheelhouse_ffi', '-lwheelhouse_ingress', '-Wl,-rpath,'+str(andamento),
         '-L'+str(cleat), '-lcleat', '-Wl,-rpath,'+str(cleat), '-lpthread', '-lm', '-ldl',
         '-Wl,--gc-sections', '-o', str(binary)]
