@@ -220,8 +220,9 @@ fn a_branchs_checkouts_are_told_from_their_records() {
         assert_eq!(on("none"), names(&[]), "{backend}");
         let of_holder = named(live::<CheckoutKind>(read, CheckoutRequest::by_holder(&holder)));
         assert_eq!(of_holder, names(&[("k#2", HERE), ("k#3", THERE), ("k#4", HERE)]), "{backend}");
-        assert_eq!(latest_label_of::<CheckoutKind>(read, "k", HERE), Ok(Some(LifecycleLabel::Realised)), "{backend}");
-        assert_eq!(latest_label_of::<CheckoutKind>(read, "k", THERE), Ok(Some(LifecycleLabel::Requested)), "{backend}");
+        let newest = |home| latest_label_of::<CheckoutKind>(read, "k", home).map(|newest| newest.map(|(_, label)| label));
+        assert_eq!(newest(HERE), Ok(Some(LifecycleLabel::Realised)), "{backend}");
+        assert_eq!(newest(THERE), Ok(Some(LifecycleLabel::Requested)), "{backend}");
         assert_eq!(latest_label_of::<CheckoutKind>(read, "none", HERE), Ok(None), "{backend}");
         let cloned = |name: &str, branch: &str| cloned_already(read, &holder, name, &checkout(9, branch, clone()));
         assert_eq!(cloned("k#9", "feature"), Ok(true), "{backend}");
