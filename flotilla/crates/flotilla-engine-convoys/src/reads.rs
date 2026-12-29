@@ -110,7 +110,7 @@ pub fn may_have_failed_since<'h>(
 ) -> Result<Vec<(String, String, bool)>, ReadError> {
     let mut names = Vec::new();
     for home in homes {
-        for convoy in read.every::<ConvoySpec>(home)? {
+        for convoy in read.every_at::<ConvoySpec>(home)? {
             let convoy = convoy?;
             let retired = || {
                 if convoy.created()?.is_none_or(|created| created < since) {
@@ -168,7 +168,7 @@ pub fn holding<'h>(
 ) -> Result<Vec<Holding>, ReadError> {
     let mut found = Vec::new();
     for home in homes {
-        for convoy in read.every::<ConvoySpec>(home)? {
+        for convoy in read.every_at::<ConvoySpec>(home)? {
             let convoy = convoy?;
             let holds = || {
                 // One whose role does not read is still told apart by its project.

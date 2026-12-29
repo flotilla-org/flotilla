@@ -16,6 +16,7 @@ use flotilla_engine_store::store::{Store, StoreError};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::Views;
 use flotilla_resources::SystemClock;
+use flotilla_schema::{read::HeldRecord, CreatedAt, RecordName};
 use flotilla_test_support::TestDir;
 
 /// A copy of a daemon's configuration and state directory as it was at one moment.
@@ -118,9 +119,14 @@ impl Held {
             let read = views.read()?;
             let mut records = BTreeMap::new();
             for set in views.kinds().iter() {
-                for (home, name, held) in read.every_held(set.code) {
-                    let rows = read.rows(set.code, &held)?;
-                    let record = format!("version {} created {:?}: {rows:?}", held.version, held.created_at);
+                let state = read.in_place();
+                for held in state.every(set.code, None).filter(|held| !state.unread(held)) {
+                    let RecordName { name, home, .. } = held.named();
+                    if read.unreadable(set.code, name, home).is_some() {
+                        continue;
+                    }
+                    let (created, rows) = (held.created()?.unwrap_or(CreatedAt(0)), state.rows_of(&held)?);
+                    let record = format!("version {} created {created:?}: {rows:?}", held.position());
                     records.insert((home.to_owned(), set.kind.clone(), name.to_owned()), record);
                 }
                 for unreadable in read.every_unreadable(set.code) {

@@ -19,7 +19,6 @@
 
 use std::{
     any::Any,
-    borrow::Borrow,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, PoisonError, RwLock, Weak},
     time::{Duration, Instant},
@@ -28,7 +27,7 @@ use std::{
 use flotilla_schema::{
     engine::{What, Written},
     reads::ReadShape,
-    AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, Tokens,
+    AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
@@ -205,21 +204,6 @@ impl ViewRead {
     /// Every record of `kind` this build cannot decode, at every home.
     pub fn every_unreadable(&self, kind: KindCode) -> impl Iterator<Item = &Arc<Unreadable>> {
         self.partitions().flat_map(move |(_, partition)| partition.every_unreadable(kind))
-    }
-
-    /// Every resource of `kind` held readable, at every home: its home, its name and how it is
-    /// held. Those unreadable are [`Self::every_unreadable`].
-    pub fn every_held(&self, kind: KindCode) -> impl Iterator<Item = (&str, &str, Held)> {
-        self.partitions().flat_map(move |(home, partition)| {
-            let records = self.moment().prefixed(kind, "", home).filter(move |(name, _)| partition.unreadable(kind, name).is_none());
-            records.map(move |(name, packed)| (home, name, self.with_value(kind, home, packed)))
-        })
-    }
-
-    /// `held`, a resource of `kind`, laid out as its kind's rows with the documents they
-    /// name, which are read from the log: how a reader of no one kind reads a record.
-    pub fn rows(&self, _kind: KindCode, held: impl Borrow<Held>) -> Result<Rows, StoreError> {
-        self.moment().rows(&held.borrow().packed)
     }
 
     /// Each home's watermark as read: the position these reads hold the log through.

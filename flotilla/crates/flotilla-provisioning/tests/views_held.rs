@@ -98,7 +98,7 @@ async fn what_the_views_hold_of_each_kind() {
     for set in kinds.iter() {
         let ((bytes, blocks), views) = view(vec![set.code]);
         let read = views.read().expect("read");
-        let records = read.every_held(set.code).count();
+        let records = read.homes().map(|home| read.names(set.code, "", home).count()).sum::<usize>();
         if records > 0 {
             rows.push((bytes - none.0, blocks - none.1, records, set.kind.clone()));
         }

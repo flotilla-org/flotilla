@@ -442,7 +442,7 @@ impl MessagePrimitives {
 /// by its state. One whose state does not read is not named.
 pub fn sessions_in(read: &impl EngineRead, home: &str, states: &[AgentSessionLabel]) -> Result<Vec<String>, ReadError> {
     let mut names = Vec::new();
-    for session in read.every::<AgentSessionSpec>(home)? {
+    for session in read.every_at::<AgentSessionSpec>(home)? {
         let session = session?;
         match session.get(AgentSessionSpec::STATE) {
             Ok(state) if states.contains(&state) => names.push(session.name().to_owned()),
@@ -464,7 +464,7 @@ pub fn threads_of_launches(
 ) -> Result<Vec<(u64, String, String)>, ReadError> {
     let prefix = format!("{of}#");
     let mut threads = Vec::new();
-    for session in read.prefixed::<AgentSessionSpec>(&prefix, home)? {
+    for session in read.prefixed_at::<AgentSessionSpec>(&prefix, home)? {
         let session = session?;
         let number = session.name()[prefix.len()..].parse::<u64>().ok();
         let Some(number) = number.filter(|number| before.is_none_or(|before| *number < before)) else { continue };

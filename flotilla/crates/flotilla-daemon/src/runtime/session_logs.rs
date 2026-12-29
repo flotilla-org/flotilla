@@ -1280,7 +1280,7 @@ impl SessionLogReader {
             let mut seats = Vec::new();
             let in_place = read.in_place();
             for home in read.homes() {
-                for session in in_place.every::<AgentSessionSpec>(home).map_err(|error| error.to_string())? {
+                for session in in_place.every_at::<AgentSessionSpec>(home).map_err(|error| error.to_string())? {
                     let session = session.map_err(|error| error.to_string())?;
                     match seat_thread(&session) {
                         Ok(seat) => {

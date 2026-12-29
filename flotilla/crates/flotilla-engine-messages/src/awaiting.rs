@@ -196,7 +196,7 @@ pub fn deadline_after(read: &impl EngineRead, home: &str, now: Timestamp) -> Res
 
 /// Whether any record of `kind` homed at `home` is open, or cannot be read and may be.
 pub fn any_open(read: &impl EngineRead, home: &str, kind: &str) -> Result<bool, ReadError> {
-    for record in read.every::<AwaitingReplySpec>(home)? {
+    for record in read.every_at::<AwaitingReplySpec>(home)? {
         match is_open(&record?, kind) {
             Ok(false) => {}
             Ok(true) | Err(ReadError::Unreadable { .. }) => return Ok(true),
@@ -209,7 +209,7 @@ pub fn any_open(read: &impl EngineRead, home: &str, kind: &str) -> Result<bool, 
 /// The names of the open records of `kind` homed at `home`, of those that read.
 pub fn open_names(read: &impl EngineRead, home: &str, kind: &str) -> Result<Vec<String>, ReadError> {
     let mut open = Vec::new();
-    for record in read.every::<AwaitingReplySpec>(home)? {
+    for record in read.every_at::<AwaitingReplySpec>(home)? {
         let record = record?;
         match is_open(&record, kind) {
             Ok(true) => open.push(record.name().to_owned()),

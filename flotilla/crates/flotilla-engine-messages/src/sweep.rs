@@ -340,7 +340,7 @@ impl OpenMessages {
         }
         let reloaded = !seeded.is_empty();
         for home in seeded {
-            for message in state.every::<MessageSpec>(home).map_err(unread)? {
+            for message in state.every_at::<MessageSpec>(home).map_err(unread)? {
                 let message = message.map_err(unread)?;
                 self.observe_read(primitives, &read, &own, &message)?;
             }

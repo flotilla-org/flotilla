@@ -210,7 +210,7 @@ pub trait EngineRead {
     }
 
     /// The records of kind `K` homed at `home` whose names begin with `prefix`, in name order.
-    fn prefixed<'s, K: Recorded + 's>(
+    fn prefixed_at<'s, K: Recorded + 's>(
         &'s self,
         prefix: &'s str,
         home: &'s str,
@@ -220,11 +220,11 @@ pub trait EngineRead {
 
     /// Every record of kind `K` homed at `home`, in name order: for a reader that asks something of
     /// each, which no index answers.
-    fn every<'s, K: Recorded + 's>(
+    fn every_at<'s, K: Recorded + 's>(
         &'s self,
         home: &'s str,
     ) -> Result<impl Iterator<Item = Result<Record<K, Self::Held<'s>>, ReadError>>, ReadError> {
-        self.prefixed("", home)
+        self.prefixed_at("", home)
     }
 
     /// The records of kind `K`, at every home, whose state is a code this build does not declare:
