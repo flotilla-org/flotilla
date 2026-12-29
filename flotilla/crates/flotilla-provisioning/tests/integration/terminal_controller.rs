@@ -379,6 +379,31 @@ async fn a_session_waits_untried_while_its_convoy_does_not_read() {
     assert_eq!(world.reading(&waiting), LifecycleReading::InProgress, "waiting spends no try");
 }
 
+// Behaviour (#5736): nor while its environment does not read, though its state says it is realised.
+#[tokio::test(start_paused = true)]
+async fn a_session_waits_untried_while_its_environment_does_not_read() {
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let registry = || decided_registry().expect("registry");
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("decided.sqlite");
+    {
+        let service = Service::open(&path, HOME, registry()).expect("store");
+        let fixture = EngineFixture::over(HOME, service.store());
+        fixture.environments.request("later", &host_direct(), None);
+        fixture.environments.ready("later", "/work", LaunchFacts::default());
+    }
+    let mut later = LaterBuild::over(&path, registry());
+    let environment = later.record("environment", "later");
+    later.write("environment", &environment, &[("provider", Cell::Text("a later form"))]);
+    drop(later);
+
+    let world = World::over(directory, RecordingProvider::default(), false, &host_direct());
+    let launch = world.terminals.request(&TerminalLaunchRequest { environment: "later".into(), ..tool("shell") });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(world.provider.asked().launches.is_empty(), "not tried");
+    assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "waiting spends no try");
+}
+
 const UNREGISTERED: &str = "environment host-direct-home is not registered on this host yet";
 
 // Behaviour: a launch that reaches its pool before its environment is registered here, as after a
