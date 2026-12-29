@@ -913,7 +913,6 @@ impl InboxView {
                 index.insert(id, held, filed);
             }
         }
-        drop(was);
         (index.read, index.judged_by) = (Some(read), Some(judged));
         if !loaded.is_empty() {
             index.sequence += 1;

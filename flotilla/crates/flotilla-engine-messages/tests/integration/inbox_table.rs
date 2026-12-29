@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages::{inbox_view::InboxView, MessagePrimitives};
 use flotilla_engine_messages_testkit::{acknowledge, designate_fleet, intent, person_messages};
+use flotilla_engine_store::views::Views;
 use flotilla_messaging::{Intent, IntentExpectation};
 use flotilla_protocol::table::Row;
 use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
@@ -13,7 +14,7 @@ use flotilla_resources::{
     attentions::{Attention, Attentions, Fact},
     ConvoySpec, MessageRelation, Project, ProjectSpec, RoleDefinition,
 };
-use flotilla_schema::{Kind, NewChange, Timestamp};
+use flotilla_schema::{Kind, NewChange, Timestamp, Token, Tokens};
 use flotilla_state_machines::{machines::message::Message, Resource};
 use flotilla_store::{
     keyed_table::{KeyedChange, KeyedRead, KeyedRows, KeyedTable, Selection},
@@ -230,6 +231,38 @@ async fn kept_up_by_change_it_answers_as_one_opened_anew() {
     let convoy = watched.home.convoy(&watched.convoy).launch;
     watched.home.convoys.path().abandon(&convoy, "operator", "abandoned").await.expect("abandoned");
     watched.check("the convoy ends").await;
+}
+
+/// `sender` sends the operator message `name` at home `there`, and `here` receives it.
+async fn receive(here: &EngineHome, there: &EngineHome, name: &str, sender: &str) {
+    there.messages.primitives().admit(name, &intent(sender, OPERATOR, MessageRelation::Peer, name)).await.expect("admitted");
+    there.replicate_to(here);
+    let position = there.service().last_sequence("home-b").expect("position");
+    let views = Views::of(&here.service().store()).expect("views");
+    views.at_least(&Tokens::from_iter([Token::new("home-b", position)])).await;
+}
+
+// Behaviour: the messages of a home first held after the table was read join it at once, among
+// this home's, and are read again whole when that home's records are replaced whole.
+#[tokio::test(start_paused = true)]
+async fn another_homes_messages_join_it_once_held() {
+    let mut watched = Watched::start().await;
+    let receiver = watched.receiver.clone();
+    watched.send("here", &receiver, OPERATOR).await;
+    watched.check("sent here").await;
+
+    let there = EngineHome::open_in("home-b", NAMESPACE);
+    designate_fleet(there.reads(), NAMESPACE).await;
+    // Each is received as a snapshot of the whole home, the second in place of the first.
+    for (name, held) in [("there", 2), ("there again", 3)] {
+        receive(&watched.home, &there, name, &receiver).await;
+        let every = read(&watched.table, selections(&watched.table, &[], &[]), None, usize::MAX).await;
+        assert!(matches!(watched.changes.try_recv().as_deref(), Ok(KeyedChange::Reset { .. })), "a watcher reads again: {name}");
+        watched.told = every.rows.into_iter().map(|row| (key(&row), row)).collect();
+        assert_eq!(watched.check(name).await.len(), held);
+    }
+    watched.send("here again", &receiver, OPERATOR).await;
+    assert_eq!(watched.check("sent here again").await.len(), 4);
 }
 
 // Behaviour: taking one changed message reads as many records in a table of two hundred as in one of ten.
