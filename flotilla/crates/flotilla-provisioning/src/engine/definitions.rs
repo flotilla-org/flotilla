@@ -33,7 +33,7 @@ use futures::stream::BoxStream;
 use chrono::{DateTime, Utc};
 
 use super::provenance;
-use super::reads::{by_name, joined, names_at, resolvable, resolved, StoreReads};
+use super::reads::{by_name, joined, names_at, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::definition::{
     ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition,
@@ -155,9 +155,8 @@ type Held<R> = BTreeMap<(String, String), Record<R>>;
 /// Every name of kind `K` as several homes' declarations resolve from `home`.
 fn resolved_at<K: Definition>(read: &ViewRead, home: &str) -> Result<BTreeMap<String, Record<K::Resource>>, String> {
     let roots = &mut provenance::Roots::default();
-    let every = resolvable::<K>(read, home).map_err(|error| error.to_string())?;
-    let held: Held<K::Resource> = every.into_iter().map(|(key, found)| (key, record(read, roots, &found))).collect();
-    Ok(resolved(&held, home).into_iter().map(|(name, _, record)| (name.to_owned(), record.clone())).collect())
+    let held = resolvable::<K>(read, home).map_err(|error| error.to_string())?;
+    Ok(held.into_iter().map(|found| (found.name.clone(), record(read, roots, &found))).collect())
 }
 
 /// Keeps in `now` what `before` last read of a record of `K` that is held and no longer reads: it was
