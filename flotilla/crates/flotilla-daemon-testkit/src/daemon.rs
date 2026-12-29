@@ -637,6 +637,7 @@ impl TestDaemon {
         let store = daemon.decided_store();
         drop(daemon);
         process.end();
+        fleet.vendor().end_forwards();
         run_out(&store).await;
         StoppedDaemon { fleet, composition, dispatched, dir, node }
     }
@@ -658,6 +659,7 @@ impl TestDaemon {
         let Self { ending, process, daemon, fleet, runtime, front_door, unanswering, main_http, operator, composition, dispatched, dir } =
             self;
         process.end();
+        fleet.vendor().end_forwards();
         ending.not_yet();
         let node = daemon.node_id().clone();
         front_door.send_replace(true);
