@@ -116,7 +116,12 @@ grep -Fq 'cp -R "$flotilla_root/share/flotilla/codex-home/." "$codex_home_bundle
 grep -Fq 'generation_validation.py" codex-home "$codex_home_bundle"' "$builder"
 grep -Fq 'actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c' "$workflow"
 grep -Fq 'actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c' "$workflow"
-test "$(grep -Fc 'actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32' "$workflow")" -eq 2
+# Each platform's bundle, and the Linux flotillad's symbols, which no bundle ships.
+test "$(grep -Fc 'actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32' "$workflow")" -eq 3
+test "$(grep -Ec '^ +name: fleet-candidate-(linux-x86_64-gnu2\.36|darwin-aarch64)$' "$workflow")" -eq 2
+test "$(grep -Ec '^ +name: flotillad-symbols-linux-x86_64-gnu2\.36$' "$workflow")" -eq 1
+# shellcheck disable=SC2016
+grep -Fq 'gzip -c "$target_dir/release/flotillad" >"$symbols_root/flotillad.gz"' "$builder"
 if grep -Fq 'repository: ${{ forgejo.repository_owner }}/' "$workflow"; then
   echo 'fleet candidate workflow cannot use its repository-scoped token for private sibling repositories' >&2
   exit 1
