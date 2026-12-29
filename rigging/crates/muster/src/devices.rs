@@ -28,6 +28,11 @@ impl DeviceNode {
         }
     }
 
+    /// The key of the device it adds, or the first of them.
+    pub fn adds_first(&self) -> &Key {
+        &self.adds[0].0.key
+    }
+
     /// The code that can start the list anew after this change, if this change starts it.
     pub fn code(&self) -> Option<&Key> {
         match &self.change.action {
@@ -224,6 +229,10 @@ impl DeviceList {
         devices
     }
 
+    pub fn was_removed(&self, key: &Key) -> bool {
+        self.graph.nodes.iter().any(|node| node.what.removes() == Some(key))
+    }
+
     /// Whether the device with this key was ever added, whatever came of it.
     pub fn ever_listed(&self, key: &Key) -> bool {
         self.graph.nodes.iter().any(|node| node.what.adds(key))
@@ -295,7 +304,7 @@ impl DeviceList {
     }
 
     /// What a new change by `by` follows: the newest that count from `start`.
-    pub fn heads(&self, start: usize, by: &Key, action: &DeviceAction) -> BTreeSet<ChangeId> {
+    pub fn heads(&self, start: usize, by: &Key, action: &DeviceAction) -> Option<BTreeSet<ChangeId>> {
         let devices = self.devices(start, None);
         let mut needed = vec![start];
         needed.extend(devices.approved.get(by));
@@ -310,22 +319,45 @@ impl DeviceList {
         self.graph.heads(needed, devices.counted.iter())
     }
 
+    /// The recoveries passed over on the way along `path`.
+    pub fn passed_over(path: &[Start]) -> Vec<usize> {
+        path.iter().flat_map(|start| start.rivals.iter().copied().filter(|rival| *rival != start.place)).collect()
+    }
+
+    /// Whether the device with this key was only ever added by one of `recoveries`, or after it.
+    pub fn came_only_by(&self, recoveries: &[usize], key: &Key) -> bool {
+        let mut adds = (0..self.graph.nodes.len()).filter(|place| self.graph.nodes[*place].what.adds(key)).peekable();
+        adds.peek().is_some()
+            && adds.all(|place| recoveries.iter().any(|recovery| *recovery == place || self.graph.follows(place, *recovery)))
+    }
+
     /// What a settlement on `path` takes the list to be: every change held but those of the
     /// recoveries it passed over. It covers changes that came to nothing too, or it would say
     /// nothing of a device that one of them listed.
     ///
-    /// `speakers` are the devices it has to say something of, if it can't cover everything.
-    pub fn settled_heads(&self, path: &[Start], speakers: BTreeSet<Key>) -> BTreeSet<ChangeId> {
-        let passed_over: Vec<_> = path.iter().flat_map(|start| start.rivals.iter().filter(|rival| **rival != start.place)).collect();
-        let kept = |place: &usize| passed_over.iter().all(|rival| *rival != place && !self.graph.follows(*place, **rival));
+    /// If that is too much for one, it covers all of `must`, and as many of `may`, in order, as fit.
+    /// The rest are for the next settlement. None if `must` doesn't fit.
+    pub fn settled_heads(&self, path: &[Start], must: &BTreeSet<Key>, may: &[Key]) -> Option<BTreeSet<ChangeId>> {
+        let passed_over = Self::passed_over(path);
+        let kept = |place: &usize| passed_over.iter().all(|rival| rival != place && !self.graph.follows(*place, *rival));
         let start = path.last().expect("a first change").place;
-        let mut needed = vec![start];
-        needed.extend(self.whereabouts(start, speakers).into_iter().filter(kept));
-        self.graph.heads(needed, (0..self.graph.nodes.len()).filter(kept))
+        let everything = (0..self.graph.nodes.len()).filter(kept);
+        let mut needed = BTreeSet::from([start]);
+        needed.extend(must.iter().flat_map(|key| self.whereabouts(start, key)).filter(kept));
+        self.graph.heads(everything, []).or_else(|| {
+            for key in may {
+                let more: BTreeSet<_> = needed.iter().copied().chain(self.whereabouts(start, key).into_iter().filter(kept)).collect();
+                if self.graph.heads(more.iter().copied(), []).is_some() {
+                    needed = more;
+                }
+            }
+            self.graph.heads(needed.iter().copied(), [])
+        })
     }
 
-    /// Enough changes to show, from `start`, which of `keys` are listed and which are gone.
-    fn whereabouts(&self, start: usize, mut keys: BTreeSet<Key>) -> Vec<usize> {
+    /// Enough changes to show, from `start`, that the device with this key is listed, or gone.
+    fn whereabouts(&self, start: usize, key: &Key) -> Vec<usize> {
+        let mut keys = BTreeSet::from([key.clone()]);
         let devices = self.devices(start, None);
         let node = |place: usize| &self.graph.nodes[place];
         let mut enough = Vec::new();

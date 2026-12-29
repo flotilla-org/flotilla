@@ -85,17 +85,17 @@ impl<T> Graph<T> {
 
     /// The newest of `needed` and `places` together. If they are too many for one change, as when a
     /// device has flooded the record, `needed` goes first and then whatever came earliest: a
-    /// removal of whoever did it must always fit.
-    pub fn heads(&self, needed: impl IntoIterator<Item = usize>, places: impl IntoIterator<Item = usize>) -> BTreeSet<ChangeId> {
+    /// removal of whoever did it must always fit. None if even `needed` doesn't.
+    pub fn heads(&self, needed: impl IntoIterator<Item = usize>, places: impl IntoIterator<Item = usize>) -> Option<BTreeSet<ChangeId>> {
         let needed: BTreeSet<_> = needed.into_iter().collect();
         let place = |id: &ChangeId| self.place(id).expect("a change in the graph");
         let all = self.newest(needed.iter().copied().chain(places).collect::<BTreeSet<_>>());
         if all.len() <= MOST_HEADS {
-            return all;
+            return Some(all);
         }
         let first: BTreeSet<_> = self.newest(needed).iter().map(place).collect();
         let rest: BTreeSet<_> = all.iter().map(place).filter(|place| !first.contains(place)).collect();
-        self.newest(first.into_iter().chain(rest).take(MOST_HEADS))
+        (first.len() <= MOST_HEADS).then(|| self.newest(first.into_iter().chain(rest).take(MOST_HEADS)))
     }
 
     /// The newest of `places`: those no other of them follows.

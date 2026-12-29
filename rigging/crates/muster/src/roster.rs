@@ -11,13 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flotilla_cbor::Bytes;
 use rigging_address::Address;
 
 use crate::{
-    AGENT, Author, ChangeId, Device, FleetId, Key, Membership, PersonId, Refusal, RosterAction, RosterChange, SERVICE, ShortName, Worker,
-    WorkerKind,
+    AGENT, Author, ChangeId, Device, FleetId, Key, Membership, PersonId, Refusal, RosterAction, RosterChange, SERVICE, ShortName, Signed,
+    Worker, WorkerKind,
     devices::{AsOf, DeviceList, Start},
-    graph::{Graph, Places},
+    graph::{Graph, Node, Places},
     ids::address,
     open::{RosterOffer, open_membership},
     rules::{may_change, person_worked_for},
@@ -142,6 +143,8 @@ pub(crate) struct View {
     pub workers: BTreeMap<ChangeId, WorkerEntry>,
     pub standing: Vec<Standing>,
     pub unsettled: BTreeSet<Unsettled>,
+    /// The changes, each with a device that signed it, for which that device can't speak.
+    unheard: BTreeSet<(usize, Author)>,
     /// Where each person's list starts, as this fleet has it, and their devices from there; none
     /// while neither recovery of a dispute can be chosen. Someone gone from the fleet has them too.
     pub starts: BTreeMap<PersonId, (usize, BTreeMap<Key, Device>)>,
@@ -149,6 +152,28 @@ pub(crate) struct View {
     by_listed: Places,
     /// People brought in with the word of a device on their list.
     agreed_by_listed: Places,
+}
+
+/// How whoever signs a settlement wants it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// Of two recoveries made with one code, the one to settle on.
+    pub recovery: Option<ChangeId>,
+    /// Changes to keep, of those [`Keeper::left_out`](crate::Keeper::left_out) names.
+    pub keep: BTreeSet<ChangeId>,
+    /// Changes to end that count now, such as what a stolen device did before anyone knew.
+    pub end: BTreeSet<ChangeId>,
+}
+
+/// What a settlement follows, and so what it does.
+#[derive(Debug, Default)]
+pub(crate) struct Settling {
+    pub after: BTreeSet<ChangeId>,
+    with: Places,
+    /// Never followed: a settlement that did could not be followed by one that ends them.
+    without: Places,
+    /// Those of `without` that it has no room to end.
+    later: Places,
 }
 
 #[derive(Clone, Debug)]
@@ -300,8 +325,8 @@ impl Roster {
         self.seen_agreed.add_all(&self.view.agreed_by_listed);
     }
 
-    /// What a new change by `by` follows: the newest that count, and `keep`.
-    pub fn heads(&self, by: &Author, action: &RosterAction, keep: &BTreeSet<ChangeId>) -> Result<BTreeSet<ChangeId>, Refusal> {
+    /// What a new change by `by` follows: the newest that count.
+    pub fn heads(&self, by: &Author, action: &RosterAction) -> Result<BTreeSet<ChangeId>, Refusal> {
         let nodes = &self.graph.nodes;
         let counts = |place: usize| matches!(self.view.standing[place], Standing::Counts | Standing::NotUnderstood);
         let about = match action {
@@ -318,7 +343,9 @@ impl Roster {
             let node = &nodes[place].what;
             let of = |person: &PersonId| *person == by.person || Some(person) == about.as_ref();
             let renamed = match &node.change.action {
-                RosterAction::RenamePerson { person, .. } => Some(person) == about.as_ref(),
+                RosterAction::RenamePerson { person, .. } => {
+                    Some(person) == about.as_ref() && matches!(action, RosterAction::RenamePerson { .. })
+                }
                 _ => false,
             };
             node.brings_in().is_some_and(|membership| of(&membership.person))
@@ -327,15 +354,124 @@ impl Roster {
                 || renamed
                 || matches!(action, RosterAction::RemoveWorker { worker } if *worker == nodes[place].id)
         };
-        let kept: Vec<_> = keep.iter().map(|id| self.graph.place(id).ok_or(Refusal::NotThere)).collect::<Result<_, _>>()?;
         let known = || (0..nodes.len()).filter(|place| counts(*place));
-        Ok(self.graph.heads(known().filter(|place| needs(*place)).chain(kept), known()))
+        self.graph.heads(known().filter(|place| needs(*place)), known()).ok_or(Refusal::TooMuchToFollow)
     }
 
-    /// The person's devices that have signed something here.
-    pub fn speakers(&self, person: &PersonId) -> BTreeSet<Key> {
-        let speakers = self.graph.nodes.iter().flat_map(|node| [Some(node.what.author().clone()), node.what.agreed()]).flatten();
+    /// What a settlement about `person` by `by` follows, for the changes the person's devices
+    /// signed to stand as `choices` has it. `present` are the devices it finds listed, `gone` those it shows gone, and
+    /// `lost` those of a recovery it passes over. Of any others it says nothing, for want of room,
+    /// and leaves what they signed to another settlement.
+    ///
+    /// It ends whatever it leaves out, and vouches for all it follows, so it can't follow an honest
+    /// change that itself follows one to be left out.
+    pub fn settlement(
+        &self,
+        by: &Author,
+        person: &PersonId,
+        present: impl Fn(&Key) -> bool,
+        gone: impl Fn(&Key) -> bool,
+        lost: impl Fn(&Key) -> bool,
+        choices: &Choices,
+    ) -> Result<Settling, Refusal> {
+        let graph = &self.graph;
+        let place_of = |id: &ChangeId| graph.place(id).ok_or(Refusal::NotThere);
+        let keep: BTreeSet<_> = choices.keep.iter().map(place_of).collect::<Result<_, _>>()?;
+        let end: BTreeSet<_> = choices.end.iter().map(place_of).collect::<Result<_, _>>()?;
+        let mut settling = Settling::default();
+        for (place, node) in graph.nodes.iter().enumerate().skip(1) {
+            let signers = [Some(node.what.author().clone()), node.what.agreed()].into_iter().flatten().filter(|who| who.person == *person);
+            let signers: Vec<_> = signers.collect();
+            let unheard = signers.iter().any(|who| lost(&who.device) || self.view.unheard.contains(&(place, who.clone())));
+            let later = !signers.is_empty() && signers.iter().all(|who| !present(&who.device) && !gone(&who.device) && !lost(&who.device));
+            if end.contains(&place) || unheard && !keep.contains(&place) {
+                settling.without.insert(place);
+                if later {
+                    settling.later.insert(place);
+                }
+            } else if keep.contains(&place) || signers.iter().any(|who| gone(&who.device)) {
+                settling.with.insert(place);
+            }
+        }
+        let counts = |place: usize| self.view.standing[place] == Standing::Counts;
+        let mut needed: Vec<_> = settling.with.iter().collect();
+        for (place, node) in graph.nodes.iter().enumerate() {
+            let in_the_way = || {
+                node.what.settles().is_some_and(|(about, _)| about == person)
+                    && counts(place)
+                    && settling.with.iter().any(|with| !graph.follows(place, with))
+            };
+            let brings_author = || node.what.brings_in().is_some_and(|membership| membership.person == by.person) && counts(place);
+            if in_the_way() || brings_author() {
+                needed.push(place);
+            }
+        }
+        let follows_any = |place: usize| settling.without.iter().filter(move |without| graph.follows(place, *without));
+        let also: BTreeSet<_> = needed.iter().flat_map(|place| follows_any(*place)).collect();
+        if !also.is_empty() {
+            return Err(Refusal::KeepsAlso(also.into_iter().map(|place| graph.nodes[place].id.clone()).collect()));
+        }
+        let known = (0..graph.nodes.len())
+            .filter(|place| matches!(self.view.standing[*place], Standing::Counts | Standing::NotUnderstood))
+            .filter(|place| !settling.without.contains(*place) && follows_any(*place).next().is_none());
+        settling.after = graph.heads(needed, known).ok_or(Refusal::TooMuchToFollow)?;
+        Ok(settling)
+    }
+
+    /// Tries `node` out: whether it would count, and what `settling` is about stand as asked.
+    pub fn try_out(
+        &self,
+        id: ChangeId,
+        node: RosterNode,
+        settling: Option<&Settling>,
+        lists: &BTreeMap<PersonId, DeviceList>,
+    ) -> Result<(), Refusal> {
+        let mut after = self.clone();
+        let past = self.graph.up_to(&node.change.after).ok_or(Refusal::NotAllHeld)?;
+        let signed = Signed { payload_type: String::new(), payload: Bytes(vec![]), signatures: vec![] };
+        after.graph.add(Node { id, arrival: u64::MAX, signed, past, what: node });
+        after.work_out(lists);
+        let counts = |roster: &Self, place: usize| roster.view.standing[place] == Standing::Counts;
+        if !matches!(after.view.standing.last(), Some(Standing::Counts | Standing::NotUnderstood)) {
+            return Err(Refusal::WouldNotCount);
+        }
+        let otherwise: Vec<_> = settling
+            .into_iter()
+            .flat_map(|settling| {
+                let ended = settling.with.iter().filter(|place| counts(self, *place) && !counts(&after, *place));
+                ended.chain(settling.without.iter().filter(|place| !settling.later.contains(*place) && counts(&after, *place)))
+            })
+            .map(|place| self.graph.nodes[place].id.clone())
+            .collect();
+        if otherwise.is_empty() { Ok(()) } else { Err(Refusal::SettlesOtherwise(otherwise)) }
+    }
+
+    /// Changes signed by a device of the person's that wasn't heard: it was gone, or a settlement
+    /// left them out.
+    pub fn left_out(&self, person: &PersonId) -> BTreeSet<ChangeId> {
+        self.view.unheard.iter().filter(|(_, who)| who.person == *person).map(|(place, _)| self.graph.nodes[*place].id.clone()).collect()
+    }
+
+    /// The person's devices that have signed something here, or one of `these`.
+    pub fn speakers(&self, person: &PersonId, these: Option<&BTreeSet<ChangeId>>) -> BTreeSet<Key> {
+        let named = |id: &ChangeId| these.is_none_or(|these| these.contains(id));
+        let nodes = self.graph.nodes.iter().filter(|node| named(&node.id));
+        let speakers = nodes.flat_map(|node| [Some(node.what.author().clone()), node.what.agreed()]).flatten();
         speakers.filter(|who| who.person == *person).map(|who| who.device).collect()
+    }
+
+    /// Those of `these` that count.
+    pub fn counting(&self, these: &BTreeSet<ChangeId>) -> BTreeSet<ChangeId> {
+        let counts = |id: &&ChangeId| self.graph.place(id).is_some_and(|place| self.view.standing[place] == Standing::Counts);
+        these.iter().filter(counts).cloned().collect()
+    }
+
+    pub fn unsettled_devices(&self, person: &PersonId) -> BTreeSet<Key> {
+        let gone = self.view.unsettled.iter().filter_map(|unsettled| match unsettled {
+            Unsettled::GoneDevice { person: whose, device, .. } if whose == person => Some(device.clone()),
+            _ => None,
+        });
+        gone.collect()
     }
 }
 
@@ -350,7 +486,7 @@ struct Rules<'a> {
     /// Settlements that count although only they themselves say their author may speak.
     granted: Places,
     /// While judging a settlement of this dispute, the person and its recoveries: no device
-    /// listed by any of them speaks, or a recovery could bring its own witness.
+    /// that any of them listed speaks, or a recovery could bring its own witness.
     doubted: Option<(PersonId, Vec<usize>)>,
 }
 
@@ -522,15 +658,24 @@ impl<'a> Rules<'a> {
         }
         let node = &self.roster.graph.nodes[place].what;
         self.speaks(place, node.author(), &self.roster.seen_listed, counts, might)
-            && node.agreed().is_none_or(|who| {
-                self.speaks(place, &who, &self.roster.seen_agreed, counts, might) || self.agreed_since(place, &who.person, counts, might)
-            })
+            && node.agreed().is_none_or(|who| self.agrees(place, &who, counts, might))
+    }
+
+    fn agrees(&self, place: usize, who: &Author, counts: &Places, might: &Places) -> bool {
+        self.speaks(place, who, &self.roster.seen_agreed, counts, might) || self.agreed_since(place, &who.person, counts, might)
     }
 
     /// Whether a device can speak for its person in the change at `place`: it is on their list, or
     /// the change was made before it went.
     fn speaks(&self, place: usize, who: &Author, seen: &Places, counts: &Places, might: &Places) -> bool {
         let graph = &self.roster.graph;
+        if self
+            .doubted
+            .as_ref()
+            .is_some_and(|(person, rivals)| *person == who.person && self.people[person].list.came_only_by(rivals, &who.device))
+        {
+            return false;
+        }
         let about: Vec<_> = self.about_gone(who).collect();
         // Settlements that show it gone, and leave this change out.
         let against: Vec<_> = about
@@ -674,12 +819,18 @@ impl<'a> Rules<'a> {
                 view.by_listed.insert(place);
             }
             speaker(author, &roster.seen_listed, listed);
+            if place != 0 && !self.speaks(place, author, &roster.seen_listed, &counts, &might) {
+                view.unheard.insert((place, author.clone()));
+            }
             if let Some(who) = node.what.agreed() {
                 let agreed = self.listed(&who, &counts, &might) || self.agreed_since(place, &who.person, &counts, &might);
                 if agreed {
                     view.agreed_by_listed.insert(place);
                 }
                 speaker(&who, &roster.seen_agreed, agreed);
+                if !self.agrees(place, &who, &counts, &might) {
+                    view.unheard.insert((place, who));
+                }
             }
             view.standing.push(match (counts.contains(place), set_aside) {
                 (true, _) if node.what.change.action == RosterAction::Unknown => Standing::NotUnderstood,

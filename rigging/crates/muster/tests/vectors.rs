@@ -6,14 +6,12 @@
 
 mod common;
 
-use std::collections::BTreeSet;
-
 use common::{Memory, keep, keeper, name, project};
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 use flotilla_cbor::{Bytes, DEFAULT_LIMITS, from_slice, to_vec};
 use muster::{
-    Author, Device, DeviceAction, FleetId, Key, Membership, Offer, OfferedThing, Outcome, PersonId, RecoveryCode, Refusal, RosterAction,
-    SecretKey, Signature, Signed, Worker, WorkerKind, begin_fleet, begin_person, check_number,
+    Author, Choices, Device, DeviceAction, FleetId, Key, Membership, Offer, OfferedThing, Outcome, PersonId, RecoveryCode, Refusal,
+    RosterAction, SecretKey, Signature, Signed, Worker, WorkerKind, begin_fleet, begin_person, check_number,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -158,7 +156,7 @@ fn records() -> Vec<(&'static str, Signed)> {
     let action = DeviceAction::RemoveDevice { device: kiwi.key() };
     let remove = lab_keeper.draft_device_change(&robert, &phone.key(), action, &at(3)).expect("remove");
     keep(&mut lab_keeper, note("a device is removed", remove.sign(&[&phone]).expect("signed")));
-    let settle = lab_keeper.draft_settlement(&lab, &by(&robert, &phone), &robert, None, &BTreeSet::new(), &at(18)).expect("a settlement");
+    let settle = lab_keeper.draft_settlement(&lab, &by(&robert, &phone), &robert, &Choices::default(), &at(18)).expect("a settlement");
     note("a list is settled", settle.sign(&[&phone]).expect("signed"));
 
     let studio = secret("james studio");

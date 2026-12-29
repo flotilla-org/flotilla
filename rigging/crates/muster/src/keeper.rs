@@ -3,6 +3,7 @@ use std::{
     mem,
 };
 
+use flotilla_cbor::Bytes;
 use rigging_address::Address;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +16,7 @@ use crate::{
         Body, DEVICE_CHANGE, Opened, ROSTER_CHANGE, RosterOffer, device_change_signers, open, open_offer_of_roster_change,
         open_offers_of_device_change, roster_change_signers,
     },
-    roster::{Member, Roster, RosterNode},
+    roster::{Choices, Member, Roster, RosterNode, Settling},
 };
 
 /// Holds device lists and rosters, checks every change to them, and answers from them.
@@ -472,24 +473,42 @@ impl<S: Store> Keeper<S> {
             let mut lists_it = starts.filter(|start| list.devices(*start, None).present.contains_key(by));
             lists_it.next().ok_or_else(|| Refusal::NoLongerListed(by.clone()))?
         };
-        let after = list.heads(start, by, &action);
+        let after = list.heads(start, by, &action).ok_or(Refusal::TooMuchToFollow)?;
         let change = DeviceChange { list: Some(person.clone()), after, by: by.clone(), at: at.to_owned(), action };
         let draft = Unsigned::new(DEVICE_CHANGE, &change, device_change_signers(&change)?)?;
         let opened = open_offers_of_device_change(&change)?;
         let past = list.graph.up_to(&change.after).ok_or(Refusal::NotAllHeld)?;
-        list.check(change, opened, &past)?;
+        let what = list.check(change, opened, &past)?;
+        let mut after = list.clone();
+        let place = after.graph.nodes.len();
+        let restarts = what.code().is_some();
+        let approves = matches!(what.change.action, DeviceAction::AddDevice { .. }).then(|| what.adds_first().clone());
+        let signed = Signed { payload_type: String::new(), payload: Bytes(vec![]), signatures: vec![] };
+        after.graph.add(Node { id: ChangeId::of(&draft.message()), arrival: u64::MAX, signed, past, what });
+        let devices = after.devices(if restarts { place } else { start }, None);
+        if !devices.counted.contains(place) || approves.is_some_and(|key| !devices.present.contains_key(&key)) {
+            return Err(Refusal::WouldNotCount);
+        }
         Ok(draft)
     }
 
     /// A change to a fleet's roster, for `by.device` to sign. It is refused now if a keeper would
     /// refuse it, or not count it, later. For a settlement, see [`Keeper::draft_settlement`].
     pub fn draft_roster_change(&self, fleet: &FleetId, by: &Author, action: RosterAction, at: &str) -> Result<Unsigned, Refusal> {
-        self.draft(fleet, by, action, &BTreeSet::new(), at)
+        let after = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?.heads(by, &action)?;
+        self.draft(fleet, by, action, after, None, at)
     }
 
-    fn draft(&self, fleet: &FleetId, by: &Author, action: RosterAction, keep: &BTreeSet<ChangeId>, at: &str) -> Result<Unsigned, Refusal> {
+    fn draft(
+        &self,
+        fleet: &FleetId,
+        by: &Author,
+        action: RosterAction,
+        after: BTreeSet<ChangeId>,
+        settling: Option<&Settling>,
+        at: &str,
+    ) -> Result<Unsigned, Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
-        let after = roster.heads(by, &action, keep)?;
         let change = RosterChange { roster: Some(fleet.clone()), after, by: by.clone(), at: at.to_owned(), action };
         let draft = Unsigned::new(ROSTER_CHANGE, &change, roster_change_signers(&change)?)?;
         let offer = open_offer_of_roster_change(&change)?;
@@ -504,29 +523,37 @@ impl<S: Store> Keeper<S> {
             _ => Refusal::NotAllHeld,
         })?;
         roster.check_draft(&node, &past)?;
+        roster.try_out(ChangeId::of(&draft.message()), node, settling, &self.lists)?;
         Ok(draft)
     }
 
+    /// The changes in a fleet that a device of the person's signed and that a settlement can bring
+    /// back: those set aside, and those an earlier settlement left out. Show them to whoever signs
+    /// the next one.
+    pub fn left_out(&self, fleet: &FleetId, person: &PersonId) -> BTreeSet<ChangeId> {
+        self.rosters.get(fleet).map(|roster| roster.left_out(person)).unwrap_or_default()
+    }
+
     /// Settles what [`Keeper::unsettled`] names, by taking `person`'s device list as this keeper now
-    /// has it. In a disputed recovery, `recovery` is the one to settle on, and someone else must
-    /// sign.
+    /// has it. In a disputed recovery, someone else must sign.
     ///
-    /// It ends every change that a device now gone signed and this keeper has set aside, but for
-    /// those in `keep`. A keeper that heard of everything late has set aside the good with the bad,
-    /// so whoever signs should be shown them.
+    /// What the person's devices signed then stands as it does now, but for `choices`: what is
+    /// [`Keeper::left_out`] stays out for good unless it is kept. A keeper that heard of everything
+    /// late has set aside the good with the bad.
+    ///
+    /// After a flood by many devices it may take several: go on while any is unsettled.
     pub fn draft_settlement(
         &self,
         fleet: &FleetId,
         by: &Author,
         person: &PersonId,
-        recovery: Option<&ChangeId>,
-        keep: &BTreeSet<ChangeId>,
+        choices: &Choices,
         at: &str,
     ) -> Result<Unsigned, Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
         let list = self.lists.get(person).ok_or(Refusal::NotHeld)?;
         let paths = list.paths();
-        let path = match recovery {
+        let path = match &choices.recovery {
             Some(recovery) => {
                 let place = list.graph.place(recovery).ok_or(Refusal::NotThere)?;
                 paths.iter().find(|path| {
@@ -546,8 +573,20 @@ impl<S: Store> Keeper<S> {
             });
             disputed.map_or(Refusal::NotThere, Refusal::WhichRecovery)
         })?;
-        let heads = list.settled_heads(path, roster.speakers(person));
-        self.draft(fleet, by, RosterAction::Settle { person: person.clone(), heads }, keep, at)
+        let start = path.last().expect("a first change").place;
+        let present = list.devices(start, None).present;
+        let passed_over = DeviceList::passed_over(path);
+        let lost = |key: &Key| !passed_over.is_empty() && list.came_only_by(&passed_over, key);
+        // What it says of the devices it brings back, and of those still listed, must be whole. The
+        // others can wait for another settlement.
+        let mut must = roster.speakers(person, Some(&choices.keep));
+        must.extend(roster.speakers(person, None).into_iter().filter(|key| present.contains_key(key) && list.was_removed(key)));
+        let may: Vec<_> =
+            roster.speakers(person, Some(&roster.counting(&choices.end))).into_iter().chain(roster.unsettled_devices(person)).collect();
+        let heads = list.settled_heads(path, &must, &may).ok_or(Refusal::TooMuchToFollow)?;
+        let shown = list.as_of(&heads).expect("changes in the list");
+        let settling = roster.settlement(by, person, |key| present.contains_key(key), |key| shown.shows_gone(key), lost, choices)?;
+        self.draft(fleet, by, RosterAction::Settle { person: person.clone(), heads }, settling.after.clone(), Some(&settling), at)
     }
 }
 

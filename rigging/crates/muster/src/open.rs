@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     ChangeId, Device, DeviceAction, DeviceChange, FleetId, Key, Membership, Offer, OfferedThing, PersonId, Record, Refusal, RosterAction,
-    RosterChange, Signed, Unsigned, Worker, ids::is_lower_hex, rules::person_worked_for,
+    RosterChange, Signed, Unsigned, Worker, envelope::Content, ids::is_lower_hex, rules::person_worked_for,
 };
 
 pub(crate) const DEVICE_CHANGE: &str = "application/vnd.muster.device-change.v1+cbor";
@@ -144,6 +144,20 @@ pub(crate) fn roster_change_signers(change: &RosterChange) -> Result<Vec<Key>, R
     }
     Ok(vec![change.by.device.clone()])
 }
+
+impl Content for DeviceChange {
+    fn understood(&self) -> bool {
+        self.action != DeviceAction::Unknown
+    }
+}
+
+impl Content for RosterChange {
+    fn understood(&self) -> bool {
+        self.action != RosterAction::Unknown
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> Content for Offer<T> {}
 
 fn open_offer<T: Serialize + DeserializeOwned>(
     signed: &Signed,

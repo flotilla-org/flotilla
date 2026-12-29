@@ -4,8 +4,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use muster::{
-    Author, ChangeId, Device, DeviceAction, FleetId, Keeper, Key, Membership, MemoryStore, Offer, Outcome, PersonId, RecoveryCode, Refusal,
-    RosterAction, SecretKey, ShortName, Signed, Worker, WorkerKind, begin_fleet, begin_person,
+    Author, ChangeId, Choices, Device, DeviceAction, FleetId, Keeper, Key, Membership, MemoryStore, Offer, Outcome, PersonId, RecoveryCode,
+    Refusal, RosterAction, SecretKey, ShortName, Signed, Worker, WorkerKind, begin_fleet, begin_person,
 };
 use rigging_address::{Address, Kind};
 
@@ -150,8 +150,12 @@ pub fn settlement(
     recovery: Option<&ChangeId>,
     keep: &[ChangeId],
 ) -> Result<Signed, Refusal> {
-    let keep = keep.iter().cloned().collect();
-    keeper.draft_settlement(fleet, &author(by.0, by.1), about, recovery, &keep, AT)?.sign(&[&secret(by.1)])
+    let choices = Choices { recovery: recovery.cloned(), keep: keep.iter().cloned().collect(), ..Choices::default() };
+    choose(keeper, fleet, by, about, &choices)
+}
+
+pub fn choose(keeper: &Memory, fleet: &FleetId, by: (&PersonId, &str), about: &PersonId, choices: &Choices) -> Result<Signed, Refusal> {
+    keeper.draft_settlement(fleet, &author(by.0, by.1), about, choices, AT)?.sign(&[&secret(by.1)])
 }
 
 pub fn settle(keeper: &mut Memory, fleet: &FleetId, by: (&PersonId, &str), about: &PersonId, recovery: Option<&ChangeId>) -> ChangeId {

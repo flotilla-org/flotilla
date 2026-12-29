@@ -48,5 +48,5 @@ pub use records::{
     Author, Device, DeviceAction, DeviceChange, Membership, Offer, OfferedThing, RosterAction, RosterChange, Worker, WorkerKind,
 };
 pub use refusal::Refusal;
-pub use roster::{Member, Standing, Unsettled, WorkerEntry};
+pub use roster::{Choices, Member, Standing, Unsettled, WorkerEntry};
 pub use store::{Held, MemoryStore, Record, Store};

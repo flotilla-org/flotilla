@@ -35,19 +35,14 @@ impl Signed {
 
     /// The payload, once every key in `signers(payload)` is known to have signed it and no other
     /// has. The signatures are checked over the received bytes before anything is done with them.
-    pub(crate) fn open<T: Serialize + DeserializeOwned>(
-        &self,
-        payload_type: &str,
-        signers: impl FnOnce(&T) -> Result<Vec<Key>, Refusal>,
-    ) -> Result<T, Refusal> {
+    pub(crate) fn open<T: Content>(&self, payload_type: &str, signers: impl FnOnce(&T) -> Result<Vec<Key>, Refusal>) -> Result<T, Refusal> {
         if self.payload_type != payload_type {
             return Err(Refusal::PayloadType(self.payload_type.clone()));
         }
         let signed_by = self.signed_by()?;
-        let payload = flotilla_cbor::from_slice(&self.payload.0, &LIMITS).map_err(|error| Refusal::Unreadable(error.to_string()))?;
-        // One content has one encoding, so no two readers can take the same bytes differently. A
-        // kind of change this build doesn't know can't be written, so that isn't known of it.
-        if flotilla_cbor::to_vec(&payload, &LIMITS).is_ok_and(|bytes| bytes != self.payload.0) {
+        let payload: T = flotilla_cbor::from_slice(&self.payload.0, &LIMITS).map_err(|error| Refusal::Unreadable(error.to_string()))?;
+        // One content has one encoding, so no two readers can take the same bytes differently.
+        if payload.understood() && !flotilla_cbor::to_vec(&payload, &LIMITS).is_ok_and(|bytes| bytes == self.payload.0) {
             return Err(Refusal::OddlyEncoded);
         }
         exactly(signed_by, signers(&payload)?)?;
@@ -78,6 +73,14 @@ fn exactly(mut signed_by: BTreeSet<&Key>, signers: Vec<Key>) -> Result<(), Refus
         }
     }
     signed_by.first().map_or(Ok(()), |key| Err(Refusal::ExtraSignature((*key).clone())))
+}
+
+/// What a payload says.
+pub(crate) trait Content: Serialize + DeserializeOwned {
+    /// Whether this build can write it again. A kind of change it doesn't know it can't.
+    fn understood(&self) -> bool {
+        true
+    }
 }
 
 /// DSSE's pre-authentication encoding.

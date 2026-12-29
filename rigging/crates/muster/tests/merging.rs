@@ -158,6 +158,7 @@ impl World {
             }
         };
         let Ok(change) = change else { return };
+        let id = change.id();
         // Two keepers can lead one device to exactly the same change.
         if self.all.iter().all(|had| had.id() != change.id()) {
             self.all.push(change.clone());
@@ -165,6 +166,8 @@ impl World {
         for receipt in self.keepers[at].receive(vec![change]).expect("memory") {
             assert!(receipt.outcome.is_held(), "a keeper takes what it drafted: {receipt:?}");
         }
+        let ended = |standing: Standing| matches!(standing, Standing::Ended | Standing::SetAside);
+        assert!(!self.keepers[at].roster_changes(&self.fleet).any(|(had, _, standing)| *had == id && ended(standing)), "and counts it");
     }
 
     /// Everything a keeper can be asked of the fleet. It has no say in a dispute of someone who
@@ -217,7 +220,13 @@ impl World {
             };
             let signed = self.people.iter().zip(&self.devices).filter(|(person, _)| recovery.is_none() || *person != about).find_map(
                 |(person, devices)| {
-                    devices.iter().find_map(|device| settlement(keeper, &self.fleet, (person, device), about, recovery, &[]).ok())
+                    devices.iter().find_map(|device| {
+                        let settle = |keep: &[ChangeId]| settlement(keeper, &self.fleet, (person, device), about, recovery, keep);
+                        match settle(&[]) {
+                            Err(Refusal::KeepsAlso(also)) => settle(&also).ok(),
+                            settled => settled.ok(),
+                        }
+                    })
                 },
             );
             settlements.extend(signed);

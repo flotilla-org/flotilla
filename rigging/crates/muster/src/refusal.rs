@@ -86,6 +86,14 @@ pub enum Refusal {
     NotHeld,
     #[error("it waits for a change or a device list this keeper hasn't got")]
     NotAllHeld,
+    #[error("this keeper holds more that it has to follow than one change can name")]
+    TooMuchToFollow,
+    #[error("it would not count")]
+    WouldNotCount,
+    #[error("what it keeps follows changes it was to leave out: keep those too, or end what follows them")]
+    KeepsAlso(Vec<ChangeId>),
+    #[error("it would not leave the changes it is about as asked")]
+    SettlesOtherwise(Vec<ChangeId>),
     #[error("the person's recovery is disputed: say which one to settle on")]
     WhichRecovery(Vec<ChangeId>),
 }
