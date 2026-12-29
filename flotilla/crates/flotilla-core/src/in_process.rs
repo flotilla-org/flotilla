@@ -4646,7 +4646,7 @@ impl InProcessDaemon {
                 warn!(repo = %repo_identity.path, "could not resolve repository identity while deleting observed checkouts");
             }
         }
-        self.retire_checkout_providers().await?;
+        self.retire_checkout_providers(None).await?;
         drop(observed_reconciliation);
 
         if stop_observing {

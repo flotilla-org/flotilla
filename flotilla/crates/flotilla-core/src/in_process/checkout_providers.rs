@@ -12,9 +12,9 @@ use flotilla_config::ConfigStore;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_protocol::EnvironmentId;
 use flotilla_resources::checkout_path::checkout_path;
-use flotilla_resources::checkout_records::{latest_launches, CheckoutLaunch, Launches};
+use flotilla_resources::checkout_records::{latest_launches, launched, CheckoutLaunch, Launches};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
-use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::lifecycle_reads::{LifecycleReads, RecordChange};
 use flotilla_resources::{
     Checkout as ResourceCheckout, CheckoutPhase, CheckoutSpec as ResourceCheckoutSpec, Repository, RepositoryKey, ResourceObject,
 };
@@ -154,7 +154,7 @@ impl CheckoutProviders {
         // Retirement is part of lease admission. A successful probe cannot prove
         // that a cached resource instance remains current if inventory reads fail;
         // propagate that failure rather than masking it behind a usable provider.
-        self.retire_checkout_providers().await?;
+        self.retire_checkout_providers(Some(&key.name)).await?;
         Ok(provider)
     }
 
@@ -250,18 +250,22 @@ impl CheckoutProviders {
         })
     }
 
-    /// Drops each cached provider whose checkout is no longer the instance it was discovered for,
-    /// reading only the checkouts that have one. One that cannot be read is dropped, and refused
-    /// once the others are judged.
-    pub(super) async fn retire_checkout_providers(&self) -> Result<(), String> {
+    /// Drops each cached provider of checkout `changed`, or of any where none is named, whose
+    /// checkout is no longer the instance it was discovered for, reading only the checkouts that
+    /// have one. One that cannot be read is dropped, and refused once the others are judged.
+    pub(super) async fn retire_checkout_providers(&self, changed: Option<&str>) -> Result<(), String> {
         let namespace = self.provisioning_namespace().await;
         let mut refused = Ok(());
-        self.checkout_vcs.lock().await.retain(|key, _| match self.lifetime_of(&namespace, &key.name) {
-            Ok(current) => current.as_ref() == Some(key),
-            Err(error) => {
-                refused = Err(error);
-                false
-            }
+        let concerned = |key: &CheckoutLifetimeKey| changed.is_none_or(|changed| key.name == changed);
+        self.checkout_vcs.lock().await.retain(|key, _| {
+            !concerned(key)
+                || match self.lifetime_of(&namespace, &key.name) {
+                    Ok(current) => current.as_ref() == Some(key),
+                    Err(error) => {
+                        refused = Err(error);
+                        false
+                    }
+                }
         });
         refused
     }
@@ -304,8 +308,8 @@ impl InProcessDaemon {
         self.checkout_providers.checkout_provider(env_id, path).await
     }
 
-    pub(super) async fn retire_checkout_providers(&self) -> Result<(), String> {
-        self.checkout_providers.retire_checkout_providers().await
+    pub(super) async fn retire_checkout_providers(&self, changed: Option<&str>) -> Result<(), String> {
+        self.checkout_providers.retire_checkout_providers(changed).await
     }
 
     pub async fn vcs_for_checkout(&self, env_id: &EnvironmentId, checkout: &Path) -> Result<Arc<dyn Vcs>, String> {
@@ -338,16 +342,21 @@ impl InProcessDaemon {
         let mut namespace_changes = self.checkout_namespace_changes.subscribe();
         let weak = self.self_weak.clone();
         tokio::spawn(flotilla_schema::reads::attributed(flotilla_schema::reads::caller("checkout provider lifetimes"), async move {
+            // The checkout that changed, by name; any may have where none is named.
+            let mut changed: Option<String> = None;
             loop {
                 let Some(daemon) = weak.upgrade() else { return };
-                if let Err(error) = daemon.retire_checkout_providers().await {
+                if let Err(error) = daemon.retire_checkout_providers(changed.as_deref()).await {
                     warn!(%error, "retire checkout providers failed");
                 }
                 drop(daemon);
+                changed = None;
                 tokio::select! {
-                    change = engine_changes.recv() => {
-                        if let Err(tokio::sync::broadcast::error::RecvError::Closed) = change { return; }
-                    }
+                    change = engine_changes.recv() => match change {
+                        Ok(RecordChange::Changed { name, .. }) => changed = Some(launched(&name).to_owned()),
+                        Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    },
                     change = discovered.recv() => {
                         if let Err(tokio::sync::broadcast::error::RecvError::Closed) = change { return; }
                     }
