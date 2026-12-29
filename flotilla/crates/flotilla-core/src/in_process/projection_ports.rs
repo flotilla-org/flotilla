@@ -243,6 +243,7 @@ pub(super) mod agent_sessions {
     use flotilla_resources::agent_activity::{
         home_current, home_stale_at, AgentActivityView, AgentSessionChange, AgentSessionReads, ProgressFacts,
     };
+    use flotilla_schema::Kind;
     use flotilla_schema::Kind as StoredKind;
     use flotilla_state_machines::{
         machines::agent_session::{Activity, AgentSession, EndReason},
@@ -413,8 +414,10 @@ pub(super) mod agent_sessions {
         Ok(read.get::<Resource<AgentSession>>(name, home)?.map(|session| reading(&session)))
     }
 
+    /// Every session at `home` that reads, each decoded for its reading and let go.
     fn scan(read: &ViewRead, home: &str) -> Vec<(String, AgentSessionReading)> {
-        read.every::<Resource<AgentSession>>(home).found.into_iter().map(|session| (session.name, reading(&session.value))).collect()
+        let names = read.names(<Resource<AgentSession> as Kind>::CODE, "", home);
+        names.filter_map(|name| Some((name.to_owned(), load(read, name, home).ok().flatten()?))).collect()
     }
 
     fn reading(session: &Resource<AgentSession>) -> AgentSessionReading {
