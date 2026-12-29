@@ -534,6 +534,11 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.silence_agent(environment, silent))
     }
 
+    /// [`DummyEnvironmentProvider::drop_link`], of whichever vendor holds the backing.
+    pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
+        self.each().any(|vendor| vendor.drop_link(environment, dropped))
+    }
+
     /// See [`DummyEnvironmentFactory::hold_directories`].
     pub fn hold_directories(&self, hold: bool) {
         self.each().for_each(|vendor| vendor.hold_directories(hold));
