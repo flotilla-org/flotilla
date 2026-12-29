@@ -274,6 +274,14 @@ def targets():
     _c_program(name = "scroll-geometry-contract", srcs = ["tests/scroll_geometry.c", "src/viewer_scroll.c"], sdl = True)
     _c_program(name = "navigation-contract", srcs = ["tests/navigation.c", "src/viewer_navigation.c", "src/viewer_affordances.c", "src/viewer_scroll.c"], sdl = True)
     _c_program(name = "navigation-send-contract", srcs = ["tests/navigation_send.c"], sdl = True, raw_headers = ["src/viewer_navigation.c"])
+    _c_program(
+        name = "input-close-contract",
+        srcs = ["tests/input_close.c", "src/viewer_navigation.c"],
+        sdl = True,
+        raw_headers = ["src/viewer_input.c"],
+        macos_srcs = ["viewer_native_scroll"],
+        macos_link = ["-framework", "AppKit", "-lobjc"],
+    )
     _c_program(name = "scroll-self-test-contract", srcs = ["tests/scroll_self_test.c"], sdl = True)
 
     # The Metal presenter on a real device: a manual hardware check, never a
@@ -318,7 +326,7 @@ def targets():
     _check("viewer-missing-cpu-socket-argument", [viewer, "--cpu-socket"], 5, fail = True)
     _check("viewer-conflicting-cpu-source", [viewer, "--cpu-socket", "/unused", "--porthole-socket", "/unused"], 5, fail = True)
     _check("viewer-cpu-socket", ["$(location :cpu-setup-smoke)", "--viewer", viewer], 20, env = dummy, expect = "acquired_frames=3")
-    for contract in ["audio-contract", "scroll-input-contract", "window-presentation-contract", "cursor-contract", "scroll-geometry-contract", "navigation-contract", "navigation-send-contract", "scroll-self-test-contract"]:
+    for contract in ["audio-contract", "scroll-input-contract", "window-presentation-contract", "cursor-contract", "scroll-geometry-contract", "navigation-contract", "navigation-send-contract", "input-close-contract", "scroll-self-test-contract"]:
         _check(
             "viewer-" + contract,
             ["$(location :{})".format(contract)],
