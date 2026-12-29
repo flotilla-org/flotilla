@@ -194,11 +194,12 @@ find .tools/ghostty-install -maxdepth 3 | sort
 | Status | Meaning |
 | --- | --- |
 | `0` | Deliberate detach or a clean session end. |
-| `75` (`EX_TEMPFAIL`) | The attachment ended while the session may still be live; a fresh connect could recover it. Resolve the current address before reconnecting. |
-| `1` | Refusal, initial connection failure, unknown session, or another error. |
+| `75` (`EX_TEMPFAIL`) | The attachment ended, or nothing answered at `--socket`, while the session may still be live; a fresh connect could recover it. Resolve the current address before reconnecting. |
+| `1` | Refusal, no daemon running here, unknown session, or another error. |
 
 Status 75 means the session may still be running but this client can't reach it:
-its daemon is gone, a `--socket` channel closed, or `cleat transfer` moved it to
+its daemon is gone, a `--socket` channel closed or could not be opened (what
+forwards the socket may be restarting), or `cleat transfer` moved it to
 a daemon of another name, which the message gives. An update of the daemon is
 not such a case; the client connects again by itself. Diagnostics remain on
 stderr. The session program's exit status is not passed through.

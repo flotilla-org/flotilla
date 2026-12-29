@@ -9,11 +9,11 @@ use cleat_protocol::{
 
 use crate::{
     platform::ipc::SessionStream,
-    session::{ForegroundAttach, PacketAttachOptions},
+    session::{AttachError, ForegroundAttach, PacketAttachOptions},
 };
 
 pub fn connect_packets(socket: &Path) -> Result<(PacketClient<SessionStream>, DirectorySnapshot), String> {
-    let (stream, directory) = connect(socket)?;
+    let (stream, directory) = connect(socket).map_err(|err| err.to_string())?;
     Ok((PacketClient::new(stream), directory))
 }
 
@@ -24,7 +24,7 @@ pub fn attach(
     role: ChannelRole,
     strict: bool,
     take: bool,
-) -> Result<ForegroundAttach, String> {
+) -> Result<ForegroundAttach, AttachError> {
     crate::session_name::validate_session_name(id)?;
     let socket = socket.to_owned();
     crate::session::attach_packet_stream(
@@ -41,7 +41,7 @@ pub(crate) fn ensure_supported() -> Result<(), String> {
     Ok(())
 }
 
-fn connect(socket: &Path) -> Result<(SessionStream, DirectorySnapshot), String> {
+fn connect(socket: &Path) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
     ensure_supported()?;
     crate::daemon_connection::connect_packet_endpoint(socket)
 }
