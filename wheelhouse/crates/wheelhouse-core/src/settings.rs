@@ -332,7 +332,7 @@ impl Settings {
         };
         let Some(text) = text else { return Written::Nowhere };
         let default = setting.is_some_and(|setting| you::is_default(setting, &text, self.you.get("look").unwrap_or_default()));
-        self.you.set(name, Some(text.as_str()).filter(|_| !default));
+        self.you.set(name, (!default).then_some(text.as_str()));
         Written::You
     }
 
