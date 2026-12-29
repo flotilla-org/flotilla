@@ -55,6 +55,11 @@ comes from fixed instance numbers. Seeds in [flower.slang](src/flower.slang)
 are petal ID + 19, filament ID + 5, grain ID + 82 and + 4371. No external
 assets, clock history or input devices drive the animation.
 
+Each anther has a recessed seam that opens on its own clock. The same
+seed schedules its grains across the next 0.70 s. Their launch positions
+come from the filament pose at release, so subsequent sway leaves the
+airborne grains behind. Inspect the crown at 12, 13 and 14 seconds.
+
 For shader edits run
 `SLANGC="$HOME/.local/bin/slangc" bash prism/tools/vesper/compile.sh`
 with Slang 2026.24 and commit both source and generated WGSL. The repository
