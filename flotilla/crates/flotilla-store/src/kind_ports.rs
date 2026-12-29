@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_resources::{engine_records::PatchStatus, unreadable::UnreadableRecord};
+use flotilla_resources::{
+    engine_records::{Change, PatchStatus},
+    unreadable::UnreadableRecord,
+};
 use futures::stream::BoxStream;
 
 use flotilla_resources::{InputMeta, ObjectMeta, ReadResourceObject, ReadWatchEvent, Resource, ResourceError, ResourceObject};
@@ -90,7 +93,9 @@ pub trait KindKeyed<R: Resource>: Send + Sync {
 /// One kind's records selected by a declared query or followed by a watch, as well as by name.
 #[async_trait::async_trait]
 pub trait KindQueried<R: Resource>: KindKeyed<R> {
-    /// Each change to the records [`KindListed::listed`] reads, from now.
+    /// Each change to the records [`KindListed::listed`] reads, from now: the watch holds its place
+    /// in the homes' logs and no record. [`ResourceError::WatchExpired`] says changes were missed: the
+    /// watcher reads the present state, and the changes follow on from there.
     async fn watch(&self, namespace: &str) -> Result<BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, ResourceError>;
 
     /// [`Self::watch`], with a [`CatchUp`] that has it read every change committed before the call
@@ -100,10 +105,10 @@ pub trait KindQueried<R: Resource>: KindKeyed<R> {
         namespace: &str,
     ) -> Result<(BoxStream<'static, Result<ReadWatchEvent<R>, ResourceError>>, CatchUp), ResourceError>;
 
-    /// The name of each record that may have changed, from now: a watch for a reader that reads
-    /// the records it cares about itself, holding none of them. An error says changes were missed:
-    /// any record may have changed.
-    async fn changed_names(&self, namespace: &str) -> Result<BoxStream<'static, Result<String, ResourceError>>, ResourceError>;
+    /// What happened to each record, from now, as its home's log says it: a watch for a reader that
+    /// reads the records it cares about itself. No record is read for it.
+    /// [`ResourceError::WatchExpired`] says changes were missed: any record may have changed.
+    async fn record_changes(&self, namespace: &str) -> Result<BoxStream<'static, Result<Change, ResourceError>>, ResourceError>;
 
     /// The reads `query` selects, through the port's index where its keys cover the query.
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;

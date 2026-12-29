@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use flotilla_schema::engine::What;
 pub use flotilla_schema::KindCode;
 use futures::stream::BoxStream;
 
@@ -205,13 +206,81 @@ impl UnloggedJournal {
     }
 }
 
+/// What happened to a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Happened {
+    Created,
+    /// Written while it was there.
+    Changed,
+    Deleted,
+    /// Nothing of its own: a record it is read with changed.
+    Joined,
+}
+
+impl From<What> for Happened {
+    /// What a log entry about the record's own stored resource did to it.
+    fn from(what: What) -> Self {
+        match what {
+            What::Create => Self::Created,
+            What::Delete | What::Expunge => Self::Deleted,
+            What::Change | What::Edit | What::Edge => Self::Changed,
+        }
+    }
+}
+
+/// One thing that happened to one home's record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub name: String,
+    pub home: String,
+    pub what: Happened,
+}
+
 /// What changed since a [`LogPosition`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Since {
-    /// The names whose records may have changed, as read through `through`.
-    Changed { names: std::collections::BTreeSet<String>, through: LogPosition },
-    /// The changes since cannot be named; a reader lists again.
+    /// What happened to each record, as its home's log says, read through `through`: each record's
+    /// own entries in the order its home wrote them.
+    Changed { changes: Vec<Change>, through: LogPosition },
+    /// The changes since cannot be named; a reader starts again from the present state.
     Expired(String),
+}
+
+/// `changes` as one change of each record, taken together: created if it was not there before the
+/// first of them, deleted if it is not there after the last, and nothing if neither. In the order
+/// each record first changed.
+pub fn settled(changes: Vec<Change>) -> Vec<Change> {
+    let mut settled: Vec<(Change, Happened)> = Vec::new();
+    let mut at = std::collections::HashMap::<(String, String), usize>::new();
+    for change in changes {
+        let what = change.what;
+        match at.entry((change.name.clone(), change.home.clone())) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(settled.len());
+                settled.push((change, what));
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let (first, last) = &mut settled[*entry.get()];
+                if what != Happened::Joined {
+                    if first.what == Happened::Joined {
+                        first.what = what;
+                    }
+                    *last = what;
+                }
+            }
+        }
+    }
+    let together = |(first, last): (Change, Happened)| {
+        let what = match (first.what, last) {
+            (Happened::Joined, _) => Happened::Joined,
+            (Happened::Created, Happened::Deleted) => return None,
+            (Happened::Created, _) => Happened::Created,
+            (_, Happened::Deleted) => Happened::Deleted,
+            _ => Happened::Changed,
+        };
+        Some(Change { what, ..first })
+    };
+    settled.into_iter().filter_map(together).collect()
 }
 
 /// When a port's [`KindRecords::changes`] ticks for a change, which decides how a reader that
@@ -347,8 +416,8 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     async fn positioned(&self) -> Result<(Vec<Record<R>>, LogPosition), String>;
     /// The position a read now starts from.
     async fn position(&self) -> Result<LogPosition, String>;
-    /// The names whose records may have changed since `position`, read through the position it
-    /// returns; expired when the log or the port's memory can no longer name them all.
+    /// What happened to each record since `position`, from each home's log, read through the
+    /// position it returns; expired when the log or the port's memory no longer reaches back to it.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String>;
     /// Every home's record `name`, as a read by name finds it.
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String>;

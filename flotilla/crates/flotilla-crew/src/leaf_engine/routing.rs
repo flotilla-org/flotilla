@@ -160,9 +160,9 @@ async fn object_watch<T: Resource>(
 ) -> Result<BoxStream<'static, Result<ObjectAddress, ResourceError>>, ResourceError> {
     // The router wakes rows by name and reads their records itself: it follows names alone.
     Ok(records
-        .changed_names(namespace)
+        .record_changes(namespace)
         .await?
-        .map(move |name| name.map(|name| ObjectAddress { kind, name }))
+        .map(move |change| change.map(|change| ObjectAddress { kind, name: change.name }))
         .chain(futures::stream::once(async { Err(ResourceError::other("leaf object watch closed")) }))
         .boxed())
 }

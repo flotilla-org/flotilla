@@ -38,7 +38,7 @@ use flotilla_resources::{
 use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
 use futures::stream::BoxStream;
 
-use super::reads::{logged_since, StoreReads};
+use super::reads::StoreReads;
 use super::watch::SharedChanges;
 use crate::stored::forge_observation::{ChangeRequestRecord, IssueRecord};
 
@@ -573,7 +573,7 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(logged_since(&self.reads.viewed()?, &[R::Record::CODE], position))
+        self.reads.logged_since(R::Record::CODE, position).await
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String> {

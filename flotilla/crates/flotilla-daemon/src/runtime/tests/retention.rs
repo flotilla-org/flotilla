@@ -3,8 +3,9 @@
 use super::*;
 use crate::blobs::{BlobDigest, BlobStore, TieredBlobStore};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
-use flotilla_provisioning_testkit::EngineReads;
-use flotilla_resources::{Artifact, ArtifactSpec};
+use flotilla_provisioning::engine::artifacts::EngineArtifacts;
+use flotilla_provisioning_testkit::{EngineReads, OtherHome};
+use flotilla_resources::{engine_records::KindRecords as _, Artifact, ArtifactSpec};
 
 use crate::runtime::{
     health::RuntimeHealth,
@@ -116,6 +117,43 @@ async fn a_blob_whose_artifact_write_failed_is_collected_without_a_restart() {
     .await
     .expect("the unwritten brief's blob is collected");
     assert!(blobs.has(&held).await.expect("has"), "a referenced blob stays");
+    assert!(!task.is_finished());
+    task.abort();
+}
+
+// Behaviour: an artifact that goes unseen, its home's records arriving whole and not as a log, no
+// longer keeps its blob: retention is told changes were missed and reads the artifacts again.
+#[tokio::test(start_paused = true)]
+async fn a_blob_whose_last_artifact_went_unseen_is_collected() {
+    let state = tempfile::tempdir().expect("state dir");
+    let blobs = Arc::new(TieredBlobStore::new(state.path(), Vec::new()));
+    let home = EngineReads::open_in("home", NAMESPACE);
+    let artifacts = home.reads.listed::<Artifact>();
+    let beta = OtherHome::open("beta");
+    let far = flotilla_resources::clock::now() + chrono::Duration::days(3650);
+    let digest = blobs.put(b"their notes").await.expect("put blob");
+    let (theirs, probe) = (name("demo", "review-round", "theirs"), name("demo", "probe", "probe"));
+    beta.artifact(&theirs, &spec("demo", "review-round", "theirs", &digest, far, true)).await;
+    beta.replicate_to(&home.service);
+    let task =
+        tokio::spawn(run_artifact_gc(home.reads.clone(), NAMESPACE.into(), Arc::clone(&blobs), Duration::ZERO, RuntimeHealth::default()));
+    // Retention has started once it has reaped a probe.
+    let expired = spec("demo", "probe", "probe", &digest, flotilla_resources::clock::now() - chrono::Duration::seconds(1), false);
+    artifacts.create(NAMESPACE, &InputMeta::builder().name(probe.clone()).build(), expired).await.expect("probe");
+    deleted(&*artifacts, &probe).await;
+    assert!(blobs.has(&digest).await.expect("has"), "beta's artifact references it");
+
+    let there =
+        EngineArtifacts::open(Arc::clone(beta.service()), Arc::new(flotilla_store_testkit::PausedClock::start())).expect("artifacts");
+    there.delete(&theirs).await.expect("delete at beta");
+    beta.replicate_to(&home.service);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while blobs.has(&digest).await.expect("has") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the blob nothing references is collected");
     assert!(!task.is_finished());
     task.abort();
 }

@@ -9,7 +9,7 @@ use std::{
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     builtins,
-    engine_records::{IndexCover, KindRecords, PatchStatus, Record, WriteError},
+    engine_records::{Change, IndexCover, KindRecords, PatchStatus, Record, WriteError},
     unreadable::{self, UnreadableRecord},
     FleetDesignation, InputMeta, ObjectMeta, Project, ProjectHierarchy, ReadResourceObject, ReplicationClass, Resource, ResourceError,
     ResourceObject, ResourceProvenance, FLEET_DESIGNATION_NAME,
@@ -785,11 +785,11 @@ impl<R: Resource> KindQueried<R> for KindReads<R> {
         KindReads::watch_caught(self, namespace).await
     }
 
-    async fn changed_names(
+    async fn record_changes(
         &self,
         namespace: &str,
-    ) -> Result<futures::stream::BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
-        KindReads::changed_names(self, namespace).await
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
+        KindReads::record_changes(self, namespace).await
     }
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
