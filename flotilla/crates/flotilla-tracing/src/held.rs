@@ -7,9 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct Part {
     pub part: String,
     pub bytes: i64,
-    /// How many of its own things it holds; absent where it counts none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub items: Option<i64>,
+    /// How many of its own things it holds.
+    pub items: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,8 +25,7 @@ pub struct Report {
 
 pub fn report() -> Report {
     let report = held::report();
-    let mut parts: Vec<Part> =
-        report.parts.iter().map(|part| Part { part: part.name.to_string(), bytes: part.bytes, items: part.items }).collect();
-    parts.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.part.cmp(&b.part)));
-    Report { parts, total: report.total, unclaimed: report.unclaimed() }
+    let (total, unclaimed) = (report.total, report.unclaimed());
+    let parts = report.parts.into_iter().map(|part| Part { part: part.name, bytes: part.bytes, items: part.items }).collect();
+    Report { parts, total, unclaimed }
 }

@@ -1106,10 +1106,11 @@ struct Listed {
     progress: Result<watch::Receiver<Progress>, String>,
 }
 
-/// The channel holds the progress, and what it holds.
+/// The channel holds the progress. An error the shipper puts there comes and goes unseen here, so
+/// it is not counted.
 fn progress_bytes(progress: &Result<watch::Receiver<Progress>, String>) -> usize {
     match progress {
-        Ok(progress) => size_of::<Progress>() + progress.borrow().error.heap_bytes(),
+        Ok(_) => size_of::<Progress>(),
         Err(error) => error.heap_bytes(),
     }
 }
@@ -1519,5 +1520,30 @@ impl SessionLogReader {
             }
         }
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    // Behaviour: a stream's row takes back what it gave when it is replaced, whatever the shipper
+    // reported through its progress meanwhile.
+    #[test]
+    fn a_row_replaced_after_an_error_counts_the_same() {
+        let (told, progress) = watch::channel(Progress::default());
+        let listed = |progress| Listed {
+            address: "convoy:one".parse().expect("an address"),
+            harness: "claude".into(),
+            thread: "a-thread".into(),
+            progress,
+        };
+        let key = || ("one".to_owned(), "store".to_owned());
+        let mut streams = Tree::default();
+        streams.insert(key(), listed(Ok(progress.clone())));
+        let held = streams.heap_bytes();
+        told.send_modify(|progress| progress.error = Some("the store refused the chunk".repeat(20)));
+        streams.insert(key(), listed(Ok(progress)));
+        assert_eq!(streams.heap_bytes(), held);
     }
 }

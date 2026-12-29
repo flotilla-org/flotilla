@@ -39,7 +39,8 @@ pub fn listing(report: &Report) -> String {
         column.set_cell_alignment(CellAlignment::Right);
     }
     let signed = |held: i64| format!("{}{}", if held < 0 { "-" } else { "" }, bytes(held.unsigned_abs()));
-    let mut rows: Vec<(&str, i64, Option<i64>)> = report.parts.iter().map(|part| (part.part.as_str(), part.bytes, part.items)).collect();
+    let mut rows: Vec<(&str, i64, Option<i64>)> =
+        report.parts.iter().map(|part| (part.part.as_str(), part.bytes, Some(part.items))).collect();
     if let Some(unclaimed) = report.unclaimed {
         let at = rows.partition_point(|(_, held, _)| *held >= unclaimed);
         rows.insert(at, ("unclaimed", unclaimed, None));
@@ -69,13 +70,13 @@ mod tests {
             let rows = listing.lines().filter(|line| line.contains('┆')).skip(1);
             rows.map(|line| line.trim_matches('│').split('┆').map(|cell| cell.trim().to_owned()).collect()).collect()
         };
-        let parts = vec![part("convoy records", 7_000_000, Some(1_246)), part("record trees", 1_000_000, None)];
+        let parts = vec![part("convoy records", 7_000_000, 1_246), part("record trees", 1_000_000, 0)];
         assert_eq!(
             rows(&Report { parts: parts.clone(), total: Some(10_000_000), unclaimed: Some(2_000_000) }),
             [
                 ["convoy records", "7.00 MB", "1,246", "70.0%"],
                 ["unclaimed", "2.00 MB", "", "20.0%"],
-                ["record trees", "1.00 MB", "", "10.0%"],
+                ["record trees", "1.00 MB", "0", "10.0%"],
                 ["Held by the process", "10.0 MB", "", "100.0%"],
             ]
         );

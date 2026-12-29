@@ -486,12 +486,10 @@ pub struct CredentialStore {
     flotilla_work: std::sync::OnceLock<RelayConfig>,
     /// The tokens this daemon's own GitHub reads are made with, by what each reads.
     read_tokens: github_reads::ReadTokens,
-    /// What the maps above held, and for how many environments, when last asked.
-    held: std::sync::Mutex<Option<(usize, usize)>>,
 }
 
-/// The maps hold a few entries for each environment delivered to, so they are walked. One being
-/// written cannot be read here: what all of them held before stands meanwhile.
+/// The maps hold a few entries for each environment delivered to, so they are walked. Nothing is
+/// said while one of them is being written.
 impl Holds for CredentialStore {
     fn held(&self, parts: &mut Parts) {
         fn bytes<T: HeapBytes>(map: &Mutex<T>) -> Option<usize> {
@@ -513,9 +511,7 @@ impl Holds for CredentialStore {
             let environments: BTreeSet<&str> = delivered.keys().map(|(environment, _)| environment.as_str()).collect();
             Some((bytes, environments.len()))
         };
-        let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        *held = read().or(*held);
-        if let Some((bytes, environments)) = *held {
+        if let Some((bytes, environments)) = read() {
             parts.add("credential delivery", bytes, environments);
         }
     }
@@ -1090,7 +1086,6 @@ impl CredentialStore {
             captured_egress: std::sync::OnceLock::new(),
             flotilla_work: std::sync::OnceLock::new(),
             read_tokens: Default::default(),
-            held: Default::default(),
         }
     }
 

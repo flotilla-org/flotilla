@@ -148,24 +148,24 @@ fn a_report_gives_every_part_there_is_and_what_none_claims() {
     register(&held);
     register(&again);
     let bytes = |names: &Names| i64::try_from(names.0.heap_bytes()).expect("a size");
-    assert_eq!(part("names"), Some((bytes(&held) + bytes(&again), Some(15))), "parts of one name add up");
+    assert_eq!(part("names"), Some((bytes(&held) + bytes(&again), 15)), "parts of one name add up");
     drop(again);
-    assert_eq!(part("names"), Some((bytes(&held), Some(10))));
+    assert_eq!(part("names"), Some((bytes(&held), 10)));
     drop(held);
     assert_eq!(part("names"), None);
 
     let answers = Figure::new("answers");
     let first = answers.claim(1000, 1);
     let second = answers.claim(500, 2);
-    assert_eq!(part("answers"), Some((1500, Some(3))));
+    assert_eq!(part("answers"), Some((1500, 3)));
     drop(first);
-    assert_eq!(part("answers"), Some((500, Some(2))));
+    assert_eq!(part("answers"), Some((500, 2)));
     drop((second, answers));
     assert_eq!(part("answers"), None);
 
     let (built, counts) = counted(|| Built::new("built", Vec::len, || names(100).collect::<Vec<_>>()));
     let claimed = i64::try_from(built.capacity() * size_of::<String>() + contents(&*built)).expect("a size");
-    assert_eq!(part("built"), Some((claimed, Some(100))));
+    assert_eq!(part("built"), Some((claimed, 100)));
     assert!(counts.live_bytes() >= claimed);
 
     let report = report();

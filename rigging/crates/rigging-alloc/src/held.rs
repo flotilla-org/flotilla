@@ -32,23 +32,18 @@ pub trait Holds: Send + Sync {
 
 /// The figures given so far, added up by part.
 #[derive(Default)]
-pub struct Parts(BTreeMap<Cow<'static, str>, (i64, Option<i64>)>);
+pub struct Parts(BTreeMap<Cow<'static, str>, (i64, i64)>);
 
 impl Parts {
     /// `part` holds `bytes` more, in `items` more of its own things.
     pub fn add(&mut self, part: impl Into<Cow<'static, str>>, bytes: usize, items: usize) {
-        self.claim(part.into(), signed(bytes), Some(signed(items)));
+        self.claim(part.into(), signed(bytes), signed(items));
     }
 
-    /// As [`Self::add`], for a part that has no things to count.
-    pub fn bytes(&mut self, part: impl Into<Cow<'static, str>>, bytes: usize) {
-        self.claim(part.into(), signed(bytes), None);
-    }
-
-    fn claim(&mut self, part: Cow<'static, str>, bytes: i64, items: Option<i64>) {
-        let (held, counted) = self.0.entry(part).or_insert((0, None));
+    fn claim(&mut self, part: Cow<'static, str>, bytes: i64, items: i64) {
+        let (held, counted) = self.0.entry(part).or_default();
         *held += bytes;
-        *counted = items.map(|items| counted.unwrap_or(0) + items).or(*counted);
+        *counted += items;
     }
 }
 
@@ -72,14 +67,14 @@ pub fn register<T: Holds + 'static>(part: &Arc<T>) {
 pub struct Part {
     pub name: String,
     pub bytes: i64,
-    /// How many of its own things, where it counts them.
-    pub items: Option<i64>,
+    /// How many of its own things.
+    pub items: i64,
 }
 
 /// What the process holds, by part.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Most bytes first.
+    /// Most bytes first, then by name.
     pub parts: Vec<Part>,
     /// Bytes allocated and not freed; none in a process that does not allocate through
     /// [`CountingAllocator`](crate::CountingAllocator).
@@ -160,7 +155,7 @@ impl Figure {
 
 impl Holds for Figure {
     fn held(&self, parts: &mut Parts) {
-        parts.claim(self.part.clone(), self.bytes.load(Ordering::Relaxed), Some(self.items.load(Ordering::Relaxed)));
+        parts.claim(self.part.clone(), self.bytes.load(Ordering::Relaxed), self.items.load(Ordering::Relaxed));
     }
 }
 

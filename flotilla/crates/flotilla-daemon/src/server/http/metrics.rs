@@ -164,7 +164,7 @@ impl Exposition {
         if let Some(bytes) = report.unclaimed {
             self.number("flotilla_held_bytes", "gauge", ",part=\"unclaimed\"", bytes);
         }
-        for (part, items) in report.parts.iter().filter_map(|part| Some((&part.part, part.items?))) {
+        for (part, items) in report.parts.iter().map(|part| (&part.part, part.items)) {
             self.number("flotilla_held_items", "gauge", &format!(",part=\"{}\"", escaped(part)), items);
         }
     }
@@ -640,13 +640,13 @@ mod tests {
     }
 
     // Behaviour: each part has a line, and what they claim above the total shows as a negative
-    // `unclaimed`; a part that counts nothing has no line of items.
+    // `unclaimed`, which has no line of items.
     #[test]
     fn held_lines_add_up_to_what_the_process_holds() {
         use flotilla_tracing::held::{Part, Report};
         let part = |part: &str, bytes, items| Part { part: part.into(), bytes, items };
         let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
-        let parts = vec![part("convoy records", 900, Some(3)), part("trees", 200, None)];
+        let parts = vec![part("convoy records", 900, 3), part("trees", 200, 0)];
         out.held(&Report { parts, total: Some(1_000), unclaimed: Some(-100) });
         let text = out.finish();
         let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
@@ -657,6 +657,7 @@ mod tests {
                 "flotilla_held_bytes{host=\"here\",part=\"trees\"} 200",
                 "flotilla_held_bytes{host=\"here\",part=\"unclaimed\"} -100",
                 "flotilla_held_items{host=\"here\",part=\"convoy records\"} 3",
+                "flotilla_held_items{host=\"here\",part=\"trees\"} 0",
             ]
         );
     }
