@@ -63,6 +63,27 @@ pub const MSG_SESSION_VIEW: u8 = 33;
 /// The view every channel opens with. Unwrapped per-view client messages
 /// (input, resize, viewport, role) address it.
 pub const DEFAULT_VIEW: u32 = 0;
+
+/// What a client asks for as it connects, before the first frame.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct PacketSubscribeRequest {
+    #[serde(default)]
+    pub recognizer_roles: bool,
+    /// Opt in to session-attributed ProgramStatusChanged activity events (protocol 14).
+    #[serde(default)]
+    pub program_status: bool,
+    /// Opt in to atomic render envelopes carrying original virtual declarations.
+    #[serde(default)]
+    pub virtual_placements: bool,
+    /// Opt in to several views per attachment (protocol 16).
+    #[serde(default)]
+    pub views: bool,
+    #[serde(default)]
+    pub selectors: Vec<String>,
+    #[serde(default)]
+    pub screen_activity_stable_ms: Option<u64>,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ClipboardLoss {
     /// Cumulative observed drops for the current host actor; a new/restarted actor resets the total.
@@ -76,7 +97,7 @@ pub struct ImageFile {
     pub len: u64,
     pub path: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageFileResult {
     pub image_id: u32,
     pub generation: u64,

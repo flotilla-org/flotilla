@@ -59,7 +59,6 @@ use flotilla_schema::{
 use flotilla_state_machines::machines::{
     awaiting_reply::AwaitingReplySpec,
     convoy::{AdmissionBytes, ConvoyLabel, ConvoySpec, Progress, Promise, Seat, Submission},
-    lifecycle::LifecycleLabel,
     message::{MessageLabel, MessageSpec},
     vessel::VesselSpec,
 };
@@ -120,18 +119,18 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
     let launch_of_convoy = launch_of(name);
     for checkout in read.walk(CheckoutRequest::by_holder(&Holder::convoy(name)))? {
         let checkout = checkout?;
-        if live(checkout.get(CheckoutRequest::STATE)?) {
+        if checkout.get(CheckoutRequest::STATE)?.live() {
             holds.insert(format!("checkout:{}", checkout.name()));
         }
     }
     for vessel in read.walk(VesselSpec::of_convoy(RefIn::new(name, convoy.home())))? {
         let vessel = vessel?;
-        if live(vessel.get(VesselSpec::STATE)?) {
+        if vessel.get(VesselSpec::STATE)?.live() {
             holds.insert(format!("vessel:{}", vessel.name()));
         }
         for environment in read.walk(EnvironmentRequest::by_holder(&Holder::vessel(vessel.name())))? {
             let environment = environment?;
-            if live(environment.get(EnvironmentRequest::STATE)?) {
+            if environment.get(EnvironmentRequest::STATE)?.live() {
                 holds.insert(format!("environment:{}", environment.name()));
             }
         }
@@ -164,11 +163,6 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
         }
     }
     Ok(holds)
-}
-
-/// Whether what `label` is of has not ended: Releasing, it is still there.
-fn live(label: LifecycleLabel) -> bool {
-    matches!(label, LifecycleLabel::Requested | LifecycleLabel::Realised | LifecycleLabel::Releasing)
 }
 
 /// The standing role `convoy` is a run of, which no field of its record says: its admission does, once

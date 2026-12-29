@@ -41,7 +41,7 @@ box's right edge capped inside the sidebar edge). When there is insufficient spa
 uses the space above.
 The gap leaves adjacent pills reachable while the safe corridor still protects
 diagonal entry.
-**Hover Cards Outside Sidebar** in User Settings selects the fully outside
+**Hover Cards Outside Sidebar** in Settings selects the fully outside
 placement. `--hover_cards_outside` forces it for a disposable candidate.
 Both placements clamp to the client rectangle; long cards use the shared
 scroll region so actions and details remain reachable.
@@ -50,7 +50,7 @@ Separate candidate applications and settings live under
 `/tmp/wheelhouse-hover-review/`. The daily driver has not been restarted or
 replaced. On 2026-10-04, after reviewing the refreshed candidates on kiwi,
 the operator accepted phase 1: “That looks good. Lets default to near”.
-Near remains the default; Outside remains available through User Settings.
+Near remains the default; Outside remains available through Settings.
 The automation tool's synthetic pointer does not update the native global
 mouse position that Wheelhouse reads, so its synthetic hover is not evidence
 of physical pointer acceptance.
@@ -121,7 +121,7 @@ the core as glyphs, Details, Pin and Close; a footer holds Back, and the
 actions only when the cap is too narrow even for its ⋯ menu. Pending actions retain entity identity and semantic intent, and resolve
 against the snapshot current at sidebar dispatch. A disappearing or changed
 intent cancels the pending action. Near remains the default and Outside remains
-in User Settings. The existing timing, safe corridor and focus controller is
+in Settings. The existing timing, safe corridor and focus controller is
 unchanged.
 
 Disposable kiwi candidates for this slice live under

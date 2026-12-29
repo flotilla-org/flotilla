@@ -18,21 +18,21 @@ use cleat_protocol::image_delivery::{ImageReceiver, ImageTransfer, RenderBundle}
 use cleat_protocol::{
     packet::{
         Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
-        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, RenderPacket, Resize,
-        RoleDenialReason, RoleRequest, RoleState, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT,
-        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
-        MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE,
-        MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
+        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, PacketSubscribeRequest,
+        RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
+        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
+        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT,
+        MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
     },
-    protocol::{AttachmentIdentity, Frame, SeatState},
-    provider::{DirtyState, TerminalInputEvent, TerminalMouseButton, TerminalMouseEventKind, TerminalRenderUpdate},
+    protocol::{AttachmentIdentity, ChildExit, Frame, SeatState},
+    provider::{DirtyState, TerminalInputEvent, TerminalMouseEventKind, TerminalRenderUpdate},
     screen_activity::ScreenActivity,
     vt::{ScreenGrid, VtEngineKind},
 };
 use http::StatusCode;
 
 use crate::{
-    host::actor::{RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor, SessionMouseEvent, SessionWheelEvent},
+    host::actor::{PointerEvent, RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor},
     http_uds,
     platform::{
         daemon::spawn_daemon_process,
@@ -41,7 +41,6 @@ use crate::{
             try_connect_session_stream, validate_session_socket_path, SessionStream,
         },
         terminal::{attach_signal_exit_requested, current_terminal_size, stdout_is_tty, AttachSignalHandlers, ForegroundTerminal},
-        ChildExit,
     },
     runtime::{AmbientSessionCoordinates, RuntimeLayout, SessionMetadata, TerminalSize},
     vt::{self, VtEngine},
@@ -708,7 +707,7 @@ fn relay_packet_stdio(
                     ))?;
                 }
                 (id, cleat_protocol::packet::MSG_SESSION_CLIPBOARD) if id == channel => {
-                    let event = frame.decode::<crate::clipboard::ClipboardEvent>().map_err(|e| e.to_string())?;
+                    let event = frame.decode::<cleat_protocol::clipboard::ClipboardEvent>().map_err(|e| e.to_string())?;
                     if controller_out.load(Ordering::SeqCst) {
                         let _chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
                         event.write_osc52(&mut stdout).map_err(|e| e.to_string())?;
@@ -1662,7 +1661,7 @@ pub fn attach_packet_foreground(
     take: bool,
 ) -> Result<ForegroundAttach, String> {
     let layout = layout.clone();
-    let connect = Box::new(move || crate::provider_daemon::connect_packet_stream(&layout, &[]));
+    let connect = Box::new(move || crate::daemon_connection::connect_packet_stream(&layout, &[]));
     attach_packet_stream(connect, id, PacketAttachOptions { identity, role, strict, take, connect_only: false })
 }
 
@@ -3737,7 +3736,8 @@ impl PendingHttpHandshake {
         set_stream_nonblocking(&stream, true)?;
         set_stream_write_timeout(&stream, Some(SESSION_HTTP_RESPONSE_WRITE_DEADLINE))?;
         #[cfg(windows)]
-        let reader = stream.overlapped_reader(8192).map_err(|err| format!("create HTTP handshake reader: {err}"))?;
+        let reader =
+            crate::platform::ipc::OverlappedRead::new(&stream, 8192).map_err(|err| format!("create HTTP handshake reader: {err}"))?;
         Ok(Self {
             stream,
             buffer: Vec::new(),
@@ -4085,7 +4085,7 @@ fn handle_http_request(
             }
 
             let subscribe = if request.body().is_empty() {
-                http_uds::PacketSubscribeRequest::default()
+                PacketSubscribeRequest::default()
             } else {
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP directory subscribe request: {err}"))?
             };
@@ -5204,8 +5204,8 @@ impl PacketClient {
     }
 
     /// What this client subscribed to, for a connection on its behalf.
-    fn subscription(&self) -> http_uds::PacketSubscribeRequest {
-        http_uds::PacketSubscribeRequest {
+    fn subscription(&self) -> PacketSubscribeRequest {
+        PacketSubscribeRequest {
             recognizer_roles: self.recognizer_roles,
             program_status: self.program_status,
             virtual_placements: self.virtual_placements,
@@ -5783,7 +5783,7 @@ fn handle_packet_view_frame(
                             event.x_px.clamp(0.0, (f32::from(hosted.applied_size.0) * hosted.applied_cell_size.0 as f32 - 1.0).max(0.0));
                         event.y_px =
                             event.y_px.clamp(0.0, (f32::from(hosted.applied_size.1) * hosted.applied_cell_size.1 as f32 - 1.0).max(0.0));
-                        if let Err(message) = route_packet_mouse_event(&hosted.actor, key.view_id(), event) {
+                        if let Err(message) = route_packet_input_event(&hosted.actor, key.view_id(), TerminalInputEvent::Mouse(event)) {
                             packet_clients[index].enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel, message })?;
                         }
                     }
@@ -6487,58 +6487,12 @@ fn route_packet_input_event(actor: &SessionActor, source: u128, event: TerminalI
             }
             Ok(())
         }
-        TerminalInputEvent::Mouse(event) => route_packet_mouse_event(actor, source, event),
+        TerminalInputEvent::Mouse(event) => match PointerEvent::from(event) {
+            PointerEvent::Wheel(event) => actor.application_wheel(event).map(|_| ()),
+            PointerEvent::Mouse(event) => actor.mouse(source, event).map(|_| ()),
+        },
 
         TerminalInputEvent::Focus(_) => Ok(()),
-    }
-}
-
-fn route_packet_mouse_event(actor: &SessionActor, source: u128, event: cleat_protocol::provider::TerminalMouseEvent) -> Result<(), String> {
-    let modifiers = vt::MouseModifiers {
-        shift: event.modifiers.contains(cleat_protocol::provider::TerminalModifiers::SHIFT),
-        ctrl: event.modifiers.contains(cleat_protocol::provider::TerminalModifiers::CTRL),
-        alt: event.modifiers.contains(cleat_protocol::provider::TerminalModifiers::ALT),
-    };
-    if event.kind == TerminalMouseEventKind::Wheel {
-        actor.application_wheel(SessionWheelEvent {
-            modifiers,
-            cell_col: event.cell_col,
-            cell_row: event.cell_row,
-            x_px: event.x_px,
-            y_px: event.y_px,
-            wheel_delta_x: event.wheel_delta_x,
-            wheel_delta_y: event.wheel_delta_y,
-        })?;
-        return Ok(());
-    }
-
-    let action = match event.kind {
-        TerminalMouseEventKind::Press => vt::MouseAction::Press,
-        TerminalMouseEventKind::Release => vt::MouseAction::Release,
-        TerminalMouseEventKind::Move => vt::MouseAction::Motion,
-        TerminalMouseEventKind::Wheel => unreachable!("wheel handled above"),
-    };
-    actor.mouse(
-        source,
-        SessionMouseEvent {
-            action,
-            button: event.button.and_then(packet_mouse_button),
-            any_button_pressed: !event.buttons.is_empty(),
-            modifiers,
-            x_px: event.x_px,
-            y_px: event.y_px,
-        },
-    )?;
-    Ok(())
-}
-
-fn packet_mouse_button(button: TerminalMouseButton) -> Option<vt::MouseButton> {
-    match button {
-        TerminalMouseButton::Left => Some(vt::MouseButton::Left),
-        TerminalMouseButton::Middle => Some(vt::MouseButton::Middle),
-        TerminalMouseButton::Right => Some(vt::MouseButton::Right),
-        TerminalMouseButton::Back => Some(vt::MouseButton::Eight),
-        TerminalMouseButton::Forward => Some(vt::MouseButton::Nine),
     }
 }
 
@@ -6739,7 +6693,8 @@ struct ActiveClientReader {
 #[cfg(windows)]
 impl ActiveClientReader {
     fn new(stream: &SessionStream) -> Result<Self, String> {
-        let reader = stream.overlapped_reader(64 * 1024).map_err(|err| format!("create foreground client reader: {err}"))?;
+        let reader = crate::platform::ipc::OverlappedRead::new(stream, 64 * 1024)
+            .map_err(|err| format!("create foreground client reader: {err}"))?;
         Ok(Self { reader })
     }
 
@@ -8620,7 +8575,7 @@ mod packet_keyboard_tests {
                 .unwrap();
             assert_eq!(bytes, expected);
             let wheel = crate::host::actor::mouse_report_bytes_from_wheel(
-                SessionWheelEvent {
+                crate::host::actor::SessionWheelEvent {
                     modifiers: Default::default(),
                     cell_col: event.cell_col,
                     cell_row: event.cell_row,

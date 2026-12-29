@@ -43,5 +43,5 @@ pub(crate) fn ensure_supported() -> Result<(), String> {
 
 fn connect(socket: &Path) -> Result<(SessionStream, DirectorySnapshot), String> {
     ensure_supported()?;
-    crate::provider_daemon::connect_packet_endpoint(socket, &[], &crate::output_admission::remote_client_header()?)
+    crate::daemon_connection::connect_packet_endpoint(socket)
 }

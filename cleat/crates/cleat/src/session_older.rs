@@ -22,9 +22,9 @@ use std::{
 use cleat_protocol::{
     packet::{
         ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, OpenAttachment,
-        OpenChannel, PacketFrame, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL,
-        MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO,
-        MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
+        OpenChannel, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT,
+        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
+        MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
     },
     protocol::{InspectResult, TransferResult},
 };
@@ -672,7 +672,7 @@ fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
 }
 
 fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>) -> Result<(), String> {
-    let mut stream = connect_packets(socket, &http_uds::PacketSubscribeRequest::default())?;
+    let mut stream = connect_packets(socket, &PacketSubscribeRequest::default())?;
     let pid = peer_pid(&stream);
     loop {
         let frame = PacketFrame::read(&mut stream).map_err(|err| format!("read its directory: {err}"))?;
@@ -708,12 +708,12 @@ fn peer_pid(stream: &SessionStream) -> Option<i32> {
     }
 }
 
-fn connect_packets(socket: &Path, subscribe: &http_uds::PacketSubscribeRequest) -> Result<SessionStream, String> {
+fn connect_packets(socket: &Path, subscribe: &PacketSubscribeRequest) -> Result<SessionStream, String> {
     let failed = |err: std::io::Error| format!("connect to the older process: {err}");
     let mut stream = try_connect_session_stream(socket).map_err(failed)?;
     let body = serde_json::to_vec(subscribe).map_err(|err| err.to_string())?;
     // The viewer was admitted here; this hop is not a second viewer.
-    let context = crate::output_admission::remote_client_header()?;
+    let context = cleat_client::handshake::REMOTE_OUTPUT_CONTEXT;
     let head = format!(
         "POST /connect HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-packet/1\r\n{}: {context}\r\n{}: 1\r\n\r\n",
         body.len(),
@@ -798,7 +798,7 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    fn open(process: u64, socket: PathBuf, subscribe: http_uds::PacketSubscribeRequest) -> Self {
+    fn open(process: u64, socket: PathBuf, subscribe: PacketSubscribeRequest) -> Self {
         let (to, outbound) = mpsc::channel::<PacketFrame>();
         let (inbound, from) = mpsc::channel();
         let _ = thread::Builder::new().name("cleat-relay-packets".into()).spawn(move || {

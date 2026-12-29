@@ -15,15 +15,15 @@ use std::{
 };
 
 #[cfg(feature = "ghostty-vt")]
-use cleat::provider_ffi::{
-    cleat_session_attach, cleat_session_role, cleat_session_take_control, CLEAT_PROVIDER_VT_GHOSTTY, CLEAT_ROLE_CONTROLLER,
-    CLEAT_ROLE_WATCHER, CLEAT_SESSION_STREAMING,
+use cleat::host_ffi::{
+    cleat_session_attach, cleat_session_role, cleat_session_take_control, CleatAttachDesc, CLEAT_PROVIDER_VT_GHOSTTY,
+    CLEAT_ROLE_CONTROLLER, CLEAT_ROLE_WATCHER, CLEAT_SESSION_STREAMING,
 };
 #[cfg(feature = "ghostty-vt")]
 use cleat::session::foreground_path;
 use cleat::{
     cli::{self, Cli, ExecResult},
-    provider_ffi::{
+    host_ffi::{
         cleat_provider_close, cleat_provider_directory_generation, cleat_provider_directory_release, cleat_provider_directory_snapshot,
         cleat_provider_open, cleat_session_connection_state, cleat_session_create, cleat_session_destroy, cleat_session_id,
         cleat_session_write_bytes, CleatDirectory, CleatProviderDesc, CleatSessionDesc, CleatStr, CLEAT_PROVIDER_ABI_VERSION,
@@ -1792,7 +1792,7 @@ fn daemon_provider_uses_client_supplied_id() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn provider_cell_pixel_geometry_matches_across_hostings() {
-    use cleat::provider_ffi::*;
+    use cleat::host_ffi::*;
 
     struct DaemonProcess(std::process::Child);
     impl Drop for DaemonProcess {
@@ -1853,7 +1853,7 @@ os.read(0, 1)
                 ..CleatProviderDesc::default()
             });
             assert!(!provider.is_null());
-            let mut desc = CleatSessionDesc {
+            let desc = CleatSessionDesc {
                 cols: 80,
                 rows: 24,
                 cell_width_px: 9.0,
@@ -1871,9 +1871,18 @@ os.read(0, 1)
             for (n, (width, height)) in [(9, 18), (10, 20), (12, 24), (12, 24)].into_iter().enumerate() {
                 if n == 1 && backend == CLEAT_PROVIDER_BACKEND_DAEMON {
                     cleat_session_destroy(session);
-                    desc.cell_width_px = width as f32;
-                    desc.cell_height_px = height as f32;
-                    session = cleat_session_attach(provider, &desc);
+                    session = cleat_session_attach(
+                        provider,
+                        &CleatAttachDesc {
+                            id: desc.id,
+                            id_len: desc.id_len,
+                            cols: desc.cols,
+                            rows: desc.rows,
+                            cell_width_px: width as f32,
+                            cell_height_px: height as f32,
+                            ..Default::default()
+                        },
+                    );
                     assert!(!session.is_null());
                 } else if n == 1 || n == 2 {
                     assert!(cleat_session_update_geometry(
@@ -1979,13 +1988,13 @@ fn daemon_provider_ffi_attach_roles_directory_and_close() {
 
         let watcher = cleat_session_attach(
             provider,
-            &CleatSessionDesc {
+            &CleatAttachDesc {
                 cols: 80,
                 rows: 24,
                 id: id.as_ptr(),
                 id_len: id.len(),
                 role: CLEAT_ROLE_WATCHER,
-                ..CleatSessionDesc::default()
+                ..CleatAttachDesc::default()
             },
         );
         assert!(!watcher.is_null());
@@ -2016,14 +2025,14 @@ fn daemon_provider_ffi_attach_roles_directory_and_close() {
         wait_until("take-control grant", || cleat_session_role(watcher) == CLEAT_ROLE_CONTROLLER);
         wait_until("preempted controller demoted", || cleat_session_role(controller) == CLEAT_ROLE_WATCHER);
 
-        assert!(cleat::provider_ffi::cleat_session_set_role(watcher, CLEAT_ROLE_CONTROLLER, false));
+        assert!(cleat::host_ffi::cleat_session_set_role(watcher, CLEAT_ROLE_CONTROLLER, false));
         wait_until("library reports released exclusivity", || {
             let mut length = 0;
-            if !cleat::provider_ffi::cleat_session_attachment_state_json(watcher, std::ptr::null_mut(), 0, &mut length) {
+            if !cleat::host_ffi::cleat_session_attachment_state_json(watcher, std::ptr::null_mut(), 0, &mut length) {
                 return false;
             }
             let mut bytes = vec![0u8; length];
-            if !cleat::provider_ffi::cleat_session_attachment_state_json(watcher, bytes.as_mut_ptr(), bytes.len(), &mut length) {
+            if !cleat::host_ffi::cleat_session_attachment_state_json(watcher, bytes.as_mut_ptr(), bytes.len(), &mut length) {
                 return false;
             }
             let value: serde_json::Value = serde_json::from_slice(&bytes[..length]).unwrap();

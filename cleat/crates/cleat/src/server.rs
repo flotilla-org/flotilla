@@ -1042,9 +1042,9 @@ impl SessionService {
         crate::session::ensure_daemon_started(&self.layout)?;
 
         let output_context = crate::output_admission::client_header()?;
-        let (stream, response) = crate::provider_daemon::upgrade_newest(
+        let (stream, directory) = crate::daemon_connection::connect_command_line(
             || connect_session_socket(&self.layout),
-            &http_uds::PacketSubscribeRequest {
+            &cleat_protocol::packet::PacketSubscribeRequest {
                 recognizer_roles,
                 program_status,
                 selectors: selectors.to_vec(),
@@ -1054,26 +1054,7 @@ impl SessionService {
             },
             &output_context,
         )?;
-        let _ = response.write_output_warning(&mut std::io::stderr());
-
         let mut client = cleat_protocol::packet::PacketClient::new(stream);
-        let hello = client.read_frame().map_err(|err| format!("read packet hello: {err}"))?;
-        if hello.channel != cleat_protocol::packet::CHANNEL_CONTROL || hello.msg_type != cleat_protocol::packet::MSG_CONTROL_HELLO {
-            return Err("packet stream did not start with control hello".to_string());
-        }
-        let hello = hello.decode::<cleat_protocol::packet::ControlHello>().map_err(|err| format!("decode packet hello: {err}"))?;
-        if !hello.compatible_with_current() {
-            return Err(format!("unsupported packet protocol version {}", hello.version));
-        }
-
-        let directory = client.read_frame().map_err(|err| format!("read packet directory: {err}"))?;
-        if directory.channel != cleat_protocol::packet::CHANNEL_CONTROL
-            || directory.msg_type != cleat_protocol::packet::MSG_CONTROL_DIRECTORY_SNAPSHOT
-        {
-            return Err("packet stream did not send a directory snapshot after hello".to_string());
-        }
-        let directory =
-            directory.decode::<cleat_protocol::packet::DirectorySnapshot>().map_err(|err| format!("decode packet directory: {err}"))?;
         let activity = if screen_activity_stable_ms.is_some() {
             let frame = client.read_frame().map_err(|err| format!("read packet activity snapshot: {err}"))?;
             if frame.channel != cleat_protocol::packet::CHANNEL_CONTROL

@@ -29,10 +29,10 @@ use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
     AccessDeliverySpec,
 };
-use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
+use flotilla_schema::{read::EngineRead, Identity, Kind, KindCode, Timestamp};
 use flotilla_state_machines::{
-    machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
-    Cause, CauseCategory, Resource as EngineResource, StateValue,
+    machines::convoy::{Convoy as EngineConvoy, ConvoyLabel, ConvoySpec},
+    Cause, CauseCategory, Resource as EngineResource,
 };
 use flotilla_vessel_delivery::{Access, Action, FetchBy, Liveness, Mechanism, Plan};
 
@@ -217,6 +217,7 @@ impl Ending {
         self.unresolved.push(format!("{what} is not read: {error}"));
         self.followed.push(match error {
             StoreError::Unreadable { identity, .. } => *identity,
+            StoreError::Read(flotilla_schema::ReadError::Unreadable { record, .. }) => record,
             _ => here,
         });
     }
@@ -229,9 +230,24 @@ impl Ending {
 /// The record of kind `K` named `name`: this home's, else the first other home's. Refused while
 /// one that is unreadable may be it.
 fn find<K: Kind + Send + Sync + 'static>(read: &Reading, name: &str, home: &str) -> Result<Option<Found<K>>, StoreError> {
-    let named = read.views().named::<K>(name).resolving(home)?;
+    let named = read.views().named::<K>(name)?.resolving(home)?;
     let here = named.iter().position(|found| *found.home == *home);
     Ok(named.into_iter().nth(here.unwrap_or(0)))
+}
+
+/// The home and state of the convoy `name`: this home's copy, else the first other home's. Refused
+/// where its state, or without one here that of any other, does not read.
+fn convoy_state(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<(String, ConvoyLabel)>, flotilla_schema::ReadError> {
+    if let Some(convoy) = read.get::<ConvoySpec>(name, home)? {
+        return Ok(Some((home.to_owned(), convoy.get(ConvoySpec::STATE)?)));
+    }
+    let mut first = None;
+    for convoy in read.named::<ConvoySpec>(name)? {
+        let convoy = convoy?;
+        let state = convoy.get(ConvoySpec::STATE)?;
+        first.get_or_insert_with(|| (convoy.home().to_owned(), state));
+    }
+    Ok(first)
 }
 
 /// Judges `delivery` against its place and its convoy, as `read` holds them. A place that ended is
@@ -259,10 +275,10 @@ fn ending(read: &Reading, delivery: &AccessDeliverySpec, home: &str, host_direct
         }
     }
     if let Some(convoy) = convoy_of_access(&delivery.access) {
-        match find::<EngineResource<EngineConvoy>>(read, &convoy, home) {
-            Ok(Some(found)) => {
-                ending.convoy_gone = found.value.state().label() != ConvoyLabel::Open;
-                ending.followed.push(Identity { kind: convoy_code, name: found.name, home: found.home.to_string() });
+        match convoy_state(&read.views().in_place(), &convoy, home).map_err(StoreError::from) {
+            Ok(Some((held_at, state))) => {
+                ending.convoy_gone = state != ConvoyLabel::Open;
+                ending.followed.push(Identity { kind: convoy_code, name: convoy.clone(), home: held_at });
             }
             missing => {
                 let here = Identity { kind: convoy_code, name: convoy.clone(), home: home.to_owned() };

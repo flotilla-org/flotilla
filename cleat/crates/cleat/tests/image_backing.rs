@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::provider_ffi::*;
+use cleat::host_ffi::*;
 
 struct Fixture {
     daemon: Child,

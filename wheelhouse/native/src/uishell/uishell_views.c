@@ -2612,7 +2612,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
         .runtime_root = endpoint_root,
         .daemon = daemon_name,
       };
-      tv->shared = uishell_cleat_view_acquire(route, endpoint_session, session_colors, cols, rows, cell_width_px, cell_height_px);
+      tv->shared = uishell_cleat_view_acquire(route, endpoint_session, cols, rows, cell_width_px, cell_height_px);
       tv->cols = cols;
       tv->rows = rows;
       uishell_terminal_automation_touch();
@@ -2653,9 +2653,16 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     };
     if(tv->provider != 0 && attach_session_id.size != 0 && endpoint_session.size == 0)
     {
-      session_desc.id = attach_session_id.str;
-      session_desc.id_len = attach_session_id.size;
-      tv->session = cleat_session_attach(tv->provider, &session_desc);
+      cleat_attach_desc attach_desc =
+      {
+        .id = attach_session_id.str,
+        .id_len = attach_session_id.size,
+        .cols = cols,
+        .rows = rows,
+        .cell_width_px = cell_width_px,
+        .cell_height_px = cell_height_px,
+      };
+      tv->session = cleat_session_attach(tv->provider, &attach_desc);
       uishell_terminal_automation_touch();
     }
     // An endpoint names a session that exists; it never creates one.

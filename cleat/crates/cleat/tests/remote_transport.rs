@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{provider_ffi::*, proxy_command::shell_word, runtime::RuntimeLayout, server::SessionService};
-use cleat_protocol::{provider::ProviderFeatures, vt::VtEngineKind};
+use cleat::{host_ffi::*, proxy_command::shell_word, runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::vt::VtEngineKind;
 
 struct Daemon {
     root: tempfile::TempDir,
@@ -84,12 +84,7 @@ impl Provider {
                 transport.socket_path_len = path.len();
             }
         }
-        let desc = CleatProviderDesc {
-            abi_version: CLEAT_PROVIDER_ABI_VERSION,
-            requested_features: ProviderFeatures::CELL_SNAPSHOTS.bits(),
-            backend: CLEAT_PROVIDER_BACKEND_DAEMON,
-            ..CleatProviderDesc::default()
-        };
+        let desc = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION, ..Default::default() };
         let provider = unsafe { cleat_provider_open_transport(&desc, &transport) };
         assert!(!provider.is_null());
         Self(provider)
@@ -127,7 +122,7 @@ impl Provider {
         let session = unsafe {
             cleat_session_attach(
                 self.0,
-                &CleatSessionDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), ..CleatSessionDesc::default() },
+                &CleatAttachDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), ..CleatAttachDesc::default() },
             )
         };
         assert!(!session.is_null());
@@ -325,11 +320,7 @@ fn remote_transport_does_not_follow_transfer_redirect() {
 
 #[test]
 fn malformed_transports_are_rejected() {
-    let desc = CleatProviderDesc {
-        abi_version: CLEAT_PROVIDER_ABI_VERSION,
-        backend: CLEAT_PROVIDER_BACKEND_DAEMON,
-        ..CleatProviderDesc::default()
-    };
+    let desc = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION, ..Default::default() };
     let program = "cleat".to_string();
     let argv = [CleatStr { ptr: program.as_ptr(), len: program.len() }];
     let empty = [CleatStr { ptr: program.as_ptr(), len: 0 }];
@@ -345,14 +336,14 @@ fn malformed_transports_are_rejected() {
     for (what, transport) in cases {
         assert!(unsafe { cleat_provider_open_transport(&desc, &transport) }.is_null(), "{what}");
     }
-    let mock = CleatProviderDesc { backend: CLEAT_PROVIDER_BACKEND_MOCK, ..desc };
+    let old = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION - 1, ..desc };
     let socket = CleatProviderTransport {
         kind: CLEAT_TRANSPORT_UNIX_SOCKET,
         socket_path: socket.as_ptr(),
         socket_path_len: socket.len(),
         ..Default::default()
     };
-    assert!(unsafe { cleat_provider_open_transport(&mock, &socket) }.is_null(), "only the daemon backend has transports");
+    assert!(unsafe { cleat_provider_open_transport(&old, &socket) }.is_null(), "another version of the interface");
 }
 
 // The command is the transport: when it dies, the view disconnects promptly,

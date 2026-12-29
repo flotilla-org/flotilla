@@ -15,7 +15,10 @@ use flotilla_resources::{
     convoy::engine::{convoy_reference_address, split_launch, standing_name},
     outside_session, ConvoyEnsure, Project, ResourceObject,
 };
-use flotilla_schema::Timestamp;
+use flotilla_schema::{
+    read::{EngineRead, RefIn},
+    ReadError, Timestamp,
+};
 use flotilla_state_machines::{
     machines::message::{sent, DropReason, Message, MessageBody, MessageLabel, MessageRef, MessageSpec, MessageState},
     Resource, Version,
@@ -165,11 +168,9 @@ impl MessagePrimitives {
 
     /// Whether a reply to message `id`, homed at `home`, is held here.
     pub(crate) fn answered(&self, id: &str, home: String) -> Result<bool, String> {
-        let replies = self
-            .read()
-            .and_then(|read| read.select::<_, Resource<Message>>(&MessageSpec::by_reply(&MessageRef::new(id, home))))
-            .map_err(|error| error.to_string())?;
-        Ok(!replies.is_empty())
+        let read = self.read().map_err(|error| error.to_string())?;
+        let replied = replied_to(&read.in_place(), id, &home);
+        replied.map_err(|error| error.to_string())
     }
 
     /// The attentions among `messages`: from an attention's sender, about one subject, in text.
@@ -223,6 +224,12 @@ impl MessagePrimitives {
         let ensures = self.keyed_reads().kinds().ensure_declarations.definitions(namespace).await.map_err(|error| error.to_string())?;
         Ok(ensures.into_iter().map(|ensure| (ensure.spec.project_ref, ensure.spec.role)).collect())
     }
+}
+
+/// Whether a reply to message `id`, homed at `home`, is held: one that cannot be read is still the
+/// reply.
+pub fn replied_to(read: &impl EngineRead, id: &str, home: &str) -> Result<bool, ReadError> {
+    Ok(read.walk(MessageSpec::by_reply(RefIn::new(id, home)))?.next().transpose()?.is_some())
 }
 
 /// The convoy record launch address `convoy` names: `project:P/convoy:R%23n` is launch `n` of
