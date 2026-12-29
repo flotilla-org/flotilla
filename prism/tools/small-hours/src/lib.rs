@@ -2,7 +2,7 @@
 //! next. The camera never moves. The worlds shrink.
 mod act;
 mod hours_grid;
-pub use act::{zoom, SECONDS};
+pub use act::{voices, zoom, VoiceCue, SECONDS};
 use glam::{vec3, Vec3};
 use hours_grid::*;
 use prism_world::{
@@ -49,6 +49,7 @@ impl std::str::FromStr for Pen {
 struct Part {
     indices: gpu::GridIndices,
     copies: u32,
+    casters: u32,
     passes: [RenderPipeline; 2],
     outline: Option<RenderPipeline>,
 }
@@ -104,6 +105,11 @@ impl Page {
                 }),
                 indices: gpu::GridIndices::new(d, columns, rows, gpu::SecondCorner::BottomLeft),
                 copies,
+                casters: if name == "tooth" {
+                    2 * MOLARS_PER_SIDE
+                } else {
+                    copies
+                },
                 passes: [
                     gpu::draw(
                         d,
@@ -188,7 +194,7 @@ impl Layer for Page {
         for (i, part) in self.parts.iter().enumerate() {
             let levels = if i < 2 { self.casting } else { LEVELS };
             p.set_pipeline(&part.passes[1]);
-            part.indices.draw(p, 0..part.copies * levels);
+            part.indices.draw(p, 0..part.casters * levels);
         }
     }
     fn world(&self, l: &Lens<'_>, p: &mut RenderPass<'_>) {
@@ -306,6 +312,16 @@ impl Hours {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn molars_keep_the_original_shadow_cutoff() {
+        let lower = TEETH / 2;
+        for j in 0..lower {
+            let angle = ((j as f32 + 0.5) / lower as f32 * 2. - 1.) * 2.35;
+            let casts = !(MOLARS_PER_SIDE..lower - MOLARS_PER_SIDE).contains(&j);
+            assert_eq!(casts, angle.abs() >= 1.5);
+        }
+    }
 
     #[test]
     fn the_shader_agrees_on_the_loop_and_the_seat() {

@@ -185,14 +185,25 @@ Surface toothV(uint v,uint i){
     let d=float3(cos(lat)*cos(long),sin(lat),cos(lat)*sin(long));
     let tall=lerp(.082,.098,s)+back*(.022+.050*s);
     var size=float3(up?.0325:.057+.012*back,tall,up?.036:.044+.022*back);
+    // The top row reads as a proscenium. Paired incisors for the
+    // rabbit, scalloped points for the frog, a gap for the sleeper.
+    let owner=kind(l);
+    if(up){
+        if(owner==1u) size.y*=abs(b)<.22?1.24:.84;
+        if(owner==2u) size.y*=.84+.32*abs(sin(5.*b));
+        if(owner==3u) size.y*=.78+.41*frac(.5*k+.23);
+        if(owner==0u&&abs(b-.375)<.01) size.y*=.65;
+    }
     let base=float3((up?.300:.345)*sin(b),up?.685:.190,-.050+(up?.290:.325)*cos(b));
     // Seconds since the yawn reached this tooth, by distance from its source.
     let late=L.beat.y-K*length(base-SEAT)*.38;
     let w=caught(late)*(up?.4:smoothstep(1.2,1.9,abs(b)));
     size.y*=1.+.34*w; size.xz*=1.-.10*w;
-    var q=power(d,.62)*size;
+    let exponent=up&&owner==2u?.88:.62;
+    var q=power(d,exponent)*size;
     q.xz*=1.-(up?-1.:1.)*.13*q.y/size.y;
-    var m=power(d,1.38)/size;
+    if(up&&owner==2u) q.xz*=1.+.34*d.y;
+    var m=power(d,2.-exponent)/size;
     if(!up) q.y+=size.y*.34*w;
     let cs=cos(b); let sn=sin(b);
     q=float3(q.x*cs+q.z*sn,q.y,q.z*cs-q.x*sn)+base;
@@ -212,7 +223,12 @@ Surface budV(uint v,uint i){
     let seed=j+100.*float(kind(l));
     let r=sqrt((j+3.)/float(BUDS+3u))*.97;
     let a=j*2.39996+.6*hash(seed);
-    let d=r*float2(cos(a),sin(a));
+    var d=r*float2(cos(a),sin(a));
+    // Keep the broad harbour crowns either side of the passenger's feet.
+    if(kind(l)==3u&&d.y>0.){
+        let clear=smoothstep(.22,.44,d.y)*(1.-smoothstep(.72,.91,d.y));
+        d.x+=sign(d.x)*clear*max(.25-abs(d.x),0.);
+    }
     let foot=hill(L,d);
     let path=abs(d.x-.16*sin(d.y*4.2)*saturate(d.y*2.));
     var grow=smoothstep(.27,.34,r)*smoothstep(.17,.25,path+(d.y<0.||r>.75?1.:0.));
@@ -224,8 +240,24 @@ Surface budV(uint v,uint i){
     let stem=saturate(row/.4);
     let head=saturate((row-.4)/.6)*PI;
     let plump=tall*lerp(.30,.46,hash(seed+9.))*(1.+.35*w);
-    let h=row<.4?stem*.62:.62+.38*(1.-cos(head))*.9;
+    var h=row<.4?stem*.62:.62+.38*(1.-cos(head))*.9;
     var rad=row<.4?tall*lerp(.12,.07,stem):plump*sin(head)+tall*.05*(1.-row);
+    // Each hill grows a different silhouette. Use the same latitudes
+    // for the stems so even the drooping caps still swing with the gust.
+    if(row>=.4){
+        let k=kind(l);
+        let t=(row-.4)/.6;
+        if(k==0u){
+            h=.62+.48*t*t;
+            rad=1.38*plump*sin(head)*(.78+.65*t);
+        }else if(k==2u){
+            h=.62+1.08*t;
+            rad=plump*min(1.,9.*t)*(1.-t)*(1.32+.21*sin(4.*PI*t));
+        }else if(k==3u){
+            h=.62+.99*(1.-cos(head))*.5;
+            rad=plump*sin(head)*(.80-.29*cos(2.*head))*(1.+.18*cos(5.*long));
+        }
+    }
     let grown=tall*(1.+.75*w);
     // Breath drags the crowns toward the sleeper, then blows them flat.
     let gust=L.beat.z*exp(-1.6*r)*(.8+.4*hash(seed+2.));
@@ -251,7 +283,7 @@ Spine none(){
 float3 lamp(Level L){
     let w=caught(L.beat.y-1.75);
     let sway=.018*sin(L.beat.x*PI*12./SECONDS)+.05*L.beat.z;
-    return float3(sway,.548+.02*(L.body.x-1.)-.012*w,-.265+.4*sway);
+    return float3(sway,(L.cap.w==2.?.604:.548)+.02*(L.body.x-1.)-.012*w,-.265+.4*sway);
 }
 Spine spine(uint l,uint j){
     let L=levels[l];
@@ -261,12 +293,22 @@ Spine spine(uint l,uint j){
     let side=(j&1u)==0u?-1.:1.;
     let up=L.body.w;
     if(j<2u){
-        let shiver=.012*sin(L.beat.w*46.+side)*smoothstep(.9,1.,up);
+        // The paw at the mouth is last up and first down. Keep both
+        // endpoints fixed as the wrists pass through the stretch.
+        let wrist=up+side*.51*up*(1.-up);
+        let shiver=.012*sin(L.beat.w*46.+side)*smoothstep(.9,1.,wrist);
         let wide=L.body.y;
         // The shoulder rides on the skin, clear of whatever is behind the cheek.
         s.a=onto(L,float2(side*2.1,lerp(-.35,.10,up)),1.)+float3(side*.035,0.,0.);
-        s.c=lerp(float3(side*.40*wide,.21,.36),float3(side*(.64+shiver),1.12+.12*L.body.x+shiver,.02),up);
-        s.b=lerp(float3(side*.62*wide,.24,.20),float3(side*.74,.78,.06),up);
+        s.c=lerp(float3(side*.40*wide,.21,.36),float3(side*(.64+shiver),1.12+.12*L.body.x+shiver,.02),wrist);
+        s.b=lerp(float3(side*.62*wide,.24,.20),float3(side*.74,.78,.06),lerp(up,wrist,.55));
+        // One paw tries to hold the yawn in. It escapes just before
+        // both arms fling wide. Keep the elbow outside the cheek.
+        if(j==0u){
+            let cover=smoothstep(.04,.60,L.beat.w)*(1.-smoothstep(.86,1.48,L.beat.w));
+            s.c=lerp(s.c,float3(-.070,.364,.55),cover);
+            s.b=lerp(s.b,float3(-.49,.13,.50),cover);
+        }
         s.ra=.060; s.rb=.092; s.bulge=-.012; s.mat=LIMB;
     }else if(j<4u){
         let curl=.05*up;
@@ -311,7 +353,7 @@ Spine spine(uint l,uint j){
         let w=caught(L.beat.y-1.75);
         let c=lamp(L);
         let roof=float3(0.,.86*lerp(1.,L.body.x,.9),-.26);
-        if(j==8u){s.a=roof; s.b=(roof+c)*.5+float3(-.4*c.x,0.,0.); s.c=c; s.ra=.034; s.rb=.013; s.mat=STALK;}
+        if(j==8u){s.a=roof; s.b=(roof+c)*.5+float3(-.4*c.x,0.,0.); s.c=c; s.ra=.008; s.rb=.005; s.mat=STALK;}
         else{s.a=c-float3(0.,.046+.012*w,0.); s.c=c+float3(0.,.046+.02*w,0.); s.b=c; s.bulge=.046*(1.-.12*w); s.mat=DROP;}
     }else return none();
     return s;
@@ -342,6 +384,7 @@ Surface limbV(uint v,uint i){
     let l=i/(2u*LIMBS);
     let j=(i/2u)%LIMBS;
     let s=spine(l,j);
+    if(s.weight==0.) return inside(l,s.a,float3(0.,1.,0.),float4(0.),s.mat,false,0.);
     let t=float(v/(LIMB_COLS+1u))/float(LIMB_ROWS);
     let long=2.*PI*float(v%(LIMB_COLS+1u))/float(LIMB_COLS);
     let flat=s.mat==EAR&&kind(l)==1u;
@@ -376,9 +419,12 @@ float4 lit(Surface s){return frame.light.apply(float4(s.p,1.));}
 [shader("vertex")] float4 tongueSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{return lit(tongueV(v,i*2u));}
 // Front and upper teeth stand between the sleeper and the light. Leave them out.
 [shader("vertex")] float4 toothSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
-    let j=i%TEETH;
-    let b=((float(j)+.5)/float(TEETH/2u)*2.-1.)*2.35;
-    return j>=TEETH/2u||abs(b)<1.5?float4(0.,0.,2.,1.):lit(toothV(v,i*2u));
+    // Only submit the two ends of the lower arch. Restore each molar's
+    // full-row index so its shape and animation agree with the colour pass.
+    let row=i/(2u*MOLARS_PER_SIDE);
+    let j=i%(2u*MOLARS_PER_SIDE);
+    let tooth=j<MOLARS_PER_SIDE?j:j+TEETH/2u-2u*MOLARS_PER_SIDE;
+    return lit(toothV(v,(row*TEETH+tooth)*2u));
 }
 [shader("vertex")] float4 budSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{return lit(budV(v,i*2u));}
 [shader("vertex")] float4 limbSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{return lit(limbV(v,i*2u));}
@@ -421,6 +467,8 @@ float3 rainbow(Coat c,Day d,float x){
     let k=uint(clamp(floor(x*4.),0.,3.));
     return k==0u?hex(d.c):k==1u?hex(c.accent):k==2u?hex(d.b):hex(c.lip);
 }
+// The little one follows the same pool with its eyes.
+float sweep(Level stage){return 1.-smoothstep(.51,1.,stage.body.w);}
 float3 features(uint l,float4 on,float3 base,float3 line){
     let p=on.xy;
     let L=levels[l];
@@ -457,7 +505,9 @@ float3 features(uint l,float4 on,float3 base,float3 line){
     let size=k==1u?float2(.17,.22):k==3u?float2(.22,.17):float2(.185,.20);
     let ball=ellipse(e,size);
     var eye=hex(0xfffaeau);
-    let look=float2(0.,L.face.w);
+    let stage=levels[l+1u];
+    let glance=L.face.z*sweep(stage)*smoothstep(0.,.05,1.-stage.mouth.x);
+    let look=float2(side*.86*glance,L.face.w-.54*glance);
     let pupil=ellipse(e-look*float2(.07,.09),size*lerp(.40,.60,saturate(1.-L.face.x*1.2)));
     eye=lerp(eye,line,edge(pupil));
     eye=lerp(eye,hex(0xfffaeau),edge(length(e-look*float2(.07,.09)-float2(.03*side,.05))-.030));
@@ -525,7 +575,66 @@ float3 night(uint l,uint mat,float4 at,float3 q){
     let e=float3(sin(h)*cos(at.y),-cos(h),sin(h)*sin(at.y));
     return e.z>.1?borrowed(hex(n.tree),hex(n.path),deep,e.xy*1.1,at.z):hex(n.tree);
 }
-float3 day(uint l,uint mat,float4 at){
+// The back wall is a toy theatre. Its cutouts live on the lining, so
+// they turn with the roof when one world pitches out of another.
+float3 scenery(uint k,float2 p,float3 sky){
+    let d=days[k];
+    let dark=hex(nights[k].ink);
+    let gold=hex(nights[k].moon);
+    let far=lerp(dark,hex(d.drop),.55);
+    let trim=lerp(hex(d.drop),hex(d.b),.48);
+    let aa=max(length(fwidth(p))/.065,.0001);
+    let hill=.343+.018*sin(p.x*43.+.7)+.31*abs(p.x);
+    let y=p.y-hill;
+    var c=lerp(sky,far,edge(y-.023));
+    let stepX=(abs(p.x)-.020)/.065;
+    let wing=step(abs(p.x),.215)*step(.085,abs(p.x));
+    let id=floor(stepX)*sign(p.x);
+    let r=hash2(float2(id,7.));
+    let u=frac(stepX)-.5;
+    let h=.076+.035*r;
+    let x=abs(u);
+
+    if(k==1u){
+        // The last windows in the village to go out.
+        let v=(p.y-.357-h)/.065;
+        let roof=max(x-.39,v-.36+1.22*x);
+        let chimney=max(abs(u-.20)-.052,v-.28);
+        let home=min(roof,chimney);
+        c=lerp(c,trim,saturate(.5-home/aa)*wing);
+        c=lerp(c,dark,saturate(.5-max(x-.33,v+.12)/aa)*wing);
+        let panes=max(abs(x-.16)-.063,abs(v+.30)-.105);
+        c=lerp(c,gold,saturate(.5-panes/aa)*wing);
+    }else if(k==2u){
+        // Three tiers of firs with their snowy tips.
+        let v=(p.y-.411-h)/.065;
+        let pine=min(max(-.47-v,v+1.56*x),
+                 min(max(-.84-v,v+.25+1.56*x),max(-1.22-v,v+.52+1.56*x)));
+        let trunk=max(x-.085,v+.94);
+        c=lerp(c,trim,saturate(.5-trunk/aa)*wing);
+        c=lerp(c,trim,saturate(.5-pine/aa)*wing);
+        c=lerp(c,hex(d.bud),saturate(.5-(v+1.56*x+.02)/aa)*saturate(.5+(v+.26)/aa)*wing);
+    }else if(k==3u){
+        // Two paper boats on the crests.
+        let v=(p.y-.461-.010*sign(p.x))/.07;
+        let a=(abs(p.x)-.166)/.065;
+        let hull=max(max(v,-.29-v),abs(a)-.62-.85*v);
+        let sail=max(max(.06-v,abs(a)+.52*v-.59),.04-abs(a));
+        let sea=v+.21+.049*cos(a*11.);
+        c=lerp(c,trim,edge(hull));
+        c=lerp(c,lerp(hex(d.a),gold,step(a,0.)),edge(sail));
+        c=lerp(c,hex(d.drop),edge(sea));
+        c=lerp(c,hex(d.b),stroke(sea,.018));
+    }else{
+        let v=(p.y-.367-h)/.065;
+        let cap=max(length(float2(u,v*1.16))-.48,-v);
+        c=lerp(c,lerp(hex(d.bud),dark,.5),saturate(.5-max(x-.14,v)/aa)*wing);
+        c=lerp(c,hex(d.bud),saturate(.5-cap/aa)*wing);
+        c=lerp(c,gold,saturate(.5-(length(float2(x-.18,v-.17))-.066)/aa)*wing);
+    }
+    return lerp(c,dark,edge(y+.004));
+}
+float3 day(uint l,uint mat,float4 at,float3 q){
     let k=kind(l);
     let d=days[k];
     let L=levels[l];
@@ -533,10 +642,20 @@ float3 day(uint l,uint mat,float4 at){
         // The throat broadcasts. Scallops make each ring a petal.
         let x=pow(1.-at.x,.75)*7.+.13*sin(at.y*8.)*smoothstep(0.,.4,at.x)-L.beat.w*1.1;
         let c=rings(x*.5,hex(d.a),hex(d.b),hex(d.c));
-        // Past the arch the rings keep going, down two inks.
+        // Cut an arch through the rings to reveal the night behind.
         let dark=hex(nights[k].ink);
-        let gulp=rings(x*.5,dark,hex(d.drop)*.32+dark*.5,hex(d.drop)*.62);
-        return lerp(c,lerp(gulp,dark,edge((.955-at.x)*2.)),edge((.82-at.x)*2.));
+        let radius=length((q.xy-float2(0.,.513))*float2(1.,.90));
+        let arch=radius-.236-.008*cos(12.*at.y);
+        let glow=length(q.xy-lamp(L).xy);
+        var sky=lerp(dark,hex(d.drop),.12+.20*edge(glow-.135)+.28*edge(glow-.094));
+        // A few lights left over from the night sky.
+        let star=float2(abs(q.x),q.y-.025*sign(q.x));
+        let a=abs(star-float2(.132,.604));
+        let b=abs(star-float2(.191,.56));
+        let sparkle=min(sqrt(a.x)+sqrt(a.y)-.118,sqrt(b.x)+sqrt(b.y)-.084);
+        sky=lerp(sky,hex(nights[k].moon),edge(sparkle));
+        let set=scenery(k,q.xy,sky);
+        return lerp(c,set,edge(arch)*step(q.z,0.));
     }
     if(mat==TONGUE){
         let path=at.x-.16*sin(at.y*4.2)*saturate(at.y*2.);
@@ -544,7 +663,28 @@ float3 day(uint l,uint mat,float4 at){
         return lerp(hex(d.tongue),hex(d.path),edge(way)*edge(.10-at.y));
     }
     if(mat==LOWER||mat==UPPER) return hex(d.tooth);
-    if(mat==DROP||mat==STALK) return hex(d.drop);
+    if(mat==DROP){
+        // A little brass lamp with the same sleeping face as the moon.
+        let e=float3(sin(PI*at.x)*cos(at.y),-cos(PI*at.x),sin(PI*at.x)*sin(at.y));
+        let line=hex(nights[k].ink);
+        let moon=hex(nights[k].moon);
+        var c=lerp(hex(d.drop),moon,edge(length(e.xy)-.80));
+        if(e.z<0.) return c;
+        let eye=float2(abs(e.x)-.32,e.y-.05);
+        let lid=max(abs(eye.y-1.7*eye.x*eye.x)-.033,abs(eye.x)-.16);
+        c=lerp(c,hex(d.path),edge(length(float2(abs(e.x)-.48,e.y+.15))-.105));
+        return lerp(c,line,edge(min(lid,length(e.xy+float2(0.,.23))-.082)));
+    }
+    if(mat==STALK) return hex(d.drop);
+    if(mat==BUD){
+        let t=(at.x-.4)/.6;
+        if(k==0u){
+            let spot=cos(at.y*6.)+(t-.65)*(t-.65)*87.;
+            return lerp(hex(d.bud),hex(d.tooth),edge(spot+.41));
+        }
+        if(k==2u) return lerp(hex(d.bud),hex(d.tooth),edge(.73-t));
+        if(k==3u) return lerp(hex(d.bud),hex(d.b),edge(.15-cos(at.y*5.))*.65);
+    }
     return hex(mat==STEM?d.stem:d.bud);
 }
 float3 coat(uint l,uint mat,float4 at,float3 line){
@@ -589,6 +729,14 @@ float3 coat(uint l,uint mat,float4 at,float3 line){
         let rim=length(e.xy)-.80;
         return lerp(lerp(hex(c.skin),eye,edge(rim)),line,stroke(rim,.05));
     }
+    if(mat==LIMB){
+        // Mittens match the slippers. A folded cuff separates the paw
+        // from the cheek while the arm moves across it.
+        let seam=at.x-.696;
+        var mitt=lerp(hex(c.skin),hex(c.mark),edge(-seam));
+        mitt=lerp(mitt,hex(c.belly),stroke(seam,.044));
+        return lerp(mitt,line,stroke(abs(seam)-.044,.006));
+    }
     if(mat==FOOT) return hex(c.mark);
     if(mat==EAR&&k==1u) return hex(c.mark);
     return hex(c.skin);
@@ -616,12 +764,14 @@ float4 ink(Surface o):SV_Target{
     // One hard tone, broken by a halftone that belongs to the page.
     let s=sunPoint(o.p+n*.022);
     var cast=0.;
-    if(s.edge<.5){
+    // Skip all nine comparisons once the floor's shadow has faded out.
+    let fadeStart=2.5;
+    if(s.edge<.5&&(own||levels[l].place.w>fadeStart)){
         [ForceUnroll] for(int j=-1;j<=1;j++) [ForceUnroll] for(int i=-1;i<=1;i++)
             cast+=depthMap.SampleCmpLevelZero(comparison,s.uv,s.depth-.0012,int2(i,j))/9.;
     }else cast=1.;
     // A mouth we are leaving stops being a place. Its floor sheds the shadows.
-    if(!own) cast=lerp(1.,cast,smoothstep(2.5,6.,levels[l].place.w));
+    if(!own) cast=lerp(1.,cast,smoothstep(fadeStart,6.,levels[l].place.w));
     cast=smoothstep(.35,.65,cast);
     let tone=min(dot(n,frame.sun.xyz)*.9+.32,cast*1.3-.3);
     let cell=o.clip.xy*frame.motion.w*150.;
@@ -638,7 +788,7 @@ float4 ink(Surface o):SV_Target{
         nightC=lerp(base,grey*(.3+hex(n0.peak)*1.3),.16)*float3(.80,.72,.86);
         nightC=lerp(nightC,nightC*float3(.42,.34,.55)+hex(n0.haze)*.35,shade);
     }else{
-        let base=day(l,mat,o.at);
+        let base=day(l,mat,o.at,o.q);
         dayC=lerp(base,base*float3(.78,.50,.66),(mat==LINING?0.:shade));
         nightC=night(l,mat,o.at,o.q);
         if(mat==LOWER||mat==BUD||mat==TONGUE) nightC=lerp(nightC,nightC*.60+hex(n0.ink)*.35,shade);
@@ -671,6 +821,24 @@ float4 ink(Surface o):SV_Target{
             // Keep the path legible as the wake crosses the ground.
             let wash=mat==TONGUE?.10*max(0.,incidence)*wave:0.;
             nightC=lerp(nightC,gold,bounce*(amount+wash));
+        }
+    }
+    // A follow spot sweeps down the teeth and finds the passenger.
+    // Coordinates stay in the mouth, even on the rolled part of the ride.
+    if(mat==TONGUE||mat==LOWER||mat==BUD||mat==STEM){
+        let L=levels[l];
+        let centre=lamp(L);
+        let travel=sweep(L);
+        let target=float2(centre.x*.53+.34*travel,.025+.17*travel);
+        let dist=length((o.q.xz-target)*float2(1.,.82));
+        let inner=edge(dist-.088);
+        let pool=inner+.34*(1.-inner)*edge(dist-.108)*saturate(.5+(.30-dot2)/wd);
+        let light=hex(n0.moon);
+        if(mat==LOWER){
+            let enamel=lerp(hex(n0.peak),dayC,.58);
+            dayC=lerp(enamel,dayC,edge(dist-.17));
+        }else{
+            dayC=lerp(dayC,light,(mat==TONGUE?.32:.12)*pool);
         }
     }
     var c=lerp(nightC,dayC,bright);
