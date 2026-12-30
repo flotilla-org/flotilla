@@ -563,3 +563,89 @@ fn an_about_from_a_later_build_is_the_of_this_one_writes() {
     drop(near);
     check(&mut Store::open(&path, "near", registry()).expect("from a snapshot"));
 }
+
+/// A gate whose later build keeps a datum on a state the earlier build knows without it.
+mod gate_earlier {
+    use flotilla_schema::{Stored, Unknown};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    pub enum Standing {
+        #[store(code = "c1")]
+        Held { why: String },
+        #[store(code = "c2")]
+        Closed,
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Gate", code = "k5")]
+    pub struct Gate {
+        pub standing: Standing,
+    }
+}
+
+mod gate_later {
+    use flotilla_schema::{Stored, Unknown};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    pub enum Standing {
+        #[store(code = "c1")]
+        Held { why: String },
+        #[store(code = "c2")]
+        Closed { why: Option<String> },
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Gate", code = "k5")]
+    pub struct Gate {
+        pub standing: Standing,
+    }
+}
+
+// Behaviour: where a later build keeps a datum on a state an earlier build knows without it, the
+// earlier build refuses the record whole, from its own store and from another home's log, and one
+// that has no datum reads. What it left behind reads whole to the later build, and a record it
+// wrote reads there with the datum absent. So every host reads the datum before one writes it.
+#[test]
+fn an_earlier_build_refuses_a_known_state_with_a_datum_a_later_build_keeps_on_it() {
+    let kinds = |later: bool| {
+        let mut kinds = KindRegistry::new();
+        match later {
+            true => kinds.register::<gate_later::Gate>().expect("later gate"),
+            false => kinds.register::<gate_earlier::Gate>().expect("earlier gate"),
+        }
+        kinds
+    };
+    let refused = |store: &mut Store, home: &str| {
+        let mut read = store.read().expect("read");
+        let id = read.resolve(gate_earlier::Gate::CODE, "shut", home).expect("resolve").expect("stored");
+        let loaded = read.load::<gate_earlier::Gate>(id).map(|loaded| loaded.map(|loaded| loaded.value));
+        assert!(matches!(&loaded, Err(StoreError::Unreadable { identity, .. }) if identity.name == "shut"), "{loaded:?}");
+    };
+    let closed = |why: Option<&str>| gate_later::Gate { standing: gate_later::Standing::Closed { why: why.map(String::from) } };
+    let mut far = Store::in_memory("far", kinds(true)).expect("later home");
+    let mut write = far.write().expect("write");
+    write.insert("shut", &closed(Some("flood")), &origin()).expect("gate");
+    write.insert("plain", &closed(None), &origin()).expect("gate");
+    write.commit().expect("commit");
+    let entries = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+
+    let mut near = Store::in_memory("near", kinds(false)).expect("earlier home");
+    let mut write = near.write().expect("write");
+    for entry in &entries {
+        assert!(matches!(carry(&mut far, &mut write, entry), Ok(Applied::Applied(_))), "{entry:?}");
+    }
+    write.insert("own", &gate_earlier::Gate { standing: gate_earlier::Standing::Closed }, &origin()).expect("own gate");
+    write.commit().expect("commit");
+    refused(&mut near, "far");
+    assert_eq!(load::<gate_earlier::Gate>(&mut near, "plain", "far").standing, gate_earlier::Standing::Closed);
+    let mut near = near.restarted("near", kinds(true), StoreOptions::default()).expect("the later build opens the replica");
+    assert_eq!(load::<gate_later::Gate>(&mut near, "shut", "far"), closed(Some("flood")));
+    assert_eq!(load::<gate_later::Gate>(&mut near, "own", "near"), closed(None));
+
+    let mut far = far.restarted("far", kinds(false), StoreOptions::default()).expect("the earlier build opens the later store");
+    refused(&mut far, "far");
+}

@@ -721,7 +721,7 @@ fn convoy_value(resource: &Resource<Convoy>) -> Value {
             };
             variant("Abandoned", json!({ "cause": constant(cause), "reason": reason }))
         }
-        ConvoyState::Retired => constant("Retired"),
+        ConvoyState::Retired { .. } => constant("Retired"),
     };
     json!({
         "phase": phase,
