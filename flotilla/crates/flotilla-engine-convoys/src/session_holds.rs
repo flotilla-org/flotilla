@@ -44,7 +44,8 @@ use flotilla_state_machines::{
 use super::holds::{first, HoldsError};
 
 /// What holds `session`, homed at `home`, which has a receipt for each of `received`: empty when
-/// nothing does, `None` when its convoy's record is not here, so its seat is unknown. `fleet` is the
+/// nothing does, `None` when its convoy's record is not here, so its seat is unknown: [`holds_apart`]
+/// answers for one whose convoy was archived. `fleet` is the
 /// homes the fleet lists, where they are known. Refused while a field it asks for does not read: that
 /// record may hold it.
 pub fn holds(
@@ -85,6 +86,22 @@ pub fn holds(
         first(read, AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
     }
 
+    holds.extend(holds_apart(read, name, home, received, fleet)?);
+    Ok(Some(holds))
+}
+
+/// What holds session `name`, homed at `home`, whatever its seat: a message it received, still pending
+/// at its home, and its teardown. Nothing else is asked of a session whose convoy was archived: the
+/// convoy retired once its home saw no message, stall or change request open at its seats, and no one is
+/// left to take a reply one of them awaits.
+pub fn holds_apart(
+    read: &impl EngineRead,
+    name: &str,
+    home: &str,
+    received: &[MessageRef],
+    fleet: Option<&BTreeSet<String>>,
+) -> Result<BTreeSet<String>, HoldsError> {
+    let mut holds = BTreeSet::new();
     for message in received {
         if *message.home != *home && fleet.is_some_and(|homes| !homes.contains(&*message.home)) {
             continue;
@@ -109,7 +126,7 @@ pub fn holds(
             holds.insert(format!("process:{}", process.name()));
         }
     }
-    Ok(Some(holds))
+    Ok(holds)
 }
 
 /// Who received `message`: its kind, id and home; `None` for one received by nobody.

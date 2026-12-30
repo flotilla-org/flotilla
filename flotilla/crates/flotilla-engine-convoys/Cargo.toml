@@ -27,6 +27,7 @@ tracing = {workspace = true, default-features = true}
 [dev-dependencies]
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
+flotilla-log-testkit = {workspace = true}
 flotilla-messaging = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-schema-sqlite = {workspace = true}
