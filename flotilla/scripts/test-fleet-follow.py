@@ -575,7 +575,7 @@ class FollowTests(unittest.TestCase):
         self.stand_in.channel = channel(2, GENERATION_TWO)
         reached = self.home / "validating"
         os.mkfifo(reached)
-        follower = self.follow(FLEET_VALIDATE_HOOK=self.hook("validating", f'echo reached >"{reached}"\nexec sleep {WAIT}'))
+        follower = self.follow(FLEET_VALIDATE_HOOK=self.hook("wait-in-validation", f'echo reached >"{reached}"\nexec sleep {WAIT}'))
         _, events = self.connected()
         self.assertEqual(reached.read_text(), "reached\n")
         return follower, events
