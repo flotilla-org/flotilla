@@ -9,7 +9,9 @@ mod socket_watch;
 pub(super) mod tables;
 mod view;
 
-use color_eyre::{eyre::eyre, Result};
+use std::{future::Future, io::Write};
+
+use color_eyre::{eyre::eyre, Report, Result};
 use flotilla_protocol::{commands::AttachMode, output::OutputFormat, AttachBinding};
 use rigging_process::{EnvVars, ProcessEnvVars};
 use serde::Serialize;
@@ -18,7 +20,10 @@ pub use select::{Facet, Match, Refusal};
 pub use view::{select_once, view, Attach, Cleat, Ended, Note, Reach, Seat, TerminalClient, RECONNECT_STATUS};
 
 use super::connection::{connect_daemon, reset_sigpipe};
-use crate::cli::args::{attach_mode, AttachArgs, Cli};
+use crate::{
+    cli::args::{attach_mode, AttachArgs, Cli},
+    terminal::told::input_closed,
+};
 
 /// A refusal as `--json` prints it: its message beside its matches.
 #[derive(Debug, Serialize)]
@@ -49,7 +54,6 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
 /// `wait`, selection waits while the session has yet to appear or start, as after
 /// creating it.
 pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow: bool, wait: bool) -> Result<()> {
-    let reach = answering(cli).await?;
     let attach = Attach { reference: reference.to_owned(), mode, follow, wait };
     let mut waiting = None;
     let mut note = |note: Note<'_>| match note {
@@ -71,13 +75,33 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
         Note::Lost(why) => eprintln!("flotilla: {why}; reaching it again"),
     };
     // Boxed, so no other command's stack holds the viewer's state: Windows' main thread has 1 MiB.
-    match Box::pin(view(&attach, &reach, &[&Cleat::default()], &mut note)).await {
+    let viewing = Box::pin(async {
+        let reach = answering(cli).await?;
+        Ok::<_, Report>(view(&attach, &reach, &[&Cleat::default()], &mut note).await)
+    });
+    match while_input_is_open(viewing).await? {
         Ok(Ended::Exited(status)) => std::process::exit(status.unwrap_or(1)),
         Ok(Ended::Facet(why)) | Err(why) => {
             eprintln!("flotilla: {why}");
             std::process::exit(1);
         }
     }
+}
+
+/// What `doing` comes to, unless this process's input closes first: nobody is left to view anything,
+/// and it exits, once `doing` has let go of what it holds.
+pub async fn while_input_is_open<T>(doing: impl Future<Output = T>) -> T {
+    let done = tokio::select! {
+        biased;
+        done = doing => Some(done),
+        () = input_closed() => None,
+    };
+    let Some(done) = done else {
+        // What it says goes to the terminal that closed, if it had one.
+        let _ = writeln!(std::io::stderr(), "flotilla: its input closed");
+        std::process::exit(1);
+    };
+    done
 }
 
 /// [`reach`] from this process's environment, once the daemon answers: this host's installed
