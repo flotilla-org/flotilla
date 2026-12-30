@@ -332,13 +332,12 @@ async fn a_convoy_keeps_only_the_snapshots_it_runs_by() {
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
     let abandoned = standing.fleet.execute(abandon).await;
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
-    tokio::time::timeout(std::time::Duration::from_secs(3600), async {
-        while standing.snapshots_of(&convoy).await != PreparedSnapshots::default() {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-    })
-    .await
-    .expect("its end releases them");
+    for name in &second.workflows {
+        standing.fleet.wait_gone::<WorkflowTemplate>(name).await;
+    }
+    for name in &second.placements {
+        standing.fleet.wait_gone::<FulfilmentKind>(name).await;
+    }
 }
 
 // Behaviour: a crew with no repository starts on a host that never held a checkout.
