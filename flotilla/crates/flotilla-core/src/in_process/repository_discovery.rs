@@ -91,7 +91,7 @@ pub(super) async fn repository_provider_bag(
     let Some(identity) = repository.forge() else {
         return Ok(host_bag);
     };
-    let remote = format!("{}/{}", identity.service_url.trim_end_matches('/'), identity.repository);
+    let remote = identity.url();
     let forge = match repository.identity() {
         RepositoryIdentity::Forge { forge_ref, .. } => {
             Some(reads.forges.get_read(namespace, forge_ref).await.map_err(|error| format!("Forge {forge_ref}: {error}"))?.object.spec)

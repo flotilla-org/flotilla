@@ -6,6 +6,7 @@ use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
+use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, Command, CommandAction, DaemonEvent};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
@@ -270,4 +271,29 @@ async fn a_cancelled_wait_admits_nothing() {
     github.send_replace(Some(Ok("trunk")));
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(fleet.convoys().is_empty(), "nothing was admitted: {:?}", fleet.convoys());
+}
+
+// Behaviour: a project added from a clone of a `file://` repository takes a convoy after a restart
+// without being added again: its default branch is read from that repository, as a forge's is.
+#[tokio::test(start_paused = true)]
+async fn a_file_url_project_is_ready_after_a_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (origin, clone) = (dir.path().join("origin.git"), dir.path().join("clone"));
+    let remote = format!("file://{}", origin.display());
+    init_git_repo_with_remote(&clone, &remote);
+    let mirrored = std::process::Command::new("git").args(["clone", "--quiet", "--bare"]).args([&clone, &origin]).status();
+    assert!(mirrored.expect("git clone").success());
+
+    let (fleet, _github) = fleet(None).await;
+    let add =
+        CommandAction::ProjectAdd { target: clone.display().to_string(), name: Some("local".into()), display_name: None, remote: None };
+    assert_eq!(fleet.execute(add).await, CommandValue::ProjectAdded { name: "local".into() });
+    // No convoy before the restart: the clone its vessel makes would keep the branch known.
+    let fleet = fleet.restart().await;
+
+    let mut start = catalog::dispatch("after", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.project_ref = "local".into();
+    let started = fleet.execute(start).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
 }
