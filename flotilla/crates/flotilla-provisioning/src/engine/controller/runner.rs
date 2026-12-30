@@ -11,7 +11,8 @@
 //! - each resource's next try on the injected clock: one deadline for the kind, never an
 //!   interval;
 //! - the resources waiting on a home they could not reach, touched when that home's front door
-//!   changes or its daemon starts again behind it ([`DoorChanges`]);
+//!   changes or its daemon starts again behind it ([`DoorChanges`]), or once another home is the
+//!   one to ask (#5497);
 //! - the resources waiting on a record, such as a request to another role, touched at its next
 //!   commit (#4800);
 //! - the wakes its policy is given from outside the log, such as a provider's pushed facts.
@@ -39,6 +40,7 @@ use flotilla_resources::Clock;
 use flotilla_schema::{reads::inherit, Identity, KindCode, Timestamp};
 use futures::{Stream, StreamExt};
 use tokio::{sync::mpsc, task::JoinSet};
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{info, warn};
 
 use super::{super::watch::EngineWatch, ControllerError};
@@ -54,6 +56,9 @@ pub enum Trigger {
     Dependency,
     /// The front door of a home it could not reach changed: a try that never reached it may run again.
     DoorChanged,
+    /// Another home than the one it could not reach is the one to ask: a try that never reached
+    /// that one may run again.
+    AskedElsewhere,
     /// The time set for another try came.
     Retry,
     /// The controller started, or its home's log was rescanned.
@@ -152,6 +157,14 @@ impl DoorChanges {
     }
 }
 
+/// What ends a wait on a home.
+enum Woken<N> {
+    /// This home's front door changed.
+    DoorChanged(String),
+    /// The resource, which waits on this home, would now ask another.
+    AskedElsewhere(N, String),
+}
+
 /// The homes resources wait on, and the homes whose front doors changed. A change the runner takes
 /// while a flight is out counts for the wait that flight's failure starts: the flight may have read
 /// the door before it changed, and the change is told only once.
@@ -162,22 +175,25 @@ struct Awaiting<N> {
     last_change: BTreeMap<String, u64>,
     /// The count when each resource's latest flight started.
     flown_at: BTreeMap<N, u64>,
-    tell: mpsc::UnboundedSender<String>,
-    changed: mpsc::UnboundedReceiver<String>,
+    /// For each resource that waits, the task that tells when another home is the one to ask.
+    elsewhere: BTreeMap<N, AbortOnDropHandle<()>>,
+    tell: mpsc::UnboundedSender<Woken<N>>,
+    woken: mpsc::UnboundedReceiver<Woken<N>>,
     // [`DoorChanges`] holds its listeners weakly: they lapse with the runner.
     listeners: Vec<Arc<DoorListener>>,
 }
 
-impl<N: Ord> Awaiting<N> {
+impl<N: Clone + Ord + Send + 'static> Awaiting<N> {
     fn new() -> Self {
-        let (tell, changed) = mpsc::unbounded_channel();
+        let (tell, woken) = mpsc::unbounded_channel();
         Self {
             waiting: BTreeMap::new(),
             taken: 0,
             last_change: BTreeMap::new(),
             flown_at: BTreeMap::new(),
+            elsewhere: BTreeMap::new(),
             tell,
-            changed,
+            woken,
             listeners: Vec::new(),
         }
     }
@@ -185,7 +201,7 @@ impl<N: Ord> Awaiting<N> {
     fn follow(&mut self, doors: &DoorChanges) {
         let tell = self.tell.clone();
         let listener: Arc<DoorListener> = Arc::new(move |home: &str| {
-            let _ = tell.send(home.to_owned());
+            let _ = tell.send(Woken::DoorChanged(home.to_owned()));
         });
         doors.listen(Arc::downgrade(&listener));
         self.listeners.push(listener);
@@ -195,18 +211,25 @@ impl<N: Ord> Awaiting<N> {
         self.flown_at.insert(name, self.taken);
     }
 
-    /// `name` waits on `home`; at once, when `home`'s door changed since `name`'s flight started.
-    fn wait<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, home: &str)
+    /// `name` waits on `home`, or until `elsewhere` returns; at once, when `home`'s door changed since
+    /// `name`'s flight started.
+    fn wait<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, home: &str, elsewhere: impl Future<Output = ()> + Send + 'static)
     where
         N: std::borrow::Borrow<Q>,
     {
         self.waiting.entry(home.to_owned()).or_default().insert(name.to_owned());
+        let (tell, asked) = (self.tell.clone(), Woken::AskedElsewhere(name.to_owned(), home.to_owned()));
+        let elsewhere = tokio::spawn(inherit(async move {
+            elsewhere.await;
+            let _ = tell.send(asked);
+        }));
+        self.elsewhere.insert(name.to_owned(), AbortOnDropHandle::new(elsewhere));
         let changed_since = match (self.last_change.get(home), self.flown_at.get(name)) {
             (Some(changed), Some(flown)) => changed > flown,
             _ => false,
         };
         if changed_since {
-            let _ = self.tell.send(home.to_owned());
+            let _ = self.tell.send(Woken::DoorChanged(home.to_owned()));
         }
     }
 
@@ -214,7 +237,22 @@ impl<N: Ord> Awaiting<N> {
     fn changed(&mut self, home: &str) -> BTreeSet<N> {
         self.taken += 1;
         self.last_change.insert(home.to_owned(), self.taken);
-        self.waiting.remove(home).unwrap_or_default()
+        let waited = self.waiting.remove(home).unwrap_or_default();
+        self.elsewhere.retain(|name, _| !waited.contains(name));
+        waited
+    }
+
+    /// Whether `name` waited on `home`, which it no longer does: it would ask another home now.
+    fn asked_elsewhere(&mut self, name: &N, home: &str) -> bool {
+        let Some(names) = self.waiting.get_mut(home) else { return false };
+        let waited = names.remove(name);
+        if names.is_empty() {
+            self.waiting.remove(home);
+        }
+        if waited {
+            self.elsewhere.remove(name);
+        }
+        waited
     }
 
     fn forget<Q: Ord + ?Sized>(&mut self, name: &Q)
@@ -222,6 +260,7 @@ impl<N: Ord> Awaiting<N> {
         N: std::borrow::Borrow<Q>,
     {
         self.flown_at.remove(name);
+        self.elsewhere.remove(name);
         self.waiting.retain(|_, names| {
             names.remove(name);
             !names.is_empty()
@@ -397,12 +436,17 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
     }
 
     /// Tries `name` again once `home`'s front door changes, and not on time: at once, when it changed
-    /// while `name`'s latest flight was out.
-    pub fn when_door_changes<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, home: &str)
-    where
+    /// while `name`'s latest flight was out. Or once `elsewhere` returns, when another home is the
+    /// one to ask.
+    pub fn when_door_changes<Q: ToOwned<Owned = N> + Ord + ?Sized>(
+        &mut self,
+        name: &Q,
+        home: &str,
+        elsewhere: impl Future<Output = ()> + Send + 'static,
+    ) where
         N: std::borrow::Borrow<Q>,
     {
-        self.doors.wait(name, home);
+        self.doors.wait(name, home, elsewhere);
     }
 
     /// Whether `name` waits on a home's front door.
@@ -505,7 +549,17 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                     let touched = self.touched(followed, &policy);
                     self.evaluate(&mut policy, touched).await;
                 }
-                Some(home) = self.doors.changed.recv() => {
+                Some(woken) = self.doors.woken.recv() => {
+                    let home = match woken {
+                        Woken::DoorChanged(home) => home,
+                        Woken::AskedElsewhere(name, home) => {
+                            if self.doors.asked_elsewhere(&name, &home) {
+                                info!(kind, %home, request = ?name, "another home than its unreached owner is the one to ask; asking it");
+                                self.decide(&mut policy, BTreeMap::from([(name, Trigger::AskedElsewhere)])).await;
+                            }
+                            continue;
+                        }
+                    };
                     let waited = self.doors.changed(&home);
                     if waited.is_empty() {
                         continue;

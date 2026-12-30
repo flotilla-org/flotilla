@@ -22,6 +22,7 @@ use flotilla_resources::{
     Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
+use futures::{stream::BoxStream, StreamExt};
 use rigging_alloc::held::{nodes, Claim, Figure, HeapBytes};
 use tokio::sync::Mutex;
 
@@ -103,6 +104,17 @@ impl std::fmt::Debug for SourceOwnership {
 }
 
 impl SourceOwnership {
+    /// The changes of every record an election reads.
+    async fn changes(&self) -> Result<BoxStream<'static, ()>, ResourceError> {
+        Ok(futures::stream::select_all([
+            self.forges.changes().await?,
+            self.projects.changes().await?,
+            self.repositories.changes().await?,
+            self.hosts.changes().await?,
+        ])
+        .boxed())
+    }
+
     fn origin(&self, provenance: &ResourceProvenance) -> NodeId {
         match provenance {
             ResourceProvenance::Local => self.home.clone(),
@@ -272,6 +284,44 @@ pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: 
         return Ok(Election { owner: None, until: None });
     }
     candidates.keys().find(|home| ready(home)).map(elected).ok_or_else(|| NO_READY_FORGE_OBSERVER.into())
+}
+
+/// Waits until `at` on the daemon's clock; forever without one.
+pub(crate) async fn until(at: Option<DateTime<Utc>>) {
+    match at {
+        Some(at) => tokio::time::sleep((at - flotilla_resources::clock::now()).to_std().unwrap_or_default()).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// How long after an election that could not be judged it is held again, if nothing changes sooner.
+const ELECTION_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Returns once `source`'s elected observer is another home than `home` (#5497). It elects again when
+/// a record the election reads changes, and when the heartbeat that elected `home` goes stale,
+/// which no record says. While `home` is heard from, each election only moves that time on.
+pub async fn elected_elsewhere(ownership: &SourceOwnership, namespace: &str, source: &IssueSource, home: &str) {
+    loop {
+        // Subscribed before the election, so a change during it is not missed.
+        match ownership.changes().await.map_err(|error| error.to_string()) {
+            Ok(mut changes) => loop {
+                let lapses = match elect(ownership, namespace, source).await {
+                    Ok(Election { owner: Some(owner), .. }) if owner.as_str() != home => return,
+                    Ok(election) => election.until,
+                    Err(error) => {
+                        tracing::debug!(%error, %home, "the forge observer could not be elected; elected again");
+                        Some(flotilla_resources::clock::now() + ELECTION_RETRY)
+                    }
+                };
+                tokio::select! {
+                    () = until(lapses) => {}
+                    change = changes.next() => if change.is_none() { break },
+                }
+            },
+            Err(error) => tracing::warn!(%error, "the records that elect a forge observer could not be followed"),
+        }
+        tokio::time::sleep(ELECTION_RETRY).await;
+    }
 }
 
 pub(crate) async fn owns_source(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<bool, String> {
@@ -799,6 +849,64 @@ mod tests {
         replicate(&preferred, &other);
         own_host(&other, NS, "other", true).await;
         assert_eq!(owner_at(&other, &source).await, Some(NodeId::new("preferred")));
+    }
+
+    // Behaviour (#5497): a wait for another observer than `home` ends as `home`'s last heartbeat goes
+    // stale, which writes nothing. While `home` is heard from it goes on: time alone never ends it.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_another_observer_ends_when_the_elected_one_goes_stale() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        let ownership = ownership(&other, "other");
+        let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
+        for _ in 0..10 {
+            assert!(tokio::time::timeout(std::time::Duration::from_secs(120), &mut elsewhere).await.is_err(), "it is heard from");
+            // Heard again with nothing new written, as a home that only heartbeats is.
+            flotilla_provisioning_testkit::replicate_home_tail(&preferred.service, "preferred", &other.service);
+        }
+        let silent = tokio::time::Instant::now();
+        elsewhere.await;
+        assert_eq!(silent.elapsed().as_secs(), HEARTBEAT_MAX_AGE.num_seconds() as u64);
+        assert_eq!(owner_at(&other, &source).await, Some(NodeId::new("other")));
+    }
+
+    // Behaviour (#5497): the elected observer may also stand down by what it writes, long before it
+    // would go stale.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_another_observer_ends_when_the_elected_one_withdraws() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        let ownership = ownership(&other, "other");
+        let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
+        let second = std::time::Duration::from_secs(1);
+        assert!(tokio::time::timeout(second, &mut elsewhere).await.is_err());
+        let hosts = preferred.keyed::<Host>();
+        let host = hosts.get_read(NS, "preferred").await.expect("its host").object;
+        let mut status = host.status.expect("its status");
+        status.conditions.push(
+            flotilla_resources::HostCondition::builder()
+                .condition_type("Forge")
+                .reason("Refused")
+                .message("the forge refuses this host")
+                .observed_at(flotilla_resources::clock::now())
+                .value(flotilla_resources::ConditionValue::False)
+                .blocks_readiness(false)
+                .blocks_forge_observation(true)
+                .build(),
+        );
+        hosts.set_status(NS, "preferred", &host.metadata.resource_version, &status).await.expect("the fault written");
+        replicate(&preferred, &other);
+        tokio::time::timeout(second, elsewhere).await.expect("told by the record");
     }
 
     // Behaviour (owner ruling, Q3): two ready candidates with no preference between them go to the
