@@ -636,7 +636,7 @@ fn mounted_as_1002() -> flotilla_resources::EnvironmentSpec {
     input
 }
 
-// #5898: a crew that runs as its mounts' owner, a uid its image does not know or whose home there it
+// A crew that runs as its mounts' owner, a uid its image does not know or whose home there it
 // cannot write to, is given a home of its own: when it is made, asked for again, and adopted by a
 // restarted flotillad, whether or not the agent restarted and lost its configuration.
 #[tokio::test]
@@ -671,7 +671,8 @@ async fn a_user_without_a_home_in_the_image_is_given_one() {
     }
 }
 
-// #5898: a home the crew's user can write to is the one it keeps, be it its image's or its spec's.
+// A home the crew's user can write to is the one it keeps, be it its image's or its spec's,
+// and an adopted vessel's spec still says which.
 #[tokio::test]
 async fn a_user_keeps_a_home_it_can_write_to() {
     let fixture = Fixture::new();
@@ -689,11 +690,18 @@ async fn a_user_keeps_a_home_it_can_write_to() {
         let vessel = provider.provision(EnvironmentId::new(id), &prepared, Default::default()).await.unwrap();
         assert_eq!(&home_of(&vessel).await, expected);
         fixture.agent.restart();
+        let launched = flotilla_resources::environment_records::LaunchFacts {
+            provider_descriptor: vessel.provider_descriptor(),
+            ..Default::default()
+        };
+        let adopted = fixture.provider().adopt(&EnvironmentId::new(id), &input, &launched).await.unwrap();
+        assert_eq!(&home_of(&adopted).await, expected);
+        fixture.agent.restart();
     }
     assert!(!fixture.homes().exists(), "none is made");
 }
 
-// #5898: a crew that can be given no home it can write to is refused, naming its uid and its image,
+// A crew that can be given no home it can write to is refused, naming its uid and its image,
 // and its vessel is destroyed: a home its spec names is not replaced, and one may fail to be made.
 #[tokio::test]
 async fn a_user_that_can_be_given_no_home_is_refused() {

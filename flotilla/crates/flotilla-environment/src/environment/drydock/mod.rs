@@ -553,7 +553,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let agent = handle.agent.as_ref().ok_or("an adopted environment has a vessel agent")?;
         self.give_user(&handle, agent, owner, image_user).await.map_err(|error| error.to_string())?;
         let mut environment = spec.env.clone();
-        // A home the spec names was settled when the vessel was made.
+        // A crew already works here, so a home its spec names is not judged again.
         if !environment.contains_key(HOME) {
             environment.extend(self.home(&handle, agent, None).await?.map(|home| (HOME.to_owned(), home)));
         }

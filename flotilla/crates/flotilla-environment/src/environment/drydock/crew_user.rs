@@ -109,16 +109,21 @@ pub(super) async fn home(
     homes: &Path,
 ) -> Result<String, VesselError> {
     let refused = |error: VesselError| error.within(format_args!("no home for the crew: uid {} of image {image}", user.uid));
-    let found = agent.run_command("sh", &["-c", USABLE_HOME, "sh", chosen.unwrap_or_default()]).await.map_err(refused)?;
-    if found.success() {
-        return Ok(found.stdout);
+    let usable = async |home: &str| {
+        let found = agent.run_command("sh", &["-c", USABLE_HOME, "sh", home]).await.map_err(refused)?;
+        Ok::<_, VesselError>(found.success().then_some(found.stdout))
+    };
+    if let Some(home) = usable(chosen.unwrap_or_default()).await? {
+        return Ok(home);
     }
     if let Some(chosen) = chosen {
         return Err(refused(format!("HOME is set to `{chosen}`, which is not a directory it can write to").into()));
     }
     let made = homes.join(user.uid.to_string());
     VesselAgent::create_dir(agent, &made, 0o700).await.map_err(refused)?;
-    Ok(made.display().to_string())
+    // The agent makes it as root, also below a directory the image closes to its other users.
+    let made = made.display().to_string();
+    usable(&made).await?.ok_or_else(|| refused(format!("it cannot write to `{made}`, made for it").into()))
 }
 
 /// Refuses a vessel on its host's own filesystem whose agent runs as root.
