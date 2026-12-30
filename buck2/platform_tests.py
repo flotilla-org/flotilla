@@ -47,7 +47,8 @@ PLATFORMS = {
         "clippy": [
             "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
-            "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
+            "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "rigging-process",
+            "xtask",
         ],
         "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
         "test": [
@@ -87,6 +88,8 @@ PLATFORMS = {
             # Reading another process's identity, which the daemon's caller rules
             # use; Linux tests the rules (flotilla-daemon's server::caller).
             ("//rigging:rigging-process-test-running", []),
+            # A helper program and what it started end with its owner.
+            ("//rigging:rigging-process-test-helper", []),
             # What becomes of an ending thread's counters.
             "rigging-alloc",
             # SQLite's files, locks and permissions.
@@ -102,7 +105,7 @@ PLATFORMS = {
             "cleat", "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
             "flotilla-client", "flotilla-manifest", "flotilla-transport",
             "jackstay", "//jackstay:d3d11-source", "jackstay-producer", "luchs",
-            "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
+            "porthole", "porthole-adapter-windows", "porthole-transport", "portholed", "rigging-process",
         ],
         "build": [
             # The binaries Windows users run.
@@ -118,6 +121,8 @@ PLATFORMS = {
             # Tender's Local Endpoints on named pipes, and pairing over the sshd
             # rigging/ci/tender/windows.ps1 provisions (TENDER_TEST_SSH).
             "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types", "rigging-alloc",
+            # A helper program and what it started end with its owner: a job object.
+            ("//rigging:rigging-process-test-helper", []),
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),

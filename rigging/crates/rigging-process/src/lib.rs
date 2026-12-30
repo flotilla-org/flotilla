@@ -15,6 +15,8 @@ mod account;
 pub mod atomic_write;
 pub mod available_space;
 pub mod busy;
+#[cfg(any(unix, windows))]
+pub mod helper;
 pub mod lines;
 pub mod probe;
 pub mod rewrite;
