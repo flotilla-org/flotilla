@@ -74,6 +74,9 @@ struct Watch {
     incarnation: Option<String>,
     /// The last sequence whose every change has come: what it resumes from.
     whole: Option<u64>,
+    /// Where the server last said it had told every change up to, in its own
+    /// words: with it, it sends only what changed since.
+    position: Option<String>,
     /// The sequence of the last change, others of which may be to come.
     partly: Option<u64>,
     /// Its source holds something of a stream before this one.
@@ -123,6 +126,8 @@ enum Request<'a> {
 struct Cursor<'a> {
     incarnation: &'a str,
     sequence: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<&'a str>,
 }
 
 fn encode(request: &Request) -> Vec<u8> {
@@ -144,6 +149,7 @@ impl Watch {
             stream: Stream::Unsent,
             incarnation: None,
             whole: None,
+            position: None,
             partly: None,
             held: false,
             attempts: 0,
@@ -155,6 +161,7 @@ impl Watch {
         Some(Cursor {
             incarnation: self.incarnation.as_deref()?,
             sequence: self.whole?,
+            position: self.position.as_deref(),
         })
     }
 
@@ -162,13 +169,14 @@ impl Watch {
     fn forget(&mut self) {
         self.incarnation = None;
         self.whole = None;
+        self.position = None;
         self.partly = None;
     }
 
-    /// Notes how far `message`, of `sequence`, brings the table. Several
+    /// Notes how far `message`, of `sequence` and `position`, brings the table. Several
     /// changes can share a sequence with nothing to say which is the last,
     /// so one is whole only once something later comes.
-    fn track(&mut self, message: &Message, sequence: Option<u64>) {
+    fn track(&mut self, message: &Message, sequence: Option<u64>, position: Option<String>) {
         match message {
             Message::Table(table) => {
                 self.forget();
@@ -177,6 +185,7 @@ impl Watch {
             Message::Resync => self.forget(),
             Message::Synced { .. } | Message::Progress { .. } => {
                 self.whole = sequence.or(self.whole);
+                self.position = position.or(self.position.take());
                 self.partly = None;
             }
             // A snapshot's: `synced` says when it is whole.
@@ -297,6 +306,10 @@ impl Surface {
             "ended" => self.ended(key, "the server ended the watch", now),
             _ => {
                 let sequence = int("sequence");
+                let position = map
+                    .get("position")
+                    .and_then(Wire::as_str)
+                    .map(str::to_owned);
                 let message = match Message::from_wire(Wire::Map(map)) {
                     Ok(message) => message,
                     Err(error) => {
@@ -318,7 +331,7 @@ impl Surface {
                     }
                 }
                 watch.held = true;
-                watch.track(&message, sequence);
+                watch.track(&message, sequence, position);
                 if let Message::Synced { .. } = message {
                     let settled = now + self.backoff.settle;
                     settles.get_or_insert(settled);

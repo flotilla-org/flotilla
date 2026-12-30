@@ -109,7 +109,7 @@ app runs.
 | Sidebar row | `window/<uuid>/section/<region-key>/row/<node-key>`, the Core's row key | yes, while the Core keys the row so |
 | Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
 | Overlay | `window/<uuid>/overlay/<name>`; the query is named by its command | no |
-| Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `setting/<whose>/<name>` for a setting; `project/<path>`, `theme/<name>` and `view/<name>` for a recent project, theme and View | no |
+| Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `setting/<whose>/<name>` for a setting; `project/<path>`, `theme/<name>`, `view/<name>` and `table/<link>` for a recent project, theme, View and table | no |
 | Overview tile | `window/<uuid>/overview/tile/<workspace-uuid>` | no |
 
 The Placement Tree (below) carries every kind; the Semantic Tree carries

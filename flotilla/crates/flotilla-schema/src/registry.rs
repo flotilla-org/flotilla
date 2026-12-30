@@ -149,6 +149,12 @@ impl KindRegistry {
         table.described.extend_from_slice(marks);
     }
 
+    /// Adds `marks` to the root table of `K`, a kind registered here.
+    pub fn describe_kind<K: Kind>(&mut self, marks: &[Described]) {
+        let set = self.kinds.get_mut(&K::CODE).unwrap_or_else(|| panic!("described marks name a registered kind {:?}", K::CODE));
+        set.tables[0].described.extend_from_slice(marks);
+    }
+
     pub fn get(&self, code: KindCode) -> Option<&TableSet> {
         self.kinds.get(&code)
     }

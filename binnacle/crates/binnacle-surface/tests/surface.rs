@@ -43,9 +43,36 @@ struct Table {
     rows: BTreeMap<i64, i64>,
     sequence: u64,
     life: u64,
+    /// The sequence each row last changed at, one gone among them.
+    changed: BTreeMap<i64, u64>,
 }
 
 impl Table {
+    /// What the server hands out as the table's position.
+    fn position(&self) -> String {
+        format!("{} at {}", self.incarnation(), self.sequence)
+    }
+
+    /// The changes since `position`, if it is one of this life's.
+    fn since(&self, position: &str) -> Option<Vec<Message>> {
+        let (life, at) = position.split_once(" at ")?;
+        let at: u64 = at.parse().ok()?;
+        let changed = self.changed.iter().filter(|&(_, &sequence)| sequence > at);
+        (life == self.incarnation()).then(|| changed.map(|(&id, _)| self.told(id)).collect())
+    }
+
+    /// The row `id` as it is now, or gone.
+    fn told(&self, id: i64) -> Message {
+        let key = vec![Wire::Int(id.into())];
+        match self.rows.get(&id) {
+            Some(&value) => Message::Upsert {
+                key,
+                row: row(id, value),
+            },
+            None => Message::Delete { key },
+        }
+    }
+
     fn incarnation(&self) -> String {
         format!("life {}", self.life)
     }
@@ -91,6 +118,8 @@ struct Server {
     /// How many times a table was sent whole.
     snapshots: usize,
     resumed: usize,
+    /// It is one from before positions.
+    older: bool,
 }
 
 impl Server {
@@ -109,6 +138,10 @@ impl Server {
         };
         if let Some(sequence) = sequence {
             map.insert("sequence".into(), Wire::Int(sequence.into()));
+        }
+        if let (Message::Synced { .. } | Message::Progress { .. }, false) = (message, self.older) {
+            let table = &self.tables[self.watched[&id]];
+            map.insert("position".into(), Wire::Text(table.position()));
         }
         self.send(id, Wire::Map(map));
     }
@@ -140,6 +173,21 @@ impl Server {
             self.resumed += 1;
             return self.tell(id, &Message::Synced { sequence }, sequence);
         }
+        let position = map
+            .get("cursor")
+            .and_then(Wire::as_map)
+            .and_then(|cursor| cursor.get("position").and_then(Wire::as_str));
+        assert!(position.is_none() || cursor.is_some());
+        if let Some(since) = position
+            .filter(|_| !self.older)
+            .and_then(|at| table.since(at))
+        {
+            self.resumed += 1;
+            since
+                .iter()
+                .for_each(|message| self.tell(id, message, sequence));
+            return self.tell(id, &Message::Synced { sequence }, sequence);
+        }
         let snapshot = table.snapshot();
         self.snapshots += 1;
         if cursor.is_some() {
@@ -157,17 +205,17 @@ impl Server {
         let sequence = Some(table.sequence);
         let messages: Vec<Message> = (changes.iter())
             .filter_map(|&(id, value)| {
-                let key = vec![Wire::Int(id.into())];
-                match value {
+                let held = match value {
                     Some(value) => {
                         table.rows.insert(id, value);
-                        Some(Message::Upsert {
-                            key,
-                            row: row(id, value),
-                        })
+                        true
                     }
-                    None => table.rows.remove(&id).map(|_| Message::Delete { key }),
-                }
+                    None => table.rows.remove(&id).is_some(),
+                };
+                held.then(|| {
+                    table.changed.insert(id, table.sequence);
+                    table.told(id)
+                })
             })
             .collect();
         for id in self.watching(at) {
@@ -190,6 +238,7 @@ impl Server {
         let table = &mut self.tables[at];
         table.life += 1;
         table.sequence = 0;
+        table.changed.clear();
         self.end(at);
     }
 
@@ -331,6 +380,7 @@ impl Client {
 fn every_source_comes_to_hold_what_the_server_does(tc: TestCase) {
     let tables = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
     let mut client = Client::new(tables);
+    client.server.older = tc.draw(gs::booleans());
     for _ in 0..tc.draw(gs::integers::<usize>().max_value(25)) {
         let at = tc.draw(gs::integers::<usize>().max_value(tables - 1));
         match tc.draw(gs::integers::<u8>().max_value(9)) {
@@ -347,9 +397,19 @@ fn every_source_comes_to_hold_what_the_server_does(tc: TestCase) {
                 client.now += SECOND * tc.draw(gs::integers::<u32>().max_value(30));
                 client.turn();
             }
-            _ => match tc.draw(gs::booleans()) {
-                true => client.server.restart(at),
-                false => client.server.end(at),
+            _ => match tc.draw(gs::integers::<u8>().max_value(3)) {
+                0 => client.server.restart(at),
+                1 => client.server.end(at),
+                // Another build answers from here on.
+                2 => client.server.older = !client.server.older,
+                _ => {
+                    for id in client.server.watching(at) {
+                        let sequence = Some(client.server.tables[at].sequence);
+                        client
+                            .server
+                            .tell(id, &Message::Progress { sequence }, sequence);
+                    }
+                }
             },
         }
     }
@@ -357,9 +417,28 @@ fn every_source_comes_to_hold_what_the_server_does(tc: TestCase) {
     client.check();
 }
 
+// Only what changed while it was away comes, of whole tables and one that
+// moved alike.
 #[test]
-fn a_dropped_connection_sends_again_only_the_table_that_moved() {
+fn a_dropped_connection_goes_on_from_the_position_it_was_given() {
+    let mut client = Client::new(2);
+    (0..2).for_each(|at| client.server.write(at, &[(1, Some(1)), (2, Some(2))]));
+    client.deliver(usize::MAX);
+    let before = client.server.snapshots;
+    client.drop_connection();
+    client.server.write(1, &[(1, None), (3, Some(3))]);
+    client.settle();
+    client.check();
+    assert_eq!(
+        (client.server.snapshots, client.server.resumed),
+        (before, 2)
+    );
+}
+
+#[test]
+fn an_older_server_sends_again_only_the_table_that_moved() {
     let mut client = Client::new(3);
+    client.server.older = true;
     (0..3).for_each(|at| client.server.write(at, &[(1, Some(1)), (2, Some(2))]));
     client.deliver(usize::MAX);
     // A heartbeat says each table's last change is whole.

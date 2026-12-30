@@ -28,6 +28,17 @@ pub struct FakeTable {
     /// What its `table` messages name as its life, `durable` by default.
     pub incarnation: Option<String>,
     pub rows: Vec<Row>,
+    /// Its title and the line on what it holds, as the listing has them.
+    pub says: Option<(String, String)>,
+}
+
+/// What a recorded stream's description says its table is called and holds,
+/// which the client reads from the listing instead.
+fn says(stream: &[u8]) -> Option<(String, String)> {
+    let line = stream.split(|&b| b == b'\n').next()?;
+    let message: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let text = |name: &str| message["schema"][name].as_str().map(String::from);
+    Some((text("title")?, text("description").unwrap_or_default()))
 }
 
 impl FakeTable {
@@ -38,7 +49,14 @@ impl FakeTable {
             namespace: "flotilla".into(),
             incarnation: Some("durable".into()),
             rows: Vec::new(),
+            says: None,
         }
+    }
+
+    /// Titles it, with a line on what it holds.
+    pub fn saying(mut self, title: impl Into<String>, holds: impl Into<String>) -> FakeTable {
+        self.says = Some((title.into(), holds.into()));
+        self
     }
 
     pub fn with_rows(mut self, rows: Vec<Row>) -> FakeTable {
@@ -118,6 +136,7 @@ impl FakeTable {
                 (Message::Table(t), None) => {
                     let mut fake = FakeTable::new(name, t.schema);
                     fake.incarnation = t.incarnation;
+                    fake.says = says(&bytes);
                     table = Some(fake);
                 }
                 (Message::Rows(rows), Some(table)) => {

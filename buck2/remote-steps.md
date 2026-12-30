@@ -224,7 +224,7 @@ Most of `src-tree` goes away by declaring each package's test fixtures as test r
 | `//flotilla:flotilla-crew-test-integration` | git, python3 (or tool:uv), src-tree | flotilla/crates/flotilla-crew/tests/integration/review_bundle_aggregator.rs:21 |
 | `//flotilla:flotilla-crew-unittest` | src-tree | flotilla/crates/flotilla-crew/src/leaf_engine/tests/change_request_authority.rs:139 (manifest-dir-read) |
 | `//flotilla:flotilla-daemon-test-daemon_allocations` | coreutils (probable: TestDaemon host directories run real mkdir/mv/rmdir/rm and sh when a checkout is provisioned) | flotilla/crates/flotilla-discovery-testkit/src/lib.rs:304 |
-| `//flotilla:flotilla-daemon-test-dummy_fleet_load` | coreutils (mkdir/mv/rm via fake_discovery_with_host_directories), ignored: git in load_baseline | flotilla/crates/flotilla-daemon/tests/dummy_fleet_load.rs:202 |
+| `//flotilla:flotilla-daemon-test-dummy_fleet_load` | coreutils (mkdir/mv/rm via fake_discovery_with_host_directories), ignored: git in load_baseline, sh and curl in load_edges | flotilla/crates/flotilla-daemon/tests/dummy_fleet_load/main.rs |
 | `//flotilla:flotilla-daemon-test-integration` | git, coreutils, src-tree | flotilla/crates/flotilla-daemon/tests/integration/standing_two_homes.rs:88; Fearnought and its feeders are declared dependencies |
 | `//flotilla:flotilla-daemon-test-otel_trace` | coreutils (probable: TestDaemon host directories run real mkdir/mv/rmdir/rm and sh when a checkout is provisioned) | flotilla/crates/flotilla-discovery-testkit/src/lib.rs:304 |
 | `//flotilla:flotilla-daemon-unittest` | git, shell, coreutils, cargo (+rustc), src-tree | flotilla/crates/flotilla-daemon/src/environment_tools.rs (the contained Cargo profile is the program under test) |

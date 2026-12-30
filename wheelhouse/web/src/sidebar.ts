@@ -104,6 +104,7 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
         else delete li.dataset.layout;
         say(caret, node.collapsed ? "▸" : "▾");
         say(label, node.label);
+        label.title = node.label;
         label.dataset.state = node.state.state;
         // A reference to it elsewhere leads to this one.
         if (node.state.state === "live" && node.state.selected && !node.reference) label.setAttribute("aria-current", "true");
@@ -153,8 +154,10 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
       list,
       shown.map((key) => (view.rows.get(key) ?? shownRow(name, key)).li),
     );
-    if (row_ && shown.length > 0) row_.li.append(list);
-    else if (row_) list.remove();
+    if (row_ && shown.length > 0) {
+      // Put again where it is, it would lose the focus of a row in it.
+      if (list.parentElement !== row_.li) row_.li.append(list);
+    } else if (row_) list.remove();
     else view.at.hidden = shown.length === 0;
   }
 

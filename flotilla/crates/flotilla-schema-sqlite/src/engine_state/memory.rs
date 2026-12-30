@@ -65,7 +65,7 @@ const REPLACED_BYTES: usize = 512 * 1024;
 /// What every clone of a state shares: how it reads each kind.
 pub(crate) struct Schema {
     pub codec: Codec,
-    lowering: Lowering,
+    pub lowering: Lowering,
     pub plans: Plans,
     /// What the rest of it holds, which does not change.
     _held: Claim,
@@ -73,7 +73,7 @@ pub(crate) struct Schema {
 
 impl Schema {
     /// `held` as the state keeps it, not yet given its id.
-    fn pack(&self, held: Held) -> Placed {
+    pub(crate) fn pack(&self, held: Held) -> Placed {
         let Held { record, marked, extras } = held;
         let none = CodeColumns::default();
         let codes = self.plans.code_columns(record.kind).unwrap_or(&none);

@@ -13,6 +13,8 @@ pub const WHEELHOUSE_LIST_FOLDER: u32 = 5;
 pub const WHEELHOUSE_LIST_FILE: u32 = 6;
 /// Something to say about the rows after it, which does nothing.
 pub const WHEELHOUSE_LIST_NOTICE: u32 = 7;
+/// A table a server lists; its id is the link that opens it.
+pub const WHEELHOUSE_LIST_TABLE: u32 = 8;
 
 /// How a row's value is shown and changed.
 pub const WHEELHOUSE_LIST_NO_CONTROL: u32 = 0;
@@ -50,7 +52,7 @@ pub struct WheelhouseListItem {
 pub struct WheelhouseListRow {
     /// The same for as long as the row stands for the same thing; never 0.
     pub key: u64,
-    /// WHEELHOUSE_LIST_COMMAND to _FILE.
+    /// WHEELHOUSE_LIST_COMMAND to _TABLE.
     pub kind: u32,
     /// WHEELHOUSE_LIST_NO_CONTROL to _HOST_ACTION.
     pub control: u32,
@@ -92,7 +94,7 @@ pub struct WheelhouseListSelection {
 /// the call that asked.
 pub type WheelhouseListSaved = extern "C" fn(host: *mut c_void, name: Text, query: *mut WheelhouseSettingQuery);
 
-pub struct WheelhouseList(List);
+pub struct WheelhouseList(pub(crate) List);
 
 unsafe fn text<'a>(text: Text) -> &'a str {
     text.borrow().unwrap_or("\u{fffd}")
@@ -226,6 +228,7 @@ pub unsafe extern "C" fn wheelhouse_list_row(h: *const WheelhouseList, index: us
             RowKind::Folder => WHEELHOUSE_LIST_FOLDER,
             RowKind::File => WHEELHOUSE_LIST_FILE,
             RowKind::Notice => WHEELHOUSE_LIST_NOTICE,
+            RowKind::Table => WHEELHOUSE_LIST_TABLE,
         },
         control,
         owner: row.owner,

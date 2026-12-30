@@ -19,7 +19,7 @@ use flotilla_vcs::vcs::{CommitFetchError, GitCredentialFile, TreeEntry, Vcs};
 
 use crate::{
     agent_material::FLOTILLA_SKILLS_DIR_ENV,
-    skill_archive::{ArchiveFile, SkillArchive},
+    skill_archive::{ArchiveFile, SkillArchive, ARCHIVE_FORM},
 };
 use url::Url;
 
@@ -112,13 +112,14 @@ impl SkillTree {
         Ok(Self { sources, selected: selected.to_vec() })
     }
 
-    /// Content identity: every source at its pinned revision, and every selected path.
+    /// Content identity: every source at its pinned revision, every selected path, and
+    /// the form of the archive that carries them ([`ARCHIVE_FORM`]).
     /// It hashes the JSON of `SkillSource` and `SkillCatalogEntry` (object keys sorted),
     /// so adding or renaming one of their fields changes every crew's digest: each home is
     /// delivered once more, and nothing else changes.
     pub fn digest(&self) -> String {
         use sha2::{Digest, Sha256};
-        let identity = serde_json::json!({"sources": self.sources, "selected": self.selected});
+        let identity = serde_json::json!({"archive": ARCHIVE_FORM, "sources": self.sources, "selected": self.selected});
         format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
     }
 }

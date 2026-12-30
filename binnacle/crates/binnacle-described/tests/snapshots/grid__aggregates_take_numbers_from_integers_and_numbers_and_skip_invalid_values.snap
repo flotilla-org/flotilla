@@ -3,7 +3,7 @@ source: crates/binnacle-described/tests/grid.rs
 expression: picture(&mut s)
 ---
 rows 10 (of None), columns 7, synced true, partial false, count None, mismatches 3
-Name | Started | CPUs | Load | note | Host | Spec
+Name | Started | CPUs | Load | Note | Host | Spec
 ▸ (null) (1 items, [Number(2.0), Number(1.25)])
 bravo | ∅ | 2 | 1.25% | ∅ | feta | {}
 ▸ Done (1 items, [Number(1.8446744073709552e19), Number(2.0)])

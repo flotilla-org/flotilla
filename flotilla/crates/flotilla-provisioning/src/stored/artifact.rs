@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use flotilla_resources::ArtifactSpec;
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, KindRegistry, RegistryError, Stored, Text, Timestamp};
 
 /// One summary value: the scalars a put accepts.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -87,6 +87,17 @@ pub struct ArtifactRecord {
 }
 
 impl ArtifactRecord {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Artifacts",
+            holds: "The files work has left behind, such as captures and logs: what each is of, its size and until when it is kept.",
+        },
+        Described::Link { table: "convoys", fields: &[("convoy", "metadata.name")] },
+    ];
+}
+
+impl ArtifactRecord {
     /// The record of `spec`, its times to the microsecond; refused for a summary value that is
     /// not a scalar.
     pub fn from_spec(spec: &ArtifactSpec) -> Result<Self, String> {
@@ -133,7 +144,9 @@ impl ArtifactRecord {
 
 /// Registers Artifact into `registry` under its code, `af`: a plain kind.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
-    registry.register::<ArtifactRecord>()
+    registry.register::<ArtifactRecord>()?;
+    registry.describe_kind::<ArtifactRecord>(ArtifactRecord::DESCRIBED);
+    Ok(())
 }
 
 /// Artifact alone, for its DDL snapshot and the import rehearsal.

@@ -94,6 +94,7 @@ struct UIShell_TableState
   U64 scrolled;
   // The End Gap given each axis: the reserved gutter across its far end.
   F32 end_gap[Axis2_COUNT];
+  F32 min_scrolling;
   // The fraction a thumb drag last asked for, so a held thumb asks once.
   F64 dragged_to[Axis2_COUNT];
   // Find, from the View's search row: its toggles, and which way the last
@@ -220,6 +221,19 @@ uishell_table_core(void)
   return uishell_sidebar_window_core(cfg_node_from_id(uishell_regs()->window));
 }
 
+// What reads the table `link` names, where it names a subscription: the
+// first, or one by its ID.
+internal WheelhouseTablesProvider *
+uishell_table_provider(String8 link)
+{
+  WheelhouseText text = {link.str, link.size};
+  if(!wheelhouse_table_link_is_subscribed(text)) { return 0; }
+  String8 source = uishell_table_text(wheelhouse_table_link_source(text));
+  UIShell_Subscription *s = uishell_subscriptions.first;
+  for(; s && source.size && !str8_match(s->id, source, 0); s = s->next) {}
+  return s ? s->tables : 0;
+}
+
 internal WheelhouseTable *
 uishell_table_open(String8 name, F32 line, F32 digit)
 {
@@ -231,8 +245,7 @@ uishell_table_open(String8 name, F32 line, F32 digit)
   WheelhouseText link = {name.str, name.size};
   if(wheelhouse_table_link_is_subscribed(link))
   {
-    WheelhouseTablesProvider *provider = uishell_subscriptions.first ? uishell_subscriptions.first->tables : 0;
-    return wheelhouse_tables_provider_open_table(provider, link, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
+    return wheelhouse_tables_provider_open_table(uishell_table_provider(name), link, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
   }
   return wheelhouse_table_open(link, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
 }
@@ -298,16 +311,15 @@ uishell_table_rect(Rng2F32 origin, BinnacleRect r)
 }
 
 // What an empty table says in its body, as on the web: "No rows" once it
-// has no rows or no columns, but nothing while its status line says why
+// has none, but nothing while its status line says why
 // (connecting, loading, retrying, failed). Rows the filter leaves out are
 // said to be.
 internal String8
 uishell_table_empty_message(BinnacleSnapshot *snap, String8 status)
 {
   BinnacleAxisSnapshot *rows = &snap->axes[BINNACLE_ROWS];
-  B32 empty = rows->count == 0 || snap->axes[BINNACLE_COLS].count == 0;
-  if(!empty || status.size != 0) { return str8_zero(); }
-  return rows->count == 0 && rows->has_total && rows->total != 0 ? str8_lit("No rows match the filter") : str8_lit("No rows");
+  if(rows->count != 0 || status.size != 0) { return str8_zero(); }
+  return rows->has_total && rows->total != 0 ? str8_lit("No rows match the filter") : str8_lit("No rows");
 }
 
 // A header's label as the View draws it: a sorted item's with its arrow,
@@ -953,14 +965,36 @@ uishell_table_query_extras(void *user_data)
 }
 
 // What a table View's tab says in place of its expression: a described
-// table's table name, not its link (#577); a canned table's own name.
+// table's title, else its name as words, not its link (#577); a canned table's
+// own name.
 internal String8
 uishell_table_title(Arena *arena, String8 expr)
 {
+  String8 titled = uishell_table_text(wheelhouse_tables_provider_title(uishell_table_provider(expr), (WheelhouseText){expr.str, expr.size}));
+  if(titled.size) { return push_str8_copy(arena, titled); }
   U64 cap = expr.size;
   U8 *out = push_array_no_zero(arena, U8, cap);
   U64 size = wheelhouse_table_title((WheelhouseText){expr.str, expr.size}, out, cap);
   return str8(out, size);
+}
+
+// Shows the table `link` names in a new workspace called what the table is.
+internal void
+uishell_table_open_workspace(CFG_Node *window, String8 link)
+{
+  if(window == &cfg_nil_node || link.size == 0) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  CFG_Node *workspace = uishell_new_workspace_in(window, uishell_table_title(scratch.arena, link), str8_zero(), str8_zero());
+  if(workspace != &cfg_nil_node)
+  {
+    RD_PanelOwner owner = uishell_store_owner(workspace);
+    RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, owner);
+    RD_PanelID panel = rd_arrangement_clear(a);
+    rd_new_view_tab(a, panel, str8_lit("table"), link);
+    rd_arrangement_set(a);
+    rd_panel_focus_mark(rd_panel_address(owner, panel));
+  }
+  scratch_end(scratch);
 }
 
 // What the filter bar says of the rows: "1,204 of 5,001" while a filter
@@ -1487,7 +1521,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   }
   if(!state->table)
   {
-    // No table yet: offer the canned ones.
+    // No table yet: choosing one opens it in a tab of its own.
     UI_Parent(root) UI_PrefHeight(ui_em(2.f, 1)) UI_PrefWidth(ui_em(16, 1))
     {
       if(state->abi_mismatch)
@@ -1504,16 +1538,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
       {
         ui_labelf("No table named \"%S\"", name);
       }
-      ui_labelf("Open a table, or give a table's link as the View's expression:");
-      for(size_t i = 0; i < wheelhouse_table_count(); i += 1)
-      {
-        String8 option = uishell_table_text(wheelhouse_table_name(i));
-        if(ui_clicked(ui_buttonf("%S###table_%S", option, option)))
-        {
-          CFG_Node *expr = cfg_node_child_from_string_or_alloc(rd_state->cfg, view, str8_lit("expression"));
-          cfg_node_new_replace(rd_state->cfg, expr, option);
-        }
-      }
+      if(ui_clicked(ui_buttonf("Open Table…"))) { uishell_cmd("run_command", .cmd_name = str8_lit("open_table")); }
     }
     scratch_end(scratch);
     return;
@@ -1609,6 +1634,13 @@ WH_VIEW_UI_FUNCTION_DEF(table)
                                                                   UI_BoxFlag_Clickable|UI_BoxFlag_Scroll|UI_BoxFlag_ScrollPrecise|UI_BoxFlag_Clip);
   UI_Box *box = bars.content_box;
   Vec2F32 grid_dim = dim_2f32(region.content);
+  // However long a pinned caption, half the width scrolls.
+  F32 min_scrolling = floor_f32(grid_dim.x/2);
+  if(min_scrolling != state->min_scrolling)
+  {
+    state->min_scrolling = min_scrolling;
+    binnacle_grid_set_min_scrolling(grid, BINNACLE_COLS, min_scrolling);
+  }
   for EachEnumVal(Axis2, axis)
   {
     F32 gap = region.content.p1.v[axis] - region.viewport.p1.v[axis];

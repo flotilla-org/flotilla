@@ -19,6 +19,11 @@ declares refuses startup; move the file aside to start empty. Without
 `state_file`, state lives in memory only and a restart starts from the seed
 again.
 
+The library also answers `gh` as GitHub does (`github::GitHub`), from the same forge
+and at the size of GitHub's replies: a program that hands it `gh`'s arguments and
+prints the answer lets flotilla's GitHub providers run with no network. The load
+test uses it (`flotilla-daemon`'s `dummy_fleet_load`, `FLOTILLA_LOAD_EDGES=github`).
+
 ## Running
 
 ```sh

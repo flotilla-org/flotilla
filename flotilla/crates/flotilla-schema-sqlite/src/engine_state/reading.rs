@@ -56,6 +56,11 @@ impl HeldRecord for MemoryHeld<'_> {
 }
 
 impl<'s> MemoryHeld<'s> {
+    /// `placed`, a record of no state, as one named `name`.
+    pub(crate) fn of(name: RecordName<'s>, placed: &'s Placed) -> Self {
+        Self { name, placed }
+    }
+
     /// Its name, for as long as the state it is held by.
     pub fn named(&self) -> RecordName<'s> {
         self.name

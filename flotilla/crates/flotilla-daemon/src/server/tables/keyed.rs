@@ -261,7 +261,7 @@ pub(super) async fn messages(
     };
     let opening = match resume {
         Some(resume) if resume.incarnation == live.incarnation && resume.sequence == live.sequence => {
-            Opening::resumed(query, live.carrier.clone(), live.sequence, live.summary().as_ref())?
+            Opening::resumed(query, live.carrier.clone(), (live.sequence, None), live.summary().as_ref())?
         }
         resume => {
             before.extend(resume.map(|_| Message::Resync { reason: "stale cursor".into() }));
@@ -295,7 +295,7 @@ impl Live {
 
     fn opening(&self, query: Query, schema: Value, rows: Vec<Row>, before: Vec<Message>) -> Result<Opening, Failure> {
         let summary = self.summary();
-        let said = Said { incarnation: &self.incarnation, schema, summary: summary.as_ref(), before };
+        let said = Said { incarnation: &self.incarnation, schema, summary: summary.as_ref(), before, position: None };
         Opening::of_rows(query, self.carrier.clone(), rows, self.sequence, said)
     }
 
@@ -336,7 +336,7 @@ impl Live {
             }
         }
         if self.pending.len() == sent {
-            self.pending.push_back(carrier.plain(&Message::Progress { sequence })?);
+            self.pending.push_back(carrier.plain(&Message::Progress { sequence, position: None })?);
         }
         Ok(())
     }
@@ -375,7 +375,7 @@ fn follow(
             let change = tokio::select! {
                 change = followed.recv() => change,
                 () = tokio::time::sleep_until(quiet) => {
-                    match live.carrier.plain(&Message::Progress { sequence: live.sequence }) {
+                    match live.carrier.plain(&Message::Progress { sequence: live.sequence, position: None }) {
                         Ok(bytes) => live.pending.push_back(bytes),
                         Err(error) => return ended(error, &live),
                     }

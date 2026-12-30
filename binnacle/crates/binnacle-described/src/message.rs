@@ -1,6 +1,7 @@
 //! The messages of a described table's rows stream, and their decoding from
 //! newline-delimited JSON or a CBOR sequence.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -13,6 +14,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::about::About;
 use crate::facet::{Facet, Relation};
+use crate::heading::heading;
 use crate::wire::Wire;
 
 /// One row as a message carries it: each field's value by field name. A
@@ -49,10 +51,13 @@ pub enum Message {
     /// for an absent one, over the Scope and the `where` clauses that read
     /// another field. A watch sends again only the entries that changed, a
     /// count of 0 for one gone. `more`: there are more values than these.
+    /// `whole`: these are all it lists, in place of what an earlier stream's
+    /// gave.
     Values {
         field: String,
         values: Vec<(Wire, u64)>,
         more: bool,
+        whole: bool,
         sequence: Option<u64>,
     },
     /// A message of a type this crate does not know, kept whole.
@@ -276,9 +281,13 @@ impl Field {
         self.roles.iter().any(|r| r == role)
     }
 
-    /// The header a host shows: the title, else the name.
-    pub fn header(&self) -> &str {
-        self.title.as_deref().unwrap_or(&self.name)
+    /// The header a host shows: the title, else a heading made from the
+    /// name.
+    pub fn header(&self) -> Cow<'_, str> {
+        match &self.title {
+            Some(title) => Cow::Borrowed(title),
+            None => Cow::Owned(heading(&self.name)),
+        }
     }
 
     /// What the field says about its data for charts. A property of the
@@ -387,6 +396,40 @@ pub struct ForeignKey {
     pub relation: Option<Relation>,
 }
 
+impl ForeignKey {
+    /// Reads a foreign key from its JSON object.
+    pub fn from_json(json: &Json) -> ForeignKey {
+        let reference = json.get("reference");
+        ForeignKey {
+            fields: names(json.get("fields")),
+            resource: (reference.and_then(|r| r.get("resource")))
+                .and_then(Json::as_str)
+                .filter(|r| !r.is_empty())
+                .map(String::from),
+            reference_fields: names(reference.and_then(|r| r.get("fields"))),
+            relation: (json.get("relation").and_then(Json::as_str)).map(Relation::from_name),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut key = serde_json::json!({
+            "fields": texts(&self.fields),
+            "reference": {
+                "resource": self.resource.clone().unwrap_or_default(),
+                "fields": texts(&self.reference_fields),
+            },
+        });
+        if let Some(relation) = &self.relation {
+            key["relation"] = Json::String(relation.name().into());
+        }
+        key
+    }
+}
+
+fn texts(names: &[String]) -> Json {
+    Json::Array(names.iter().cloned().map(Json::String).collect())
+}
+
 /// One name or a list of them, as Frictionless allows.
 fn names(json: Option<&Json>) -> Vec<String> {
     match json {
@@ -421,18 +464,7 @@ impl Schema {
             .and_then(Json::as_array)
             .into_iter())
         .flatten()
-        .map(|fk| {
-            let reference = fk.get("reference");
-            ForeignKey {
-                fields: names(fk.get("fields")),
-                resource: (reference.and_then(|r| r.get("resource")))
-                    .and_then(Json::as_str)
-                    .filter(|r| !r.is_empty())
-                    .map(String::from),
-                reference_fields: names(reference.and_then(|r| r.get("fields"))),
-                relation: (fk.get("relation").and_then(Json::as_str)).map(Relation::from_name),
-            }
-        })
+        .map(ForeignKey::from_json)
         .collect();
         // A subject naming a field the table lacks, or a `kind` that is not
         // text, is none; one without a `kind` (or with an empty one) reads
@@ -472,23 +504,7 @@ impl Schema {
         let fields = (self.fields.iter())
             .map(|f| Json::Object(f.properties.clone()))
             .collect();
-        let texts =
-            |names: &[String]| Json::Array(names.iter().cloned().map(Json::String).collect());
-        let foreign_keys = (self.foreign_keys.iter())
-            .map(|fk| {
-                let mut key = serde_json::json!({
-                    "fields": texts(&fk.fields),
-                    "reference": {
-                        "resource": fk.resource.clone().unwrap_or_default(),
-                        "fields": texts(&fk.reference_fields),
-                    },
-                });
-                if let Some(relation) = &fk.relation {
-                    key["relation"] = Json::String(relation.name().into());
-                }
-                key
-            })
-            .collect();
+        let foreign_keys = self.foreign_keys.iter().map(ForeignKey::to_json).collect();
         let mut object = Map::new();
         object.insert("fields".into(), Json::Array(fields));
         object.insert("primaryKey".into(), texts(&self.primary_key));
@@ -641,6 +657,7 @@ impl Message {
                     field,
                     values,
                     more: matches!(map.get("more"), Some(Wire::Bool(true))),
+                    whole: matches!(map.get("whole"), Some(Wire::Bool(true))),
                     sequence: sequence(&map),
                 }
             }
@@ -718,6 +735,7 @@ impl Message {
                 field,
                 values,
                 more,
+                whole,
                 sequence,
             } => {
                 put("field", Wire::Text(field.clone()));
@@ -731,6 +749,9 @@ impl Message {
                     .collect();
                 put("values", Wire::Array(values));
                 put("more", Wire::Bool(*more));
+                if *whole {
+                    put("whole", Wire::Bool(true));
+                }
                 if let Some(sequence) = sequence {
                     put("sequence", Wire::Int((*sequence).into()));
                 }

@@ -71,7 +71,7 @@ export interface DescribedColumn {
   key: bigint;
   name: string;
   title: string | null;
-  /** What its header shows: the title, else the name. */
+  /** What its header shows: the title, else its name as words. */
   header: string;
   /** The field's type as the schema names it (`string`, `integer`, `object`, ...). */
   type: string;

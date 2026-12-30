@@ -39,6 +39,13 @@ tracing-subscriber = {workspace = true, features = ["env-filter"]}
 url.workspace = true
 
 [dev-dependencies]
+# The real GitHub client and providers, read what `github` answers (tests/github.rs).
+flotilla-change-request = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-github-providers = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
 # Validates the install script's records as `flotillad validate` does.
 flotilla-store = {workspace = true}
 hegeltest = {workspace = true}

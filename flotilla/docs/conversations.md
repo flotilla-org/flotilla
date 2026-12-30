@@ -45,7 +45,8 @@ A message flotilla delivered to a crew has an `origin`, and its text without the
 it with: `human` from a person, `peer` from another crew, and `orchestrator` from flotilla itself or a
 supervising crew. `name` is the sender as a person reads it, a crew's role and, where that is another
 convoy's, the convoy: `reviewer of Fix the parser`. `address` is a crew's address, and `relation`, `rule`,
-`subject` and `expects` are what else the header said.
+`subject` and `expects` are what else the header said. The brief a crew starts on has no header, and is
+`orchestrator` `flotilla` with the `rule` `brief`.
 
 A header says how its message ends, `until end`, and that line, `[end]`, follows the message; a message that has
 such a line itself ends with `[end 2]`, and so on. So a prompt that holds several messages is shown as

@@ -96,6 +96,9 @@ pub trait Launches: LifecycleKind {
 /// One second, in the engine's microseconds: the unit of an `AttemptPolicy`'s delays.
 const SECOND: i64 = 1_000_000;
 
+/// The link of a record that is named and homed as another kind's is.
+const SAME_RECORD: &[(&str, &str)] = &[("resource.home", "resource.home"), ("resource.name", "resource.name")];
+
 /// Registers the kinds declared here into `registry`, each under the code it
 /// holds for good: Environment `ev`, ImageBuild `ib`, Clone `cl`, Checkout
 /// `ck`, TerminalSession `ts` and its launch facts `tf`, and Process `pc` and its launch facts
@@ -104,8 +107,10 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     register_provisioning(registry)?;
     registry.register::<Resource<terminal_session::TerminalSession>>()?;
     registry.register::<terminal_facts::TerminalLaunchFacts>()?;
+    registry.describe_kind::<terminal_facts::TerminalLaunchFacts>(terminal_facts::TerminalLaunchFacts::DESCRIBED);
     registry.register::<Resource<process::Process>>()?;
     registry.register::<process_facts::ProcessLaunchFacts>()?;
+    registry.describe_kind::<process_facts::ProcessLaunchFacts>(process_facts::ProcessLaunchFacts::DESCRIBED);
     account::register(registry)?;
     manifest_root::register(registry)?;
     definition::register(registry)?;
@@ -117,20 +122,27 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     placement::register(registry)?;
     host::register(registry)?;
     registry.register::<flotilla_resources::AccessDeliverySpec>()?;
+    registry.describe_kind::<flotilla_resources::AccessDeliverySpec>(flotilla_resources::AccessDeliverySpec::DESCRIBED);
     Ok(())
 }
 
 fn register_provisioning(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<Resource<environment::Environment>>()?;
     registry.register::<launch_facts::EnvironmentLaunchFacts>()?;
+    registry.describe_kind::<launch_facts::EnvironmentLaunchFacts>(launch_facts::EnvironmentLaunchFacts::DESCRIBED);
     registry.register::<power::EnvironmentPower>()?;
+    registry.describe_kind::<power::EnvironmentPower>(power::EnvironmentPower::DESCRIBED);
     registry.register::<Resource<image_build::ImageBuild>>()?;
     registry.register::<image_build::ImageBuildDemand>()?;
+    registry.describe_kind::<image_build::ImageBuildDemand>(image_build::ImageBuildDemand::DESCRIBED);
     registry.register::<Resource<clone::Clone>>()?;
     registry.register::<clone::CloneFacts>()?;
+    registry.describe_kind::<clone::CloneFacts>(clone::CloneFacts::DESCRIBED);
     registry.register::<Resource<checkout::Checkout>>()?;
     registry.register::<checkout::CheckoutFacts>()?;
+    registry.describe_kind::<checkout::CheckoutFacts>(checkout::CheckoutFacts::DESCRIBED);
     registry.register::<checkout::CheckoutIntegration>()?;
+    registry.describe_kind::<checkout::CheckoutIntegration>(checkout::CheckoutIntegration::DESCRIBED);
     Ok(())
 }
 

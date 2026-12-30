@@ -41,8 +41,15 @@ impl LifecycleKind for VesselKind {
     const NAME: &'static str = "Vessel";
     type Request = VesselSpec;
     // A vessel is no tree level: what runs on it reaches it by key for these badges.
-    const DESCRIBED: &'static [Described] =
-        &[Described::Role { column: "host", role: "badge" }, Described::Role { column: "class", role: "badge" }];
+    const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Vessel records",
+            holds: "What is recorded of each vessel: the host it was given, its class and priority, and its state.",
+        },
+        Described::Link { table: "host", fields: &[("host", "resource.name")] },
+        Described::Role { column: "host", role: "badge" },
+        Described::Role { column: "class", role: "badge" },
+    ];
     fn launch(request: &VesselSpec) -> Option<(&str, u64)> {
         Some((&request.launch_of, request.launch))
     }

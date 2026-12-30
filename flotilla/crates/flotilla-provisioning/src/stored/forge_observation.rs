@@ -318,6 +318,12 @@ pub struct IssueRecord {
 }
 
 impl IssueRecord {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "Issues", holds: "The issues work is linked to, as last read from their forge." }];
+}
+
+impl IssueRecord {
     /// The record of an old copy's subject and observed values.
     pub fn from_old(spec: &IssueSpec, status: &IssueStatus) -> Self {
         Self {
@@ -381,13 +387,20 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     // no store holds it.
     registry.retire_columns(ChangeRequestRecord::CODE, "change_request", &["web_url"]);
     registry.describe(ChangeRequestRecord::CODE, "change_request", CHANGE_REQUEST_PAGE);
-    registry.register::<IssueRecord>()
+    registry.register::<IssueRecord>()?;
+    registry.describe_kind::<IssueRecord>(IssueRecord::DESCRIBED);
+    Ok(())
 }
 
 /// A change request's `web_url`: its page under the forge root (`https_url`) of the Forge its
 /// address names, at the forge kind's path. Absent when no Forge of that id is declared: public
 /// GitHub too has a page only where its `github` Forge is.
 const CHANGE_REQUEST_PAGE: &[Described] = &[
+    Described::Titled {
+        title: "Change requests",
+        holds: "The pull requests work is linked to, with their reviews and checks, as last read from their forge.",
+    },
+    Described::Link { table: "forge", fields: &[("forge", "resource.name")] },
     Described::Computed { column: "forge", parts: &[Part::Field { field: "address", after: "forge:", until: Some('/') }] },
     Described::Joined { table: "forge", on: Some("forge"), columns: &[("forge_kind", "forge_kind"), ("forge_root", "https_url")] },
     Described::Computed {

@@ -1,7 +1,7 @@
 //! ADR 0067's native-value Frictionless profile, rendered from the shared descriptor.
 use std::collections::BTreeMap;
 
-use crate::{ColumnType, Described, Layout, OpenKind, Reach, Table};
+use crate::{descriptor::heading, ColumnType, Described, Layout, OpenKind, Reach, Table};
 use serde_json::{json, Value};
 
 impl Table {
@@ -152,8 +152,25 @@ impl Table {
                 })
             })
             .collect();
-        let mut schema =
-            json!({"fields":fields,"primaryKey":this.key.iter().map(|column| &column.name).collect::<Vec<_>>(),"foreignKeys":foreign_keys});
+        // A link through a read's own field is left out of a description that has no such field.
+        let held = |name: &str| this.key.iter().chain(&this.columns).any(|column| column.name == name);
+        let links = this.described.iter().filter_map(|mark| match *mark {
+            Described::Link { table, fields } if fields.iter().all(|(field, _)| held(field)) => {
+                let (fields, keys): (Vec<_>, Vec<_>) = fields.iter().copied().unzip();
+                Some(json!({"fields":fields,"reference":{"resource":table,"fields":keys}}))
+            }
+            _ => None,
+        });
+        let foreign_keys: Vec<_> = foreign_keys.into_iter().chain(links).collect();
+        let mut schema = json!({
+            "title": this.title(),
+            "fields": fields,
+            "primaryKey": this.key.iter().map(|column| &column.name).collect::<Vec<_>>(),
+            "foreignKeys": foreign_keys,
+        });
+        if let Some((_, holds)) = this.titled() {
+            schema["description"] = json!(holds);
+        }
         if let Some(subject) = &this.subject {
             schema["subject"] = json!({"field": subject.field});
             if let Some(kind) = subject.kind {
@@ -213,13 +230,49 @@ impl Table {
     }
 }
 
+/// The name of the table holding the log of the kind whose root table is `root`.
+fn log_name(root: &Table) -> String {
+    format!("{}.log", root.name)
+}
+
+/// What `table` of `set` is called, after the tables it belongs to where it says nothing itself.
+fn called(set: &crate::TableSet, table: &Table) -> String {
+    match table.parent.filter(|_| table.titled().is_none()) {
+        Some(above) => format!("{}: {}", called(set, &set.tables[above]), lower(&heading(&table.field))),
+        None => table.title(),
+    }
+}
+
+/// `title` inside a sentence: its first letter small, unless its first word is an acronym.
+fn lower(title: &str) -> String {
+    let mut letters = title.chars();
+    match (letters.next(), letters.clone().next()) {
+        (Some(first), second) if !second.is_some_and(char::is_uppercase) => first.to_lowercase().chain(letters).collect(),
+        _ => title.to_owned(),
+    }
+}
+
 impl crate::TableSet {
     /// Render a table with the ancestor relation already present in the descriptor.
     /// Resource-backed wire tables add the natural owner tuple in place of SQLite's id.
+    /// A table that names itself nothing is called after the one it belongs to, and a log's
+    /// entries name the records they are of.
     pub fn frictionless(&self, table: &Table) -> Value {
         let mut schema = table.frictionless();
+        let root = &self.tables[0];
+        if table.name == log_name(root) {
+            schema["title"] = json!(format!("{}: log", root.title()));
+            schema["description"] = json!(format!("Every change made to {}, in order.", lower(&root.title())));
+            let record = json!({"fields":["home","name"],"reference":{"resource":root.name,"fields":["resource.home","resource.name"]}});
+            schema["foreignKeys"].as_array_mut().expect("foreign keys").push(record);
+        }
         if let Some(source) = self.tables.iter().find(|source| source.name == table.name) {
             if let Some(parent) = source.parent.map(|index| &self.tables[index]) {
+                if table.titled().is_none() {
+                    schema["title"] = json!(called(self, source));
+                    schema["description"] =
+                        json!(format!("The {} of each row of {}.", lower(&heading(&source.field)), called(self, parent)));
+                }
                 let owner = table.key.iter().any(|column| column.name == "resource.home");
                 let mut fields: Vec<String> = if owner { vec!["resource.home".into(), "resource.name".into()] } else { vec![] };
                 let mut target = fields.clone();
@@ -241,7 +294,7 @@ impl crate::TableSet {
         let log = self.log_table();
         let categories = |name: &str| log.columns.iter().find(|column| column.name == name).expect("log column").categories.clone();
         let named = |name: &str| categories(name).into_iter().map(|(_, name)| (name.clone(), name)).collect();
-        let mut layout = Layout::description(&format!("{}.log", self.tables[0].name));
+        let mut layout = Layout::description(&log_name(&self.tables[0]));
         layout.key(|layout| {
             layout.column("home", ColumnType::Text, true);
             layout.column("sequence", ColumnType::Integer, true);
@@ -262,6 +315,7 @@ impl crate::TableSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{KindCode, TableRole, TableSet};
     #[test]
     fn rendering_preserves_enriched_column_metadata() {
         let mut layout = Layout::description("sample");
@@ -331,6 +385,52 @@ mod tests {
                 {"kind": "convoy", "field": "convoy", "fills": {"role": {"field": "crew", "segment": "role"}}},
                 {"kind": "surface", "field": "crew"},
             ])
+        );
+    }
+    // Behaviour (#577): a table is called what it says, else by its name's words; one in a set that
+    // says nothing is called after the table it belongs to, and a log after the kind.
+    #[test]
+    fn a_table_is_called_what_it_says_or_after_what_it_belongs_to() {
+        let mut layout = Layout::root("host_status", KindCode::new("hs"));
+        layout.table("open_ports", TableRole::Child, |layout| {
+            layout.key(|layout| layout.column("key", ColumnType::Text, true));
+        });
+        let mut set = layout.finish();
+        let named = |set: &TableSet, at: usize| {
+            let schema = set.frictionless(&set.tables[at]);
+            (schema["title"].as_str().unwrap().to_owned(), schema.get("description").and_then(Value::as_str).map(str::to_owned))
+        };
+        assert_eq!(named(&set, 0), ("Host status".to_owned(), None));
+        assert_eq!(named(&set, 1).0, "Host status: open ports");
+        set.tables[0].described.push(Described::Titled { title: "Hosts", holds: "The machines." });
+        assert_eq!(named(&set, 0), ("Hosts".to_owned(), Some("The machines.".to_owned())));
+        assert_eq!(named(&set, 1), ("Hosts: open ports".to_owned(), Some("The open ports of each row of Hosts.".to_owned())));
+        set.tables[1].described.push(Described::Titled { title: "Ports", holds: "The ports in use." });
+        assert_eq!(named(&set, 1), ("Ports".to_owned(), Some("The ports in use.".to_owned())));
+
+        let log = set.frictionless(&set.log_projection());
+        assert_eq!(log["title"], "Hosts: log");
+        assert_eq!(log["description"], "Every change made to hosts, in order.");
+        assert_eq!(
+            log["foreignKeys"],
+            json!([{"fields": ["home", "name"], "reference": {"resource": "host_status", "fields": ["resource.home", "resource.name"]}}])
+        );
+    }
+    // Behaviour (#577): a declared link is a foreign key without a relation, so nothing takes it for
+    // a parent; one through a field the table does not have is left out.
+    #[test]
+    fn a_declared_link_is_a_foreign_key_with_no_relation() {
+        let mut layout = Layout::description("vessel");
+        layout.key(|layout| layout.column("name", ColumnType::Text, true));
+        layout.column("host", ColumnType::Text, false);
+        let mut table = layout.finish().tables.remove(0);
+        table.described = vec![
+            Described::Link { table: "host", fields: &[("host", "resource.name")] },
+            Described::Link { table: "convoy", fields: &[("convoy", "resource.name")] },
+        ];
+        assert_eq!(
+            table.frictionless()["foreignKeys"],
+            json!([{"fields": ["host"], "reference": {"resource": "host", "fields": ["resource.name"]}}])
         );
     }
     // ADR 0067: field types come from the descriptor, independent of source. Generate

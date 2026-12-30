@@ -66,6 +66,22 @@ The store benchmarks drive the engine's own write path (`Home`, `Write::apply_ed
 through `record_change` and `apply`) on a temp-file store, and keep the real clock to the
 measurement itself. `dummy_fleet_load` starts a whole in-process fleet and runs in real time.
 
+The dummy fleet replaces four parts of flotillad that cost it memory: session logs, GitHub, the
+connections to vessels' agents, and terminals. `load_edges` runs each of them for real in turn, and
+prints what it adds to what is held and named, held and unnamed, freed and kept, and allocated a
+second, and what is still held once the crews have ended. It takes about a minute, with no network,
+Docker or credentials (it needs `sh` and `curl`):
+
+```bash
+buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- load_edges --ignored --nocapture
+```
+
+`FLOTILLA_LOAD_EDGES` (any of `session_logs,github,vessels,terminals`) measures only those named, and
+turns them on for `load_baseline` too (its convoys stay on the dummy forge). What is real in each and what is stood in for is in
+`tests/dummy_fleet_load/edges.rs`; `FLOTILLA_LOAD_LOG_PERCENT` and `FLOTILLA_LOAD_LOG_BYTES` scale the
+transcripts and how fast they grow, `FLOTILLA_LOAD_WATCHED` says how many crews a client watches, and
+`FLOTILLA_LOAD_PULLS` and `FLOTILLA_LOAD_ISSUES` what the project on GitHub has.
+
 ## Git boundary check
 
 Install `uv` and Python 3.9+ on your desk or CI runner; the crew image already

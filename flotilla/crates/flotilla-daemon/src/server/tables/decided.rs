@@ -6,13 +6,14 @@ use super::{
     Retired, SubjectTable, Table,
 };
 use flotilla_engine_store::{
-    store::{Earlier, Kept, MemoryHeld, MemoryReading, MemoryRow, Store, StoreError},
+    store::{Earlier, Kept, MemoryHeld, MemoryReading, MemoryRow, Rebuilt, Store, StoreError, Touched},
     stream::Service,
     views::{Subscription, ViewRead, Views},
 };
 use flotilla_provisioning::engine::reads::unreadable_of;
 use flotilla_resources::{convoy::engine::seat_address, unreadable::UnreadableRecord};
 use flotilla_schema::{
+    engine::What,
     held_code,
     read::{EngineRead, RowCells},
     reads::{self, caller, within, ReadShape},
@@ -21,7 +22,7 @@ use flotilla_schema::{
 use serde_json::{json, Value};
 use std::{
     borrow::Cow,
-    cell::Cell as Flag,
+    cell::{Cell as Flag, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -76,6 +77,9 @@ fn unreadable_description() -> TableSet {
     layout.column("created_at", ColumnType::Timestamp, false);
     let mut set = layout.finish();
     set.kind = "Unreadable".into();
+    set.tables[0]
+        .described
+        .push(Described::Titled { title: "Unreadable records", holds: "The stored records this version cannot read, and why." });
     set
 }
 
@@ -376,6 +380,25 @@ impl Plan {
         self.table == 0
     }
 
+    /// Whether the table lists the rows of `held`, whose kind may leave out its retired records.
+    fn lists(&self, held: &MemoryHeld<'_>, retired: Retired) -> bool {
+        match (retired, &self.retired) {
+            (Retired::Skip, Some((column, code))) => held.rows(0).next().is_some_and(|root| listed(At::Value(*column).cell(root), code)),
+            _ => true,
+        }
+    }
+
+    /// Whether `row` is not withdrawn.
+    fn shows(&self, row: &MemoryRow<'_>) -> bool {
+        self.withdrawn.iter().all(|column| At::Value(*column).cell(*row) == Cell::Int(0))
+    }
+
+    /// What says how a build reads the table's rows from its records: a position another reading of
+    /// them gave says nothing of what this one changed.
+    pub(super) fn reading(&self) -> String {
+        format!("{:?}", (self.kind, self.table, &self.columns, &self.joins, &self.withdrawn, &self.retired))
+    }
+
     /// Refused where a joined record's change finds no row, naming the column no index serves.
     pub(super) fn followed(&self) -> Result<(), String> {
         let unfound = self.joins.iter().find_map(|join| match &join.finder {
@@ -528,39 +551,201 @@ pub(super) struct State {
     here: String,
 }
 
-/// Where a record's first change after a watch's position was written: 0 for one of a home it had not
-/// read.
+/// A record by its kind, home and name.
+pub(super) type Record = (KindCode, String, String);
+
+fn record_of(named: RecordName<'_>) -> Record {
+    (named.kind, named.home.to_owned(), named.name.to_owned())
+}
+
+/// The positions of a log whose entries are looked through at once.
+const LOOKED: u64 = 8192;
+
+/// What a home's log says it wrote about one record after a watch's position.
+#[derive(Debug, Clone, Copy)]
+struct Wrote {
+    /// The first entry's position: 0 for a record of a home the watch had not read.
+    first: u64,
+    what: What,
+    entries: u64,
+    /// Whether the record was made or removed among them.
+    whole: bool,
+}
+
+/// The records written since a watch's position, and the position of each home.
 #[derive(Default)]
-pub(super) struct Changed(BTreeMap<KindCode, BTreeMap<String, BTreeMap<String, u64>>>);
+pub(super) struct Changed {
+    at: BTreeMap<String, u64>,
+    records: BTreeMap<KindCode, BTreeMap<String, BTreeMap<String, Wrote>>>,
+}
 
 impl Changed {
-    fn note(&mut self, kind: KindCode, home: &str, name: &str, position: u64) {
-        let homes = self.0.entry(kind).or_default();
+    fn note(&mut self, kind: KindCode, home: &str, name: &str, (position, what): (u64, What)) {
+        let homes = self.records.entry(kind).or_default();
         if !homes.contains_key(home) {
             homes.insert(home.to_owned(), BTreeMap::new());
         }
-        homes.get_mut(home).expect("its home").entry(name.to_owned()).or_insert(position);
+        let names = homes.get_mut(home).expect("its home");
+        let whole = matches!(what, What::Create | What::Delete | What::Expunge);
+        match names.get_mut(name) {
+            Some(wrote) => {
+                wrote.entries += 1;
+                wrote.whole |= whole;
+            }
+            None => drop(names.insert(name.to_owned(), Wrote { first: position, what, entries: 1, whole })),
+        }
     }
 
-    fn position(&self, record: RecordName<'_>) -> Option<u64> {
-        self.0.get(&record.kind)?.get(record.home)?.get(record.name).copied()
+    fn get(&self, record: RecordName<'_>) -> Option<&Wrote> {
+        self.records.get(&record.kind)?.get(record.home)?.get(record.name)
     }
 }
 
-/// A moment the records are read as of: the state's own, or a watch's earlier position.
-#[derive(Clone, Copy)]
-struct Moment<'a> {
-    changed: Option<&'a Changed>,
-    /// Set once a record's earlier contents are asked for and are no longer kept.
-    lost: &'a Flag<bool>,
+/// What was read of single records' own entries, kept while the rows they concern are told.
+#[derive(Default)]
+pub(super) struct Known {
+    /// What the entries since the position set.
+    touched: BTreeMap<Record, Touched>,
+    /// The record as it was at the position; none where its entries do not say.
+    rebuilt: BTreeMap<Record, Option<Rebuilt>>,
+    bytes: usize,
+}
+
+impl Known {
+    /// Records kept at once: enough for those one row is read from, and one many rows join.
+    const RECORDS: usize = 64;
+    const BYTES: usize = 512 * 1024;
+
+    /// Lets go of what is held once it is more than is kept.
+    pub(super) fn trim(&mut self) {
+        if self.touched.len() + self.rebuilt.len() > Self::RECORDS || self.bytes > Self::BYTES {
+            *self = Self::default();
+        }
+    }
+
+    /// Reads what `wanted` names from the log.
+    pub(super) fn read(&mut self, state: &State, changed: &Changed, wanted: BTreeSet<Want>) -> Result<(), String> {
+        let read = state.kept.read();
+        for want in wanted {
+            let (Want::Touched(record) | Want::Rebuilt(record)) = &want;
+            let (kind, home, name) = record;
+            let named = RecordName { kind: *kind, name, home };
+            let at = changed.at.get(home).copied().unwrap_or(0);
+            match &want {
+                Want::Touched(record) => {
+                    let touched = read.touched(named, at).map_err(|error| error.to_string())?;
+                    self.bytes += touched.bytes();
+                    self.touched.insert(record.clone(), touched);
+                }
+                Want::Rebuilt(record) => {
+                    let rebuilt = read.rebuilt(named, at).map_err(|error| error.to_string())?;
+                    self.bytes += rebuilt.as_ref().map_or(0, Rebuilt::bytes);
+                    self.rebuilt.insert(record.clone(), rebuilt);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What has to be read of a record's entries before a row can be told.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Want {
+    Touched(Record),
+    Rebuilt(Record),
+}
+
+/// A reading of one record's rows against what was written since a watch's position: either as they
+/// are, noting whether anything they are read from was set since, or as they were.
+///
+/// A row is read as it is now, and each cell it is made of is looked for among those set since. Where
+/// none was, every reading of it since the position gave the same: each took the same first cell, so
+/// the same second, and so on. So this needs no list of what a column is made from.
+pub(super) struct Reread<'a> {
+    changed: &'a Changed,
+    known: &'a Known,
+    /// Whether the rows are read as they were.
+    was: bool,
+    /// Whether the client holds the rows as they were at the position, and no later.
+    exact: bool,
+    /// Whether a cell read since [`Reread::start`] was set since the position.
+    set: Flag<bool>,
+    /// The changed records read.
+    met: RefCell<BTreeSet<Record>>,
+    wanted: RefCell<BTreeSet<Want>>,
+    /// Whether what a record was is not known, and cannot be read.
+    lost: Flag<bool>,
+}
+
+impl<'a> Reread<'a> {
+    pub(super) fn new(changed: &'a Changed, known: &'a Known, was: bool, exact: bool) -> Self {
+        Self {
+            changed,
+            known,
+            was,
+            exact,
+            set: Flag::new(false),
+            met: RefCell::default(),
+            wanted: RefCell::default(),
+            lost: Flag::new(false),
+        }
+    }
+
+    /// Whether a cell the row was read from was set since the position.
+    pub(super) fn set(&self) -> bool {
+        self.set.get()
+    }
+
+    /// Whether what a record was cannot be known.
+    pub(super) fn lost(&self) -> bool {
+        self.lost.get()
+    }
+
+    /// The changed records read, and what is wanted of the log to know the rest.
+    pub(super) fn done(self) -> (BTreeSet<Record>, BTreeSet<Want>) {
+        (self.met.into_inner(), self.wanted.into_inner())
+    }
+
+    fn want(&self, want: Want) {
+        self.wanted.borrow_mut().insert(want);
+    }
+
+    /// Notes that the row was read from a cell of `record`.
+    fn cell(&self, record: RecordName<'_>, table: usize, key: impl FnOnce() -> Vec<Stored>, column: usize) {
+        self.note(record, |touched| touched.column(table, key(), column));
+    }
+
+    fn note(&self, record: RecordName<'_>, set: impl FnOnce(&Touched) -> bool) {
+        if self.was || self.set.get() || self.changed.get(record).is_none() {
+            return;
+        }
+        if self.known.touched.get(&record_of(record)).is_some_and(set) {
+            self.set.set(true);
+        }
+    }
+}
+
+impl Changed {
+    /// How many entries since the position are about `records`.
+    pub(super) fn entries(&self, records: &BTreeSet<Record>) -> u64 {
+        records.iter().filter_map(|(kind, home, name)| self.get(RecordName { kind: *kind, name, home })).map(|wrote| wrote.entries).sum()
+    }
 }
 
 /// What a name finds at one home.
 enum Found<'a> {
     Held(MemoryHeld<'a>),
     /// Held, and this build cannot decode it.
-    Unreadable,
+    Unreadable(MemoryHeld<'a>),
     Absent,
+}
+
+/// What a record was at a watch's position.
+enum Was<'a> {
+    Found(Found<'a>),
+    /// Its entries have to be read first.
+    Wanted,
+    Unknown,
 }
 
 /// What a watch's position leaves to read.
@@ -569,8 +754,42 @@ pub(super) enum Since {
     Same,
     /// The records whose rows may have changed, by home and name, and what changed.
     Changed(BTreeSet<(String, String)>, Changed),
-    /// The log no longer reaches back to the position, and why.
+    /// The log does not say all that happened since the position, and why.
     Expired(String),
+}
+
+/// A row that is no longer there, by its key.
+struct Went<'a> {
+    state: &'a State,
+    plan: &'a Plan,
+    home: &'a str,
+    name: &'a str,
+    key: &'a [Stored],
+}
+
+impl Cells for Went<'_> {
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
+        let cell = |at: &At| match at {
+            At::Key(at) => self.key.get(*at).map_or(Cell::Null, Cell::from),
+            At::Value(_) => Cell::Null,
+        };
+        Ok(match &self.plan.columns[at] {
+            Column::Home => Field::Text(self.home.into()),
+            Column::Name => Field::Text(self.name.into()),
+            Column::Stored(at @ At::Key(_), how) => how.read(cell(at), &self.state.kept.in_place())?,
+            Column::TargetHome(at @ At::Key(_)) => target(cell(at), |target| target.home.into()),
+            Column::TargetKind(at @ At::Key(_)) => target(cell(at), |target| target.kind.as_str().to_owned().into()),
+            _ => return Err("a row that went is known by its key alone".into()),
+        })
+    }
+}
+
+/// A part of the name of the record `cell` refers to.
+fn target<'a>(cell: Cell<'a>, part: impl Fn(RecordName<'a>) -> Cow<'a, str>) -> Field<'a> {
+    match cell {
+        Cell::Ref(target) => Field::Text(part(target)),
+        _ => Field::Null,
+    }
 }
 
 impl State {
@@ -589,31 +808,95 @@ impl State {
         self.kept.positions().map(|(home, position)| (home.to_string(), position)).collect()
     }
 
-    fn find<'a>(&'a self, moment: Moment<'_>, record: RecordName<'_>) -> Result<Found<'a>, String> {
-        let reading = self.kept.in_place();
-        let Some(position) = moment.changed.and_then(|changed| changed.position(record)) else {
-            let Some(held) = reading.lookup(record) else { return Ok(Found::Absent) };
-            return Ok(if self.decodes(&reading, &held) { Found::Held(held) } else { Found::Unreadable });
-        };
-        if position == 0 {
-            return Ok(Found::Absent);
+    /// Record `record` as it is, or for a reading of what was, as it was at the position.
+    fn find<'a>(&'a self, moment: Moment<'a>, record: RecordName<'_>) -> Result<Found<'a>, String> {
+        let changed = moment.and_then(|moment| Some((moment, moment.changed.get(record)?)));
+        let Some((moment, wrote)) = changed else { return Ok(self.now_as(record)) };
+        moment.met.borrow_mut().insert(record_of(record));
+        if !moment.was {
+            let now = self.now_as(record);
+            let unreadable = matches!(now, Found::Unreadable(_));
+            if wrote.whole || unreadable || self.freshly_read(moment, record, wrote)? {
+                moment.set.set(true);
+            }
+            return Ok(now);
         }
-        match reading.before(record.kind, record.home, position) {
-            Earlier::Unknown => {
+        Ok(match self.was(moment, record, wrote)? {
+            Was::Found(found) => found,
+            Was::Wanted => Found::Absent,
+            Was::Unknown => {
                 moment.lost.set(true);
-                Ok(Found::Absent)
+                Found::Absent
             }
-            Earlier::Absent => Ok(Found::Absent),
-            // The views hold a record as it is, so whether it was readable is found by decoding it.
-            Earlier::Held(held) => {
-                let readable = !reading.unread(&held) && {
-                    let rows = reading.rows_of(&held).map_err(|error| error.to_string())?;
-                    let typed = self.kinds.kinds().typed(record.kind);
-                    typed.is_none_or(|typed| (typed.decode)(rows, record.name, held.position()).is_ok())
-                };
-                Ok(if readable { Found::Held(held) } else { Found::Unreadable })
-            }
+        })
+    }
+
+    fn now_as<'a>(&'a self, record: RecordName<'_>) -> Found<'a> {
+        let reading = self.kept.in_place();
+        let Some(held) = reading.lookup(record) else { return Found::Absent };
+        if self.decodes(&reading, &held) {
+            Found::Held(held)
+        } else {
+            Found::Unreadable(held)
         }
+    }
+
+    /// Whether `record`, edited since the position, may have been one this build did not decode then,
+    /// or since, or its entries no longer say what was set.
+    fn freshly_read(&self, moment: &Reread<'_>, record: RecordName<'_>, wrote: &Wrote) -> Result<bool, String> {
+        let Some(touched) = moment.known.touched.get(&record_of(record)) else {
+            moment.want(Want::Touched(record_of(record)));
+            return Ok(false);
+        };
+        if touched.entries != wrote.entries {
+            return Ok(true);
+        }
+        if !touched.fallible || !moment.exact {
+            return Ok(touched.fallible);
+        }
+        let earlier = self.kept.in_place().before(record.kind, record.home, wrote.first);
+        Ok(match earlier {
+            Earlier::Held(held) => !self.decoded(&held)?,
+            _ => true,
+        })
+    }
+
+    /// `record` as it was at the position, from memory or as rebuilt from its entries.
+    fn was<'a>(&'a self, moment: &'a Reread<'a>, record: RecordName<'_>, wrote: &Wrote) -> Result<Was<'a>, String> {
+        let absent = Ok(Was::Found(Found::Absent));
+        let held = match (wrote.first, wrote.what) {
+            (0, _) | (_, What::Create) => return absent,
+            // Its delete was after the position, and went with its other entries.
+            (_, What::Expunge) => return Ok(Was::Unknown),
+            (first, _) => match self.kept.in_place().before(record.kind, record.home, first) {
+                Earlier::Absent => return absent,
+                Earlier::Held(held) => held,
+                Earlier::Unknown => match moment.known.rebuilt.get(&record_of(record)) {
+                    None => {
+                        moment.want(Want::Rebuilt(record_of(record)));
+                        return Ok(Was::Wanted);
+                    }
+                    Some(None) => return Ok(Was::Unknown),
+                    Some(Some(rebuilt)) => match rebuilt.held() {
+                        Some(held) => held,
+                        None => return absent,
+                    },
+                },
+            },
+        };
+        Ok(Was::Found(if self.decoded(&held)? { Found::Held(held) } else { Found::Unreadable(held) }))
+    }
+
+    /// Whether this build decodes `held`, a record as it was: the views hold each as it is, so it is
+    /// decoded to say.
+    fn decoded(&self, held: &MemoryHeld<'_>) -> Result<bool, String> {
+        let (reading, record) = (self.kept.in_place(), held.named());
+        if reading.unread(held) {
+            return Ok(false);
+        }
+        let rows = reading.rows_of(held).map_err(|error| error.to_string())?;
+        let typed = self.kinds.kinds().typed(record.kind);
+        Ok(typed.is_none_or(|typed| (typed.decode)(rows, record.name, held.position()).is_ok()))
     }
 
     /// Whether this build decodes `held`, as the state holds it.
@@ -631,13 +914,10 @@ impl State {
         retired: Retired,
     ) -> Result<Vec<HeldRow<'a>>, String> {
         let plan = shape.plan.as_ref().expect("a table of the store's records");
-        if let (Retired::Skip, Some((column, code))) = (retired, &plan.retired) {
-            if held.rows(0).next().is_none_or(|root| !listed(At::Value(*column).cell(root), code)) {
-                return Ok(Vec::new());
-            }
+        if !plan.lists(&held, retired) {
+            return Ok(Vec::new());
         }
-        let kept = |row: &MemoryRow<'_>| plan.withdrawn.iter().all(|column| At::Value(*column).cell(*row) == Cell::Int(0));
-        let rows = held.rows(plan.table).filter(kept).map(|row| HeldRow { state: self, shape, plan, moment, held, row });
+        let rows = held.rows(plan.table).filter(|row| plan.shows(row)).map(|row| HeldRow { state: self, shape, plan, moment, held, row });
         let mut rows: Vec<HeldRow<'a>> = rows.collect();
         if rows.len() > 1 {
             let mut keyed = Vec::with_capacity(rows.len());
@@ -666,8 +946,6 @@ impl State {
     ) -> Result<(), String> {
         let plan = shape.plan.as_ref().expect("a table of the store's records");
         let reading = self.kept.in_place();
-        let lost = Flag::new(false);
-        let moment = Moment { changed: None, lost: &lost };
         let start = match from {
             From::Start => None,
             From::After([SortValue::Text(home), SortValue::Text(name), ..]) => Some((&**home, &**name)),
@@ -683,7 +961,7 @@ impl State {
                 continue;
             }
             records += 1;
-            for (row, cells) in self.rows_of(shape, moment, held, retired)?.iter().enumerate() {
+            for (row, cells) in self.rows_of(shape, None, held, retired)?.iter().enumerate() {
                 let place = Place { record: held.id(), row: row as u32 };
                 if !each(place, cells)? {
                     reads::rows(&plan.kind_name, records);
@@ -703,33 +981,101 @@ impl State {
         place: Place,
         each: &mut dyn FnMut(&dyn Cells) -> Result<(), String>,
     ) -> Result<(), String> {
-        let lost = Flag::new(false);
         let held = self.kept.in_place().by_id(place.record).ok_or("a record left the state it is read from")?;
-        let rows = self.rows_of(shape, Moment { changed: None, lost: &lost }, held, retired)?;
+        let rows = self.rows_of(shape, None, held, retired)?;
         each(rows.get(place.row as usize).ok_or("a row left the state it is read from")?)
     }
 
-    /// The rows record `name` of `home` has in the table: as the state holds it, or as it was before
-    /// `changed`. False where its earlier contents, or those of a record it joins, are no longer kept.
+    /// Hands `each` the rows record `name` of `home` has in the table, read as `reread` says, with
+    /// whether the table shows each: one it does not show is handed only to be asked what was set.
+    ///
+    /// As each row is handed, [`Reread::set`] says whether the row itself was written since, and goes on
+    /// to say it of each cell read.
     pub(super) fn record(
         &self,
         shape: &Shape,
         retired: Retired,
         (home, name): (&str, &str),
-        changed: Option<&Changed>,
-        each: &mut dyn FnMut(&dyn Cells) -> Result<(), String>,
-    ) -> Result<bool, String> {
+        reread: Option<&Reread<'_>>,
+        each: &mut dyn FnMut(&dyn Cells, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
         let plan = shape.plan.as_ref().expect("a table of the store's records");
-        let lost = Flag::new(false);
-        let moment = Moment { changed, lost: &lost };
+        let record = RecordName { kind: plan.kind, name, home };
         reads::read(&plan.kind_name, ReadShape::Keyed);
-        if let Found::Held(held) = self.find(moment, RecordName { kind: plan.kind, name, home })? {
-            reads::rows(&plan.kind_name, 1);
-            for row in &self.rows_of(shape, moment, held, retired)? {
-                each(row)?;
+        if let Some(reread) = reread {
+            reread.set.set(false);
+        }
+        let Found::Held(held) = self.find(reread, record)? else { return Ok(()) };
+        reads::rows(&plan.kind_name, 1);
+        let Some(reread) = reread.filter(|reread| !reread.was) else {
+            for row in &self.rows_of(shape, reread, held, retired)? {
+                each(row, true)?;
+            }
+            return Ok(());
+        };
+        let whole = reread.set.get();
+        for row in held.rows(plan.table) {
+            let row = HeldRow { state: self, shape, plan, moment: Some(reread), held, row };
+            reread.set.set(whole);
+            reread.note(record, |touched| touched.row(plan.table, row.key()));
+            let mut shown = true;
+            if let (Retired::Skip, Some((column, _))) = (retired, &plan.retired) {
+                reread.cell(record, 0, Vec::new, *column);
+                shown = plan.lists(&held, retired);
+            }
+            plan.withdrawn.iter().for_each(|column| row.reads(At::Value(*column)));
+            each(&row, shown && plan.shows(&row.row))?;
+        }
+        Ok(())
+    }
+
+    /// Hands `each` the key of every row record `name` of `home` had in the table at the position or
+    /// was given since, whether or not it is still there. None where the log cannot say, and otherwise
+    /// what has to be read of it first: nothing once `each` was handed them all.
+    pub(super) fn passed(
+        &self,
+        shape: &Shape,
+        (home, name): (&str, &str),
+        (changed, known): (&Changed, &Known),
+        each: &mut dyn FnMut(&dyn Cells) -> Result<(), String>,
+    ) -> Result<Option<BTreeSet<Want>>, String> {
+        let plan = shape.plan.as_ref().expect("a table of the store's records");
+        let record = RecordName { kind: plan.kind, name, home };
+        let Some(wrote) = changed.get(record) else { return Ok(Some(BTreeSet::new())) };
+        let reread = Reread::new(changed, known, true, false);
+        let was = self.was(&reread, record, wrote)?;
+        let touched = known.touched.get(&record_of(record));
+        if touched.is_none() {
+            reread.want(Want::Touched(record_of(record)));
+        }
+        let (Was::Found(was), Some(touched)) = (was, touched) else {
+            let unknown = !reread.wanted.borrow().iter().any(|want| matches!(want, Want::Rebuilt(_))) && touched.is_some();
+            return Ok(if unknown { None } else { Some(reread.done().1) });
+        };
+        if touched.entries != wrote.entries {
+            return Ok(None);
+        }
+        let mut keys: BTreeSet<Vec<Stored>> = touched.written(plan.table).map(<[Stored]>::to_vec).collect();
+        for found in [was, self.now_as(record)] {
+            if let Found::Held(held) | Found::Unreadable(held) = found {
+                keys.extend(held.rows(plan.table).map(key_of));
             }
         }
-        Ok(!lost.get())
+        for key in &keys {
+            each(&Went { state: self, plan, home, name, key })?;
+        }
+        Ok(Some(BTreeSet::new()))
+    }
+
+    /// Whether rows of record `name` of `home` may have gone since the position.
+    pub(super) fn rows_went(&self, shape: &Shape, (home, name): (&str, &str), changed: &Changed, known: &Known) -> bool {
+        let plan = shape.plan.as_ref().expect("a table of the store's records");
+        let record = RecordName { kind: plan.kind, name, home };
+        let Some(wrote) = changed.get(record) else { return false };
+        let touched = known.touched.get(&record_of(record));
+        wrote.whole
+            || touched.is_none_or(|touched| touched.removed(plan.table) || touched.entries != wrote.entries)
+            || !matches!(self.now_as(record), Found::Held(_))
     }
 
     /// The homes whose records are held, this one first.
@@ -740,20 +1086,24 @@ impl State {
     }
 
     /// What the logs say happened since the positions `at` to the records `shape`'s rows are read from.
-    pub(super) fn since(&self, shape: &Shape, at: &BTreeMap<String, u64>) -> Result<Since, String> {
+    ///
+    /// `exact` says that the client holds what it was told through `at` and nothing later. One that
+    /// comes back may have been told some of what followed, a home followed since included.
+    pub(super) fn since(&self, shape: &Shape, at: &BTreeMap<String, u64>, exact: bool) -> Result<Since, String> {
         let plan = shape.plan.as_ref().expect("a table of the store's records");
         let kinds: Vec<KindCode> = plan.kinds().into_iter().collect();
         let (read, reading) = (self.kept.read(), self.kept.in_place());
         if let Some(home) = at.keys().find(|home| !self.kept.positions().any(|(held, _)| **held == ***home)) {
             return Ok(Since::Expired(format!("{home}'s log is no longer held")));
         }
-        let mut changed = Changed::default();
+        let mut changed = Changed { at: at.clone(), ..Changed::default() };
         for (home, through) in self.kept.positions() {
-            let Some(since) = at.get(&**home).copied() else {
+            // A client that left as its watch told of a home followed since may hold some of its rows.
+            let Some(since) = at.get(&**home).copied().or((!exact).then_some(0)) else {
                 // A home followed since: each of its records is new.
                 for kind in &kinds {
                     for held in reading.every(*kind, Some((home, ""))).take_while(|held| held.named().home == &**home) {
-                        changed.note(*kind, home, held.named().name, 0);
+                        changed.note(*kind, home, held.named().name, (0, What::Create));
                     }
                 }
                 continue;
@@ -764,21 +1114,33 @@ impl State {
             if since == through {
                 continue;
             }
-            let written = read.written(home, &kinds, since, through).map_err(|error| error.to_string())?;
-            // Read after the entries: those removed between the two reads raised it.
-            let floor = read.resume_floor(home).map_err(|error| error.to_string())?;
-            if since < floor {
-                return Ok(Since::Expired(format!("{home}'s log no longer reaches back to position {since}")));
+            let mut from = since;
+            while from < through {
+                let to = through.min(from + LOOKED);
+                for entry in read.entries_of(home, &kinds, from, to).map_err(|error| error.to_string())? {
+                    changed.note(entry.kind, home, &entry.name, (entry.position, entry.what));
+                }
+                from = to;
             }
-            for entry in written {
-                changed.note(entry.kind, home, &entry.name, entry.position);
+            // Asked after the entries: some may have been removed between the two reads.
+            if !read.reaches(home, since).map_err(|error| error.to_string())? {
+                return Ok(Since::Expired(format!("{home}'s log was copied from another host past position {since}")));
+            }
+            // An archived record whose first entry since is its expunge was deleted by the position, and
+            // told so, unless its delete was among the entries that went.
+            if since >= read.resume_floor(home).map_err(|error| error.to_string())? {
+                for homes in changed.records.values_mut() {
+                    if let Some(names) = homes.get_mut(&**home) {
+                        names.retain(|_, wrote| wrote.what != What::Expunge || wrote.entries > 1);
+                    }
+                }
             }
         }
-        if changed.0.is_empty() {
+        if changed.records.values().flat_map(BTreeMap::values).all(BTreeMap::is_empty) {
             return Ok(Since::Same);
         }
         let mut records = BTreeSet::new();
-        for (kind, homes) in &changed.0 {
+        for (kind, homes) in &changed.records {
             for (home, name) in homes.iter().flat_map(|(home, names)| names.keys().map(move |name| (home, name))) {
                 if *kind == plan.kind {
                     records.insert((home.clone(), name.clone()));
@@ -852,23 +1214,44 @@ struct HeldRow<'a> {
     row: MemoryRow<'a>,
 }
 
+/// How a row is read: as the state has it, or against what was written since a watch's position.
+type Moment<'a> = Option<&'a Reread<'a>>;
+
+fn key_of(row: MemoryRow<'_>) -> Vec<Stored> {
+    (0..RowCells::key_len(&row)).filter_map(|at| RowCells::key(&row, at)).map(Stored::from).collect()
+}
+
+impl HeldRow<'_> {
+    fn key(&self) -> Vec<Stored> {
+        key_of(self.row)
+    }
+
+    /// Notes that the row is read from its own cell `at`.
+    fn reads(&self, at: At) {
+        if let (Some(moment), At::Value(column)) = (self.moment, at) {
+            moment.cell(self.held.named(), self.plan.table, || self.key(), column);
+        }
+    }
+}
+
 impl Cells for HeldRow<'_> {
     fn held(&self, at: usize) -> Result<Field<'_>, String> {
         let RecordName { name, home, .. } = self.held.named();
+        if let Column::Stored(at, _) | Column::TargetHome(at) | Column::TargetKind(at) = &self.plan.columns[at] {
+            self.reads(*at);
+        }
         Ok(match &self.plan.columns[at] {
             Column::Home => Field::Text(home.into()),
             Column::Name => Field::Text(name.into()),
             Column::Stored(at, how) => how.read(at.cell(self.row), &self.state.kept.in_place())?,
-            Column::TargetHome(at) => match at.cell(self.row) {
-                Cell::Ref(target) => Field::Text(target.home.into()),
-                _ => Field::Null,
-            },
-            Column::TargetKind(at) => match at.cell(self.row) {
-                Cell::Ref(target) => Field::Text(target.kind.as_str().to_owned().into()),
-                _ => Field::Null,
-            },
+            Column::TargetHome(at) => target(at.cell(self.row), |target| target.home.into()),
+            Column::TargetKind(at) => target(at.cell(self.row), |target| target.kind.as_str().to_owned().into()),
             Column::Joined(join, column, how) => {
-                let root = self.joined(&self.plan.joins[*join])?.and_then(|held| held.rows(0).next());
+                let joined = self.joined(&self.plan.joins[*join])?;
+                if let (Some(moment), Some(joined)) = (self.moment, &joined) {
+                    moment.cell(joined.named(), 0, Vec::new, *column);
+                }
+                let root = joined.and_then(|held| held.rows(0).next());
                 match root {
                     Some(root) => how.read(At::Value(*column).cell(root), &self.state.kept.in_place())?,
                     None => Field::Null,
@@ -907,7 +1290,7 @@ impl<'a> HeldRow<'a> {
         let Field::Text(name) = &on else { return Ok(None) };
         match find(name, &self.state.here)? {
             Found::Held(own) => return Ok(Some(own)),
-            Found::Unreadable => return Ok(None),
+            Found::Unreadable(_) => return Ok(None),
             Found::Absent => {}
         }
         // A fact of a record the row names is absent while several other homes hold one.

@@ -37,6 +37,10 @@ impl LifecycleKind for ProcessKind {
         ProcessRequest { launch, agent_session, ..request }
     }
     const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Background processes",
+            holds: "The processes run beside an agent, such as its feeder, and whether each is running.",
+        },
         Described::FacetOf("agent_session"),
         Described::Role { column: "harness", role: "badge" },
         Described::Role { column: "model", role: "badge" },

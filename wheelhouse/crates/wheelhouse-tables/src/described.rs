@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use std::borrow::Cow;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use binnacle_core::{Axis, Grid, Key, ParamValue};
-use binnacle_described::{decoded, DescribedSource, Received, Scope, Verbs};
+use binnacle_described::{decoded, Column, DescribedSource, Listing, Received, Scope, Verbs};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 use rigging_verbs::for_person;
@@ -36,22 +37,35 @@ pub struct Link {
     pub list: Option<List>,
     /// It keeps the rows of whoever is reading.
     pub own: bool,
+    /// Which subscription it is read from, as [`Link::source`]; `None` for a
+    /// link that names its server.
+    pub source: Option<String>,
+    /// What its server lists beside it, once a provider has read that.
+    pub listing: Arc<Listing>,
 }
 
-/// What a link starts with that names no server: the flotillad subscribed to.
+/// What a link starts with that names no server: the flotillad subscribed
+/// to, or another subscription by its ID after the colon.
 const SUBSCRIBED: &str = "flotilla:";
 
 impl Link {
-    /// Reads `flotilla:/tables/{table}[?query]`, which a saved workspace can
+    /// Reads `flotilla:[subscription]/tables/{table}[?query]`, which a saved workspace can
     /// keep as it names no socket; `reader` is who is reading. A
     /// `reader={field}` keeps the rows whose field names them.
     pub fn subscribed(link: &str, reader: &str) -> Option<Link> {
-        Link::names_subscribed(link).then(|| Link::read(link, Some(reader)))?
+        let source = Link::source(link)?.to_owned();
+        Some(Link { source: Some(source), ..Link::read(link, Some(reader))? })
+    }
+
+    /// The subscription a link names by its ID, empty for the first; `None`
+    /// for a link that names a server.
+    pub fn source(link: &str) -> Option<&str> {
+        link.split_once("/tables/")?.0.strip_prefix(SUBSCRIBED).filter(|id| !id.contains('/'))
     }
 
     /// Whether `link` is one [`Link::subscribed`] reads.
     pub fn names_subscribed(link: &str) -> bool {
-        link.split_once("/tables/").is_some_and(|(base, _)| base == SUBSCRIBED)
+        Link::source(link).is_some()
     }
 
     /// The table a link that names no server names.
@@ -101,7 +115,7 @@ impl Link {
             }
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
-        Some(Link { table, namespace, wheres, list: listed.then_some(list), own })
+        Some(Link { table, namespace, wheres, list: listed.then_some(list), own, source: None, listing: Arc::default() })
     }
 
     fn scope(&self) -> Scope {
@@ -111,6 +125,7 @@ impl Link {
 
 /// A described table: its source and what feeds it.
 pub struct Described {
+    pub(crate) link: Link,
     pub(crate) source: DescribedSource,
     pub(crate) feed: Feed,
     /// It is laid out as a list.
@@ -134,6 +149,7 @@ impl Described {
             DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone()).random(random);
         let addressee = inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone(), random));
         Described {
+            link: link.clone(),
             source,
             feed: Feed::new(verbs, addressee),
             list: link.list.clone(),
@@ -220,9 +236,9 @@ impl Described {
         Some(item_actions(kind, verbs))
     }
 
-    /// How the columns start: [`first_layout`], or its list's.
+    /// How the columns start: binnacle's own Layout for the description, or its list's.
     fn layout(&self) -> Layout<JsonId, JsonId> {
-        let mut layout = first_layout(&self.source);
+        let mut layout = self.source.default_layout();
         if let Some(list) = &self.list {
             let columns = self.source.columns();
             let caption = self.with_role("caption").next().or(columns.first()).map(|column| column.name());
@@ -234,7 +250,8 @@ impl Described {
     }
 
     /// Row `row` as a selection's item: its subject, its caption (its first
-    /// column without one), and its body, else its titled fields.
+    /// column without one), and its body, else the fields its table starts by
+    /// showing and the rows it links to.
     pub fn read_item(&self, row: Key, item: &mut Item) {
         if let Some(address) = self.source.row_subject(row) {
             item.address.push_str(address);
@@ -247,7 +264,9 @@ impl Described {
             item.about = links;
         }
         let columns = self.source.columns();
-        let caption = self.with_role("caption").next().or(columns.first());
+        let says = |column: &&Column| self.source.cell(row, column.key()).is_some_and(|value| *value != Value::Null);
+        // A second caption stands in for a first the row hasn't got.
+        let caption = self.with_role("caption").find(says).or(self.with_role("caption").next()).or(columns.first());
         if let Some(caption) = caption {
             self.cell_into(row, caption.key(), &mut item.title);
         }
@@ -257,10 +276,18 @@ impl Described {
             }
             return;
         }
-        for column in columns.iter().filter(|c| c.title().is_some()) {
+        let hidden = self.source.default_layout().view.map(|view| view.cols.hidden).unwrap_or_default();
+        // What the row hasn't got would push what it links to out of sight.
+        for column in columns.iter().filter(|c| says(c) && !hidden.contains(&JsonId::from(c.name()))) {
             let mut value = String::new();
             self.cell_into(row, column.key(), &mut value);
             field(column.header(), &value, &mut item.text);
+        }
+        let mut linked = String::new();
+        self.linked(row, &mut linked);
+        if !linked.is_empty() {
+            item.text.push_str("\n\n");
+            item.text.push_str(&linked);
         }
     }
 
@@ -299,19 +326,6 @@ impl Described {
             }
         }
     }
-}
-
-/// How a described table's columns start: binnacle's generic Layout (Nested
-/// columns hidden, the key then the state columns pinned leading), with the
-/// fields the server gave no title hidden too, as bookkeeping
-/// (`metadata.resourceVersion`). Hidden columns stay in the table, for
-/// filters and find.
-pub fn first_layout(source: &DescribedSource) -> Layout<JsonId, JsonId> {
-    let mut layout = source.presentation(None, None);
-    let untitled = source.columns().iter().filter(|c| c.title().is_none() && !c.nested());
-    let hidden = &mut layout.view.get_or_insert_with(Default::default).cols.hidden;
-    hidden.extend(untitled.map(|c| JsonId::from(c.name())));
-    layout
 }
 
 /// The clause that keeps only the row of the subject at `address`.

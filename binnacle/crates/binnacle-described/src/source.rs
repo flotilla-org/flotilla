@@ -135,6 +135,7 @@ pub enum Opening<'a> {
 pub struct Column {
     key: Key,
     field: Field,
+    header: String,
     expected: ValueType,
     role: Role,
     reference: Option<Reference>,
@@ -158,9 +159,10 @@ impl Column {
         self.field.title.as_deref()
     }
 
-    /// What its header shows: the title, else the name.
+    /// What its header shows: the title, else a heading made from the
+    /// name.
     pub fn header(&self) -> &str {
-        self.field.header()
+        &self.header
     }
 
     pub fn field_type(&self) -> &FieldType {
@@ -692,11 +694,15 @@ impl DescribedSource {
                 field,
                 values,
                 more,
+                whole,
                 ..
             } if self.values.contains(&field) => {
                 // Deltas apply in stream order, which the one stream keeps:
                 // the `sequence` is not needed for them.
                 let (list, more_held) = self.lists.entry(field).or_default();
+                if whole {
+                    list.clear();
+                }
                 for (value, count) in values {
                     // By identity, so a NaN matches itself.
                     let id = deterministic_cbor(&value);
@@ -1512,6 +1518,7 @@ impl DescribedSource {
             .map(|field| Column {
                 key: self.column_ids.intern(field.name.as_bytes()),
                 field: field.clone(),
+                header: field.header().into_owned(),
                 expected: expected(field),
                 role: column_role(field),
                 reference: reference(&field.name),

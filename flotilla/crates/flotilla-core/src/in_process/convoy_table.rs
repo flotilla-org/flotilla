@@ -70,6 +70,9 @@ impl MemoryTable for ConvoyTable {
         let mut set = layout.finish();
         set.kind = "Convoy".into();
         set.tables[0].described.extend([
+            Described::Titled { title: "Convoys", holds: "Every convoy: its project, what it works on, and how far it has got." },
+            Described::Link { table: "convoy", fields: &[("home", "resource.home"), ("metadata.name", "resource.name")] },
+            Described::Link { table: "workflow_template", fields: &[("spec.workflow_ref", "resource.name")] },
             Described::Role { column: PHASE, role: "state" },
             Described::Role { column: TITLE, role: "caption" },
             Described::Role { column: ROLE, role: "caption" },

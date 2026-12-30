@@ -175,6 +175,8 @@ enum
   UIShell_QueryFlag_SelectOldInput   = (1<<4),
   UIShell_QueryFlag_Floating         = (1<<5),
   UIShell_QueryFlag_Required         = (1<<6),
+  // Its list's rows are tall enough for what each says under its name.
+  UIShell_QueryFlag_BigRows          = (1<<7),
 };
 
 typedef U32 UIShell_CmdFlags;

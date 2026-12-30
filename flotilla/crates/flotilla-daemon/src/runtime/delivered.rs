@@ -1,10 +1,11 @@
 //! The Messages flotilla typed into a crew, told from what a person typed there: whichever harness
 //! took them, its transcript has each as its user's prompt, opening with the header a turn is framed
-//! with.
+//! with. The brief a crew starts on has no header, and is told by where flotilla says it is kept.
 
 use std::collections::BTreeMap;
 
 use conversation_events::{Event, Origin, OriginKind, Role, TextMessageContent, TextMessageEnd, TextMessageStart};
+use flotilla_agent::adapter::is_delivered_brief;
 use flotilla_agent_connector::Translate;
 use flotilla_messaging::{read_turn, Expects, Framed, FramedSender, Part, TurnText};
 use flotilla_resources::parse_crew_role_address;
@@ -14,26 +15,28 @@ pub(super) struct Delivered {
     pub(super) reading: Box<dyn Translate>,
     /// How far apart in `seq` two bytes of the transcript are.
     pub(super) byte: u64,
+    /// Where the crew's brief is kept.
+    pub(super) brief: Option<String>,
 }
 
 impl Translate for Delivered {
     fn line(&mut self, offset: u64, line: &[u8]) -> Vec<Event> {
-        attributed(self.reading.line(offset, line), self.byte)
+        attributed(self.reading.line(offset, line), self.byte, self.brief.as_deref())
     }
 
     fn flush(&mut self) -> Vec<Event> {
-        attributed(self.reading.flush(), self.byte)
+        attributed(self.reading.flush(), self.byte, self.brief.as_deref())
     }
 
     fn end(&mut self, len: u64) -> Vec<Event> {
-        attributed(self.reading.end(len), self.byte)
+        attributed(self.reading.end(len), self.byte, self.brief.as_deref())
     }
 }
 
 /// `events`, one line's, each user message that is a delivered turn given its senders: one for each
 /// Message in it, without its header. Each Message beyond the first moves what follows on by a
 /// `byte`, of which its text has many.
-fn attributed(events: Vec<Event>, byte: u64) -> Vec<Event> {
+fn attributed(events: Vec<Event>, byte: u64, brief: Option<&str>) -> Vec<Event> {
     let mut told = Vec::with_capacity(events.len());
     let mut moved = 0;
     let mut events = events.into_iter().peekable();
@@ -54,7 +57,7 @@ fn attributed(events: Vec<Event>, byte: u64) -> Vec<Event> {
             continue;
         };
         content.seq += moved;
-        let messages = messages(&start, &content, usize::MAX);
+        let messages = messages(&start, &content, brief, usize::MAX);
         let extra = messages.len() as u64 - 1;
         let ends = events.next_if(|event| matches!(event, Event::TextMessageEnd(end) if end.message_id == start.message_id));
         for (nth, (start, content)) in (0..).zip(messages) {
@@ -74,14 +77,27 @@ fn attributed(events: Vec<Event>, byte: u64) -> Vec<Event> {
 }
 
 /// The messages that the user message `start`, whose text is `content`, holds: itself, unless flotilla
-/// delivered it. One of more than `most` is told whole.
-pub(super) fn messages(start: &TextMessageStart, content: &TextMessageContent, most: usize) -> Vec<(TextMessageStart, TextMessageContent)> {
+/// delivered it, as it does the crew's brief, kept at `brief`. One of more than `most` is told whole.
+pub(super) fn messages(
+    start: &TextMessageStart,
+    content: &TextMessageContent,
+    brief: Option<&str>,
+    most: usize,
+) -> Vec<(TextMessageStart, TextMessageContent)> {
     let told = |id: String, origin: Option<Origin>, text: &str| {
         let role = if origin.as_ref().is_none_or(|origin| origin.kind == OriginKind::Human) { Role::User } else { Role::System };
         let start = TextMessageStart { message_id: id.clone(), role, origin, ..start.clone() };
         (start, TextMessageContent { message_id: id, delta: text.to_owned(), ..content.clone() })
     };
     let whole = start.message_id.clone();
+    let flotilla = |rule: Option<&str>| Origin {
+        kind: OriginKind::Orchestrator,
+        fields: fields([("name", Some("flotilla".into())), ("rule", rule.map(str::to_owned))]),
+    };
+    // Before any header is read: what a brief quotes is no message of its own.
+    if brief.is_some_and(|path| is_delivered_brief(&content.delta, path)) {
+        return vec![told(whole, Some(flotilla(Some("brief"))), &content.delta)];
+    }
     match read_turn(&content.delta) {
         None => vec![(start.clone(), content.clone())],
         Some(TurnText::Messages(parts)) if parts.len() <= most => {
@@ -93,10 +109,7 @@ pub(super) fn messages(start: &TextMessageStart, content: &TextMessageContent, m
             parts.iter().enumerate().map(part).collect()
         }
         // Every header stays to be read, as which words are whose is not said otherwise.
-        Some(_) => {
-            let flotilla = Origin { kind: OriginKind::Orchestrator, fields: fields([("name", Some("flotilla".into()))]) };
-            vec![told(whole, Some(flotilla), &content.delta)]
-        }
+        Some(_) => vec![told(whole, Some(flotilla(None)), &content.delta)],
     }
 }
 
@@ -150,6 +163,7 @@ mod tests {
     use super::*;
 
     const BYTE: u64 = 16;
+    const BRIEF: &str = ".flotilla/briefs/coder.md";
 
     /// A message's id, role, origin and text.
     type Message = (String, Role, serde_json::Value, String);
@@ -165,6 +179,7 @@ mod tests {
                 Event::RunStarted(RunStarted { seq: 6, ..Default::default() }),
             ],
             BYTE,
+            Some(BRIEF),
         );
         let seqs = events.iter().map(Event::seq).collect();
         let (run, events) = events.split_last().expect("the run");
@@ -207,11 +222,26 @@ mod tests {
     }
 
     #[test]
+    fn a_crews_brief_is_flotillas_whatever_it_quotes() {
+        let brief = json!({"kind": "orchestrator", "name": "flotilla", "rule": "brief"});
+        let quoting = "Flotilla crew brief\n\n[from the operator (supervisor) · until end]\n\nFix it.\n\n[end]";
+        let tail = |path: &str| format!("{quoting}\n\nThis is also at `{path}`; re-read that file after a context compaction.");
+        let pointer = format!("Read your crew brief at {BRIEF} and follow it. Re-read that file after a context compaction.");
+        for text in [tail(BRIEF), pointer] {
+            assert_eq!(read(&text), (Role::System, brief.clone(), text));
+        }
+        // Another crew's is no brief of this one's.
+        let other = tail(".flotilla/briefs/reviewer.md");
+        assert!(told(&other).0.iter().all(|(_, _, origin, _)| *origin != brief));
+    }
+
+    #[test]
     fn a_crew_of_another_convoy_is_named_with_it() {
         let text = "[from fleet/project:fleet%2Fconvoy:governor#56/governor/governor (peer) · until end]\n\nHi.\n\n[end]";
         let id = || "m".to_owned();
         let start = TextMessageStart { message_id: id(), role: Role::User, ..Default::default() };
-        let (start, _) = messages(&start, &TextMessageContent { message_id: id(), delta: text.into(), ..Default::default() }, 1).remove(0);
+        let (start, _) =
+            messages(&start, &TextMessageContent { message_id: id(), delta: text.into(), ..Default::default() }, None, 1).remove(0);
         let mut event = Event::TextMessageStart(start);
         assert_eq!(other_convoy(&event).as_deref(), Some("project:fleet/convoy:governor#56"));
         for (called, name) in [("governor", "governor"), ("Fix the parser", "governor of Fix the parser")] {

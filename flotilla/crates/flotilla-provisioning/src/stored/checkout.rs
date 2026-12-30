@@ -1,19 +1,23 @@
 //! Checkout: one writing role's branch, checked out in one environment (ADR 0064 Checkouts).
 
 use flotilla_engine_store::archive::Companion;
-use flotilla_schema::{IndexQuery, Ref, Stored, Text, Timestamp};
+use flotilla_schema::{Described, IndexQuery, Ref, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     Resource,
 };
 
-use super::{clone, environment::Environment, Holder};
+use super::{clone, environment::Environment, Holder, SAME_RECORD};
 
 /// Checkouts as a lifecycle kind.
 pub struct CheckoutKind;
 
 impl LifecycleKind for CheckoutKind {
     const NAME: &'static str = "Checkout";
+    const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Checkouts", holds: "Each checked-out branch, where it is and what it is held for." },
+        Described::Link { table: "repository", fields: &[("repository", "resource.name")] },
+    ];
     type Request = CheckoutRequest;
     fn launch(request: &CheckoutRequest) -> Option<(&str, u64)> {
         Some((&request.launch_of, request.launch))
@@ -123,6 +127,14 @@ pub struct CheckoutFacts {
     pub degraded: Option<Text>,
 }
 
+impl CheckoutFacts {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Checkout problems", holds: "Where a checkout was made with less than was asked for, and how." },
+        Described::Link { table: "checkout", fields: SAME_RECORD },
+    ];
+}
+
 impl Companion for CheckoutFacts {
     type Owner = Checkout;
 }
@@ -162,6 +174,14 @@ pub struct CheckoutIntegration {
     pub landed_evidence: Option<LandedEvidence>,
     /// The digest of the checkout branch's ref on `origin`, read through Git transport.
     pub remote_digest: Option<Text>,
+}
+
+impl CheckoutIntegration {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Checkout progress", holds: "Whether the work in each checkout is committed, pushed and landed." },
+        Described::Link { table: "checkout", fields: SAME_RECORD },
+    ];
 }
 
 /// Its home's last inspection ends with the Checkout it inspected.

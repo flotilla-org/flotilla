@@ -316,7 +316,11 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
         kind: flotilla_address::Kind::Project.token(),
         table: PROJECTS,
         address: |document| flotilla_address::Address::project(&document("metadata.name")?).ok(),
-        described: &[Described::Role { column: "spec.display_name", role: "caption" }],
+        described: &[
+            Described::Titled { title: "Projects", holds: "The projects known here, each with the repositories it works in." },
+            Described::Link { table: "project", fields: &[("metadata.name", "resource.name")] },
+            Described::Role { column: "spec.display_name", role: "caption" },
+        ],
         parent: None,
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
@@ -346,7 +350,10 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
             }
             flotilla_address::Address::fleet(&document("metadata.namespace")?).ok()
         },
-        described: &[],
+        described: &[
+            Described::Titled { title: "Dispatch weights", holds: "How strongly each agent is preferred when new work is given out." },
+            Described::Link { table: "dispatch_weights", fields: &[("metadata.name", "resource.name")] },
+        ],
         parent: None,
     })
 }

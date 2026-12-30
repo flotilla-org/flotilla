@@ -59,6 +59,8 @@ impl MemoryTable for CrewTable {
         let mut set = layout.finish();
         set.kind = "Crew".into();
         set.tables[0].described.extend([
+            Described::Titled { title: "Crew", holds: "Each role at work in an open convoy, with the inbox to reach it at." },
+            Described::Link { table: "agent_session", fields: &[("address", "inbox")] },
             Described::Role { column: ROLE, role: "caption" },
             Described::Role { column: PHASE, role: "state" },
             Described::Role { column: MESSAGE_VERB, role: "message" },

@@ -17,7 +17,7 @@ use flotilla_resources::{
     FleetPerson, ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec,
     ImageLayerTier, ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
 };
-use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
+use flotilla_schema::{Described, Frozen, Kind, KindRegistry, RegistryError, Stored, Text};
 
 /// A Forge, as the engine stores it: kind code `fo`.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -30,6 +30,12 @@ pub struct ForgeDefinition {
     pub hosts: BTreeSet<Text>,
     pub https_url: Text,
     pub git_ssh_host: Text,
+}
+
+impl ForgeDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "Forges", holds: "The places repositories, issues and change requests are kept, such as GitHub." }];
 }
 
 impl ForgeDefinition {
@@ -68,6 +74,16 @@ pub struct FleetDesignationDefinition {
     /// The fleet's people, by name, each with the Tender instances that act for them (#4981).
     #[store(child)]
     pub people: BTreeMap<Text, FleetPersonDefinition>,
+}
+
+impl FleetDesignationDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Fleet", holds: "What this fleet is: its project, its homes, its people and its shared image cache." },
+        Described::Link { table: "project", fields: &[("project", "resource.name")] },
+        Described::Link { table: "credential_spec", fields: &[("image_cache_pull_credential", "resource.name")] },
+        Described::Link { table: "credential_spec", fields: &[("image_cache_push_credential", "resource.name")] },
+    ];
 }
 
 /// One person of the fleet, as stored: the Tender instances, by fingerprint, that act for them.
@@ -123,6 +139,17 @@ pub struct CredentialSpecDefinition {
     #[store(child)]
     pub binaries: BTreeSet<Text>,
     pub authorization_epoch: u32,
+}
+
+impl CredentialSpecDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Credentials",
+            holds: "The credentials that can be lent to agents: whom each is for and where it is read from, never the secret itself.",
+        },
+        Described::Link { table: "forge", fields: &[("consumer_forge_ref", "resource.name")] },
+    ];
 }
 
 impl CredentialSpecDefinition {
@@ -205,6 +232,12 @@ pub struct CredentialGrantDefinition {
 }
 
 impl CredentialGrantDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "Credential grants", holds: "Which work may use which credentials." }];
+}
+
+impl CredentialGrantDefinition {
     pub fn new(spec: &CredentialGrantSpec) -> Self {
         let selector = &spec.selector;
         Self {
@@ -258,6 +291,18 @@ pub struct CrewDefaultsDefinition {
 }
 
 impl CrewDefaultsDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Crew defaults",
+            holds: "The workflow, image and agent settings a crew gets when its work asks for none, for everyone or for one project.",
+        },
+        Described::Link { table: "project", fields: &[("project_ref", "resource.name")] },
+        Described::Link { table: "workflow_template", fields: &[("default_workflow_ref", "resource.name")] },
+    ];
+}
+
+impl CrewDefaultsDefinition {
     pub fn new(spec: &CrewDefaultsSpec) -> Self {
         Self {
             project_ref: spec.project_ref.as_deref().map(Text::from),
@@ -297,6 +342,14 @@ pub struct ImageLayerDefinition {
 }
 
 impl ImageLayerDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Image layers", holds: "The parts crew images are built from, and what each provides." },
+        Described::Link { table: "project", fields: &[("project", "resource.name")] },
+    ];
+}
+
+impl ImageLayerDefinition {
     pub fn new(spec: &ImageLayerSpec) -> Result<Self, String> {
         Ok(Self {
             layer: Text::from(&spec.name),
@@ -327,6 +380,14 @@ pub struct WorkflowTemplateDefinition {
     pub roles: BTreeSet<Text>,
     #[store(frozen)]
     pub template: Frozen<WorkflowTemplateSpec>,
+}
+
+impl WorkflowTemplateDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Workflows", holds: "The workflows a convoy can follow, and the roles in each." },
+        Described::Link { table: "project", fields: &[("project", "resource.name")] },
+    ];
 }
 
 impl WorkflowTemplateDefinition {
@@ -405,6 +466,14 @@ pub struct DispatchWeightsDefinition {
 }
 
 impl DispatchWeightsDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[Described::Titled {
+        title: "Dispatch weight records",
+        holds: "What is recorded of the weights that choose which agent new work goes to.",
+    }];
+}
+
+impl DispatchWeightsDefinition {
     pub fn new(spec: &DispatchWeightsSpec) -> Self {
         Self { weights: spec.clone() }
     }
@@ -420,14 +489,52 @@ impl DispatchWeightsDefinition {
 /// plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ForgeDefinition>()?;
+    registry.describe_kind::<ForgeDefinition>(ForgeDefinition::DESCRIBED);
     registry.register::<FleetDesignationDefinition>()?;
+    registry.describe_kind::<FleetDesignationDefinition>(FleetDesignationDefinition::DESCRIBED);
     registry.register::<CredentialSpecDefinition>()?;
+    registry.describe_kind::<CredentialSpecDefinition>(CredentialSpecDefinition::DESCRIBED);
     registry.register::<CredentialGrantDefinition>()?;
+    registry.describe_kind::<CredentialGrantDefinition>(CredentialGrantDefinition::DESCRIBED);
+    registry.describe(
+        CredentialGrantDefinition::CODE,
+        "credential_grant_host_action_hosts",
+        &[Described::Link { table: "host", fields: &[("value", "resource.name")] }],
+    );
+    registry.describe(
+        CredentialGrantDefinition::CODE,
+        "credential_grant_landing_credentials",
+        &[Described::Link { table: "repository", fields: &[("repository", "resource.name")] }],
+    );
+    registry.describe(
+        CredentialGrantDefinition::CODE,
+        "credential_grant_credentials",
+        &[Described::Link { table: "credential_spec", fields: &[("value", "resource.name")] }],
+    );
+    registry.describe(
+        CredentialGrantDefinition::CODE,
+        "credential_grant_repositories",
+        &[Described::Link { table: "repository", fields: &[("value", "resource.name")] }],
+    );
+    registry.describe(
+        CredentialGrantDefinition::CODE,
+        "credential_grant_projects",
+        &[Described::Link { table: "project", fields: &[("value", "resource.name")] }],
+    );
     registry.register::<CrewDefaultsDefinition>()?;
+    registry.describe_kind::<CrewDefaultsDefinition>(CrewDefaultsDefinition::DESCRIBED);
+    registry.describe(
+        CrewDefaultsDefinition::CODE,
+        "crew_defaults_roles",
+        &[Described::Link { table: "workflow_template", fields: &[("workflow", "resource.name")] }],
+    );
     registry.register::<ImageLayerDefinition>()?;
+    registry.describe_kind::<ImageLayerDefinition>(ImageLayerDefinition::DESCRIBED);
     registry.register::<WorkflowTemplateDefinition>()?;
+    registry.describe_kind::<WorkflowTemplateDefinition>(WorkflowTemplateDefinition::DESCRIBED);
     registry.register::<ConvoyEnsureDefinition>()?;
     registry.register::<DispatchWeightsDefinition>()?;
+    registry.describe_kind::<DispatchWeightsDefinition>(DispatchWeightsDefinition::DESCRIBED);
     Ok(())
 }
 
