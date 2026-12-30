@@ -115,9 +115,7 @@ impl Standing {
     /// Waits until the role's crew has kept its promises, its convoy `convoy` Landing.
     pub(crate) async fn finished(&self, convoy: &str) {
         self.fleet
-            .wait_convoy("the role's convoy Landing", |landing: &ConvoyRead| {
-                landing.launch.name == convoy && landing.phase == ConvoyPhase::Landing
-            })
+            .wait_convoy_named(convoy, "the role's convoy Landing", |landing: &ConvoyRead| landing.phase == ConvoyPhase::Landing)
             .await;
     }
 
@@ -528,7 +526,7 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
             .and_then(|crew| crew.get("coder"))
             .is_some_and(|work| work.phase == flotilla_resources::CrewWorkPhase::Stalled)
     };
-    standing.fleet.wait_convoy("the coder stalled", |stalling: &ConvoyRead| stalling.launch.name == convoy && stalled(stalling)).await;
+    standing.fleet.wait_convoy_named(&convoy, "the coder stalled", |stalling: &ConvoyRead| stalled(stalling)).await;
     assert!(standing.fleet.rows("vessels", "").await.iter().any(crate::ready_vessel_of(&convoy)), "its vessel still runs");
 
     let failed = standing

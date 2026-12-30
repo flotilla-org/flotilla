@@ -106,8 +106,8 @@ async fn an_environment_still_being_provisioned_is_not_reclaimed() {
 }
 
 async fn landed(daemon: &TestDaemon, convoy: &str) {
-    let in_phase = |found: &ConvoyRead| found.launch.name == convoy && found.phase == ConvoyPhase::Landed;
-    daemon.wait_convoy("Landed", in_phase).await;
+    let in_phase = |found: &ConvoyRead| found.phase == ConvoyPhase::Landed;
+    daemon.wait_convoy_named(convoy, "Landed", in_phase).await;
 }
 
 // A restarted daemon finds its running vessels again: the vendor's backings and

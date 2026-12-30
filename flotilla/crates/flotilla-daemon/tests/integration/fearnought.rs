@@ -649,9 +649,7 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
             .await;
         assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread ({ending})");
         daemon
-            .wait_convoy("the coder Working again", |convoy| {
-                convoy.name() == fed.convoy && coder_phase(convoy) == Some(CrewWorkPhase::Working)
-            })
+            .wait_convoy_named(&fed.convoy, "the coder Working again", |convoy| coder_phase(convoy) == Some(CrewWorkPhase::Working))
             .await;
     }
 }
@@ -721,8 +719,8 @@ async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch(
 
     answer.send_replace(ProbeAnswer::Found);
     daemon
-        .wait_convoy("the convoy failed after its feeder's exits", |found| {
-            found.name() == convoy && found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
+        .wait_convoy_named(&convoy, "the convoy failed after its feeder's exits", |found| {
+            found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
         })
         .await;
     let launches = launches().await;
@@ -1127,9 +1125,7 @@ async fn a_feeder_crews_failed_turn_stalls_at_once_with_the_harness_notice() {
         assert_eq!(states, resets.map(|at| at.parse().expect("time")), "{stopped:?}");
 
         let stopped_at = tokio::time::Instant::now();
-        daemon
-            .wait_convoy("the stall", |convoy| convoy.name() == fed.convoy && convoy.stalls().any(|stall| stall.evidence.contains(notice)))
-            .await;
+        daemon.wait_convoy_named(&fed.convoy, "the stall", |convoy| convoy.stalls().any(|stall| stall.evidence.contains(notice))).await;
         // An inactive crew is judged after many minutes; a stopped one says so itself.
         assert!(stopped_at.elapsed() < Duration::from_secs(60), "stalled at once: {:?}", stopped_at.elapsed());
 
@@ -1621,10 +1617,8 @@ async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
         .await;
     // The failure ends the convoy, and with it the coder: nobody has to abandon it.
     daemon
-        .wait_convoy("the convoy failed, saying why", |found| {
-            found.name() == fed.convoy
-                && found.finished_at().is_some()
-                && names_the_older_build(found.message().unwrap_or_default(), &fed, "reviewer")
+        .wait_convoy_named(&fed.convoy, "the convoy failed, saying why", |found| {
+            found.finished_at().is_some() && names_the_older_build(found.message().unwrap_or_default(), &fed, "reviewer")
         })
         .await;
     daemon.wait::<Message>("a person told why", |message| names_the_older_build(&message.spec.body, &fed, "coder")).await;
@@ -1652,7 +1646,7 @@ async fn a_host_with_an_older_fearnought_refuses_a_feeder_and_says_why() {
         let path = older.display().to_string();
         [path.as_str(), "the host", "older than this flotilla", "up to date"].iter().all(|part| said.contains(part))
     };
-    daemon.wait_convoy("failed for its host's fearnought", |read| read.name() == convoy && says(&format!("{read:?}"))).await;
+    daemon.wait_convoy_named(&convoy, "failed for its host's fearnought", |read| says(&format!("{read:?}"))).await;
     tokio::time::sleep(Duration::from_secs(3600)).await;
     let launches = daemon.rows("process", "").await;
     let feeders: Vec<_> = launches.iter().filter(|row| text(row, "resource.name").starts_with("feeder-")).collect();

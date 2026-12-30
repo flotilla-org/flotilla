@@ -84,13 +84,13 @@ async fn restarted_while(told: Told) -> (TestDaemon, String) {
             Told::Second => supervisor("second"),
         };
         let come_to = |convoy: &ConvoyRead| {
-            let stall = convoy.stalls().next().filter(|_| convoy.name() == name);
+            let stall = convoy.stalls().next();
             stall.is_some_and(|stall| {
                 let holds = stall.supervisor.as_ref().map(|supervisor| &supervisor.convoy) == holder.as_ref();
                 holds && (stall.supervision_message.is_some() || stall.supervision_exhausted)
             })
         };
-        fleet.wait_convoy("who holds the stall", come_to).await;
+        fleet.wait_convoy_named(&name, "who holds the stall", come_to).await;
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     (fleet.restart().await, name)

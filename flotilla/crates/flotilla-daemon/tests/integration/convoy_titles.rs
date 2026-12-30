@@ -110,8 +110,8 @@ async fn fleet_name(fleet: &TestDaemon, role: &str) -> String {
 async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let stalled = |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some();
-    let convoy = fleet.wait_convoy("a stall", stalled).await;
+    let stalled = |convoy: &ConvoyRead| convoy.stalled().is_some();
+    let convoy = fleet.wait_convoy_named(&name, "a stall", stalled).await;
     let subject = format!("project:{}/convoy:{}", convoy.launch.project, convoy.role());
     let directory = tempfile::Builder::new().prefix("ft-").tempdir_in("/tmp").expect("socket directory");
     let socket = directory.path().join("flotilla.sock");
@@ -147,7 +147,7 @@ async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
             row["metadata.name"] == name.as_str() && row["spec.title"] == "Renamed work"
         })
         .await;
-    fleet.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
+    fleet.wait_convoy_named(&name, "Landed", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Landed).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the message sent before the rename reached the crew");
 }
 

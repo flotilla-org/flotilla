@@ -78,9 +78,9 @@ async fn told(fleet: &TestDaemon, text: &str) -> PersonInboxItem {
 pub(crate) async fn worker_in(fleet: &TestDaemon, name: &str, phase: CrewWorkPhase) {
     let reached = |convoy: &ConvoyRead| {
         let worker = convoy.seat("work", "worker");
-        convoy.launch.name == name && worker.is_some_and(|worker| worker.phase == phase)
+        worker.is_some_and(|worker| worker.phase == phase)
     };
-    fleet.wait_convoy("the worker's phase", reached).await;
+    fleet.wait_convoy_named(name, "the worker's phase", reached).await;
 }
 
 /// Tells convoy `name`'s stalled worker to carry on, without touching the message about it.
