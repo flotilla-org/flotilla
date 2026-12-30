@@ -23,7 +23,12 @@ impl Fixture {
     }
     fn provider(&self) -> DrydockEnvironmentProvider {
         DrydockEnvironmentProvider::new(self.api.clone(), Arc::new(MemoryLink(self.agent.clone())), "memory".into(), "memory".into())
+            .with_guest_homes(self.homes())
             .with_agent_timeout(Duration::from_secs(1))
+    }
+    /// Where a user its image gives no home gets one.
+    fn homes(&self) -> PathBuf {
+        self.workspace.with_file_name("homes")
     }
 }
 
@@ -611,6 +616,110 @@ async fn a_vessel_runs_as_its_mounts_owner_unless_that_is_root() {
         let fixture = Fixture::new();
         assert_eq!(crew(&fixture, captured, Some(user(0, 0))).await, Ok(Vec::new()));
         assert_eq!(ran_as(&fixture), user(1234, 1234), "captured {captured}");
+    }
+}
+
+/// The `HOME` a process of `vessel`'s sees, as its environment reports it and as a process does.
+async fn home_of(vessel: &EnvironmentHandle) -> PathBuf {
+    let reported = vessel.env_vars().await.unwrap().remove("HOME").expect("a home");
+    let seen = vessel.agent().run_command("sh", &["-c", r#"touch "$HOME/written" && printf %s "$HOME""#]).await.unwrap();
+    assert_eq!(seen.into_result("sh").unwrap(), reported);
+    reported.into()
+}
+
+/// The spec of a vessel whose checkout is mounted as uid 1002's.
+fn mounted_as_1002() -> flotilla_resources::EnvironmentSpec {
+    let mut input = spec();
+    let sandbox = input.cloud_sandbox.as_mut().unwrap();
+    sandbox.user = Some(user(1002, 1003));
+    sandbox.mounts = vec![checkout()];
+    input
+}
+
+// A crew that runs as its mounts' owner, a uid its image does not know or whose home there it
+// cannot write to, is given a home of its own: when it is made, asked for again, and adopted by a
+// restarted flotillad, whether or not the agent restarted and lost its configuration.
+#[tokio::test]
+async fn a_user_without_a_home_in_the_image_is_given_one() {
+    // This test may itself be root, who can write to `/`.
+    let root = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap()) == 0;
+    for unusable in ["/", "/nonexistent"].into_iter().skip(usize::from(root)) {
+        let fixture = Fixture::new();
+        fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
+        fixture.agent.image_gives_home(unusable);
+        let provider = fixture.provider();
+        let input = mounted_as_1002();
+        let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+        let id = EnvironmentId::new("crew");
+        let made = fixture.homes().join("1002");
+        let vessel = provider.provision(id.clone(), &prepared, Default::default()).await.unwrap();
+        assert_eq!(home_of(&vessel).await, made);
+        assert_eq!(fixture.agent.directory_owner(&made), Some(user(1002, 1003)));
+        let again = provider.provision(id.clone(), &prepared, Default::default()).await.unwrap();
+        assert_eq!(home_of(&again).await, made);
+        let launched = flotilla_resources::environment_records::LaunchFacts {
+            provider_descriptor: vessel.provider_descriptor(),
+            ..Default::default()
+        };
+        for restarted in [false, true] {
+            if restarted {
+                fixture.agent.restart();
+            }
+            let adopted = fixture.provider().adopt(&id, &input, &launched).await.unwrap();
+            assert_eq!(home_of(&adopted).await, made, "agent restarted: {restarted}");
+        }
+    }
+}
+
+// A home the crew's user can write to is the one it keeps, be it its image's or its spec's,
+// and an adopted vessel's spec still says which.
+#[tokio::test]
+async fn a_user_keeps_a_home_it_can_write_to() {
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
+    let [image, chosen] = ["image-home", "chosen-home"].map(|name| fixture.workspace.with_file_name(name));
+    for home in [&image, &chosen] {
+        std::fs::create_dir(home).unwrap();
+    }
+    fixture.agent.image_gives_home(&image);
+    let provider = fixture.provider();
+    for (id, chosen, expected) in [("image", None, &image), ("chosen", Some(&chosen), &chosen)] {
+        let mut input = mounted_as_1002();
+        input.cloud_sandbox.as_mut().unwrap().env.extend(chosen.map(|home| ("HOME".into(), home.display().to_string())));
+        let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+        let vessel = provider.provision(EnvironmentId::new(id), &prepared, Default::default()).await.unwrap();
+        assert_eq!(&home_of(&vessel).await, expected);
+        fixture.agent.restart();
+        let launched = flotilla_resources::environment_records::LaunchFacts {
+            provider_descriptor: vessel.provider_descriptor(),
+            ..Default::default()
+        };
+        let adopted = fixture.provider().adopt(&EnvironmentId::new(id), &input, &launched).await.unwrap();
+        assert_eq!(&home_of(&adopted).await, expected);
+        fixture.agent.restart();
+    }
+    assert!(!fixture.homes().exists(), "none is made");
+}
+
+// A crew that can be given no home it can write to is refused, naming its uid and its image,
+// and its vessel is destroyed: a home its spec names is not replaced, and one may fail to be made.
+#[tokio::test]
+async fn a_user_that_can_be_given_no_home_is_refused() {
+    for chosen in [Some("/nonexistent"), None] {
+        let fixture = Fixture::new();
+        fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
+        fixture.agent.image_gives_home("/nonexistent");
+        std::fs::write(fixture.homes(), "in the way").unwrap();
+        let provider = fixture.provider();
+        let mut input = mounted_as_1002();
+        input.cloud_sandbox.as_mut().unwrap().env.extend(chosen.map(|home| ("HOME".into(), home.into())));
+        let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+        let refused = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.err().expect("no home");
+        let error = refused.to_string();
+        let image = input.cloud_sandbox.unwrap().image;
+        assert!(error.contains(&format!("uid 1002 of image {image}")), "{error}");
+        assert_eq!(error.contains("HOME is set to `/nonexistent`"), chosen.is_some(), "{error}");
+        assert!(fixture.api.environments.lock().unwrap().is_empty(), "destroyed");
     }
 }
 
