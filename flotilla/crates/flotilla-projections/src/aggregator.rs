@@ -62,9 +62,8 @@ use crews::Crews;
 mod convoys;
 use convoys::{ConvoyKey, Convoys, ConvoysChanged, HeldConvoy};
 mod held_launches;
-use held_launches::HeldLaunches;
+use held_launches::{HeldLaunches, HolderId};
 mod readiness;
-use flotilla_resources::checkout_records::CheckoutHolder;
 use readiness::{apply_readiness_event, next_checkout_change, readiness_resources, HeldCheckouts};
 
 type RepositorySourceKey = (String, String, Option<flotilla_protocol::NodeId>);
@@ -156,7 +155,7 @@ pub struct Aggregator {
     hosts: BTreeMap<String, ResourceObject<flotilla_resources::Host>>,
     #[builder(skip)]
     fulfilment_kinds: BTreeMap<RepositorySourceKey, ReadResourceObject<FulfilmentKind>>,
-    /// Every checkout launch the engine holds at every home it follows, indexed by holder.
+    /// What is decided by of every checkout launch the engine holds at every home it follows.
     #[builder(skip)]
     held_launches: HeldLaunches,
     /// This home, as the engine's checkouts name it.
@@ -753,11 +752,15 @@ impl Aggregator {
     }
 
     /// The convoys whose engine launch is one of `holders`.
-    fn convoys_holding(&self, holders: &BTreeSet<CheckoutHolder>) -> Vec<ConvoyKey> {
+    fn convoys_holding(&self, holders: &BTreeSet<HolderId>) -> Vec<ConvoyKey> {
         if holders.is_empty() {
             return Vec::new();
         }
-        self.convoys.reads().filter(|(_, convoy)| holders.contains(&checkout_holder(convoy))).map(|(key, _)| key.clone()).collect()
+        self.convoys
+            .reads()
+            .filter(|(_, convoy)| holders.contains(&HolderId::of(&checkout_holder(convoy))))
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// The host `home` names: this host for this home, else the host its origin resolves to.
@@ -869,7 +872,7 @@ impl Aggregator {
 
     /// The checkouts the engine holds for `convoy`, at every home, by checkout name (#3108), as
     /// held here: projecting a convoy reads none.
-    fn held_checkouts(&self, convoy: &ConvoyRead) -> HeldCheckouts {
+    fn held_checkouts(&self, convoy: &ConvoyRead) -> HeldCheckouts<'_> {
         self.held_launches.held(&checkout_holder(convoy))
     }
 
@@ -1804,7 +1807,7 @@ impl Aggregator {
         // A checkout held for this convoy whose removal keeps failing is about the checkout, not
         // the convoy, so it is found by the convoy's held checkouts.
         let failing_removal = checkouts.iter().flat_map(BTreeMap::values).filter_map(|launch| {
-            let subject = AttentionSubject::Checkout { host: launch.home.clone(), checkout: launch.checkout_name().to_owned() };
+            let subject = AttentionSubject::Checkout { host: launch.home().to_owned(), checkout: launch.checkout_name().to_owned() };
             self.attentions.iter().find(|open| open.sender == Sender::Teardown && open.subject == subject)
         });
         let attention_demand = attentions
@@ -1952,7 +1955,7 @@ impl Aggregator {
         convoy_ref: &ResourceRef,
         convoy: &ConvoyRead,
         definition: &VesselRequirement,
-        checkouts: &HeldCheckouts,
+        checkouts: &HeldCheckouts<'_>,
     ) -> VesselRow {
         let state = convoy.work.get(&definition.name);
         let crew_work = convoy.crew.get(&definition.name);
@@ -3933,7 +3936,7 @@ mod tests {
         records: Vec<flotilla_resources::checkout_records::CheckoutLaunch>,
     ) {
         aggregator.engine_checkout_home = Some(home.to_owned());
-        aggregator.held_launches.hold(records);
+        aggregator.held_launches.load(records);
         aggregator.refresh_origin_hosts();
         aggregator.rebuild_checkout_rows().await.expect("checkout rows");
     }
