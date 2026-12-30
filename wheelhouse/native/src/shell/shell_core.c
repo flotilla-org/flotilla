@@ -8177,6 +8177,29 @@ NO_OPTIMIZE_BEGIN
 #endif
 
 internal void
+rd_claim_text_input(WM_TextInput *input)
+{
+  RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
+  // Arranging takes every key, and typed text with them.
+  if(ws == &rd_nil_window_state || (ws->arrange && wheelhouse_arrange_state(ws->arrange).arranging)) { return; }
+  ws->text_input = *input;
+  ws->text_input_claimed = 1;
+}
+
+internal void
+rd_forget_text_input(void *user)
+{
+  for(RD_WindowState *ws = rd_state ? rd_state->first_window_state : &rd_nil_window_state;
+      ws && ws != &rd_nil_window_state; ws = ws->order_next)
+  {
+    if(ws->text_input.user != user) { continue; }
+    ws->text_input_claimed = 0;
+    MemoryZeroStruct(&ws->text_input);
+    wm_window_set_text_input(ws->os, 0);
+  }
+}
+
+internal void
 rd_window_frame(void)
 {
   Temp scratch = scratch_begin(0, 0);
@@ -8204,6 +8227,7 @@ rd_window_frame(void)
     ws->menu_bar_key_held = 0;
   }
   ws->window_temporarily_focused_ipc = 0;
+  ws->text_input_claimed = 0;
   ui_select_state(ws->ui);
   RD_ThemeColorArray theme_colors = rd_theme_colors_from_user_project(scratch.arena);
   
@@ -11495,6 +11519,8 @@ rd_window_frame(void)
   ws->frames_alive += 1;
   ws->last_window_rect = wm_window_facts(ws->os)->client_rect;
   uishell_sidebar_store_frame_end(ws);
+  wm_window_set_text_input(ws->os, ws->text_input_claimed ? &ws->text_input : 0);
+  if(!ws->text_input_claimed) { MemoryZeroStruct(&ws->text_input); }
 
   ProfEnd();
   scratch_end(scratch);

@@ -35,6 +35,8 @@ internal Rng2F32 wm_window_popup_rect(WM_Window popup) { return wm_backend->wind
 internal B32 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity) { return wm_backend->window_popup_blur(popup, rect, radius, opacity); }
 internal B32 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count) { return wm_backend->window_popup_input(popup, rects, count); }
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner) { return wm_backend->window_popup_bounds(owner); }
+internal void wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos) { return wm_backend->window_open_text_menu(window, menu, pos); }
+internal void wm_window_set_text_input(WM_Window window, WM_TextInput *input) { return wm_backend->window_set_text_input(window, input); }
 internal WM_MonitorArray wm_push_monitors_array(Arena *arena) { return wm_backend->push_monitors_array(arena); }
 internal WM_Monitor wm_primary_monitor(void) { return wm_backend->primary_monitor( ); }
 internal String8 wm_name_from_monitor(Arena *arena, WM_Monitor monitor) { return wm_backend->name_from_monitor(arena, monitor); }

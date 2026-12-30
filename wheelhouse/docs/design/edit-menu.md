@@ -9,7 +9,8 @@ Terminal View supports local selection Copy, structured Paste, Select All and
 Clear Selection. Terminal Select All covers the **current rendered viewport**;
 shared history selection is deferred to [cleat#300](https://github.com/flotilla-org/cleat/issues/300).
 Clear Selection has no default shortcut and does not reserve Escape. Terminal
-output cannot be cut. Undo/Redo remain disabled until a real editor supports them.
+output cannot be cut. Undo/Redo are enabled for a text field that has something to undo or redo
+(`UIShell_TextField`), and for nothing else.
 Unavailable commands are rejected at dispatch as well as shown disabled in menus.
 
 On macOS, terminal host shortcuts are Cmd-C/V/A. On Linux and Windows they are

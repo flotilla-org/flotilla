@@ -174,6 +174,7 @@ pub static DEFAULTS: &[DefaultShortcut] = &[
     everywhere("tab_settings", "main+alt+t"),
     everywhere("undo", "main+z"),
     everywhere("redo", "main+y"),
+    everywhere("redo", "main+shift+z"),
     everywhere("go_back", "alt+left"),
     everywhere("go_forward", "alt+right"),
     everywhere("open_palette", "f1"),

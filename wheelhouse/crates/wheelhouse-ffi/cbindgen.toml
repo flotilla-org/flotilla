@@ -93,7 +93,7 @@ typedef struct BinnacleGrid BinnacleGrid;"""
 "PickerRowView" = "WheelhousePickerRow"
 "PickerTroubleView" = "WheelhousePickerTrouble"
 "PickerView" = "WheelhousePicker"
-# wheelhouse-text's output arrays, which wh_text_layout writes as they are.
+# rigging-text's output arrays, which wh_text_layout writes as they are.
 "Line" = "WhTextLine"
 "Run" = "WhTextRun"
 "Glyph" = "WhTextGlyph"
@@ -109,7 +109,7 @@ exclude = ["Family", "Dir", "HostKind", "ItemView", "Rule", "SubjectVerb"]
 [parse]
 # The text arrays and spatial pose are shared with Rust consumers.
 parse_deps = true
-include = ["wheelhouse-text", "wheelhouse-core"]
+include = ["rigging-text", "wheelhouse-core"]
 
 [fn]
 sort_by = "None"

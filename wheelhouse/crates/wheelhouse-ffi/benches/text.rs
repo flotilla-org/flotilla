@@ -1,6 +1,5 @@
-//! wheelhouse-text's resize sweep and streaming tail through wh_text_layout,
+//! rigging-text's resize sweep and streaming tail through wh_text_layout,
 //! with the input's conversion and the copy into an arena the host owns.
-#[path = "../../wheelhouse-text/benches/common/mod.rs"]
 mod common;
 use std::{ffi::c_void, mem::MaybeUninit, ptr, time::Instant};
 

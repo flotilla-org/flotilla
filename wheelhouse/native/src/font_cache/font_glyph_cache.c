@@ -337,6 +337,7 @@ fnt_glyph_from_params(FNT_GlyphCache *cache, FNT_GlyphParams *params)
       page_index = fnt_glyph_atlas_alloc(cache, kind, padded, &p);
     }
     result.kind = kind;
+    result.inked = raster.inked;
     result.left = raster.left;
     result.top = raster.top;
     if(page_index >= 0)

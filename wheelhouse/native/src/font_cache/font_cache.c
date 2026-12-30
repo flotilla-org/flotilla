@@ -1347,6 +1347,7 @@ fnt_glyph_backend_rasterize(void *user, Arena *arena, FNT_GlyphKey *key, FNT_Gly
   fp_params.coords = params->coords;
   fp_params.coord_count = params->coord_count;
   fp_params.embolden = !!(key->synthesis & FNT_GlyphSynthesis_Embolden);
+  fp_params.smoothed = !!(key->synthesis & FNT_GlyphSynthesis_Smoothed);
   fp_params.skew = (F32)key->skew_64/64.f;
   fp_params.flags = FP_RasterFlag_Smooth | (key->hinting == FNT_GlyphHinting_Vertical ? FP_RasterFlag_Hinted : 0);
   FP_GlyphRaster raster = fp_raster_glyph(arena, fnt_handle_from_tag(key->tag), &fp_params);
@@ -1356,6 +1357,15 @@ fnt_glyph_backend_rasterize(void *user, Arena *arena, FNT_GlyphKey *key, FNT_Gly
   result.left = raster.left;
   result.top = raster.top;
   result.pixels = raster.pixels;
+  if(result.kind == FNT_GlyphKind_Mask && (key->synthesis & FNT_GlyphSynthesis_Label) && raster.pixels != 0)
+  {
+    U64 count = (U64)raster.dim.x*(U64)raster.dim.y;
+    result.kind = FNT_GlyphKind_Color;
+    result.inked = 1;
+    result.pixels = push_array(arena, U8, count*4);
+    MemorySet(result.pixels, 255, count*4);
+    for(U64 i = 0; i < count; i += 1) { result.pixels[i*4 + 3] = raster.pixels[i]; }
+  }
   return result;
 }
 

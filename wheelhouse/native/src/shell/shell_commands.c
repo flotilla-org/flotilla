@@ -48,6 +48,8 @@ uishell_edit_command_enabled(String8 name, RD_WindowState *ws)
     return state->edit_owner_enabled && state->edit_owner_enabled(state->edit_owner_user, name);
   }
   if(str8_match(name, str8_lit("paste"), 0) || str8_match(name, str8_lit("select_all"), 0)) { return 1; }
+  if(str8_match(name, str8_lit("undo"), 0)) { return state->edit_owner_undo; }
+  if(str8_match(name, str8_lit("redo"), 0)) { return state->edit_owner_redo; }
   return (str8_match(name, str8_lit("copy"), 0) || str8_match(name, str8_lit("cut"), 0)) && state->edit_owner_selection;
 }
 
@@ -240,9 +242,7 @@ uishell_dispatch_app_command(String8 name)
       }
     }
   }
-  else if(str8_match(name, str8_lit("undo"), 0) ||
-          str8_match(name, str8_lit("redo"), 0) ||
-          str8_match(name, str8_lit("go_back"), 0) ||
+  else if(str8_match(name, str8_lit("go_back"), 0) ||
           str8_match(name, str8_lit("go_forward"), 0))
   {
     // Reserved app-level command names. No shell-global behavior yet.
@@ -565,6 +565,16 @@ uishell_dispatch_ui_event_command(String8 name)
   {
     event.kind = UI_EventKind_Edit;
     event.flags = UI_EventFlag_Copy|UI_EventFlag_Delete;
+  }
+  else if(str8_match(name, str8_lit("undo"), 0))
+  {
+    event.kind = UI_EventKind_Edit;
+    event.flags = UI_EventFlag_Undo;
+  }
+  else if(str8_match(name, str8_lit("redo"), 0))
+  {
+    event.kind = UI_EventKind_Edit;
+    event.flags = UI_EventFlag_Redo;
   }
   else if(str8_match(name, str8_lit("paste"), 0))
   {
