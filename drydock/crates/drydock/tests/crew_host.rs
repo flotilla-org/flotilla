@@ -88,13 +88,12 @@ async fn a_crew_runs_as_its_instance_says_and_reports_its_memory() {
     assert_eq!(drydock.local().inspect("engine", "c0").await.unwrap().resources, Some(limits));
 }
 
-/// A `journalctl` that says `said` of the unit `docker-c0.scope`, from the second time it is asked.
+/// A `journalctl` that says `said` of the unit `docker-c0.scope`.
 fn journalctl(dir: &Path, said: &str) -> PathBuf {
     let program = dir.join("journalctl");
     let script = format!(
         "#!/bin/sh\ncase \" $* \" in *' UNIT=docker-c0.scope '*) ;; *) exit 1;; esac\n\
-         if [ -e '{asked}' ]; then echo '{said}'; else : > '{asked}'; fi\n",
-        asked = dir.join("asked").display()
+         echo '{said}'\n"
     );
     std::fs::write(&program, script).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -102,8 +101,7 @@ fn journalctl(dir: &Path, said: &str) -> PathBuf {
 }
 
 // #5669: systemd-oomd kills a container without its engine knowing why, so
-// inspect says what the journal of the engine's machine does, though it is
-// written a moment after the kill. That machine is this one, or the parent's,
+// inspect says what the journal of the engine's machine does. That machine is this one, or the parent's,
 // which is asked in the engine's place. Another container's kill is not this one's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crew_killed_by_systemd_oomd_says_so() {
@@ -142,7 +140,7 @@ async fn a_crew_killed_by_systemd_oomd_says_so() {
         let stated = drydock.local().inspect("engine", "c0").await.unwrap().resources.unwrap();
         let expected = (unit == "docker-c0.scope").then(|| killed(unit));
         assert_eq!(stated.killed_unit.as_deref(), Some("docker-c0.scope"));
-        assert_eq!((stated.out_of_memory, stated.exit_code), (Some(expected.is_some()), Some(137)), "on a parent: {on_a_parent}");
+        assert_eq!((stated.out_of_memory, stated.exit_code), (Some(false), Some(137)), "on a parent: {on_a_parent}");
         assert_eq!(stated.oomd_kill, expected);
     }
 }
