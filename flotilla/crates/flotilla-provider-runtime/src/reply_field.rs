@@ -11,19 +11,14 @@ use serde::{
 
 /// One field, whatever the forge put there: a value of another type is that field's loss and not
 /// the whole reply's. A struct of these takes `#[serde(default)]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Field<T> {
+    #[default]
     Absent,
     Null,
     /// Of another type than the one read here.
     Other,
     Value(T),
-}
-
-impl<T> Default for Field<T> {
-    fn default() -> Self {
-        Self::Absent
-    }
 }
 
 impl<T> Field<T> {

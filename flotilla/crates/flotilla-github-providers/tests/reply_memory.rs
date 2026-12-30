@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_forge_github::{
     forge_budget::{BudgetedRunner, ForgeBudgets},
-    github::{GhApi, GhApiClient},
+    github::GhApiClient,
 };
 use flotilla_github_providers::{change_request::GitHubChangeRequest, issue_tracker::GitHubIssueProvider};
 use flotilla_issue_tracker::IssueProvider;
