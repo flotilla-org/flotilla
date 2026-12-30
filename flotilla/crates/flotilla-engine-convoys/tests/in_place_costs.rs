@@ -301,7 +301,7 @@ async fn provisioned_costs() {
     });
     measure("a convoy's vessels, of every one held", 1, || vessels.every_of(&[asked[0].0.clone()].into()).expect("listed").len());
     let checkouts = reads.checkouts().expect("checkouts");
-    measure("the checkouts in an environment, whole", 1, || checkouts.in_environment("env-0-0", None).expect("read").len());
+    measure("the checkouts in an environment, whole", 1, || checkouts.in_environment("env-0-0", None).expect("read").found.len());
     measure("every checkout, whole", 1, || checkouts.every().expect("listed").len());
     let accounts = EngineAccounts::open(Arc::clone(busy.service()), Arc::new(PausedClock::start())).expect("accounts");
     let answer = |of: &(String, &str)| ready(accounts.convoy_bindings("flotilla", &of.0, false)).expect("read").len();

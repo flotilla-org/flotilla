@@ -58,6 +58,8 @@ struct Harness {
     dir: tempfile::TempDir,
     gateway: Arc<Gateway>,
     host: tokio::task::JoinHandle<()>,
+    /// Ends the host, its open connections included.
+    host_away: Arc<tokio::sync::Notify>,
     api: Arc<Daemon>,
     id: String,
 }
@@ -78,8 +80,10 @@ impl Harness {
         let token = dir.path().join("token");
         let server = rigging_http_serve::TcpServer::bind("127.0.0.1:0".parse().unwrap(), &token).await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
+        let host_away = Arc::new(tokio::sync::Notify::new());
+        let away = host_away.clone().notified_owned();
         let host = tokio::spawn(async move {
-            drydock_host::Host::new(drydock_host::reference::registry()).serve_bound_tcp(server, std::future::pending()).await.unwrap();
+            drydock_host::Host::new(drydock_host::reference::registry()).serve_bound_tcp(server, away).await.unwrap();
         });
         let text = format!(
             "[providers.{PROVIDER}]\nmodule='reference'\ncredential={{env='PATH'}}\nimage='image@sha256:{a}'\n\
@@ -105,7 +109,7 @@ impl Harness {
         // drydockd's own API, called in process: the routes are thin over it.
         let api = Daemon::start_with_seams(Config::parse(&text).unwrap(), &run, run.join("keys"), vec![option], seams).await.unwrap();
         let id = api.launch(PROVIDER, &Default::default()).await.unwrap().id;
-        Self { dir, gateway, host, api, id }
+        Self { dir, gateway, host, host_away, api, id }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -265,6 +269,32 @@ async fn a_provider_that_does_not_declare_capture_is_refused() {
     let refused = h.api.put_egress(PLAIN, &h.id, &request).await;
     let Err(drydock::client::Error::Protocol(ProtocolError::Refused { reason })) = refused else { panic!("{refused:?}") };
     assert!(reason.contains("transparent_proxy"), "{reason}");
+}
+
+// While the provider's host is away nothing it can do is known, so capture and an exposure are
+// answered as not ready, never refused as undeclared.
+#[tokio::test]
+async fn a_host_that_is_away_is_not_a_provider_that_cannot_capture() {
+    let h = Harness::start().await;
+    h.host_away.notify_one();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while h.api.provider(PROVIDER).await.unwrap().readiness == Readiness::Ready {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the host is seen to be away");
+    let upstream = h.path("proxy.sock").to_string_lossy().into_owned();
+    let request = EgressCaptureRequest {
+        upstream: EgressUpstream::Unix(upstream.clone()),
+        ca_pem: "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n".into(),
+        proxy_authorization: Secret::new(CREDENTIAL),
+    };
+    let captured = h.api.put_egress(PROVIDER, &h.id, &request).await;
+    assert!(matches!(captured, Err(drydock::client::Error::NotReady(_))), "{captured:?}");
+    let target = InwardRequest { target: InwardTarget::Unix(upstream) };
+    let exposed = h.api.put_inward(PROVIDER, &h.id, "crew", &target).await;
+    assert!(matches!(exposed, Err(drydock::client::Error::NotReady(_))), "{exposed:?}");
 }
 
 /// The next egress event on the stream.

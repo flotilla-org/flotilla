@@ -84,7 +84,7 @@ fn awaiting_kind(
         (_, Some(_)) if flotilla_resources::outside_session(inbox).is_some() => Some(flotilla_resources::QUESTION_KIND),
         // A stalled crew's supervision is a stall, whatever it expects back.
         (_, Some(_)) => Some(flotilla_resources::STALL_KIND),
-        (IntentExpectation::Reply, None) => Some(flotilla_resources::REPLY_KIND),
+        (IntentExpectation::Reply, None) => Some("reply"),
         (IntentExpectation::Outcome { .. }, None) => Some("outcome"),
     }
 }
@@ -921,7 +921,6 @@ impl CrewService {
                             .or_else(|| session.and_then(CrewSession::attention_reason)),
                     )
                     .maybe_attention(session.and_then(|session| session.attention(agent.as_ref())))
-                    .maybe_waiting_for(convoy.notes.waiting_for(&context.vessel, &process.role))
                     .maybe_adapter(crew.map(|crew| crew.adapter.clone()))
                     .maybe_model(crew.and_then(|crew| crew.model.clone()))
                     .maybe_stance(crew.map(|crew| crew.stance.clone()))
@@ -933,12 +932,10 @@ impl CrewService {
         members.extend(flotilla_agent::adapter::other_vessel_members(vessels, &context.vessel).into_iter().map(|member| {
             let vessel = member.vessel.clone().expect("another vessel's member names its vessel");
             let work = convoy.seat(&vessel, &member.role);
-            let waiting_for = convoy.notes.waiting_for(&vessel, &member.role);
             CrewListMember::builder()
                 .role(member.role)
                 .kind(if member.is_agent { "agent" } else { "tool" }.to_string())
                 .state(work.map_or(member.state, |work| format!("{:?}", work.phase).to_lowercase()))
-                .maybe_waiting_for(waiting_for)
                 .vessel(vessel)
                 .build()
         }));

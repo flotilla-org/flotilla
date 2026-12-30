@@ -74,7 +74,7 @@ async fn sync_work_rows(case: &Case) {
 
 /// The coder declares a promise for change request `number` and brings it to `state`: submitted,
 /// accepted by verdict, or retracted.
-pub(super) async fn coder_promise(case: &Case, number: u64, state: PromiseState) {
+async fn coder_promise(case: &Case, number: u64, state: PromiseState) {
     let engine = case.home.engine();
     let id = &format!("pr-{number}");
     let declare = PromiseOperation::Declare { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew };

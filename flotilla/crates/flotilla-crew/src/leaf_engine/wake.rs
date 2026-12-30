@@ -31,9 +31,7 @@ use tokio::sync::{broadcast, OnceCell};
 
 use super::schedule::StallSchedule;
 use super::sources::{change_request_sources, freshest_change_requests};
-use super::stalls::{
-    declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway, submitted_change_requests,
-};
+use super::stalls::{declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway};
 use super::{EpisodeKeyFields, LeafSubscriptionRow, LeafSubscriptionTable, LeafWatcher, UnableEvidenceKey};
 use flotilla_resources::{queued_message_evidence, queued_session_evidence, queued_turn_session};
 
@@ -328,7 +326,7 @@ impl ReconcilerWake {
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Changed { name, origin }) => {
                         schedule.session_changed(&(name.clone(), origin.clone()));
                         // An agent's session is named by its launch.
-                        let selected: Option<HashSet<String>> = match crew_sessions::named(self.subscriptions.inner.lifecycle_reads.as_ref(), launched(&name)) {
+                        let selected = match crew_sessions::named(self.subscriptions.inner.lifecycle_reads.as_ref(), launched(&name)) {
                             Ok(launches) => {
                                 let running = launches.into_iter().filter(|launch| launch.agent_session() == Some((name.clone(), origin.clone())));
                                 Some(running.filter_map(|launch| launch.holder().map(|holder| holder.convoy.clone())).collect())
@@ -339,9 +337,6 @@ impl ReconcilerWake {
                                 None
                             }
                         };
-                        // A session no crew runs in may be the one a waiting crew asked: its end
-                        // ends the wait.
-                        let selected = selected.map(|selected| if selected.is_empty() { waiting(&convoys) } else { selected });
                         self.seats_changed(&mut schedule, &convoys, selected).await;
                     }
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Heard { origin }) => schedule.heard(&origin),
@@ -1031,13 +1026,7 @@ impl ReconcilerWake {
                 None => index.by_convoy.keys().chain(convoys.keys()).cloned().collect(),
             };
             for name in names {
-                let mut records = dependencies.remove(&name).unwrap_or_default();
-                // Whether a submitted change request's checks run decides whether its seat waits,
-                // though no row reads them.
-                if let Some(convoy) = convoys.get(&name).filter(|convoy| !convoy.is_over()) {
-                    records.extend(submitted_change_requests(convoy, &forges).filter_map(|(_, _, request)| record_name(&request)));
-                }
-                index.replace(&name, records);
+                index.replace(&name, dependencies.remove(&name).unwrap_or_default());
             }
         }
         let existing = if let Some(names) = selected {
@@ -1422,11 +1411,6 @@ fn watcher_convoy(watcher: &LeafWatcher) -> Option<&str> {
 /// supervision.
 fn stalled(convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
     convoys.values().filter(|convoy| !convoy.notes.stalls.is_empty()).map(|convoy| convoy.name().to_owned()).collect()
-}
-
-/// The convoys with a crew that waits for something outside them.
-fn waiting(convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
-    convoys.values().filter(|convoy| !convoy.notes.waiting.is_empty()).map(|convoy| convoy.name().to_owned()).collect()
 }
 
 async fn affected_rows<T: flotilla_resources::Resource>(

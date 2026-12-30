@@ -12,7 +12,6 @@ use flotilla_resources::canonical_placement_host_ref_from_sources;
 use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder};
 use flotilla_resources::LifecycleAuthority;
 use flotilla_resources::{
-    convoy_reads,
     crew_sessions::{self, CrewSession, CrewState},
     Host as ResourceHost, HostStatus as ResourceHostStatus, ReadResourceObject, ResourceProvenance,
 };
@@ -313,9 +312,6 @@ impl FleetService {
             };
             let agent = crew_sessions::agent_view(lifecycles, session);
             let attention = session.attention(agent.as_ref());
-            // This home's notes alone say it; another home's convoy has none here, and an ended one none.
-            let read = convoy_reads::get(lifecycles, &convoy).ok().flatten();
-            let waiting_for = session.work().and_then(|work| read?.notes.waiting_for(work, session.role()));
             let convoy_key = (namespace.to_owned(), convoy.clone());
             let host = if let Some(origin_root) = &remote_origin {
                 // The origin may arrive before its host summary. Wait for the mapping instead of exposing a phantom host.
@@ -348,7 +344,6 @@ impl FleetService {
                     .crew_state(session_status_label(session.state()))
                     .surface_state(surface_by_convoy.get(&convoy_key).copied().unwrap_or_default())
                     .maybe_attention(attention)
-                    .maybe_waiting_for(waiting_for)
                     .host(host)
                     .maybe_placement_decision(placement_by_convoy.get(&convoy_key).cloned())
                     .namespace(namespace.to_owned())

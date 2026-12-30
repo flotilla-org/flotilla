@@ -1277,18 +1277,13 @@ impl MessagePrimitives {
     /// another's, read from the log: a message's name is its address, under its inbox's.
     pub fn inbox_changes(&self) -> Result<futures::stream::BoxStream<'static, flotilla_messaging::InboxChange>, ResourceError> {
         use futures::StreamExt;
-        let kinds = [
-            <Resource<Message> as StoredKind>::CODE,
-            <Resource<flotilla_state_machines::machines::awaiting_reply::AwaitingReply> as StoredKind>::CODE,
-        ];
-        let watch = flotilla_engine_store::watch::EngineWatch::start(Arc::clone(&self.service), kinds)
+        let watch = flotilla_engine_store::watch::EngineWatch::start(Arc::clone(&self.service), [<Resource<Message> as StoredKind>::CODE])
             .map_err(|error| ResourceError::other(format!("Message inbox changes: {error}")))?;
-        let open = Arc::clone(self.awaiting.open_records());
-        Ok(futures::stream::unfold((watch, open), |(mut watch, open)| async move {
+        Ok(futures::stream::unfold(watch, |mut watch| async move {
             loop {
                 watch.woken().await;
-                if let Some(change) = inbox_change(watch.take(), &open) {
-                    return Some((change, (watch, open)));
+                if let Some(change) = inbox_change(watch.take()) {
+                    return Some((change, watch));
                 }
             }
         })
@@ -2059,28 +2054,6 @@ impl MessagePrimitives {
             }
         }
         Ok(self.roles(namespace).await?.person_role_of(inbox).map(str::to_owned))
-    }
-
-    /// The people `seat`, an old crew address, awaits a reply from, as
-    /// [`flotilla_messaging::EngineMessages::awaited_people`] gives them.
-    pub async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
-        let sender = self.inbox_for(namespace, seat).await?;
-        let mut people = BTreeSet::new();
-        for record in self.awaiting.open_from(&sender)? {
-            let spec = record.spec();
-            if &*spec.kind != awaiting::REPLY {
-                continue;
-            }
-            if flotilla_resources::outside_session(&spec.recipient).is_some() {
-                // One that ended, or is no longer held, replies to nothing.
-                if self.outside_session(&spec.recipient)?.is_some_and(|session| !session.ended) {
-                    people.insert(spec.recipient.to_string());
-                }
-            } else {
-                people.extend(self.person_holding(namespace, &spec.recipient).await?);
-            }
-        }
-        Ok(people.into_iter().collect())
     }
 
     /// Admits an intent at this home, its receiver's: maps it onto the engine spec and enqueues it
@@ -3158,9 +3131,6 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     async fn end_questions(&self, namespace: &str, seats: &[String], reason: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::end_questions(self, namespace, seats, reason).await
     }
-    async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
-        MessagePrimitives::awaited_people(self, namespace, seat).await
-    }
     fn open_questions(&self) -> Result<Vec<flotilla_messaging::SessionQuestion>, String> {
         MessagePrimitives::open_questions(self)
     }
@@ -3206,28 +3176,12 @@ impl flotilla_messaging::CharterNotices for EngineCharterNotices {
     }
 }
 
-/// The inboxes one pass's followed Messages were written to, with the inbox of each sender whose
-/// awaited reply was recorded or ended; every inbox once a home must be read again, or a name is
-/// no message address.
-fn inbox_change(
-    followed: Vec<flotilla_engine_store::follow::Followed>,
-    open: &awaiting::OpenAwaiting,
-) -> Option<flotilla_messaging::InboxChange> {
+/// The inboxes one pass's followed Messages were written to; every inbox once a home must be
+/// read again, or a name is no message address.
+fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Option<flotilla_messaging::InboxChange> {
     let mut touched = BTreeSet::new();
     for followed in followed {
         let inbox = match followed {
-            flotilla_engine_store::follow::Followed::Changed(identity)
-                if identity.kind == <Resource<flotilla_state_machines::machines::awaiting_reply::AwaitingReply> as StoredKind>::CODE =>
-            {
-                match open.awaiting_reply(&identity.home, &identity.name) {
-                    Ok(None) => continue,
-                    Ok(sender) => sender,
-                    Err(error) => {
-                        tracing::debug!(record = %identity.name, %error, "whose awaited reply changed does not read");
-                        return Some(flotilla_messaging::InboxChange::Rescanned);
-                    }
-                }
-            }
             flotilla_engine_store::follow::Followed::Changed(identity) => {
                 identity.name.parse::<Address>().ok().filter(|name| name.kind() == AddressKind::Message).and_then(|name| name.parent())
             }

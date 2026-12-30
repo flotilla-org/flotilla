@@ -276,13 +276,6 @@ pub trait EngineMessages: Send + Sync {
     fn open_questions(&self) -> Result<Vec<SessionQuestion>, String> {
         Ok(Vec::new())
     }
-    /// The people `seat` (a crew role address) homed here sent a message expecting a reply they have
-    /// not given: a person by the role they hold, or the session flotilla did not start that they
-    /// work in. A stall's supervision is not among them.
-    async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
-        let _ = (namespace, seat);
-        Ok(Vec::new())
-    }
     /// The session at `session`, one flotilla did not start; none when this replica holds none.
     fn outside_session(&self, session: &flotilla_address::Address) -> Result<Option<OutsideSession>, String> {
         let _ = session;

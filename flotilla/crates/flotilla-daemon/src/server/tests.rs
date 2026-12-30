@@ -2444,8 +2444,6 @@ async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
         crew_verb("convoy.resume", Kind::Convoy, &[Started, Supervised]),
         crew_verb("convoy.explain", Kind::Convoy, &[Own, Started, Supervised]),
         crew_verb("convoy.crew", Kind::Convoy, &[Own, Supervised]),
-        crew_verb("convoy.session_logs", Kind::Convoy, &[Own, Supervised]),
-        crew_verb("convoy.session_log", Kind::Convoy, &[Own, Supervised]),
     ];
     for (of, allowed) in [("target", true), ("foreign", false)] {
         let subject = convoy_subject(&current_launch(&daemon, of));

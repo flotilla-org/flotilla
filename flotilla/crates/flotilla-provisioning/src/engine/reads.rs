@@ -12,7 +12,7 @@ use std::{
 
 use flotilla_engine_store::store::{MemoryReading, StoreError, StoreHandle};
 use flotilla_engine_store::{
-    unreadable::Selected,
+    unreadable::{Selected, Unreadable},
     views::{Found, ResourceLog, ViewRead, Views},
 };
 use flotilla_resources::{
@@ -480,8 +480,12 @@ impl StoreReads {
 
 /// Every record of `kinds` held here, at any home, that this build cannot decode.
 pub fn unreadable_of(read: &ViewRead, kinds: &[KindCode]) -> Vec<UnreadableRecord> {
-    let held = kinds.iter().flat_map(|kind| read.every_unreadable(*kind));
-    held.map(|held| UnreadableRecord {
+    kinds.iter().flat_map(|kind| read.every_unreadable(*kind)).map(|held| unreadable_record(held)).collect()
+}
+
+/// `held` as its readers see it.
+pub(crate) fn unreadable_record(held: &Unreadable) -> UnreadableRecord {
+    UnreadableRecord {
         kind: held.kind.clone(),
         code: held.identity.kind,
         name: held.identity.name.clone(),
@@ -492,8 +496,7 @@ pub fn unreadable_of(read: &ViewRead, kinds: &[KindCode]) -> Vec<UnreadableRecor
         created_at: Some(held.created_at.to_datetime()),
         texts: held.texts.clone(),
         sets: held.sets.clone(),
-    })
-    .collect()
+    }
 }
 
 /// How a scan of a home's launches takes one that does not read.

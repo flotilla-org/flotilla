@@ -1859,7 +1859,6 @@ mod settlement;
 mod stalls_supervision;
 mod subscriptions;
 mod turn_delivery;
-mod waiting;
 
 mod landing_stalls;
 

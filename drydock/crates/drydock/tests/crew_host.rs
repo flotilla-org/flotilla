@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tender_support::{eventually, private_dir};
@@ -378,4 +378,25 @@ async fn conformance_checks_who_owns_a_mount() {
         let options = json!({"storage": storage, "storage_owner": {"uid": uid, "gid": 0}});
         assert_eq!(failing(&drydock.vendor(), "engine", &[Scenario::Storage], options).await, expected);
     }
+}
+
+// flotilla#5673: a provision that ends between making its container and starting it leaves one that
+// never ran. The next provision of its label starts that container, and makes no second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_container_made_and_never_started_is_started_by_the_next_provision() {
+    let engine = Engine { failed_starts: Arc::new(Mutex::new(1)), ..Default::default() };
+    let (drydock, _dir) = over(&engine, "").await;
+    let client = drydock.local();
+    let status = || engine.containers.lock().unwrap().iter().map(|c| c["State"]["Status"].clone()).collect::<Vec<_>>();
+    make(&client, "crew", json!([])).await;
+    assert_eq!(status(), ["created"]);
+    make(&client, "crew", json!([])).await;
+    assert_eq!(status(), ["running"], "the container it had made");
+
+    // One the engine did not give its limits was refused by its maker, and stays unstarted.
+    engine.becomes(0, json!({"Status": "created"}));
+    engine.containers.lock().unwrap()[0]["HostConfig"]["Memory"] = json!(0);
+    let refused = make(&client, "crew", json!([])).await;
+    assert!(refused.is_none(), "its container is left: {refused:?}");
+    assert_eq!(status(), ["created"], "and not started");
 }

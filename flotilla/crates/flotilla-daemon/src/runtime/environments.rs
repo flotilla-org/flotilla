@@ -329,6 +329,7 @@ pub(super) async fn reconcile_provisioned_environment(
         Ok(agent) => (Some(agent), None),
         Err(reason) => {
             // Before it is registered: a launch that finds it registered finds its agent silent.
+            let reason = reason.to_string();
             state.agent_silent(&env_id, &reason);
             (None, Some(reason))
         }
@@ -460,7 +461,7 @@ async fn judge_cloud_environment(
                     match handle.reach_agent().await {
                         Ok(_) => state.agent_answers(&id),
                         Err(reason) => {
-                            state.agent_silent(&id, &reason);
+                            state.agent_silent(&id, &reason.to_string());
                             warn!(environment = %environment.name, %reason, "environment's agent does not answer; will retry");
                         }
                     }
@@ -629,9 +630,13 @@ pub(super) async fn mark_lost_environment(
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;
-    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches)
+    // One that does not read may hold work too: it is named by its path, or by its name where that
+    // does not read either.
+    let unread = launches.unreadable.into_iter().map(|launch| launch.texts.get("path").cloned().unwrap_or(launch.name));
+    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches.found)
         .into_values()
         .filter_map(|checkout| checkout.path().map(str::to_owned))
+        .chain(unread)
         .collect();
     retained_paths.sort();
     retained_paths.dedup();

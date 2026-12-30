@@ -6,7 +6,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
-use flotilla_environment::environment::{ObservationState, ProviderObservation, ProvisionedEnvironment, ProvisionedMount};
+use flotilla_environment::environment::{ObservationState, ProviderObservation, ProvisionedEnvironment, ProvisionedMount, VesselError};
 use flotilla_protocol::{qualified_path::HostId, ImageId};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_replay_testkit::testing::MockRunner;
@@ -420,7 +420,7 @@ impl ProvisionedEnvironment for VesselHandle {
     async fn observe(&self) -> ProviderObservation {
         ProviderObservation::new(ObservationState::Running)
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         Ok(HashMap::new())
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {

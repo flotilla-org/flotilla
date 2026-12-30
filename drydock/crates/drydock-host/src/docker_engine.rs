@@ -512,6 +512,23 @@ impl DockerEngine {
         }
         self.url(&[&["containers", id][..], rest].concat())
     }
+    /// Starts the container made as `id`, unless it already runs, and answers it as it then is.
+    async fn started(&self, id: &str, c: &Credentials) -> std::result::Result<Environment, ProvisionFailure> {
+        let left = |e: ProtocolError, doing: &str| ProvisionFailure::made(e.context(doing), &self.name, id);
+        let start = self.container_url(id, &["start"])?;
+        let operation = operation(&Method::POST, &start);
+        let started = self.api.send(Method::POST, start, Body::None, c, true, &[]).await.and_then(|response| match response.status() {
+            // Another provision of its label started it.
+            reqwest::StatusCode::NOT_MODIFIED => Ok(()),
+            _ => self.api.answer::<IgnoredAny>(&operation, &response).map(drop),
+        });
+        started.map_err(|e| left(e, "starting the container"))?;
+        let found = match self.container(id, c).await {
+            Ok(container) => self.inspected(container, c).await,
+            Err(e) => Err(e),
+        };
+        found.map_err(|e| left(e, "inspecting the started container"))
+    }
     async fn container(&self, id: &str, c: &Credentials) -> Result<Container> {
         self.api.get(self.container_url(id, &["json"])?, c).await
     }
@@ -731,6 +748,8 @@ impl Provider for DockerEngine {
             quota: true,
             machine_memory: true,
             storage: storage(),
+            // The engine holds a container's name once, and the name is the label's.
+            exclusive_label: true,
             remaps_users: self.users().map(|users| users != Users::Same),
             ..remote
         }
@@ -887,13 +906,21 @@ impl Provider for DockerEngine {
                 Ok(container) => self.inspected(container, c).await,
                 Err(e) => Err(e),
             };
-            let mut found = found.map_err(|e| e.context("taking up the container the name holds"))?;
+            let found = found.map_err(|e| e.context("taking up the container the name holds"))?;
             if !r.names(&found) {
                 return Err(refused(format!("container {name} does not carry label {}", r.label)).into());
             }
-            // Its maker starts it next.
+            // Its maker may have ended before its start, so nothing else would start it.
             if found.vendor.as_ref().is_some_and(|v| v.state == "created") {
-                found.state = kit::starting();
+                // A maker refuses, unstarted, a container the engine did not give its limits.
+                let held = found.resources.as_ref();
+                let swapless = info.swap_limit != Some(true) || held.and_then(|r| r.swap_limit_bytes) == Some(0);
+                if found.granted_size.as_ref() != Some(&r.size) || held.and_then(|r| r.cpu_shares) != self.settings.cpu_shares || !swapless
+                {
+                    let reason = format!("container {name} was made and never started, without the limits asked for");
+                    return Err(ProvisionFailure::made(refused(reason), &self.name, &found.id));
+                }
+                return self.started(&found.id, c).await.map(Provisioned::Existing);
             }
             return Ok(Provisioned::Existing(found));
         }
@@ -903,15 +930,7 @@ impl Provider for DockerEngine {
         if let Some(warnings) = made.warnings.filter(|w| !w.is_empty()) {
             return Err(left(refused(format!("Docker Engine warned: {}", warnings.join("; "))), "creating the container"));
         }
-        let start = self.container_url(&made.id, &["start"])?;
-        if let Err(e) = self.api.call::<IgnoredAny>(Method::POST, start, Body::None, c).await {
-            return Err(left(e, "starting the container"));
-        }
-        let found = match self.container(&made.id, c).await {
-            Ok(container) => self.inspected(container, c).await,
-            Err(e) => Err(e),
-        };
-        found.map(Provisioned::Created).map_err(|e| left(e, "inspecting the started container"))
+        self.started(&made.id, c).await.map(Provisioned::Created)
     }
     /// Every container, stopped ones included; on a shared account only those
     /// carrying this instance's label, by the engine's own filter. The size

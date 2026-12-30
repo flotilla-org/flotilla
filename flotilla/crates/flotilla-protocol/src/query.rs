@@ -171,9 +171,6 @@ pub struct CrewListMember {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<CrewAttention>,
-    /// What the member, left idle, waits for: its change request's checks, or a person (#5617).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_for: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -568,10 +565,6 @@ pub struct FleetListRow {
     pub surface_state: crate::result_set::SurfaceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<CrewAttention>,
-    /// What the crew, left idle, waits for: its change request's checks, or a person (#5617). Known
-    /// at its convoy's home.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub waiting_for: Option<String>,
     pub host: HostName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_decision: Option<crate::PlacementDecision>,

@@ -8,6 +8,7 @@ mod tests {
 
     use crate::testkits::discovery::DiscoveryMockRunner;
     use flotilla_environment::environment::ProvisionedMount;
+    use flotilla_environment::environment::VesselError;
 
     use crate::testkits::discovery::TestEnvVars as FixtureEnvVars;
     use flotilla_discovery::environment_manager::EnvironmentManager;
@@ -75,7 +76,7 @@ mod tests {
             })
         }
 
-        async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
             Ok(HashMap::new())
         }
 

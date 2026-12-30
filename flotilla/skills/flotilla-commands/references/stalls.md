@@ -27,7 +27,5 @@ flotilla crew supervise --convoy CONVOY --vessel VESSEL --role ROLE escalate --m
 
 A stall keeps the work wanted while recording why progress requires outside
 input. Use it for a real blocker. Yield at the turn boundary while PR checks are
-pending: you are shown as waiting for them, not stalled, until they settle. To wait
-for a person, send them a message that expects a reply, or declare a stall; prose in
-your last message is not read. Complete once the assignment is settled. Pending merge or landing after
+pending; complete once the assignment is settled. Pending merge or landing after
 accepted completion is a convoy condition, not a new crew blocker.

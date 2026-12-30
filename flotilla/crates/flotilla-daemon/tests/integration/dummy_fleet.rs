@@ -2026,8 +2026,9 @@ async fn two_daemons_replicate_every_kind() {
 
 // #4409: a coder that pushed and submitted its change request waits idle, its decision ledger
 // still open, for the turn its brief promises when the PR's checks settle. The checks take five
-// minutes. While they run the idle seat waits for them and is not stalled, so no nudge wakes it
-// (#5617). The stock `checks-settled` rule hands the coder a
+// minutes. Before they settle the stall judge has nudged the idle seat its one time and escalated
+// its stall, so no nudge will wake it: the fleet's coders waited twenty minutes on their checks,
+// past the default ladder's two nudges. The stock `checks-settled` rule still hands the coder a
 // turn about that head, whether the checks pass or fail, and the coder, acting on it, finishes its
 // work. A failure's turn names each failing check with the link to its run. The PR is not merged
 // meanwhile, so no other rule fires.
@@ -2079,14 +2080,11 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
     fleet.apply::<WorkflowTemplate>("shepherding-coder", workflow).await;
     let name = create_through_admission(&fleet, "shepherding-coder-0", "shepherding-coder").await;
 
-    let waits = |status: &ConvoyRead| status.notes.waiting_for("coder", "coder").is_some_and(|what| what.starts_with("checks on "));
-    fleet.wait_convoy("the idle coder waiting for its checks", convoy(&name, waits)).await;
-    // Past its idle grace and its one nudge, and before its checks settle.
-    tokio::time::sleep(Duration::from_secs(200)).await;
-    let status = fleet.convoy(&name).expect("the convoy");
-    assert!(waits(&status) && !status.notes.turn_deliveries.contains_key(CHECKS_RULE), "its checks still run: {:?}", status.notes);
-    assert!(status.notes.stalls.is_empty(), "stalled while its checks run: {:?}", status.notes.stalls);
-    assert_eq!(fleet.counts().turns_received, 0, "nothing wakes the coder before its checks settle");
+    let escalated = |status: &ConvoyRead| {
+        status.notes.stalls.about(Some(("coder", "coder"))).is_some_and(|stall| stall.rung != flotilla_resources::StallRung::Nudge)
+            && !status.notes.turn_deliveries.contains_key(CHECKS_RULE)
+    };
+    fleet.wait_convoy("the idle coder's stall escalated before its checks settle", convoy(&name, escalated)).await;
     let suffix = format!("@{settled}");
     let delivered = |turns: usize| {
         let suffix = suffix.clone();

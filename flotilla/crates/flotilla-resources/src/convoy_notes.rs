@@ -8,7 +8,7 @@ use flotilla_protocol::{Leaf, LeafAddress, LeafOperator, ResourceRef, StallPropo
 
 use crate::{
     convoy_reads::ConvoyRead,
-    convoy_records::{ConvoyNotes, CrewNotes, Waiting},
+    convoy_records::{ConvoyNotes, CrewNotes},
     ConvoyAttention, ConvoyPhase, CrewWorkPhase, CrewWorkState, LeafMaker, NudgeObligation, QueuedTurnObservation, ResumeIntent,
     StallEvidenceSource, StallRung, StalledCondition, TurnDeliveryEpisode, TurnDeliveryFailure, TurnDeliveryOutcome,
 };
@@ -44,10 +44,6 @@ pub enum NotePatch {
     },
     SetNudgeObligations {
         obligations: Vec<NudgeObligation>,
-    },
-    /// Notes what the seats wait for, in place of what they did.
-    SetWaiting {
-        waiting: Waiting,
     },
     /// Advisory hook health: it neither replaces nor clears another source's attention.
     ObserveTurnHookHealth {
@@ -126,7 +122,6 @@ impl NotePatch {
         }
         if convoy.is_over() {
             notes.stalls.clear();
-            notes.waiting.clear();
         }
         notes.crew.retain(|_, roles| {
             roles.retain(|_, seat| *seat != CrewNotes::default());
@@ -159,7 +154,6 @@ impl NotePatch {
             Self::SetStall { condition } => notes.stalls.set(condition.clone()),
             Self::EndStall { seat } => notes.stalls.end(seat.as_ref().map(|(work, role)| (work.as_str(), role.as_str()))),
             Self::SetNudgeObligations { obligations } => notes.nudge_obligations.clone_from(obligations),
-            Self::SetWaiting { waiting } => notes.waiting.clone_from(waiting),
             Self::ObserveTurnHookHealth { reason, observed_at } => {
                 if notes.attention_is_free_for(ConvoyAttention::MISSING_TURN_HOOK_SOURCE) {
                     notes.advise(ConvoyAttention::MISSING_TURN_HOOK_SOURCE, reason.clone(), *observed_at);

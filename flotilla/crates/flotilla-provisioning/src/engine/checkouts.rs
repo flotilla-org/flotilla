@@ -22,14 +22,14 @@ use flotilla_engine_store::{
 };
 use flotilla_resources::{
     checkout_records::{
-        launched, CheckoutHolder, CheckoutLaunch, CheckoutRecord, CheckoutRecords, Inspection, Integration, Landed, Launches, HOLDER_ENDED,
-        HOLDER_NOT_OPEN,
+        branch_name, launched, CheckoutHolder, CheckoutLaunch, CheckoutRecord, CheckoutRecords, CheckoutsFound, Inspection, Integration,
+        Landed, Launches, HOLDER_ENDED, HOLDER_NOT_OPEN,
     },
     host_direct_environment_name,
     lifecycle_reads::RecordChange,
     CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey, HOST_DIRECT_NAME_PREFIX,
 };
-use flotilla_schema::{read::EngineRead, ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
+use flotilla_schema::{read::EngineRead, ChangeItem, Identity, IndexQuery, Kind, NewChange, Ref, Text, Timestamp};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyLabel, ConvoySpec},
@@ -41,7 +41,7 @@ use flotilla_state_machines::{
 use super::{
     checkout_actuator,
     launch_log::StagedFacts,
-    reads::{indexed, keyed, latest, scan, view, ReadError, Reading, Scan, StoreReads, View},
+    reads::{indexed, keyed, latest, scan, unreadable_record, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     EngineError, Lifecycles, LiveKind,
 };
@@ -217,13 +217,6 @@ fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
     }
 }
 
-/// The launches of `repository`'s checkouts that have not ended, across homes: only they are read
-/// whole.
-fn live_of(read: &Reading, repository: &RepositoryKey) -> Result<Vec<View<CheckoutKind>>, ReadError> {
-    let launches = checkout_actuator::live_of(&read.in_place(), repository.to_string().as_str(), |_| Ok(true))?;
-    launches.iter().filter_map(|launch| keyed(read, &launch.name, &launch.home).transpose()).collect()
-}
-
 /// The [`CheckoutRecords`] port over one decided store: this home's checkouts through its
 /// Checkout home, and every home's through keyed and indexed reads.
 pub struct EngineCheckouts {
@@ -332,13 +325,39 @@ impl EngineCheckouts {
         })
     }
 
-    fn records(
+    /// Adds `view`, read by `each`, to `into`: to the unreadable where it, or a record it is read
+    /// with, does not decode.
+    fn add<T>(
         &self,
-        what: &str,
-        views: impl FnOnce(&Reading) -> Result<Vec<View<CheckoutKind>>, ReadError>,
-    ) -> Result<Vec<CheckoutRecord>, String> {
+        read: &Reading,
+        into: &mut CheckoutsFound<T>,
+        view: Result<View<CheckoutKind>, ReadError>,
+        each: fn(&Self, &Reading, View<CheckoutKind>) -> Result<T, ReadError>,
+    ) -> Result<(), ReadError> {
+        let error = match view.and_then(|view| each(self, read, view)) {
+            Ok(record) => {
+                into.found.push(record);
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        let held = error.unreadable.as_ref().and_then(|record| read.views().unreadable(record.kind, &record.name, &record.home));
+        into.unreadable.push(unreadable_record(held.ok_or(error)?));
+        Ok(())
+    }
+
+    /// The launches `query` selects, across homes.
+    fn records(&self, what: &str, query: &IndexQuery<CheckoutRequest>) -> Result<CheckoutsFound<CheckoutRecord>, String> {
         self.reads
-            .read(|read| views(read)?.into_iter().map(|view| self.record(read, view)).collect())
+            .read(|read| {
+                let selected = read.views().select::<_, Resource<Checkout>>(query)?;
+                let unreadable = selected.unreadable.iter().map(|held| unreadable_record(held)).collect();
+                let mut records = CheckoutsFound { found: Vec::with_capacity(selected.found.len()), unreadable };
+                for found in selected.found {
+                    self.add(read, &mut records, view(read, found), Self::record)?;
+                }
+                Ok(records)
+            })
             .map_err(|error| format!("engine checkouts {what}: {error}"))
     }
 
@@ -352,7 +371,6 @@ impl EngineCheckouts {
             Launches::Named { name, home } => (format!("engine Checkout/{name}"), vec![home.unwrap_or(self.home()).to_owned()]),
             Launches::Held(holder) => (format!("engine checkouts held for {}", holder_of(holder).0), Vec::new()),
             Launches::Live => (format!("engine live checkouts at {}", self.home()), Vec::new()),
-            Launches::LiveOf(repository) => (format!("engine live checkouts of repository {repository}"), Vec::new()),
             Launches::Every => ("engine checkouts at every home".to_owned(), (self.homes)()),
         };
         self.reads
@@ -376,7 +394,6 @@ impl EngineCheckouts {
                         }
                         return Ok(records);
                     }
-                    Launches::LiveOf(repository) => live_of(read, repository)?,
                     Launches::Every => return self.scanned(read, &homes, each),
                 };
                 views.into_iter().map(|view| each(self, read, view)).collect()
@@ -467,15 +484,29 @@ impl CheckoutRecords for EngineCheckouts {
         self.selected(Launches::Held(holder), Self::record)
     }
 
-    fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CheckoutRecord>, String> {
-        self.records(&format!("of repository {repository}"), |read| {
-            indexed(read, &CheckoutRequest::by_repository(repository.to_string().as_str()))
-        })
+    fn of_repository(&self, repository: &RepositoryKey) -> Result<CheckoutsFound<CheckoutRecord>, String> {
+        self.records(&format!("of repository {repository}"), &CheckoutRequest::by_repository(repository.to_string().as_str()))
     }
 
-    fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<Vec<CheckoutRecord>, String> {
+    fn live_of(&self, repository: &RepositoryKey, branch: Option<&str>) -> Result<CheckoutsFound<CheckoutLaunch>, String> {
+        let key = repository.to_string();
+        let wanted = |held: &str| branch.is_none_or(|branch| branch_name(held) == branch);
+        self.reads
+            .read(|read| {
+                let mut launches = CheckoutsFound { found: Vec::new(), unreadable: Vec::new() };
+                for checkout_actuator::Live { checkout: launch, .. } in checkout_actuator::live_of(&read.in_place(), &key, wanted)? {
+                    if let Some(view) = keyed(read, &launch.name, &launch.home).transpose() {
+                        self.add(read, &mut launches, view, Self::launch)?;
+                    }
+                }
+                Ok(launches)
+            })
+            .map_err(|error| format!("engine live checkouts of repository {repository}: {error}"))
+    }
+
+    fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<CheckoutsFound<CheckoutRecord>, String> {
         let environment = Ref::new(environment.to_owned(), home.unwrap_or(self.home()));
-        self.records(&format!("in environment {}", environment.name), |read| indexed(read, &CheckoutRequest::by_environment(&environment)))
+        self.records(&format!("in environment {}", environment.name), &CheckoutRequest::by_environment(&environment))
     }
 
     fn here(&self) -> Result<Vec<CheckoutRecord>, String> {

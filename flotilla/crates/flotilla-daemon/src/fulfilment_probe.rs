@@ -1,6 +1,6 @@
 //! Independent availability observations. Account/model entitlement is unknown:
 //! only actual crew work uses the selected credential and may spend model turns.
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
 
 use flotilla_agent::adapter::Harness;
 use flotilla_environment::environment::EnvironmentProvider;
@@ -28,6 +28,8 @@ pub(crate) struct DetectionTarget<'a> {
     pub(crate) pinned_harnesses: &'a BTreeMap<String, String>,
     /// The capabilities to look for, each by the probe it declares.
     pub(crate) capabilities: &'a CapabilityDeclarations,
+    /// Gathers why each command asked there gave no answer: what it looks for is then unknown.
+    pub(crate) unanswered: &'a Mutex<Vec<String>>,
 }
 
 async fn run_in_realisation(
@@ -37,7 +39,7 @@ async fn run_in_realisation(
     args: &[&str],
     scratch: &Path,
 ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-    tokio::time::timeout(
+    let answer = tokio::time::timeout(
         Duration::from_secs(15),
         target.provider.detection().ok_or("environment provider has no tool detection capability")?.detect(
             target.image,
@@ -49,7 +51,11 @@ async fn run_in_realisation(
         ),
     )
     .await
-    .map_err(|_| format!("timed out observing {binary}"))?
+    .unwrap_or_else(|_| Err(format!("timed out observing {binary}")));
+    if let Err(error) = &answer {
+        target.unanswered.lock().expect("unanswered probes").push(error.clone());
+    }
+    answer
 }
 
 fn harness_version(stdout: &str) -> String {
@@ -349,6 +355,7 @@ mod tests {
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &BTreeMap::new(),
                 capabilities: &Default::default(),
+                unanswered: &Default::default(),
             },
             false,
             runner.as_ref(),
@@ -390,6 +397,7 @@ mod tests {
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &pinned,
                 capabilities: &Default::default(),
+                unanswered: &Default::default(),
             },
             true,
             runner.as_ref(),
@@ -432,6 +440,7 @@ mod tests {
                     harnesses: &harnesses,
                     pinned_harnesses: &BTreeMap::new(),
                     capabilities: &Default::default(),
+                    unanswered: &Default::default(),
                 },
                 true,
                 runner.as_ref(),
@@ -472,6 +481,7 @@ mod tests {
                     harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                     pinned_harnesses: &BTreeMap::new(),
                     capabilities: &Default::default(),
+                    unanswered: &Default::default(),
                 },
                 true,
                 runner.as_ref(),
@@ -555,6 +565,7 @@ mod tests {
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &BTreeMap::new(),
                 capabilities: &Default::default(),
+                unanswered: &Default::default(),
             },
             true,
             runner.as_ref(),

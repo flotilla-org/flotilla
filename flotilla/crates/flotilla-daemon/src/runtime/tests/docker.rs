@@ -828,31 +828,31 @@ impl flotilla_environment::environment::VesselAgent for DeadAgent {
     fn commands(&self) -> Arc<dyn CommandRunner> {
         Arc::new(DeadCaptureRunner(Arc::default()))
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         Err("agent unavailable".into())
     }
-    async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+    async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
         Err("agent unavailable".into())
     }
-    async fn create_dir(&self, _: &Path, _: u32) -> Result<(), String> {
+    async fn create_dir(&self, _: &Path, _: u32) -> Result<(), VesselError> {
         Err("agent unavailable".into())
     }
-    async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, VesselError> {
         Err("agent unavailable".into())
     }
-    async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), String> {
+    async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), VesselError> {
         Err("agent unavailable".into())
     }
-    async fn symlink(&self, _: &Path, _: &Path) -> Result<(), String> {
+    async fn symlink(&self, _: &Path, _: &Path) -> Result<(), VesselError> {
         Err("agent unavailable".into())
     }
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Err("agent unavailable".into())
     }
-    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
         Err("agent unavailable".into())
     }
-    async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
         Err("agent unavailable".into())
     }
 }
@@ -874,7 +874,7 @@ impl ProvisionedEnvironment for DeadAgentEnvironment {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         self.0.observe().await
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.0.env_vars().await
     }
     async fn destroy(&self) -> Result<(), String> {
@@ -925,31 +925,47 @@ async fn docker_codex_home_is_a_rw_host_mount_and_is_not_pushed() {
 // even when no adapter was discovered. Empty needs require no guest command.
 #[tokio::test(start_paused = true)]
 async fn cloud_image_probe_refuses_missing_harness() {
-    let handle: EnvironmentHandle = Arc::new(TestInteriorEnvironment {
-        id: EnvironmentId::new("cloud-probe"),
-        image: ImageId::new("cloud-image"),
-        runner: Arc::new(DiscoveryMockRunner::builder().on_run("mkdir", &["-p", "/tmp/flotilla/probe"], Ok(String::new())).build()),
-        env_vars: HashMap::new(),
-        destroyed: Arc::new(AtomicBool::new(false)),
-    });
-    let bag = EnvironmentBag::new();
-    assert!(super::super::provider_path::verify_cloud_image_needs(
-        &BTreeSet::new(),
-        "cloud-image",
-        &handle,
-        &bag,
-        &Default::default(),
-        &[]
-    )
-    .await
-    .is_ok());
-    let needs = [flotilla_resources::CapabilityNeed::Harness { adapter: "missing-harness".into(), minimum_version: "1.0.0".into() }]
-        .into_iter()
-        .collect();
-    let error = super::super::provider_path::verify_cloud_image_needs(&needs, "cloud-image", &handle, &bag, &Default::default(), &[])
-        .await
-        .unwrap_err();
-    assert!(error.contains("missing-harness"), "{error}");
+    let vessel = |answers| -> EnvironmentHandle {
+        Arc::new(TestInteriorEnvironment {
+            id: EnvironmentId::new("cloud-probe"),
+            image: ImageId::new("cloud-image"),
+            runner: Arc::new(BareImage { answers }),
+            env_vars: HashMap::new(),
+            destroyed: Arc::new(AtomicBool::new(false)),
+        })
+    };
+    let verify = async |needs: &BTreeSet<flotilla_resources::CapabilityNeed>, answers| {
+        let (handle, bag, accounts) = (vessel(answers), EnvironmentBag::new(), Default::default());
+        super::super::provider_path::verify_cloud_image_needs(needs, "cloud-image", &handle, &bag, &accounts, &[]).await
+    };
+    verify(&BTreeSet::new(), true).await.expect("nothing needed");
+    let needs = [flotilla_resources::CapabilityNeed::Harness { adapter: "missing-harness".into(), minimum_version: "1.0.0".into() }].into();
+    let error = verify(&needs, true).await.unwrap_err();
+    assert!(matches!(&error, VesselError::Refused(missing) if missing.contains("missing-harness")), "{error:?}");
+    // #5672: where the probes get no answer, what the image lacks is not known.
+    let error = verify(&needs, false).await.unwrap_err();
+    assert!(matches!(&error, VesselError::Unanswered(missing) if missing.contains("no answer from")), "{error:?}");
+}
+
+/// The commands of a vessel whose image holds no harness, or whose agent no longer `answers`.
+struct BareImage {
+    answers: bool,
+}
+#[async_trait]
+impl CommandRunner for BareImage {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+    }
+    async fn run_output(&self, cmd: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        let found = matches!(cmd, "mkdir" | "rm");
+        match self.answers {
+            true => Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(if found { 0 } else { 127 }) }),
+            false => Err("connection reset".into()),
+        }
+    }
+    async fn exists(&self, _: &str, _: &[&str]) -> bool {
+        false
+    }
 }
 
 // #3765 B1: post-provider credential/probe failures must preserve an adopted
@@ -973,7 +989,7 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
         async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
             self.0.observe().await
         }
-        async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
             self.0.env_vars().await
         }
         fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -991,7 +1007,7 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
         env_vars: Default::default(),
         destroyed: destroyed.clone(),
     }));
-    let message = super::super::docker::discard_failed_environment(&handle, None, None, "adopted", "injected setup failure".into()).await;
+    let message = super::super::docker::discard_failed_environment(&handle, None, None, "adopted", "injected setup failure").await;
     assert!(matches!(message, EnvironmentProvisionError::RetryAdoption(ref diagnostic) if diagnostic == "injected setup failure"));
     assert!(!destroyed.load(Ordering::SeqCst));
     let fresh_destroyed = Arc::new(AtomicBool::new(false));
@@ -1002,7 +1018,7 @@ async fn controller_setup_rollback_preserves_adopted_and_destroys_fresh_backing(
         env_vars: Default::default(),
         destroyed: fresh_destroyed.clone(),
     });
-    let error = super::super::docker::discard_failed_environment(&fresh, None, None, "fresh", "injected setup failure".into()).await;
+    let error = super::super::docker::discard_failed_environment(&fresh, None, None, "fresh", "injected setup failure").await;
     assert!(matches!(error, EnvironmentProvisionError::Failed(ref diagnostic) if diagnostic == "injected setup failure"));
     assert!(fresh_destroyed.load(Ordering::SeqCst));
 }
