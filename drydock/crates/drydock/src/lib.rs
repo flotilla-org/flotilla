@@ -581,9 +581,6 @@ impl Supervisor {
                 let readiness = match result {
                     Ok((loadable_modules, providers, refused)) => {
                         failure = None;
-                        if let Some(run) = &run {
-                            run.ready();
-                        }
                         status.send_replace(HostStatus { readiness: Readiness::Ready, loadable_modules, providers, refused, generation });
                         None
                     }

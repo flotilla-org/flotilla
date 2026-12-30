@@ -100,7 +100,6 @@ impl Feeder {
         let (helper, mut runs) = Helper::start(spec, Stderr);
         let mut run = match runs.next().await {
             Some(Ok(run)) => run,
-            Some(Err(Ended { why: Why::NotStarted(error), .. })) => return Err(error),
             Some(Err(ended)) => return Err(describe(ended)),
             None => return Err("it was stopped".into()),
         };

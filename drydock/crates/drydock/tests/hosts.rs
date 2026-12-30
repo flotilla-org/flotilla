@@ -84,12 +84,16 @@ async fn started(dir: &Path) -> (Child, impl AsyncRead + Unpin + use<>, TcpStrea
     ended("that host's child ends", asked).await;
     let (child, _) = soon("the supervised host", test.accept()).await.unwrap();
     let api = Client::local(local::api_endpoint(&socket)).unwrap();
-    soon("drydockd serves", async {
+    // On Unix its socket is bound before its hosts start, so this waits there for the answer. On
+    // Windows its pipe comes after them, and nothing says when.
+    #[cfg(windows)]
+    soon("drydockd has its pipe", async {
         while api.providers().await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
+    soon("drydockd serves", api.providers()).await.unwrap();
     let endpoint = local::endpoint(&dir.join("run").join("hosts"), "rust");
     #[cfg(unix)]
     let host = tokio::net::UnixStream::connect(endpoint).await.unwrap();
