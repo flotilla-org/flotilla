@@ -8,10 +8,11 @@
 //! - `coder [review=<role>] [review-once=kept] [repo=<owner/name>] [await-turns=<n>] [kept-<kind>=<reference>]…`
 //!   promises a change request, opens one on the dummy forge (or on the
 //!   configured shared forge) and submits it, optionally asks a peer to review
-//!   it (at once, or once its `pr` promise is kept) and waits for the reply, waits idle for `n` more turns (such as the
-//!   turn its checks settling delivers), then completes. A kind its role has kept, which
-//!   the adapter reads from the brief's [`KEPT_PROMISES_HEADING`] list, it
-//!   skips: a kept `pr` with its review, a kept `decision-ledger` submission.
+//!   it (at once, or with `review-once=kept` once its `pr` promise is kept,
+//!   however long that takes) and waits for the reply, waits idle for `n` more
+//!   turns (such as the turn its checks settling delivers), then completes. A
+//!   kind its role has kept, which the adapter reads from the brief's
+//!   [`KEPT_PROMISES_HEADING`] list, it skips: a kept `pr` with its review, a kept `decision-ledger` submission.
 //! - `responder reply=<role>` answers every turn with a handoff to `reply`,
 //!   and completes after answering a turn marked [`LAST_TURN_MARKER`].
 //! - `governor aide=<role> [turns=<n>]` is a long runner: it hands its aide
@@ -184,6 +185,11 @@ impl CrewScript {
             },
             other => return Err(format!("unknown dummy script `{other}`")),
         };
+        if matches!(&script, Self::Coder { review_once_kept: true, unsubmitted_on: Some(_), .. }) {
+            return Err(
+                "a coder submits an `unsubmitted-on` change request after its review, so `review-once=kept` would wait forever".into()
+            );
+        }
         match parameters.keys().next() {
             Some(unknown) => Err(format!("dummy script `{name}` has no parameter `{unknown}`")),
             None => Ok(script),
@@ -1280,6 +1286,14 @@ mod tests {
                 reviewer: Some("reviewer".into()),
                 review_once_kept: true,
                 repository: "acme/app".into(),
+                awaited_turns: 0,
+                unsubmitted_on: None,
+                kept: BTreeMap::new(),
+            },
+            CrewScript::Coder {
+                reviewer: Some("reviewer".into()),
+                review_once_kept: false,
+                repository: "acme/app".into(),
                 awaited_turns: 1,
                 unsubmitted_on: Some("work/branch".into()),
                 kept: [("pr".into(), "https://forge/acme/app/pulls/1".into()), ("decision-ledger".into(), "ledger-1".into())].into(),
@@ -1294,6 +1308,11 @@ mod tests {
             let brief = format!("# Brief\n\nSome prose.\n{SCRIPT_LINE_PREFIX} {}\n", script.render());
             assert_eq!(CrewScript::from_brief(&brief, 3), Ok(script));
         }
+    }
+
+    #[test]
+    fn a_coder_cannot_await_the_keeping_of_what_it_submits_after_its_review() {
+        assert!(CrewScript::parse("coder review=reviewer review-once=kept unsubmitted-on=work/branch", 3).is_err());
     }
 
     #[test]
