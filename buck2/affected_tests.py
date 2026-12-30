@@ -109,7 +109,9 @@ def load_tree(tree):
 def load_commit(commit):
     """load_tree of a commit, or None if Buck cannot load it."""
     root = git("rev-parse", "--show-toplevel").strip()
-    with tempfile.TemporaryDirectory(prefix="affected-", ignore_cleanup_errors=True) as tmp:
+    # The lab's Mac runner has Python 3.9, which lacks this option.
+    lenient = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
+    with tempfile.TemporaryDirectory(prefix="affected-", **lenient) as tmp:
         tmp = os.path.realpath(tmp)
         tree = os.path.join(tmp, "tree")
         os.mkdir(tree)
