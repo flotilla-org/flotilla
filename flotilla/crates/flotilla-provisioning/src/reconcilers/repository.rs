@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_engine_store::follow::Followed;
-use flotilla_resources::checkout_records::latest_launches;
+use flotilla_resources::checkout_records::{latest_launches, Launches};
 use flotilla_resources::{
     credential_records::{CredentialChange, CredentialRecords},
     discovered_checkouts::DiscoveredCheckouts,
@@ -75,10 +75,11 @@ impl RepositoryObserver {
         // finder's, a made one its holder's. The discovered ones are as the refresh found them.
         let reads = Arc::clone(&self.lifecycle_reads);
         let key = repository_key.clone();
-        let engine = tokio::task::spawn_blocking(carry(move || reads.checkouts().and_then(|checkouts| checkouts.of_repository(&key))))
-            .await
-            .map_err(|error| ResourceError::other(format!("engine read: {error}")))?
-            .map_err(ResourceError::other)?;
+        let engine =
+            tokio::task::spawn_blocking(carry(move || reads.checkouts().and_then(|checkouts| checkouts.launches(Launches::LiveOf(&key)))))
+                .await
+                .map_err(|error| ResourceError::other(format!("engine read: {error}")))?
+                .map_err(ResourceError::other)?;
         let engine = latest_launches(engine).into_values().filter(|record| !record.reading.ended()).map(|record| {
             let authority =
                 if matches!(record.spec, CheckoutSpec::Observed(_)) { LifecycleAuthority::Adopted } else { LifecycleAuthority::Managed };

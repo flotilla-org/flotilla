@@ -585,7 +585,7 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         },
     };
 
-    TerminalControllerRuntime { state: Arc::clone(&state) }.ensure_session(&requested(&spec), &[]).await.expect("launch");
+    TerminalControllerRuntime { state: Arc::clone(&state) }.ensure_session(&requested(&spec), &starting(&spec), &[]).await.expect("launch");
 
     let ensured = pool.ensured.lock().await;
     let [launch] = ensured.as_slice() else { panic!("expected one launch") };

@@ -31,7 +31,11 @@ use flotilla_resources::{
     CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, ReadError as Unread, Text};
+use flotilla_schema::{
+    read::{EngineRead, Record},
+    reads::carry,
+    Identity, Kind, KindCode, ReadError as Unread, Text,
+};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel, ConvoySpec},
@@ -389,13 +393,26 @@ fn supersedes(
 
 /// The checkouts of `repository`'s `branch` that have not ended, at every home.
 pub(super) fn on_branch(read: &impl EngineRead, repository: &str, branch: &str) -> Result<Vec<Identity>, Unread> {
+    live_of(read, repository, |held| Ok(held.get(CheckoutRequest::BRANCH)? == branch))
+}
+
+/// The checkouts of `repository` that have not ended and that `wanted` takes, at every home, from the
+/// index of the live ones: no ended checkout is looked at. One of a state this build does not
+/// declare is in no such index, and refuses the answer.
+pub(super) fn live_of<'r, R: EngineRead>(
+    read: &'r R,
+    repository: &str,
+    wanted: impl Fn(&Record<CheckoutRequest, R::Held<'r>>) -> Result<bool, Unread>,
+) -> Result<Vec<Identity>, Unread> {
     let mut checkouts = Vec::new();
-    for held in read.walk(CheckoutRequest::by_repository(repository))? {
+    for held in read.walk(CheckoutRequest::live())?.chain(read.undeclared()?) {
         let held = held?;
-        if held.get(CheckoutRequest::BRANCH)? == branch && held.get(CheckoutRequest::STATE)?.live() {
+        if held.get(CheckoutRequest::REPOSITORY)? == repository && wanted(&held)? {
+            held.get(CheckoutRequest::STATE)?;
             checkouts.push(held.identity());
         }
     }
+    checkouts.sort_unstable();
     Ok(checkouts)
 }
 

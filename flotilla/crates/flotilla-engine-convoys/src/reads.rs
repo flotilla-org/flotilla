@@ -66,6 +66,24 @@ pub fn unretired_names(read: &impl EngineRead, home: Option<&str>) -> Result<Vec
     Ok(names)
 }
 
+/// The home and name of every convoy that has not ended, at every home: by home, then name. One
+/// whose state this build does not know is among them.
+pub fn open_names(read: &impl EngineRead) -> Result<Vec<(String, String)>, ReadError> {
+    let mut names = Vec::new();
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        let convoy = convoy?;
+        if is(convoy.get(ConvoySpec::STATE), ConvoyLabel::Open)? {
+            names.push((convoy.home().to_owned(), convoy.name().to_owned()));
+        }
+    }
+    for convoy in read.undeclared::<ConvoySpec>()? {
+        let convoy = convoy?;
+        names.push((convoy.home().to_owned(), convoy.name().to_owned()));
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
 /// The home and name of each convoy `query` selects that has not retired, in its index's order.
 pub fn unretired_of(read: &impl EngineRead, query: IndexQuery<'_, ConvoySpec>) -> Result<Vec<(String, String)>, ReadError> {
     let mut names = Vec::new();
@@ -257,6 +275,16 @@ pub fn unretired(read: &impl EngineRead) -> Result<Vec<ListedConvoy>, ReadError>
     }
     listed.sort_unstable_by(|a, b| (&a.home, &a.name).cmp(&(&b.home, &b.name)));
     Ok(listed)
+}
+
+/// Every home's convoy `name`, retired or not.
+pub fn copies(read: &impl EngineRead, name: &str) -> Result<Vec<ListedConvoy>, ReadError> {
+    let mut copies = Vec::new();
+    for convoy in read.named::<ConvoySpec>(name)? {
+        let convoy = convoy?;
+        copies.push(ListedConvoy { name: name.to_owned(), home: convoy.home().to_owned(), read: listed_record(&convoy)? });
+    }
+    Ok(copies)
 }
 
 /// What a listing tells of `convoy`; `None` when some of it does not read.

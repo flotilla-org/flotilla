@@ -232,7 +232,7 @@ impl LeafSubscriptionTable {
 
     /// Resumes work `work`'s vessel in `convoy` for a delivery, when it is suspended.
     async fn wake_seat(&self, namespace: &str, convoy: &str, work: &str) -> Result<(), String> {
-        let vessels = vessel_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy)?;
+        let vessels = vessel_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy, [])?;
         let vessels = vessels.into_iter().map(|vessel| (vessel.name().to_owned(), vessel)).collect::<BTreeMap<_, _>>();
         match seat_vessel(&vessels, work) {
             Some(vessel) => self.wake_vessel(namespace, vessel).await,

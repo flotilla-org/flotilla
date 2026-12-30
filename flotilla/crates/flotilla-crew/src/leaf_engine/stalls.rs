@@ -1001,7 +1001,8 @@ impl ReconcilerWake {
         let projects = views.projects.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         let available_convoys = self.subscriptions.listed_convoys()?;
         let sessions = Arc::new(crew_sessions::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?);
-        let vessels = vessel_reads::listed_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &pass.judged)?;
+        let read = available_convoys.iter().map(AsRef::as_ref);
+        let vessels = vessel_reads::listed_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &pass.judged, read)?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
         let forges =
             views.forges.definitions().await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();

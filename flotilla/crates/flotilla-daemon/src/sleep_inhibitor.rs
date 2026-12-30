@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
+    convoy_records::Over,
     crew_changes::{self, CrewChange},
     lifecycle_reads::LifecycleReads,
     Host, HostStatusPatch, ResourceError,
@@ -274,6 +275,16 @@ impl ActiveConvoys {
             return Ok(());
         }
         for name in changes.iter().filter_map(CrewChange::convoy).collect::<BTreeSet<_>>() {
+            // How it is placed is fixed at its admission: it is read whole only where it newly
+            // holds this host, or its works decide whether it is over.
+            let copies = reads.convoys()?.copies(name)?;
+            if copies.iter().all(|copy| copy.read.as_ref().is_some_and(|record| !record.open)) {
+                self.0.remove(name);
+                continue;
+            }
+            if copies.len() == 1 && self.0.contains(name) && matches!(reads.convoys()?.over(name)?, Some((_, Over::Open))) {
+                continue;
+            }
             let ConvoyReads { convoys, unreadable } = convoy_reads::named(reads, name, None)?;
             if !unreadable.is_empty() || convoys.iter().any(|convoy| requires_inhibitor(convoy, host_id)) {
                 self.0.insert(name.to_owned());

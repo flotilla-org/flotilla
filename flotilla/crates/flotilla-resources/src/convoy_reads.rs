@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{Relationship, Subject};
 
 use crate::{
+    convoy::view::ConvoyReading,
     convoy_compose::joined,
     convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, Over, UnreadableLaunch, WorkFacts},
     lifecycle_reads::LifecycleReads,
@@ -108,6 +109,16 @@ impl ConvoyRead {
 
     pub fn is_over(&self) -> bool {
         self.phase.is_terminal()
+    }
+
+    /// Its phase, each work's and each crew member's.
+    pub fn phases(&self) -> ConvoyReading {
+        let crew = |crew: &BTreeMap<String, CrewWorkState>| crew.iter().map(|(role, state)| (role.clone(), state.phase)).collect();
+        ConvoyReading {
+            phase: self.phase,
+            work: self.work.iter().map(|(work, state)| (work.clone(), state.phase)).collect(),
+            crew: self.crew.iter().map(|(work, roles)| (work.clone(), crew(roles))).collect(),
+        }
     }
 
     /// Its open stalls; an over convoy has none.
@@ -265,11 +276,18 @@ pub fn held(reads: &dyn LifecycleReads, name: &str) -> Result<ConvoyRead, String
 
 /// The project of launch `name` as [`get`] finds it, whether or not the rest of it can be read.
 pub fn project_of(reads: &dyn LifecycleReads, name: &str) -> Result<Option<String>, String> {
-    let here = reads.convoys()?.home();
-    let ConvoyListing { records, unreadable } = reads.convoys()?.named(name, None)?;
-    let read = records.into_iter().map(|launch| (launch.home, launch.project));
-    let held = read.chain(unreadable.into_iter().map(|launch| (launch.home, launch.project)));
-    Ok(held.min_by_key(|(home, _)| (home != here, home.clone())).map(|(_, project)| project))
+    let convoys = reads.convoys()?;
+    let here = convoys.home();
+    let mut copies = convoys.copies(name)?;
+    copies.sort_unstable_by_key(|copy| (copy.home != here, copy.home.clone()));
+    let Some(copy) = copies.into_iter().next() else { return Ok(None) };
+    if let Some(record) = copy.read {
+        return Ok(Some(record.project));
+    }
+    let ConvoyListing { records, unreadable } = convoys.named(name, Some(&copy.home))?;
+    let read = records.into_iter().map(|launch| launch.project);
+    let mut held = read.chain(unreadable.into_iter().map(|launch| launch.project));
+    Ok(held.next())
 }
 
 /// Every home's launch `name`, or `home`'s alone, retired or not.
@@ -292,7 +310,7 @@ pub fn listed(reads: &dyn LifecycleReads) -> Result<ConvoyReads, String> {
 
 /// Every convoy that is not over, at every home.
 pub fn live(reads: &dyn LifecycleReads) -> Result<ConvoyReads, String> {
-    live_among(reads, reads.convoys()?.every()?)
+    live_among(reads, reads.convoys()?.open()?)
 }
 
 /// The convoys of `project` that are not over, at every home.

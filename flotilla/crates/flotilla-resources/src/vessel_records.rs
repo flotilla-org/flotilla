@@ -342,6 +342,11 @@ pub trait VesselRecords: Send + Sync {
             None => Ok(self.every()?.into_iter().find(|record| record.name == name)),
         }
     }
+    /// The convoy of launch `name` as [`VesselRecords::find`] finds it, read without the rest of it
+    /// where the port can.
+    fn convoy_of(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.find(name)?.map(|record| record.convoy))
+    }
     /// Every launch of convoy `convoy`'s works, at every home, ended or not.
     fn of_convoy(&self, convoy: &str) -> Result<Vec<VesselRecord>, String> {
         Ok(self.every()?.into_iter().filter(|record| record.convoy == convoy).collect())

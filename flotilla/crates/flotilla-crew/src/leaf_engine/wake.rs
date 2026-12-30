@@ -544,11 +544,14 @@ impl ReconcilerWake {
             Some(names) => names.iter().filter_map(|name| convoys.get(name)).collect::<Vec<_>>(),
             None => convoys.values().collect(),
         };
-        // Every convoy's rows need every vessel: one read, where a read of each convoy's would decode
-        // each admission.
         let lifecycle_reads = self.subscriptions.inner.lifecycle_reads.as_ref();
-        let every_vessel = if selected.is_none() { Some(vessel_reads::listed(lifecycle_reads)?) } else { None };
-        for convoy in selected_convoys.into_iter().filter(|convoy| launch_underway(convoy.phase) || convoy.phase == ConvoyPhase::Landing) {
+        let judged = |convoy: &&Arc<ConvoyRead>| launch_underway(convoy.phase) || convoy.phase == ConvoyPhase::Landing;
+        let selected_convoys = selected_convoys.into_iter().filter(judged).collect::<Vec<_>>();
+        // Their vessels wake them, by name; one that does not read is left out, and wakes its convoy
+        // once it does.
+        let named = selected_convoys.iter().map(|convoy| convoy.name().to_owned()).collect();
+        let vessels = vessel_reads::listed_launches_of(lifecycle_reads, &named, selected_convoys.iter().map(|convoy| convoy.as_ref()))?;
+        for convoy in selected_convoys {
             #[cfg(test)]
             views.row_evaluations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let inputs = dependencies.entry(convoy.name().to_owned()).or_default();
@@ -680,18 +683,7 @@ impl ReconcilerWake {
                     episode_key: EpisodeKeyFields::default(),
                 });
             }
-            let convoy_vessels = match &every_vessel {
-                Some(vessels) => vessel_reads::crewed(convoy, vessels),
-                // Only what wakes the convoy is read of them; one that does not read wakes every convoy.
-                None => match vessel_reads::of_convoy(lifecycle_reads, convoy.name()) {
-                    Ok(vessels) => vessel_reads::crewed(convoy, &vessels),
-                    Err(error) => {
-                        tracing::warn!(convoy = %convoy.name(), %error, "a convoy's vessels do not read");
-                        BTreeMap::new()
-                    }
-                },
-            };
-            inputs.extend(convoy_vessels.keys().cloned());
+            inputs.extend(vessels.iter().filter(|vessel| vessel.convoy == convoy.name()).map(|vessel| vessel.name.clone()));
             if launch_underway(convoy.phase) {
                 for stalled in convoy.notes.stalls.iter().filter(|stalled| stalled.supervisor.is_some()) {
                     if let Some(maker @ LeafMaker::Supervisor { .. }) = &stalled.maker {
@@ -908,7 +900,9 @@ impl ReconcilerWake {
                         Some(LeafMaker::Observed { refresher: "branch_subject_scan".into(), external_party: "forge".into() })
                     }
                     Unmet::MissingCheckout { checkout } => {
-                        convoy_vessels.values().find(|vessel| vessel.checkouts.values().any(|name| name == checkout)).map(|vessel| {
+                        let vessels = vessel_reads::of_convoy(lifecycle_reads, convoy.name(), [convoy.as_ref()])?;
+                        let vessels = vessel_reads::crewed(convoy, &vessels);
+                        vessels.values().find(|vessel| vessel.checkouts.values().any(|name| name == checkout)).map(|vessel| {
                             let now = self.subscriptions.inner.clock.now();
                             LeafMaker::Controller {
                                 resource_kind: "Vessel".into(),

@@ -8,6 +8,8 @@
 //! when an inspected value changes; when the values were last confirmed is judged at read time.
 //! Nothing here is stored in this shape.
 
+use std::borrow::Borrow;
+
 use crate::lifecycle_reads::RecordChange;
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
@@ -91,16 +93,16 @@ impl<I> CheckoutRecord<I> {
     }
 }
 
-/// Each checkout's latest launch among `records`, by checkout name: later launches of a checkout
-/// replace earlier ones.
-pub fn latest_launches<I>(records: impl IntoIterator<Item = CheckoutRecord<I>>) -> std::collections::BTreeMap<String, CheckoutRecord<I>> {
-    let number = |record: &CheckoutRecord<I>| crate::launch_name::LaunchName::number_of(&record.name);
-    let mut latest = std::collections::BTreeMap::<String, CheckoutRecord<I>>::new();
+/// Each checkout's latest launch among `records`, held or borrowed, by checkout name: later launches
+/// of a checkout replace earlier ones.
+pub fn latest_launches<I, R: Borrow<CheckoutRecord<I>>>(records: impl IntoIterator<Item = R>) -> std::collections::BTreeMap<String, R> {
+    let number = |record: &R| crate::launch_name::LaunchName::number_of(&record.borrow().name);
+    let mut latest = std::collections::BTreeMap::<String, R>::new();
     for record in records {
-        match latest.get(record.checkout_name()) {
+        match latest.get(record.borrow().checkout_name()) {
             Some(held) if number(held) >= number(&record) => {}
             _ => {
-                latest.insert(record.checkout_name().to_owned(), record);
+                latest.insert(record.borrow().checkout_name().to_owned(), record);
             }
         }
     }
@@ -259,8 +261,10 @@ pub enum Launches<'a> {
     Named { name: &'a str, home: Option<&'a str> },
     /// Every launch held for a holder, across homes.
     Held(&'a CheckoutHolder),
-    /// Every launch at this home.
-    Here,
+    /// Every launch at this home that has not ended and can be read, by the kind's `live` index.
+    Live,
+    /// Every launch of a checkout of a repository that has not ended, across homes.
+    LiveOf(&'a RepositoryKey),
     /// Every launch at every home this one follows.
     Every,
 }
@@ -286,9 +290,7 @@ pub trait CheckoutRecords: Send + Sync {
     fn home(&self) -> &str;
     /// Every launch at every home this one follows that can be read, ended or not.
     fn every(&self) -> Result<Vec<CheckoutRecord>, String>;
-    /// The launches `which` selects, as [`CheckoutRecords::get`], [`CheckoutRecords::held`],
-    /// [`CheckoutRecords::here`] and [`CheckoutRecords::every`] read them, without reading their
-    /// integration.
+    /// The launches `which` selects, without reading their integration.
     fn launches(&self, which: Launches<'_>) -> Result<Vec<CheckoutLaunch>, String>;
     /// The launch that serves a request for checkout `name` with `spec`, held for `holder`, at
     /// this home: the latest launch of `name` when that has not ended, else its next launch,

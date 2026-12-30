@@ -72,7 +72,7 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
 const TRAIT_ITEMS: &[&str] = &["TABLES", "COLUMNS"];
 const KIND_ITEMS: &[&str] = &["KIND", "CODE", "RECORDED"];
 
-fn taken(name: &str, kind: bool) -> bool {
+pub(crate) fn taken(name: &str, kind: bool) -> bool {
     TRAIT_ITEMS.contains(&name) || (kind && KIND_ITEMS.contains(&name))
 }
 

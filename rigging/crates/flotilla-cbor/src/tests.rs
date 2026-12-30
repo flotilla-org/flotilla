@@ -253,3 +253,29 @@ fn a_sequence_splits_into_items_as_its_bytes_arrive() {
     let text = to_vec(&"a".repeat(2 * SMALL_LIMITS.max_message), &DEFAULT_LIMITS).unwrap();
     assert_eq!(kind(item_len(&text[..SMALL_LIMITS.max_message + 1], &SMALL_LIMITS)), ErrorKind::MessageLimit);
 }
+
+/// A repeated key is refused wherever it repeats, whatever the order of the keys around it and
+/// whatever maps are nested between, and keys that only repeat in another map are not.
+#[test]
+fn a_repeated_key_is_refused_in_any_order() {
+    let key = |name: &str| [&[0x60 + name.len() as u8], name.as_bytes()].concat();
+    let map = |entries: &[(&str, Vec<u8>)]| {
+        let body = entries.iter().flat_map(|(name, value)| [key(name), value.clone()].concat());
+        [0xa0 + entries.len() as u8].into_iter().chain(body).collect::<Vec<u8>>()
+    };
+    let one = || vec![0x01];
+    let inner = map(&[("a", one()), ("b", one())]);
+    let refused = |entries: &[(&str, Vec<u8>)]| kind(check(&map(entries), &DEFAULT_LIMITS)) == ErrorKind::DuplicateKey;
+    assert!(refused(&[("a", one()), ("a", one())]));
+    assert!(refused(&[("a", one()), ("b", inner.clone()), ("a", one())]));
+    assert!(refused(&[("c", one()), ("a", inner.clone()), ("bb", one()), ("c", one())]));
+    assert!(refused(&[("c", one()), ("a", one()), ("b", one()), ("b", one())]));
+    assert!(refused(&[("a", one()), ("z", map(&[("b", one()), ("a", one()), ("b", one())]))]));
+    for accepted in [
+        map(&[("a", inner.clone()), ("b", inner.clone()), ("c", inner.clone())]),
+        map(&[("c", inner.clone()), ("a", inner.clone()), ("b", inner)]),
+        map(&[("bb", one()), ("a", one()), ("ab", one())]),
+    ] {
+        check(&accepted, &DEFAULT_LIMITS).expect("no key repeats");
+    }
+}

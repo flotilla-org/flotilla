@@ -762,7 +762,7 @@ impl FleetTarget for InProcessFleet {
                 errors.extend(home.fleet.remaining_for(convoy).into_iter().map(|artifact| format!("{convoy}: {artifact}")));
             }
             let lifecycle = home.daemon.lifecycle_reads();
-            for vessel in vessel_reads::listed(lifecycle.as_ref())?.into_iter().filter(|vessel| vessel.here) {
+            for vessel in vessel_reads::listed(lifecycle.as_ref(), [])?.into_iter().filter(|vessel| vessel.here) {
                 if ended.contains(&vessel.launch.convoy) {
                     errors.push(format!("{}: vessel {} remains", vessel.launch.convoy, vessel.name()));
                 }
@@ -778,7 +778,7 @@ impl FleetTarget for InProcessFleet {
                 }
             }
             // A checkout launch held for an ended convoy that has not ended itself remains.
-            for checkout in lifecycle.checkouts()?.launches(Launches::Here)? {
+            for checkout in lifecycle.checkouts()?.launches(Launches::Live)? {
                 if let Some(convoy) = checkout.convoy().filter(|convoy| ended.contains(*convoy) && !checkout.reading.ended()) {
                     errors.push(format!("{convoy}: checkout {} remains: reading={:?}", checkout.name, checkout.reading));
                 }

@@ -3,9 +3,10 @@
 //!
 //! The scan builds no values and never allocates from a declared length or
 //! count. Every declared size is compared with its limit and with the bytes
-//! left before it is used; the only allocation is one set of key slices per
-//! map, which grows with the keys actually present. Headers are decoded with
-//! `cbor2::core`, so the scan and the deserializer agree on each head.
+//! left before it is used; it allocates only for the slices of the keys of the
+//! maps it is inside, which grow with the keys actually present. Headers are
+//! decoded with `cbor2::core`, so the scan and the deserializer agree on each
+//! head, and whatever the scan accepts `cbor2::validate_slice` does too.
 use std::collections::HashSet;
 
 use cbor2::core::{self as cbor_core, simple, Decoder, Header};
@@ -18,7 +19,7 @@ use crate::{Error, ErrorKind, Limits};
 const MAX_DEPTH: usize = 255;
 
 pub(crate) fn scan(bytes: &[u8], limits: &Limits) -> Result<(), Error> {
-    let mut scanner = Scanner { bytes, pos: 0, limits, max_depth: limits.max_depth.min(MAX_DEPTH) };
+    let mut scanner = Scanner::new(bytes, limits);
     scanner.item(0)?;
     if scanner.pos != bytes.len() {
         return Err(ErrorKind::TrailingBytes.into());
@@ -29,7 +30,7 @@ pub(crate) fn scan(bytes: &[u8], limits: &Limits) -> Result<(), Error> {
 /// The length of the data item `bytes` start with, or `None` while it is
 /// still arriving.
 pub(crate) fn item_len(bytes: &[u8], limits: &Limits) -> Result<Option<usize>, Error> {
-    let mut scanner = Scanner { bytes, pos: 0, limits, max_depth: limits.max_depth.min(MAX_DEPTH) };
+    let mut scanner = Scanner::new(bytes, limits);
     match scanner.item(0) {
         Ok(()) => Ok(Some(scanner.pos)),
         Err(error) if error.kind() == ErrorKind::Truncated => Ok(None),
@@ -46,9 +47,15 @@ struct Scanner<'a, 'l> {
     pos: usize,
     limits: &'l Limits,
     max_depth: usize,
+    /// The keys read so far of each map the scan is inside, the innermost's last.
+    keys: Vec<&'a [u8]>,
 }
 
-impl<'a> Scanner<'a, '_> {
+impl<'a, 'l> Scanner<'a, 'l> {
+    fn new(bytes: &'a [u8], limits: &'l Limits) -> Self {
+        Self { bytes, pos: 0, limits, max_depth: limits.max_depth.min(MAX_DEPTH), keys: Vec::new() }
+    }
+
     fn head(&mut self) -> Result<Header, Error> {
         let mut decoder = Decoder::from(&self.bytes[self.pos..]);
         let header = decoder.pull().map_err(|error| match error {
@@ -115,19 +122,33 @@ impl<'a> Scanner<'a, '_> {
             }
             Header::Map(len) => {
                 let (depth, len) = self.enter(depth, len)?;
-                // Keys compare as decoded text, whatever their encoded form.
-                // The set grows with the keys actually read.
-                let mut seen = HashSet::new();
+                // Keys compare as decoded text, whatever their encoded form. While
+                // each follows the one before it in canonical order none repeats;
+                // from the first that does not, they are looked up in a set.
+                let own = self.keys.len();
+                let mut seen: Option<HashSet<&[u8]>> = None;
                 for _ in 0..len {
                     let Header::Text(key_len) = self.head()? else {
                         return Err(ErrorKind::NonTextKey.into());
                     };
                     let key = self.text(key_len)?;
-                    if !seen.insert(key) {
+                    let follows = self.keys[own..].last().is_none_or(|last| (last.len(), *last) < (key.len(), key));
+                    if seen.is_none() && !follows {
+                        seen = Some(self.keys[own..].iter().copied().collect());
+                    }
+                    let repeated = match &mut seen {
+                        Some(seen) => !seen.insert(key),
+                        None => {
+                            self.keys.push(key);
+                            false
+                        }
+                    };
+                    if repeated {
                         return Err(Error::detail(ErrorKind::DuplicateKey, format!("{:?}", String::from_utf8_lossy(key))));
                     }
                     self.item(depth)?;
                 }
+                self.keys.truncate(own);
                 Ok(())
             }
         }

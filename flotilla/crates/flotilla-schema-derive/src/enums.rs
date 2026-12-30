@@ -37,6 +37,7 @@ use crate::{
     attrs::{self, refuse, refuse_at, TypeAttrs},
     fields::{columns_element, schema, Field, Generics},
     shape::{self, Collection, FieldShape},
+    structs::taken,
 };
 
 struct Variant<'a> {
@@ -597,6 +598,23 @@ fn construct_arms(variants: &[Variant<'_>], datums: &[Datum<'_, '_>]) -> Vec<Tok
         .collect()
 }
 
+/// The handles of `datums`, each an associated const named by the datum in upper case; `columns` is
+/// what each datum of the enum takes, in order.
+fn datum_handles<'d>(datums: impl Iterator<Item = &'d Datum<'d, 'd>>, columns: &[TokenStream], vis: &syn::Visibility) -> Vec<TokenStream> {
+    let schema = schema();
+    let handle = |datum: &Datum<'_, '_>| {
+        let (field, before) = (datum.field(), &columns[..datum.index]);
+        let handle = format_ident!("{}", field.handle_name(), span = field.ident.span());
+        let (name, ty) = (&field.name, shape::option_inner(field.ty).unwrap_or(field.ty));
+        let doc = format!("Handle of the datum `{}`.", field.name.value());
+        quote! {
+            #[doc = #doc]
+            #vis const #handle: #schema::read::DatumOf<Self, #ty> = #schema::read::DatumOf::new(#name, 0 #(+ #before)*);
+        }
+    };
+    datums.map(handle).collect()
+}
+
 fn data_enum(
     input: &DeriveInput,
     variants: &[Variant<'_>],
@@ -624,8 +642,15 @@ fn data_enum(
     let read = read_code(&quote!(CODES), unknown);
     let fallthrough = unknown_arm(unknown, quote!(#schema::Unknown::new(code)));
     let decode_absent: Vec<TokenStream> = datums.iter().map(|datum| datum.field().decode_absent()).collect();
-    let columns = datums.iter().map(|datum| datum.field().columns());
+    let columns: Vec<TokenStream> = datums.iter().map(|datum| datum.field().columns()).collect();
     let vis = &input.vis;
+    // A datum named as a variant is, or as a stored trait's item, has no handle.
+    let named: Vec<String> = variants.iter().map(|variant| variant.ident.unraw().to_string().to_uppercase()).collect();
+    let handled = |datum: &&Datum<'_, '_>| {
+        let name = datum.field().handle_name();
+        !datum.is_table() && !named.contains(&name) && !taken(&name, false)
+    };
+    let datum_handles = datum_handles(datums.iter().filter(handled), &columns, vis);
     let variant_tags = variants.iter().map(|variant| {
         let name = format_ident!("{}", variant.ident.unraw().to_string().to_uppercase(), span = variant.ident.span());
         let (doc, code) = (format!("Variant `{}`, as a field read in place says it.", variant.ident.unraw()), code_expr(&variant.code));
@@ -643,6 +668,7 @@ fn data_enum(
         #[allow(dead_code)]
         impl #impl_generics #ident #ty_generics #where_clause {
             #(#variant_tags)*
+            #(#datum_handles)*
         }
 
         // Read in place, a value with data is the variant it is.
@@ -806,16 +832,7 @@ fn labels_enum(
 
     let columns: Vec<TokenStream> = datums.iter().map(|datum| datum.field().columns()).collect();
     let vis = &input.vis;
-    let datum_handles = datums.iter().filter(|datum| !datum.is_table()).map(|datum| {
-        let (field, before) = (datum.field(), &columns[..datum.index]);
-        let handle = format_ident!("{}", field.handle_name(), span = field.ident.span());
-        let (name, ty) = (&field.name, shape::option_inner(field.ty).unwrap_or(field.ty));
-        let doc = format!("Handle of the datum `{}`.", field.name.value());
-        quote! {
-            #[doc = #doc]
-            #vis const #handle: #schema::read::DatumOf<Self, #ty> = #schema::read::DatumOf::new(#name, 0 #(+ #before)*);
-        }
-    });
+    let datum_handles = datum_handles(datums.iter().filter(|datum| !datum.is_table()), &columns, vis);
     Ok(quote! {
         #[automatically_derived]
         #[allow(dead_code)]
