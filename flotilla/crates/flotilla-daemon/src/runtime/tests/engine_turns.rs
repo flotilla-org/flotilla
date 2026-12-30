@@ -758,8 +758,7 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
         let _logs = tracing::dispatcher::set_default(&dispatch);
         let pool = lossy_pool();
         let crew = engine_crew("codex", pool.clone()).await;
-        let agents = Arc::clone(crew.primitives.sessions());
-        agents.observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+        finish_brief(&crew.daemon, &crew.launch).await;
         let mut delivery = crew.delivery();
         crew.send("held-turn", "system:turn-rules", MessageRelation::System, "wake").await;
         passes(&mut delivery, 20).await;
@@ -872,7 +871,7 @@ async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_cl
     for closed in [true, false] {
         let pool = lossy_pool();
         let crew = engine_crew("codex", pool.clone()).await;
-        crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+        finish_brief(&crew.daemon, &crew.launch).await;
         let mut delivery = crew.delivery();
         crew.send("late-report", "system:turn-rules", MessageRelation::System, "wake").await;
         passes(&mut delivery, 20).await;
@@ -955,7 +954,7 @@ async fn native_codex_hooks_confirm_a_held_turn_only_once_the_agent_takes_it_up(
     for taken_up_by in [&["user-prompt-submit"][..], &["pre-tool-use", "post-tool-use"]] {
         let pool = lossy_pool();
         let crew = engine_crew("codex", pool.clone()).await;
-        crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+        finish_brief(&crew.daemon, &crew.launch).await;
         let mut delivery = crew.delivery();
         crew.send("held-turn", "system:turn-rules", MessageRelation::System, "wake").await;
         passes(&mut delivery, 20).await;
@@ -976,6 +975,15 @@ async fn native_codex_hooks_confirm_a_held_turn_only_once_the_agent_takes_it_up(
         assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a confirmed turn is never retyped");
         assert_eq!(pool.retries.load(Ordering::SeqCst), 0);
     }
+}
+
+/// Crew launch `launch`'s agent takes up its brief and finishes it, as its hooks report: it is idle, and
+/// the next prompt submitted to it is that of the next turn typed.
+pub(super) async fn finish_brief(daemon: &Arc<InProcessDaemon>, launch: &str) {
+    daemon.crew_progress().prompt_submit(launch, daemon.clock().now(), None);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let now = EngineCrew::at(daemon.clock().now());
+    daemon.message_primitives().sessions().observe(launch, Activity::Idle, "Stop".into(), now).expect("idle after the brief");
 }
 
 /// Sends one native Codex hook for session `agent` through the daemon's request dispatch.
@@ -1117,7 +1125,7 @@ async fn message_delivery_runs_on_events_not_a_timer() {
     }
     let pool = lossy_pool();
     let crew = engine_crew("codex", pool.clone()).await;
-    crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+    finish_brief(&crew.daemon, &crew.launch).await;
     let metrics = Arc::new(ControllerLoadMetrics::default());
     let task = tokio::spawn(crew.delivery().run(Arc::clone(&metrics)));
     wait_until("the first pass", async || metrics.snapshot().reconcile.count() >= 1).await;
