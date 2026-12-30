@@ -203,6 +203,11 @@ struct LiveSessions {
     created: u64,
 }
 
+/// How many observations a slow follower may fall behind by: more than the sessions one host runs at
+/// once, each of which may be observed while the follower looks at one. An activity missed is not
+/// told again.
+const OBSERVATIONS: usize = 256;
+
 impl Sessions {
     /// The sessions `home` holds, their Live names read from it. One this build cannot decode is not
     /// named: nothing ends it here.
@@ -210,7 +215,7 @@ impl Sessions {
         let names = home.log().asked(|read| crews::sessions_in(read, home.log().home(), &[AgentSessionLabel::Live]));
         let names = names.map_err(|error| format!("AgentSession home: {error}"))?;
         let (observed, _observed_held) =
-            rigging_alloc::held::made("session observations being told", || tokio::sync::broadcast::channel(256).0);
+            rigging_alloc::held::made("session observations being told", || tokio::sync::broadcast::channel(OBSERVATIONS).0);
         Ok(Self {
             home,
             live: Mutex::new(LiveSessions { names: names.into_iter().collect(), created: 0 }),

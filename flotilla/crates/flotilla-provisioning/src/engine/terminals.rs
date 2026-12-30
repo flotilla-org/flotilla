@@ -31,7 +31,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{judgement_in_place, ReadError, Reading, StoreReads},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, EACH_CREW},
     EngineError, Lifecycles, LiveKind,
 };
 use crate::stored::{
@@ -245,7 +245,7 @@ impl EngineTerminals {
             lifecycles,
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE]),
+            feed: RecordFeed::new([<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE], EACH_CREW),
             observations: TerminalObservations::default(),
             launches_read: AtomicU64::new(0),
         }

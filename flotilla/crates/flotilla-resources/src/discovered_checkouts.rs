@@ -42,9 +42,14 @@ struct Held {
     discovered_at: DateTime<Utc>,
 }
 
+/// How many changes a slow reader may fall behind by: a host's repositories, each told of once as a
+/// refresh finds its checkouts. Reading them all again, as a reader that lags does, is in memory.
+const CHANGES: usize = 32;
+
 impl Default for DiscoveredCheckouts {
     fn default() -> Self {
-        let (changes, _changes_held) = rigging_alloc::held::made("discovered checkout changes being told", || broadcast::channel(256).0);
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("discovered checkout changes being told", || broadcast::channel(CHANGES).0);
         Self(Arc::new(Inner { held: RwLock::default(), changes, _changes_held }))
     }
 }

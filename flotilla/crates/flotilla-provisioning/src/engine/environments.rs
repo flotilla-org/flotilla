@@ -16,7 +16,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, EACH_CREW},
     Lifecycles, LiveKind,
 };
 use crate::stored::{
@@ -262,7 +262,7 @@ impl EngineEnvironments {
             power: flotilla_engine_store::plain::PlainLog::new(store.clone()),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE]),
+            feed: RecordFeed::new([<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE], EACH_CREW),
             observations: EnvironmentObservations::default(),
         }
     }

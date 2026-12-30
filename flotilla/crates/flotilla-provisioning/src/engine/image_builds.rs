@@ -28,7 +28,7 @@ use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
     reads::{latest, ReadError, Reading, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, SHARED},
     watch::EngineWatch,
     EngineError, Lifecycles,
 };
@@ -224,7 +224,7 @@ impl EngineImageBuilds {
             reads: StoreReads::new(Arc::clone(&store)),
             log: PlainLog::new(store),
             homes: Box::new(homes),
-            feed: RecordFeed::telling([<Resource<ImageBuild> as Kind>::CODE], build_change),
+            feed: RecordFeed::telling([<Resource<ImageBuild> as Kind>::CODE], SHARED, build_change),
         }
     }
 

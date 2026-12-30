@@ -403,16 +403,6 @@ pub enum EditError {
     Write { error: String, applied: usize },
 }
 
-impl EditError {
-    /// How many of the plan's edges applied before this.
-    pub fn applied(&self) -> usize {
-        match self {
-            EditError::Refused { applied, .. } | EditError::Write { applied, .. } | EditError::Plan { applied, .. } => *applied,
-            EditError::Unknown(_) => 0,
-        }
-    }
-}
-
 impl std::fmt::Display for EditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
