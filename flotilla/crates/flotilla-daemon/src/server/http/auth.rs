@@ -1,11 +1,9 @@
 //! How a listener authenticated the caller. Each listener attaches one [`CallerAuth`] to the
 //! request before routing; routes read it and never inspect the transport (ADR 0065).
 
-use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashMap;
-
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     extract::FromRequestParts,

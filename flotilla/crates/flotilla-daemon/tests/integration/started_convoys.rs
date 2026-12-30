@@ -187,7 +187,7 @@ async fn a_crew_whose_harness_names_no_thread_still_started_its_child() {
 
     // A launch that never says it takes input has each turn typed to it once its hold is over.
     tokio::time::sleep(Duration::from_secs(40 * 60)).await;
-    fleet.fleet.wait_convoy("the starter Landed", landed(&parent)).await;
+    fleet.fleet.wait_convoy_named(&parent, "the starter Landed", landed).await;
     let told = fleet.told("Child ").await;
     let of = |said: &str| told.iter().filter(|body| body.contains(said)).count();
     assert_eq!((of("asks: Which file decides X?"), of(" landed: report follows")), (1, 1), "{told:?}");
