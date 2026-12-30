@@ -1090,6 +1090,14 @@ fn spawn_controller_loops(
     controllers
 }
 
+/// Serves from `daemon` the tables the runtime adds to those it is composed with, empty.
+#[cfg(test)]
+pub(crate) fn install_empty_tables(daemon: &InProcessDaemon) {
+    daemon.install_keyed_table(InboxView::new(daemon.message_primitives(), "default".into(), Vec::new()));
+    daemon.install_memory_table(Arc::<unadopted::UnadoptedEnvironments>::default());
+    daemon.install_memory_table(Arc::<session_logs::SessionLogTable>::default());
+}
+
 /// The decided store's kinds ([`flotilla_core::in_process::decided::registry`]).
 pub(crate) fn decided_registry() -> Result<flotilla_schema::KindRegistry, flotilla_schema::RegistryError> {
     flotilla_core::in_process::decided::registry()

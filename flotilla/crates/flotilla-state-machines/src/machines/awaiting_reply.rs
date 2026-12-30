@@ -29,7 +29,7 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{Address, Stored, Text, Timestamp};
+use flotilla_schema::{Address, Described, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -272,6 +272,10 @@ pub struct AwaitingReply;
 
 impl Machine for AwaitingReply {
     const NAME: &'static str = "AwaitingReply";
+    const DESCRIBED: &'static [Described] = &[Described::Titled {
+        title: "Awaited replies",
+        holds: "The messages whose sender still waits for a reply or an outcome, and until when.",
+    }];
     type Request = AwaitingReplySpec;
     type Spec = AwaitingReplySpec;
     type State = AwaitingReplyState;

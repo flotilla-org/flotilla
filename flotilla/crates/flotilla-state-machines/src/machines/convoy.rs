@@ -1411,6 +1411,12 @@ impl Machine for Convoy {
         Rule::Counted { count: "failures", needs: "last_failure_at" },
     ];
     const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Convoy records",
+            holds: "What is recorded of each convoy: how it started, its priority, its state and how it ended.",
+        },
+        Described::Link { table: "workflow_template", fields: &[("workflow_ref", "resource.name")] },
+        Described::Link { table: "projects", fields: &[("project", "address")] },
         // What people call it (#4959): its title, else the name it is a launch of.
         Described::Computed {
             column: "named",
@@ -1424,17 +1430,20 @@ impl Machine for Convoy {
     ];
     // A subject link is a row under its convoy's subject row, named by its address. An unlinked
     // link is history, not a subject.
-    const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[(
-        "subjects",
-        &[
-            Described::Parent { column: "resource.name", table: "convoys", key: "metadata.name" },
-            // `flotilla-org/flotilla!4546`, not its address.
-            Described::Computed { column: "reference", parts: &[Part::Reference("subject")] },
-            Described::Role { column: "reference", role: "caption" },
-            Described::Role { column: "source", role: "badge" },
-            Described::Withdrawn { column: "unlinked" },
-        ],
-    )];
+    const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[
+        (
+            "subjects",
+            &[
+                Described::Parent { column: "resource.name", table: "convoys", key: "metadata.name" },
+                // `flotilla-org/flotilla!4546`, not its address.
+                Described::Computed { column: "reference", parts: &[Part::Reference("subject")] },
+                Described::Role { column: "reference", role: "caption" },
+                Described::Role { column: "source", role: "badge" },
+                Described::Withdrawn { column: "unlinked" },
+            ],
+        ),
+        ("branches", &[Described::Link { table: "repository", fields: &[("repository", "resource.name")] }]),
+    ];
     // Its issues and change requests: one subject linked to two convoys is two rows, one under each.
     const SUBJECT_CHILDREN: &'static [(&'static str, &'static str)] = &[("subjects", "subject")];
     type Request = ConvoyRequest;

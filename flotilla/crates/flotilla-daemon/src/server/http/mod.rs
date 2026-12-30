@@ -24,6 +24,8 @@ mod surface;
 mod surface_tests;
 mod table_api;
 #[cfg(test)]
+mod table_catalogue_tests;
+#[cfg(test)]
 mod table_read_tests;
 #[cfg(test)]
 mod table_tests;

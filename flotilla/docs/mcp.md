@@ -157,7 +157,7 @@ are dropped the same way and the process ends.
 
 | Arguments | Answer |
 | --- | --- |
-| none | the tables, by kind (`GET /tables`) |
+| none | the tables, by kind, and what each is called and holds (`GET /tables`, without the links) |
 | `table`, `describe: true` | the table's columns: their types and the operators `where` takes (`GET /tables/{table}`) |
 | `table` | a page of its rows (`GET /tables/{table}/rows`) |
 

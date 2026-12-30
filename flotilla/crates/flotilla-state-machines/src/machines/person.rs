@@ -15,7 +15,7 @@
 //! The stored kind is `Resource<Person>` (code `pn`), declared by
 //! [`PersonSpec`]: the state, receipts among its edges.
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Described, Stored};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -77,6 +77,8 @@ impl<T: ?Sized> PersonWorld for T {}
 
 impl Machine for Person {
     const NAME: &'static str = "Person";
+    const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "People", holds: "The people whose inboxes messages can be sent to." }];
     type Request = ();
     type Spec = PersonSpec;
     type State = PersonState;

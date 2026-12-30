@@ -52,7 +52,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{
     reads::{attributed, caller},
-    Describe, RowWriter, TableSet,
+    Describe, Described, RowWriter, TableSet,
 };
 use flotilla_session_log_shipper::{
     read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError,
@@ -1382,6 +1382,13 @@ impl MemoryTable for SessionLogTable {
     fn description(&self) -> TableSet {
         let mut set = <SessionLogs as Describe>::table_set();
         set.tables[0].declare_subject(Some(AddressKind::Session.token()), "address");
+        set.tables[0].described.extend([
+            Described::Titled {
+                title: "Transcript copies",
+                holds: "The copies kept of each agent session's transcript, and how far each has got.",
+            },
+            Described::Link { table: "agent_session", fields: &[("address", "address")] },
+        ]);
         set
     }
 
