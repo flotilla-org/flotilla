@@ -815,7 +815,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     for EachElement(t, themes) for(U32 state = 0; state < 4; state += 1)
     {
       char *names[] = {"empty", "lines", "selected", "marked"};
-      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (CFG_NodePtrList){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->dim = v2f32(700, 560);
       uishell_picker_diag_state(d, UIShell_PickerShot_Chosen);
       uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
