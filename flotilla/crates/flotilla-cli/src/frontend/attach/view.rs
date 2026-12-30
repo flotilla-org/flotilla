@@ -45,7 +45,7 @@ pub trait TerminalClient {
 /// One open client.
 #[async_trait(?Send)]
 pub trait Seat {
-    /// How it ended: its exit status, none when a termination request ended it.
+    /// How it ended: its exit status, none when a signal ended it or told this process to end.
     async fn ended(&mut self) -> Result<Option<i32>, String>;
     /// Ends it.
     async fn stop(&mut self);
@@ -559,7 +559,7 @@ impl Seat for crate::terminal::ChildSeat {
     }
 
     async fn stop(&mut self) {
-        self.kill().await;
+        self.end();
     }
 }
 

@@ -2059,6 +2059,13 @@ waiting while nothing matches. A convoy the reference names that fails, is aband
 any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or
 waiting; this is how a convoy start's attach learns its work failed.
 
+The viewer ends when it is told to, whether it is starting, waiting or connected: by `SIGTERM`,
+`SIGHUP`, `SIGINT` or `SIGQUIT`, whose effect its exit then shows, or by its input closing, as when its
+terminal goes away or the last writer of its pipe does (exit 1; what was piped in before that is kept
+ten seconds for the client to read). It asks its client to end first, kills one that has not after two
+seconds, and leaves the terminal as it found it. A tool a convoy runs opens as its crew does, by its
+role or the session name the convoy shows.
+
 `--json` prints the facet selected without viewing it: `{address, recipe, endpoint}`, the
 endpoint's fields as the `terminal_session` table describes them. A refusal prints its `message`
 and kind (`refusal`) with the structured `matches` (each `address`, `recipe` and, for one that
