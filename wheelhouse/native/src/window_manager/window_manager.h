@@ -519,6 +519,10 @@ internal Rng2F32        wm_window_popup_bounds(WM_Window owner);
 // be there; one that is going takes itself away first. Window managers with no
 // text input of this kind ignore it and type with WM_EventKind_Text.
 internal void           wm_window_set_text_input(WM_Window window, WM_TextInput *input);
+// Opens the system's own menu at `pos` once events are next pumped, for text
+// that was right-clicked. What is chosen comes as WM_EventKind_MenuCommand.
+// Window managers without one open nothing.
+internal void           wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos);
 
 ////////////////////////////////
 //~ One System's Own Entries

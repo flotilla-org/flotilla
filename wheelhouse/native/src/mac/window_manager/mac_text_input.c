@@ -93,6 +93,44 @@ mac_wm_text_input_key(MAC_WM_Window *window, NSEvent *event, B32 *types_out)
   return handled && !window->text_input_command;
 }
 
+internal void
+wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos)
+{
+  @autoreleasepool
+  {
+    NSMenu *text_menu = [[NSMenu alloc] initWithTitle:@""];
+    [text_menu setDelegate:mac_wm_state->menu_target];
+    [text_menu setAutoenablesItems:NO];
+    for(U64 i = 0; i < menu->item_count; i += 1)
+    {
+      B32 separator = menu->items[i].kind == WM_MenuItemKind_Separator;
+      [text_menu addItem:separator ? [NSMenuItem separatorItem] : mac_wm_menu_item(&menu->items[i])];
+    }
+    [mac_wm_state->text_menu release];
+    mac_wm_state->text_menu = text_menu;
+    mac_wm_state->text_menu_window = window;
+    mac_wm_state->text_menu_pos = pos;
+    wm_send_wakeup_event();
+  }
+}
+
+// Returns once the menu has closed.
+internal void
+mac_wm_open_text_menu(void)
+{
+  MAC_WM_Window *window = mac_wm_window_from_handle(mac_wm_state->text_menu_window);
+  if(mac_wm_state->text_menu == 0) { return; }
+  if(mac_wm_window_is_live(window))
+  {
+    NSView *view = [window->ns_window contentView];
+    Vec2F32 pos = mac_wm_state->text_menu_pos;
+    mac_wm_state->menu_invoking_window = window;
+    [mac_wm_state->text_menu popUpMenuPositioningItem:0 atLocation:NSMakePoint(pos.x, [view bounds].size.height - pos.y) inView:view];
+  }
+  [mac_wm_state->text_menu release];
+  mac_wm_state->text_menu = 0;
+}
+
 @implementation MAC_WM_ContentView (TextInput)
 - (BOOL)acceptsFirstResponder
 {
@@ -187,6 +225,8 @@ mac_wm_text_input_key(MAC_WM_Window *window, NSEvent *event, B32 *types_out)
 // The key goes on as an ordinary press, for whoever would have had it.
 - (void)doCommandBySelector:(SEL)selector
 {
+  // Dictation's shortcut, when it is a key, comes this way and is AppKit's.
+  if(sel_isEqual(selector, NSSelectorFromString(@"startDictation:"))) { [NSApp sendAction:selector to:0 from:self]; return; }
   if(window != 0) { window->text_input_command = 1; }
 }
 @end

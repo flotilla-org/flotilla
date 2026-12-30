@@ -457,8 +457,9 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   B32 ready = shown->ready && str8_skip_chop_whitespace(uishell_text_field_text(&v->message)).size != 0;
 
   // Two lines at the least, so it reads as a place to write.
-  F32 text_h = Max(field.height, 2*l->line), go = l->control_h, room = w - 2*l->space_s;
-  String8 options = str8_lit("Options");
+  F32 text_h = Max(field.height, 2*l->line), room = w - 2*l->space_s;
+  String8 options = str8_lit("Options"), start_label = str8_lit("Start");
+  F32 go = uishell_button_width(l, start_label);
   F32 options_w = uishell_chip_width(l, options), end_w = options_w + l->space_s + go;
   // A line has room for the longest each of its chips can say, so no choice
   // or answer moves one to another line, nor Options and Start, at the end.
@@ -514,10 +515,10 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
         uishell_menu_from(&v->menu, p->root, sig.box->key, sig.box->key);
       }
     }
-    F32 go_y = card_h - l->space_s - go;
-    UI_TextColor(l->muted) if(uishell_chip(l, r2f32p(end_x, go_y, end_x + options_w, go_y + go), options, str8_lit("picker_options"), shown->options))
+    F32 go_y = card_h - l->space_s - l->control_h;
+    UI_TextColor(l->muted) if(uishell_chip(l, r2f32p(end_x, go_y, end_x + options_w, go_y + l->control_h), options, str8_lit("picker_options"), shown->options))
     { uishell_picker_act(p, WHEELHOUSE_PICKER_TOGGLE_OPTIONS, none, none); }
-    if(uishell_button_primary(l, r2f32p(w - l->space_s - go, go_y, w - l->space_s, go_y + go), str8_zero(), str8_lit("picker_start"), !ready)) { start = 1; }
+    if(uishell_button_primary(l, r2f32p(w - l->space_s - go, go_y, w - l->space_s, go_y + l->control_h), start_label, str8_lit("picker_start"), !ready)) { start = 1; }
   }
   p->y += card_h;
   return start && ready;

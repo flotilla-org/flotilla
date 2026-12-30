@@ -238,6 +238,14 @@ uishell_picker_diag_event(UIShell_PickerDiag *d, UI_Event *event)
   ui_end_build();
 }
 
+// An edit as its command sends it: addressed to the text that has the edits.
+internal void
+uishell_picker_diag_edit(UIShell_PickerDiag *d, UI_Event event)
+{
+  event.edit_owner_key = ui_state->edit_owner_key.u64[0];
+  uishell_picker_diag_event(d, &event);
+}
+
 internal void
 uishell_picker_diag_frames(UIShell_PickerDiag *d, U32 count)
 {
@@ -610,17 +618,17 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     String8 most = {push_array(arena, U8, UISHELL_TEXT_FIELD_LIMIT), UISHELL_TEXT_FIELD_LIMIT - 3};
     MemorySet(most.str, 'x', most.size);
     UI_Event paste = {.kind = UI_EventKind_Text, .flags = UI_EventFlag_Paste, .string = most};
-    uishell_picker_diag_event(d, &paste);
+    uishell_picker_diag_edit(d, paste);
     PageCheck(uishell_text_field_text(t).size == UISHELL_TEXT_FIELD_LIMIT && !t->refused, "a long paste goes in whole");
     B32 can_undo = ui_state->edit_owner_undo && !ui_state->edit_owner_redo;
-    uishell_picker_diag_event(d, &undo);
+    uishell_picker_diag_edit(d, undo);
     B32 undone = str8_match(uishell_text_field_text(t), str8_lit("Fix"), 0);
-    uishell_picker_diag_event(d, &undo);
+    uishell_picker_diag_edit(d, undo);
     undone = undone && uishell_text_field_text(t).size == 0 && !ui_state->edit_owner_undo && ui_state->edit_owner_redo;
-    uishell_picker_diag_event(d, &redo);
+    uishell_picker_diag_edit(d, redo);
     PageCheck(can_undo && undone && str8_match(uishell_text_field_text(t), str8_lit("Fix"), 0), "undo takes back the paste, then the typing, and redo puts it back");
     uishell_picker_diag_type(d, str8_lit("ed"));
-    uishell_picker_diag_event(d, &paste);
+    uishell_picker_diag_edit(d, paste);
     uishell_picker_diag_frames(d, 2);
     PageCheck(str8_match(uishell_text_field_text(t), str8_lit("Fixed"), 0) && !ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_too_long_line_0"))),
               "a paste past the limit leaves the text as it was, and says so");
@@ -639,14 +647,34 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     uishell_text_field_input_insert(t, str8_lit("\xe6\x97\xa5\xe6\x9c\xac"), none);
     uishell_picker_diag_frames(d, 1);
     B32 typed = str8_match(uishell_text_field_text(t), str8_lit("Fixed it\xe6\x97\xa5\xe6\x9c\xac"), 0) && uishell_text_field_input_state(t).marked.min == max_U64;
-    uishell_picker_diag_event(d, &undo);
+    uishell_picker_diag_edit(d, undo);
     PageCheck(typed && str8_match(uishell_text_field_text(t), str8_lit("Fixed it"), 0), "what it became is one step to undo");
 
     uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Navigate, .flags = UI_EventFlag_KeepMark, .delta_unit = UI_EventDeltaUnit_Word, .delta_2s32 = v2s32(-1, 0)});
-    uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Copy|UI_EventFlag_Delete});
+    uishell_picker_diag_edit(d, (UI_Event){.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Copy|UI_EventFlag_Delete});
     B32 cut = str8_match(uishell_text_field_text(t), str8_lit("Fixed "), 0) && str8_match(str8(clip.bytes, clip.size), str8_lit("it"), 0);
-    uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Copy|UI_EventFlag_Delete});
+    uishell_picker_diag_edit(d, (UI_Event){.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Copy|UI_EventFlag_Delete});
     PageCheck(cut && str8_match(uishell_text_field_text(t), str8_lit("Fixed "), 0), "cut takes the selection, and nothing without one");
+    UI_Event elsewhere = {.kind = UI_EventKind_Text, .flags = UI_EventFlag_Paste, .string = str8_lit("no"), .edit_owner_key = t->key.u64[0] + 1};
+    uishell_picker_diag_event(d, &elsewhere);
+    PageCheck(str8_match(uishell_text_field_text(t), str8_lit("Fixed "), 0), "a paste for other text is not this one's");
+    // Its menu is about what is selected, or else the place clicked.
+    B32 kept = 0;
+    for(U32 selected = 0; selected < 2; selected += 1)
+    {
+      if(selected) { uishell_picker_diag_edit(d, (UI_Event){.kind = UI_EventKind_Navigate, .flags = UI_EventFlag_KeepMark, .delta_unit = UI_EventDeltaUnit_Word, .delta_2s32 = v2s32(+1, 0)}); }
+      d->mouse = uishell_text_field_input_rect(t, r1u64(2, 3), &actual).p0;
+      d->mouse.y += 1;
+      uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_RightMouseButton, .pos = d->mouse});
+      uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_RightMouseButton, .pos = d->mouse});
+      Rng1U64 now = uishell_text_field_input_state(t).selected;
+      kept = t->menu_wanted && now.min == 2 && (selected ? now.max > 3 : now.max == 2);
+      t->menu_wanted = 0;
+      if(!kept) { break; }
+    }
+    d->mouse = v2f32(-100, -100);
+    PageCheck(kept, "a right click asks for the menu, and moves the caret there unless it is on the selection");
+    uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Whole, .delta_2s32 = v2s32(0, +1)});
     uishell_picker_diag_key(d, WM_Key_Return, WM_Modifier_Shift);
     uishell_picker_diag_key(d, WM_Key_J, WM_Modifier_Ctrl);
     PageCheck(str8_match(uishell_text_field_text(t), str8_lit("Fixed \n\n"), 0), "Shift+Enter and Ctrl+J break the line");

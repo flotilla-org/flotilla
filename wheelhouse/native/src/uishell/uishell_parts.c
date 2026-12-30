@@ -519,6 +519,8 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
   UIShell_TextLines lines = uishell_text_lines(scratch, uishell_text_box_text(t), font, size, p->width);
   if(active)
   {
+    // A command's events (Paste, Undo) are for this box alone.
+    ui_state->edit_consumer_key = key;
     for(UI_Event *evt = 0; ui_next_event(&evt);)
     {
       String8 text = uishell_text_box_text(t);
@@ -603,6 +605,7 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
         lines = uishell_text_lines(scratch, uishell_text_box_text(t), font, size, p->width);
       }
     }
+    ui_state->edit_consumer_key = ui_key_zero();
     ui_register_text_edit_owner(key, t->cursor, t->mark);
   }
   f.key = key;
@@ -651,7 +654,7 @@ uishell_text_box_build(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxFrame
   {
     if(text.size == 0 && (!f->active || p->page))
     {
-      UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TextColor(l->muted)
+      UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TextColor(l->waiting)
       {
         UI_Box *placeholder = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_text_placeholder", p->id);
         ui_box_equip_display_string(placeholder, p->placeholder);
@@ -741,8 +744,7 @@ uishell_button_width(UIShell_Look *l, String8 label)
   return label.size == 0 ? l->control_h : floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + l->px*1.8f);
 }
 
-// The primary button: a pill with `label`, or round with an up arrow when
-// it has none. Muted, it shows and does nothing.
+// The primary button: a pill with `label`. Muted, it shows and does nothing.
 internal B32
 uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 muted)
 {
@@ -753,14 +755,7 @@ uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id,
   UI_Rect(rect) UI_CornerRadius(l->radius_pill) UI_TextAlignment(UI_TextAlign_Center)
     UI_BackgroundColor(muted ? l->hover : l->primary) UI_TextColor(muted ? l->muted : l->on_primary)
   {
-    if(label.size == 0) RD_Font(RD_FontSlot_Icons)
-    {
-      button = ui_build_box_from_stringf(flags, "%S###%S_button", rd_icon_kind_text_table[RD_IconKind_UpArrow], id);
-    }
-    else
-    {
-      button = ui_build_box_from_stringf(flags, "%S###%S_button", label, id);
-    }
+    button = ui_build_box_from_stringf(flags, "%S###%S_button", label, id);
   }
   uishell_focus_ring(l, button);
   return ui_clicked(ui_signal_from_box(button)) && !muted;

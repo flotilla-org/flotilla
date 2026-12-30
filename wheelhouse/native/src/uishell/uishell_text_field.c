@@ -192,6 +192,8 @@ uishell_text_field_keys(UIShell_Look *l, UIShell_TextField *t, UIShell_TextField
   wh_text_field_frame(t->field, uishell_rt_text(), &shape, &f.text);
   if(f.active)
   {
+    // A command's events (Paste, Undo) are for this field alone.
+    ui_state->edit_consumer_key = t->key;
     for(UI_Event *evt = 0; ui_next_event(&evt);)
     {
       B32 press = evt->kind == UI_EventKind_Press;
@@ -214,6 +216,7 @@ uishell_text_field_keys(UIShell_Look *l, UIShell_TextField *t, UIShell_TextField
       ui_eat_event(evt);
       t->moved_us = now_time_us();
     }
+    ui_state->edit_consumer_key = ui_key_zero();
     wh_text_field_frame(t->field, uishell_rt_text(), &shape, &f.text);
     ui_register_text_edit_owner(t->key, txt_pt(1, 1 + f.text.caret_offset), txt_pt(1, 1 + f.text.anchor_offset));
     ui_state->edit_owner_undo = f.text.can_undo;
@@ -233,6 +236,28 @@ uishell_text_field_keys(UIShell_Look *l, UIShell_TextField *t, UIShell_TextField
   if(caret_line >= t->first_line + f.shown) { t->first_line = caret_line + 1 - f.shown; }
   t->first_line = Min(t->first_line, lines - f.shown);
   return f;
+}
+
+////////////////////////////////
+//~ Its menu
+
+// Asks the system for the menu a right click opens on text, once the window
+// has the field for its edits: the commands are the Edit menu's.
+internal void
+uishell_text_field_menu(UIShell_TextField *t)
+{
+  RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
+  char *names[] = {"cut", "copy", "paste", 0, "select_all"};
+  WM_MenuItem items[ArrayCount(names)] = {0};
+  for EachElement(i, names)
+  {
+    if(names[i] == 0) { items[i].kind = WM_MenuItemKind_Separator; continue; }
+    String8 name = str8_cstring(names[i]);
+    items[i] = (WM_MenuItem){.kind = WM_MenuItemKind_Command, .label = rd_display_from_code_name(name), .command_name = name,
+                             .disabled = !uishell_edit_command_enabled(name, ws)};
+  }
+  WM_Menu menu = {.item_count = ArrayCount(items), .items = items};
+  wm_window_open_text_menu(ws->os, &menu, t->menu_at);
 }
 
 ////////////////////////////////
@@ -304,7 +329,7 @@ uishell_text_field_build(UIShell_Look *l, UIShell_TextField *t, UIShell_TextFiel
   if(p->page && !f->active) { uishell_focus_ring(l, field); }
   if(uishell_text_field_text(t).size == 0 && (!f->active || p->page))
   {
-    UI_Parent(field) UI_Focus(UI_FocusKind_Null) UI_TextPadding(0) UI_Rect(r2f32p(0, 0, p->width, l->line)) UI_TextColor(l->muted)
+    UI_Parent(field) UI_Focus(UI_FocusKind_Null) UI_TextPadding(0) UI_Rect(r2f32p(0, 0, p->width, l->line)) UI_TextColor(l->waiting)
     {
       UI_Box *placeholder = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_text_placeholder", p->id);
       ui_box_equip_display_string(placeholder, p->placeholder);
@@ -346,6 +371,32 @@ uishell_text_field_build(UIShell_Look *l, UIShell_TextField *t, UIShell_TextFiel
         f->active = 1;
       }
     }
+  }
+  if(ui_right_clicked(sig))
+  {
+    // Outside the selection it is about the place clicked, as the caret then is.
+    U64 at = uishell_text_field_input_index_at(t, ui_mouse());
+    Rng1U64 selected = uishell_text_field_input_state(t).selected;
+    if(at < selected.min || at >= selected.max)
+    {
+      Vec2F32 in = sub_2f32(ui_mouse(), field->rect.p0);
+      uishell_text_field_edit(t, (WhTextFieldEdit){.kind = WH_TEXT_FIELD_POINT, .x = in.x, .y = in.y + t->first_line*l->line});
+    }
+    if(!f->active)
+    {
+      uishell_cmd("focus_panel");
+      ui_set_auto_focus_active_key(t->key);
+      ui_kill_action();
+    }
+    t->menu_wanted = 1;
+    t->menu_at = ui_mouse();
+    rd_request_frame();
+  }
+  // The edits' state is the last frame's, so not in the click's own.
+  else if(t->menu_wanted && f->active)
+  {
+    t->menu_wanted = 0;
+    uishell_text_field_menu(t);
   }
   if(f->active)
   {

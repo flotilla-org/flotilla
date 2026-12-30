@@ -204,6 +204,11 @@ wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
 }
 
 internal void
+wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos)
+{
+}
+
+internal void
 wm_window_set_text_input(WM_Window window, WM_TextInput *input)
 {
 }

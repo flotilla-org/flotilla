@@ -204,6 +204,9 @@ struct UIShell_TextField
   UI_State *ui;
   UI_Key key;
   F32 line;
+  // A right click opens its menu here once it has the keys.
+  B32 menu_wanted;
+  Vec2F32 menu_at;
 };
 
 typedef struct UIShell_TextFieldParams UIShell_TextFieldParams;

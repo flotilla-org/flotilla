@@ -238,6 +238,43 @@ entry_point(CmdLine *cmdline)
     wm_window_set_text_input(window, &other);
     Check(!mac->text_input_marked && b.finishes == 0, "one the application ended itself is not ended again");
 
+    //- AppKit sees the modifiers, which start dictation.
+    __block U32 flags_seen = 0;
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *event) { flags_seen += 1; return event; }];
+    [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:NSEventModifierFlagFunction timestamp:0
+                                  windowNumber:[ns_window windowNumber] context:0 characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:63] atStart:NO];
+    pump();
+    [NSEvent removeMonitor:monitor];
+    Check(flags_seen == 1, "Fn reaches AppKit");
+
+    //- The menu of right-clicked text is the system's, and what is chosen is a
+    // command to its window.
+    WM_MenuItem items[] = {{WM_MenuItemKind_Command, str8_lit("Copy"), str8_lit("copy"), .disabled = 1}, {WM_MenuItemKind_Separator},
+                           {WM_MenuItemKind_Command, str8_lit("Paste"), str8_lit("paste")}};
+    WM_Menu menu = {.item_count = ArrayCount(items), .items = items};
+    wm_window_open_text_menu(window, &menu, v2f32(20, 30));
+    __block B32 tracked = 0;
+    [[NSRunLoop currentRunLoop] addTimer:[NSTimer timerWithTimeInterval:0 repeats:YES block:^(NSTimer *timer)
+    {
+      if(!mac_wm_state->menu_tracking) { return; }
+      NSMenu *open = mac_wm_state->text_menu;
+      tracked = [open numberOfItems] == 3 && ![[open itemAtIndex:0] isEnabled] && [[open itemAtIndex:2] isEnabled];
+      [open performActionForItemAtIndex:2];
+      [open cancelTracking];
+      [timer invalidate];
+    }] forMode:NSRunLoopCommonModes];
+    {
+      Temp scratch = scratch_begin(0, 0);
+      WM_EventList events = wm_get_events(scratch.arena, 0);
+      U32 commands = 0;
+      for(WM_Event *e = events.first; e != 0; e = e->next)
+      {
+        commands += e->kind == WM_EventKind_MenuCommand && str8_match(e->string, str8_lit("paste"), 0) && wm_window_match(e->window, window);
+      }
+      Check(tracked && commands == 1 && !mac_wm_state->menu_tracking && mac_wm_state->text_menu == 0, "right-clicked text has the system's menu");
+      scratch_end(scratch);
+    }
+
     //- Gone: nothing reaches it.
     wm_window_set_text_input(window, 0);
     pump();

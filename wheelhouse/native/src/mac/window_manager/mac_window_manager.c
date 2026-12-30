@@ -152,7 +152,7 @@
 }
 - (void)menuDidBeginTracking:(NSNotification *)notification
 {
-  if([notification object] == [NSApp mainMenu])
+  if([notification object] == [NSApp mainMenu] || [notification object] == mac_wm_state->text_menu)
   {
     if(!mac_wm_state->menu_tracking) { mac_wm_state->menu_invoking_window = mac_wm_menu_command_target_window(); }
     mac_wm_state->menu_opened = 1;
@@ -175,7 +175,7 @@
 {
   // AppKit posts this for the root menu, even when no action was sent.
   // It does not depend on balancing submenu delegate callbacks.
-  if([notification object] == [NSApp mainMenu]) { [self finishMenuTracking]; }
+  if([notification object] == [NSApp mainMenu] || [notification object] == mac_wm_state->text_menu) { [self finishMenuTracking]; }
 }
 // Quit from the Dock, logout and shutdown send the quit Apple Event, whose
 // default handler calls -terminate:. That would exit() without the app's
@@ -836,9 +836,9 @@ mac_wm_event_type_should_send_to_nsapp_after_translation(NSEventType type)
   switch(type)
   {
     default:{}break;
+    // Not the modifiers: AppKit starts dictation from them (Fn twice).
     case NSEventTypeKeyDown:
     case NSEventTypeKeyUp:
-    case NSEventTypeFlagsChanged:
     {
       result = 0;
     }break;
@@ -1704,6 +1704,7 @@ wm_get_events(Arena *arena, B32 wait)
                   timeout_us == max_U64 ? [NSDate distantFuture] :
                   [NSDate dateWithTimeIntervalSinceNow:(F64)timeout_us/1000000.0];
   B32 blocking = wait;
+  if(!mac_wm_state->pumping) { mac_wm_open_text_menu(); }
   B32 was_pumping = mac_wm_state->pumping;
   mac_wm_state->pumping = 1;
   for(;;)

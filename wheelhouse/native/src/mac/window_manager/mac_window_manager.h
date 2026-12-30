@@ -200,6 +200,10 @@ struct MAC_WM_State
   B32 menu_opened;
   B32 menu_tracking;
   MAC_WM_Window *menu_invoking_window;
+  // Right-clicked text's menu: opened by the next pump, at `text_menu_pos`.
+  NSMenu *text_menu;
+  WM_Window text_menu_window;
+  Vec2F32 text_menu_pos;
   B32 menu_key_held[WM_Key_COUNT];
   NSMenu *pending_main_menu;
   MAC_WM_MenuCommandNode *first_pending_menu_command;
@@ -270,6 +274,8 @@ internal B32 mac_wm_event_type_should_send_to_nsapp_after_translation(NSEventTyp
 internal void mac_wm_push_text_events_from_ns_string(Arena *arena, WM_EventList *events, MAC_WM_Window *window, NSString *string);
 internal WM_TextInput *mac_wm_text_input(MAC_WM_Window *window);
 internal void mac_wm_text_input_finish(MAC_WM_Window *window);
+internal void mac_wm_open_text_menu(void);
+internal NSMenuItem *mac_wm_menu_item(WM_MenuItem *item);
 internal B32 mac_wm_text_input_key(MAC_WM_Window *window, NSEvent *event, B32 *types_out);
 internal WM_Event *mac_wm_push_event(Arena *arena, WM_EventList *events, WM_EventKind kind, MAC_WM_Window *window);
 
