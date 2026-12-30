@@ -97,3 +97,4 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `hello-without-oldest-version` | `crates/flotilla-protocol/src/versions.rs`, `VersionRange::from_hello` | A Hello without `oldest_version`, from a build before version ranges | Every interface's oldest version is past the last build without ranges |
+| `hosts-without-unreadable-code` | `crates/flotilla-daemon/src/runtime/front_door_call.rs`, `FrontDoorCalls::call` | A home whose build refuses a command it cannot read as any bad request, without `unreadable_command`: a bad request from it is taken to mean that, and the caller is told to update it (#5633) | The `hosts` interface's oldest version reaches `HOSTS_NAME_UNREADABLE` |

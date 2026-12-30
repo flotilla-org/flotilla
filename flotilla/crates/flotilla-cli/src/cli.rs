@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, Table};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{
+    commands::project_refresh_words,
     commands::{ExplainedHolds, ExplainedSubjectFact},
     output::OutputFormat,
     CliListKind, CliListResponse, Command, CommandValue, CrewListResponse, DaemonEvent, EnvironmentInfo, EnvironmentStatus,
@@ -1618,9 +1619,9 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             let moved = moved_from.as_ref().map(|from| format!("; moved from {from}")).unwrap_or_default();
             format!("project registered: {name} ({members} members){moved}")
         }
-        CommandValue::ProjectRefreshed { name, members, converged, changes, operational_entries } => {
-            let outcome = if *converged { format!("changed: {}", changes.join(", ")) } else { "already current".to_string() };
-            let entries = if operational_entries.is_empty() { String::new() } else { format!("\n{}", operational_entries.join("\n")) };
+        CommandValue::ProjectRefreshed { name, members, converged, changes, operational_entries, roles_unapplied } => {
+            let (outcome, lines) = project_refresh_words(*converged, changes, operational_entries, roles_unapplied.as_deref());
+            let entries: String = lines.iter().map(|line| format!("\n{line}")).collect();
             format!("project refreshed: {name} ({members} members, {outcome}){entries}")
         }
         CommandValue::Unreached { record, host, reason } => {

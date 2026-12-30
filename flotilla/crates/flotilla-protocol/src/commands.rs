@@ -1400,6 +1400,11 @@ pub enum CommandAction {
     ProjectRefresh {
         name: String,
     },
+    /// Read `project`'s git again here and send the standing roles it declares to the project's
+    /// home, which asks this of the host that reads it (#5633).
+    ProjectRolesRead {
+        project: String,
+    },
     /// Resolve a branch's composed image and demand its image build
     /// (`flotilla image check`).
     ImageCheck {
@@ -1732,6 +1737,7 @@ impl Command {
             CommandAction::ProjectApply { .. } => "Applying project...",
             CommandAction::ProjectRegister { .. } => "Registering project declaration...",
             CommandAction::ProjectRefresh { .. } => "Refreshing project declaration...",
+            CommandAction::ProjectRolesRead { .. } => "read a project's standing roles again",
 
             CommandAction::TrackRepoPath { .. } => "Tracking repository...",
             CommandAction::UntrackRepo { .. } => "Untracking repository...",
@@ -1992,6 +1998,10 @@ pub enum CommandValue {
         changes: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         operational_entries: Vec<String>,
+        /// Why the standing roles git declares now were not applied by this refresh: the project is
+        /// not known to be current. Absent when they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roles_unapplied: Option<String>,
     },
     /// `record`'s home `host` is known unreachable, for `reason`: the command about it was not sent.
     Unreached {
@@ -1999,6 +2009,24 @@ pub enum CommandValue {
         host: String,
         reason: String,
     },
+}
+
+/// What a [`CommandValue::ProjectRefreshed`] says a refresh did, in words, and the lines under it:
+/// `current` only when the project's standing roles are known to be as git declares them.
+pub fn project_refresh_words<'a>(
+    converged: bool,
+    changes: &[String],
+    operational_entries: &'a [String],
+    roles_unapplied: Option<&'a str>,
+) -> (String, Vec<&'a str>) {
+    let outcome = match (converged, roles_unapplied) {
+        (true, _) => format!("changed: {}", changes.join(", ")),
+        (false, Some(_)) => "standing roles not applied".to_owned(),
+        (false, None) => "already current".to_owned(),
+    };
+    let mut lines = operational_entries.iter().map(String::as_str).collect::<Vec<_>>();
+    lines.extend(roles_unapplied.filter(|reason| !operational_entries.iter().any(|line| line.contains(reason))));
+    (outcome, lines)
 }
 
 /// A command about a record, run at the record's home: `<verb> <kind> <name>`.
@@ -2133,6 +2161,7 @@ mod tests {
         };
         let cases = vec![
             Command::builder().action(CommandAction::ConvoyRoll { namespace: None, name: "governor@app".into() }).build(),
+            Command::builder().action(CommandAction::ProjectRolesRead { project: "app".into() }).build(),
             Command::builder()
                 .action(CommandAction::StandingRolesDeclare {
                     namespace: "flotilla".into(),

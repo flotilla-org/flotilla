@@ -60,14 +60,14 @@ struct OperationalEntryRefusal {
 struct OperationalEntries {
     changes: Vec<String>,
     outcomes: Vec<String>,
-    /// Every standing role they declare; none when they were not all read here, so nothing is said
-    /// of the roles.
-    standing: Option<Vec<DeclaredRole>>,
+    /// Every standing role they declare; when they were not all read here, nothing is said of the
+    /// roles, and this says why.
+    standing: Result<Vec<DeclaredRole>, RolesOutcome>,
 }
 
 impl OperationalEntries {
-    fn unread(outcome: String) -> Self {
-        Self { changes: Vec::new(), outcomes: vec![outcome], standing: None }
+    fn unread(outcome: String, roles: RolesOutcome) -> Self {
+        Self { changes: Vec::new(), outcomes: vec![outcome], standing: Err(roles) }
     }
 }
 
@@ -347,6 +347,19 @@ pub trait ProjectOperations: Send + Sync {
         project: &str,
         roles: Vec<DeclaredRole>,
     ) -> Result<Vec<String>, StandingRolesNotDeclared>;
+    /// Whether `project`'s home took just these roles, and has answered as the same run since.
+    fn standing_roles_taken(&self, namespace: &str, project: &str, roles: &[DeclaredRole]) -> bool;
+    /// Has the other host that reads `project`'s git read it again and send its roles here: each
+    /// host asked and what came of it; empty when none is known to read it.
+    async fn read_roles_elsewhere(&self, namespace: &str, project: &str) -> Result<Vec<RolesReadAt>, String>;
+}
+
+/// What came of asking `host` to read a project's standing roles again: what they changed at the
+/// project's home, or why they did not reach it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolesReadAt {
+    pub host: String,
+    pub read: Result<Vec<String>, String>,
 }
 
 /// Why a project's standing roles were not applied at its home.
@@ -357,6 +370,51 @@ pub enum StandingRolesNotDeclared {
     /// The home was not reached, or runs a build that does not take them. They are sent again when
     /// it is linked again.
     NotSent(String),
+}
+
+impl std::fmt::Display for StandingRolesNotDeclared {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(reason) | Self::NotSent(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
+/// What a read of a project's operational entries here made of the standing roles they declare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RolesOutcome {
+    /// The project's home holds them as git declares them.
+    Applied,
+    /// Not every ops member is read on this host.
+    ReadElsewhere(String),
+    Unapplied(String),
+}
+
+/// What a refresh of a project did.
+pub struct Refreshed {
+    pub members: usize,
+    pub converged: bool,
+    pub changes: Vec<String>,
+    pub operational_entries: Vec<String>,
+    pub roles: RolesOutcome,
+}
+
+/// What materializing a declaration, or its operational entries, did.
+pub struct Materialized {
+    pub changes: Vec<String>,
+    pub outcomes: Vec<String>,
+    pub roles: RolesOutcome,
+}
+
+impl Materialized {
+    /// Nothing, since a registered charter's manifest pass reads the project.
+    fn by_registered_charter() -> Self {
+        Self { changes: Vec::new(), outcomes: vec!["project managed by registered charter".into()], roles: by_manifest_pass() }
+    }
+}
+
+fn by_manifest_pass() -> RolesOutcome {
+    RolesOutcome::Unapplied("a refresh reads no standing roles of a project its manifests declare".into())
 }
 
 /// A declared member as registration plans it: the Repository the Project names, and the remote
@@ -559,7 +617,58 @@ impl ProjectService<'_> {
             .map_err(|error| format!("{named}: the head of declaring repository {declaring}'s default branch is unknown: {error}"))
     }
 
-    pub async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
+    /// Refreshes project `name` at its home: its declaration and operational entries read again
+    /// here, and those entries another host reads read again there, which sends their standing roles.
+    pub async fn refresh_at_home(&self, name: &str) -> Result<Refreshed, String> {
+        let mut refreshed = self.project_refresh(name).await?;
+        let RolesOutcome::ReadElsewhere(unread) = &refreshed.roles else { return Ok(refreshed) };
+        let asked = self.operations.read_roles_elsewhere(&self.provisioning_namespace(), name).await?;
+        if asked.is_empty() {
+            return Ok(refreshed);
+        }
+        refreshed.operational_entries.retain(|outcome| outcome != unread);
+        let mut unapplied = Vec::new();
+        let mut applied = false;
+        for RolesReadAt { host, read } in asked {
+            match read {
+                Ok(changes) => {
+                    applied = true;
+                    refreshed.converged |= !changes.is_empty();
+                    refreshed.changes.extend(changes);
+                    refreshed.operational_entries.push(format!("standing roles read again on {host} and applied"));
+                }
+                Err(reason) => unapplied.push(format!("standing roles not sent by {host}, which reads them: {reason}")),
+            }
+        }
+        refreshed.operational_entries.extend(unapplied.iter().cloned());
+        refreshed.roles = if applied { RolesOutcome::Applied } else { RolesOutcome::Unapplied(unapplied.join("; ")) };
+        Ok(refreshed)
+    }
+
+    /// Reads project `name`'s git again here, for its home, and sends the home the standing roles it
+    /// declares: what they changed there.
+    pub async fn read_standing_roles(&self, name: &str) -> Result<Vec<String>, String> {
+        let namespace = self.provisioning_namespace();
+        let project = self.kinds.projects.get(&namespace, name).await.map_err(|error| error.to_string())?;
+        let read = if self.reads_charter_of(&project.spec) {
+            self.materialize_project_operational_entries(name, None).await.map_err(|error| error.to_string())?
+        } else {
+            let Refreshed { changes, operational_entries: outcomes, roles, .. } = self.project_refresh(name).await?;
+            Materialized { changes, outcomes, roles }
+        };
+        match read.roles {
+            RolesOutcome::Applied => Ok(read.changes),
+            RolesOutcome::ReadElsewhere(reason) | RolesOutcome::Unapplied(reason) => Err(reason),
+        }
+    }
+
+    /// Whether an ops member of `project` is bound to this host's charter store.
+    fn reads_charter_of(&self, project: &ProjectSpec) -> bool {
+        let mut bindings = project.repositories.iter().filter_map(|member| member.charter_store.as_ref());
+        bindings.any(|binding| binding.host == self.repository_index.host)
+    }
+
+    pub async fn project_refresh(&self, name: &str) -> Result<Refreshed, String> {
         validate_project_name(name)?;
         let namespace = self.provisioning_namespace();
         let project = self.kinds.projects.get(&namespace, name).await.map_err(|error| error.to_string())?;
@@ -571,7 +680,26 @@ impl ProjectService<'_> {
                 (None, Some(root)) => format!("project managed by manifest root {root}"),
                 (None, None) => "project managed by a manifest".to_owned(),
             };
-            return Ok((project.spec.repositories.len(), false, Vec::new(), vec![managed]));
+            let mut refreshed = Refreshed {
+                members: project.spec.repositories.len(),
+                converged: false,
+                changes: Vec::new(),
+                operational_entries: vec![managed],
+                roles: by_manifest_pass(),
+            };
+            // Ops members its manifest binds to a host are read there, by no pass over the manifest.
+            if project.spec.charter.is_none() {
+                if self.reads_charter_of(&project.spec) {
+                    let read = self.materialize_project_operational_entries(name, None).await.map_err(|error| error.to_string())?;
+                    refreshed.converged = !read.changes.is_empty();
+                    refreshed.changes = read.changes;
+                    refreshed.operational_entries.extend(read.outcomes);
+                    refreshed.roles = read.roles;
+                } else if project.spec.repositories.iter().any(|member| member.charter_store.is_some()) {
+                    refreshed.roles = RolesOutcome::ReadElsewhere("its standing roles are read on another host".into());
+                }
+            }
+            return Ok(refreshed);
         }
         let bootstrap_key = RepositoryKey(
             project
@@ -610,16 +738,16 @@ impl ProjectService<'_> {
                 declaration.name
             ));
         }
-        let (changes, operational_entries) = self.materialize_project_declaration(declaration, inspection).await?;
+        let Materialized { changes, outcomes, roles } = self.materialize_project_declaration(declaration, inspection).await?;
         let members = self.kinds.projects.get(&namespace, name).await.map_err(|error| error.to_string())?.spec.repositories.len();
-        Ok((members, !changes.is_empty(), changes, operational_entries))
+        Ok(Refreshed { members, converged: !changes.is_empty(), changes, operational_entries: outcomes, roles })
     }
 
     pub async fn materialize_project_declaration(
         &self,
         declaration: ProjectDeclaration,
         mut inspection: ProjectDeclarationInspection,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
+    ) -> Result<Materialized, String> {
         validate_project_name(&declaration.name)?;
         for field in &declaration.unknown_fields {
             tracing::warn!(project = %declaration.name, field, "ignoring a {DECLARATION_FILE} field this build does not declare");
@@ -638,12 +766,13 @@ impl ProjectService<'_> {
         };
         if existing_project.as_ref().is_some_and(|project| project.spec.charter.is_some()) {
             debug!(project = %declaration.name, "leaving registered charter authoritative during legacy bootstrap refresh");
-            return Ok((Vec::new(), vec!["project managed by registered charter".into()]));
+            return Ok(Materialized::by_registered_charter());
         }
         let locally_homed = own_definition(&**projects, &namespace, &declaration.name).await.map_err(|error| error.to_string())?.is_some();
         if existing_project.is_some() && !locally_homed {
             debug!(project = %declaration.name, "skipping project materialization away from its home");
-            return Ok((Vec::new(), Vec::new()));
+            let roles = RolesOutcome::Unapplied("the project is not homed here".into());
+            return Ok(Materialized { changes: Vec::new(), outcomes: Vec::new(), roles });
         }
         inspection.repository.spec = self.operations.forge_identity_in(&namespace, inspection.repository.spec).await?;
         let bootstrap_key = inspection.repository.key();
@@ -810,10 +939,7 @@ impl ProjectService<'_> {
         }
         let mut changes = if converged { vec![format!("Project/{}", declaration.name)] } else { Vec::new() };
         drop(authoring_guard);
-        let (operational_changes, operational_entries) = match self
-            .materialize_project_operational_entries(&declaration.name, Some(&bootstrap_inspection))
-            .await
-        {
+        let operational = match self.materialize_project_operational_entries(&declaration.name, Some(&bootstrap_inspection)).await {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.patch_project_operational_entries(&namespace, &declaration.name, false, error.entry_path.as_deref(), &error.message)
@@ -821,8 +947,8 @@ impl ProjectService<'_> {
                 return Err(format!("operational entry refused: {error}"));
             }
         };
-        changes.extend(operational_changes);
-        Ok((changes, operational_entries))
+        changes.extend(operational.changes);
+        Ok(Materialized { changes, ..operational })
     }
 
     /// Writes this home's record of member Repository `key` so it declares `live_remote`: its own
@@ -936,12 +1062,7 @@ impl ProjectService<'_> {
                 .await?;
                 continue;
             }
-            if !project
-                .spec
-                .repositories
-                .iter()
-                .any(|member| member.charter_store.as_ref().is_some_and(|binding| binding.host == self.repository_index.host))
-            {
+            if !self.reads_charter_of(&project.spec) {
                 continue;
             }
             if let Err(error) = self.materialize_project_operational_entries(&project.metadata.name, None).await {
@@ -962,23 +1083,28 @@ impl ProjectService<'_> {
         &self,
         project_name: &str,
         bootstrap: Option<&ProjectDeclarationInspection>,
-    ) -> Result<(Vec<String>, Vec<String>), OperationalEntryRefusal> {
+    ) -> Result<Materialized, OperationalEntryRefusal> {
         let mut entry_path = None;
         let read = self.reconcile_operational_stores(project_name, bootstrap, &mut entry_path).await;
         let mut read = read.map_err(|message| OperationalEntryRefusal { entry_path, message })?;
         // Sent once the authoring lock is released: the home's passes take it while they hold their
         // own.
-        if let Some(roles) = read.standing {
-            match self.operations.declare_standing_roles(&self.provisioning_namespace(), project_name, roles).await {
-                Ok(changes) => read.changes.extend(changes),
+        let roles = match read.standing {
+            Ok(roles) => match self.operations.declare_standing_roles(&self.provisioning_namespace(), project_name, roles).await {
+                Ok(changes) => {
+                    read.changes.extend(changes);
+                    RolesOutcome::Applied
+                }
                 Err(StandingRolesNotDeclared::Refused(message)) => return Err(OperationalEntryRefusal { entry_path: None, message }),
                 Err(StandingRolesNotDeclared::NotSent(reason)) => {
-                    tracing::warn!(project = project_name, %reason, "a project's standing roles did not reach its home");
-                    read.outcomes.push(format!("standing roles not sent to the project's home yet: {reason}"));
+                    let outcome = format!("standing roles not sent to the project's home yet: {reason}");
+                    read.outcomes.push(outcome.clone());
+                    RolesOutcome::Unapplied(outcome)
                 }
-            }
-        }
-        Ok((read.changes, read.outcomes))
+            },
+            Err(unread) => unread,
+        };
+        Ok(Materialized { changes: read.changes, outcomes: read.outcomes, roles })
     }
 
     async fn reconcile_operational_stores(
@@ -995,7 +1121,7 @@ impl ProjectService<'_> {
         if project.spec.charter.is_some() {
             // Registration delegates reconciliation to the fleet store. Do not
             // continue authoring or pruning through previous ops member bindings.
-            return Ok(OperationalEntries::unread("operational entries managed by registered charter".into()));
+            return Ok(OperationalEntries::unread("operational entries managed by registered charter".into(), by_manifest_pass()));
         }
         let mut names = Vec::new();
         for member in &project.spec.repositories {
@@ -1161,7 +1287,7 @@ impl ProjectService<'_> {
             if !bound_revisions.is_empty() {
                 return Err(message);
             }
-            return Ok(OperationalEntries::unread(message));
+            return Ok(OperationalEntries::unread(message.clone(), RolesOutcome::ReadElsewhere(message)));
         }
 
         let mut workflows = BTreeMap::new();
@@ -1361,7 +1487,7 @@ impl ProjectService<'_> {
         changes.sort();
         self.patch_project_operational_entries(&namespace, project_name, true, None, &outcomes.join("; ")).await?;
         let standing = standing.into_values().map(|(_, declared)| declared).collect();
-        Ok(OperationalEntries { changes, outcomes, standing: Some(standing) })
+        Ok(OperationalEntries { changes, outcomes, standing: Ok(standing) })
     }
 
     async fn patch_project_operational_entries(

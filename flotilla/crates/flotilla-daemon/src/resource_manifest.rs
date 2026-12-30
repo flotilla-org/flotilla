@@ -14,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-use flotilla_admission::project_ops::{ProjectOperations, StandingRolesNotDeclared};
+use flotilla_admission::project_ops::ProjectOperations;
 use flotilla_charter::charter_store::{read_charter_source, AuthoringLocks};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -28,7 +28,7 @@ use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
@@ -107,9 +107,6 @@ pub struct ResourceManifestReconciler {
     authoring: AuthoringLocks,
     /// Sends the standing roles registered charters declare to their projects' homes (#5633).
     operations: Option<Arc<dyn ProjectOperations>>,
-    /// The roles each registered project declared as its home last took them, by its namespace and
-    /// name: a pass sends a set only when it differs, or was not taken.
-    declared: BTreeMap<(String, String), Vec<DeclaredRole>>,
 }
 
 /// The private cache unbound declared roots fetch their sources into, under the daemon's state
@@ -199,7 +196,6 @@ impl ResourceManifestReconciler {
             follow_cache: None,
             fleet: None,
             operations: None,
-            declared: BTreeMap::new(),
         }
     }
 
@@ -209,27 +205,17 @@ impl ResourceManifestReconciler {
         self
     }
 
-    /// Sends `standing`, every role each registered project declares, to its project's home; those
-    /// not taken are among `report`'s errors, and are sent again by the next pass.
-    async fn declare_standing(&mut self, standing: BTreeMap<(String, String), Vec<DeclaredRole>>, report: &mut ManifestPassReport) {
-        let Some(operations) = self.operations.clone() else { return };
+    /// Sends `standing`, every role each registered project declares, to its project's home, unless
+    /// that home holds the same already. Those not taken are sent again by the next pass, or as the
+    /// home answers again.
+    async fn declare_standing(&self, standing: BTreeMap<(String, String), Vec<DeclaredRole>>) {
+        let Some(operations) = &self.operations else { return };
         for ((namespace, project), roles) in standing {
-            let key = (namespace.clone(), project.clone());
-            if self.declared.get(&key) == Some(&roles) {
+            if operations.standing_roles_taken(&namespace, &project, &roles) {
                 continue;
             }
-            match operations.declare_standing_roles(&namespace, &project, roles.clone()).await {
-                Ok(changes) => {
-                    if !changes.is_empty() {
-                        info!(%project, changes = %changes.join("; "), "standing roles declared");
-                    }
-                    self.declared.insert(key, roles);
-                }
-                Err(StandingRolesNotDeclared::Refused(reason) | StandingRolesNotDeclared::NotSent(reason)) => {
-                    self.declared.remove(&key);
-                    let path = PathBuf::from(format!("standing roles of project {project}"));
-                    report.errors.push(ManifestDocumentError { path, reason });
-                }
+            if let Err(reason) = operations.declare_standing_roles(&namespace, &project, roles).await {
+                debug!(%project, %reason, "a registered project's standing roles were not taken by its home");
             }
         }
     }
@@ -357,8 +343,8 @@ impl ResourceManifestReconciler {
         self.retire_unused_caches().await;
         // The home's own passes take the lock while they hold theirs.
         drop(guard);
-        let (mut report, standing) = result?;
-        self.declare_standing(standing, &mut report).await;
+        let (report, standing) = result?;
+        self.declare_standing(standing).await;
         Ok(report)
     }
 

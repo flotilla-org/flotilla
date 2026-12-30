@@ -671,6 +671,7 @@ async fn project_refresh_reports_a_project_a_manifest_declares_as_its_charters()
             converged: false,
             changes: Vec::new(),
             operational_entries: vec!["project managed by registered charter".to_string()],
+            roles_unapplied: Some("a refresh reads no standing roles of a project its manifests declare".to_string()),
         }
     );
 }
@@ -792,6 +793,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
             converged: true,
             changes: vec!["Project/demo".to_string()],
             operational_entries: vec!["operational entries refused: an ops member has no local checkout on this host".to_string()],
+            roles_unapplied: Some("operational entries refused: an ops member has no local checkout on this host".to_string()),
         }
     );
     let refreshed = projects.get("flotilla", "demo").await.expect("refreshed project");
@@ -814,6 +816,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
             converged: false,
             changes: Vec::new(),
             operational_entries: vec!["operational entries refused: an ops member has no local checkout on this host".to_string()],
+            roles_unapplied: Some("operational entries refused: an ops member has no local checkout on this host".to_string()),
         }
     );
 }
@@ -964,6 +967,7 @@ async fn ops_entries_materialization_scenario() {
                 "test-command.entry: verification command `test` accepted".to_string(),
                 "verification-commands/this-is-a-workflow.md: WorkflowTemplate/scoped accepted".to_string(),
             ],
+            roles_unapplied: None,
         }
     );
     assert_eq!(workflows.get(NAMESPACE, &scoped_name).await.expect("converged workflow").spec, scoped.spec);
@@ -1025,6 +1029,7 @@ async fn ops_entries_materialization_scenario() {
                 "test-command.entry: verification command `test` accepted".to_string(),
                 "verification-commands/this-is-a-workflow.md: WorkflowTemplate/scoped accepted".to_string(),
             ],
+            roles_unapplied: None,
         }
     );
     // A convoy ends on the engine and is never deleted: the torn-down standing convoy reads Abandoned.
@@ -1043,6 +1048,7 @@ async fn ops_entries_materialization_scenario() {
                 "all-code.entry: WorkflowTemplate/all-code accepted".to_string(),
                 "test-command.entry: verification command `test` accepted".to_string(),
             ],
+            roles_unapplied: None,
         }
     );
     assert!(matches!(

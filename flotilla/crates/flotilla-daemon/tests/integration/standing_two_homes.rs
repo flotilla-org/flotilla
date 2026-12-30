@@ -14,14 +14,14 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_client::address_context::convoy_reference;
-use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
+use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon, NAMESPACE};
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
-use flotilla_resources::WorkflowTemplate;
+use flotilla_resources::{Host, Repository, RepositorySpec, WorkflowTemplate};
 
-use crate::standing_roles::{holds, role_row, roll};
+use crate::standing_roles::{holds, role, role_row, roll};
 
 const OPS: &str = "https://github.com/robert/ops";
 
@@ -116,6 +116,11 @@ impl Ops {
         }
         git(&self.0, &["add", "--all"]);
         git(&self.0, &["commit", "--quiet", "-m", "declare"]);
+    }
+
+    /// Records the clone's current commit as its last fetch of the remote's `main`, as a fetch does.
+    fn fetched(&self) {
+        git(&self.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     }
 
     fn target(&self) -> String {
@@ -324,4 +329,229 @@ async fn a_set_the_home_did_not_take_is_sent_again_once_it_links() {
     role_row(home, "governor", |row| row["standing.changes"] == changes).await;
     settle(&udder, &kiwi).await;
     assert_eq!(one_generation(&udder, &kiwi).await, kept);
+}
+
+/// The clone at `map` that declares wheelhouse, whose ops member is `reader`'s to read, from
+/// `charter`, and the governor `charter` declares.
+async fn bound_to(reader: &TestDaemon, map: PathBuf, charter: &Path) -> Ops {
+    let bound = reader.list::<Host>().await.into_iter().find(|host| host.spec.display_name == reader.host_name().as_str());
+    let bound = bound.expect("the reader's Host").metadata.name;
+    let ops = Ops::new(map);
+    let binding =
+        format!("charter_store:\n      host: {bound}\n      source: {{kind: local_directory, directory: '{}'}}\n", charter.display());
+    let declaration = format!("name: wheelhouse\nmembers:\n  - alias: ops\n    url: {OPS}\n    roles: [code, ops]\n    {binding}");
+    ops.commit(&[("wheelhouse/project.yaml", &declaration)]);
+    ops.fetched();
+    ops
+}
+
+fn declare_in(charter: &Path, workflow: &str) {
+    std::fs::create_dir_all(charter).expect("charter directory");
+    std::fs::write(charter.join("governor.md"), governor(workflow)).expect("the governor's entry");
+}
+
+/// A refresh of wheelhouse asked at `daemon`: what changed, the lines under it, and why its roles were not applied.
+async fn refresh(daemon: &TestDaemon) -> (Vec<String>, Vec<String>, Option<String>) {
+    let refreshed = daemon.execute(CommandAction::ProjectRefresh { name: "wheelhouse".into() }).await;
+    let CommandValue::ProjectRefreshed { changes, operational_entries, roles_unapplied, .. } = refreshed else {
+        panic!("refresh at {}: {refreshed:?}", daemon.host_name())
+    };
+    (changes, operational_entries, roles_unapplied)
+}
+
+/// Every governor `daemon` holds open, by name.
+async fn open_governors(daemon: &TestDaemon) -> Vec<String> {
+    live_generations(daemon).await.into_iter().map(|(name, _)| name).collect()
+}
+
+/// udder, wheelhouse's home, and kiwi, which reads its charter, linked, with its governor open.
+async fn home_and_reader(dir: &Path) -> (TestDaemon, TestDaemon, PathBuf) {
+    let charter = dir.join("charter");
+    declare_in(&charter, "wheelhouse-standing");
+    let udder = host("udder").await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let kiwi = host("kiwi").await;
+    let ops = bound_to(&kiwi, dir.join("udder").join("ops"), &charter).await;
+    TestDaemon::trust(&udder, &kiwi).await;
+    let registered = register(&udder, &ops).await;
+    assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
+    udder.wait_convoy("the governor kiwi read, open at udder", |convoy| governs(convoy) && live(convoy)).await;
+    udder
+        .wait::<Repository>("the ops repository's default branch", |repository| {
+            repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())
+        })
+        .await;
+    // kiwi's passes over what was just written are done.
+    settle(&udder, &kiwi).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    (udder, kiwi, charter)
+}
+
+// Behaviour (#5633): a refresh at a project's home has the host that reads its git read it again,
+// and says what became of its standing roles: applied, or not sent, with that host and why. It
+// never calls the project current when they were not read.
+#[tokio::test(start_paused = true)]
+async fn a_refresh_has_the_reading_host_send_the_roles_and_says_what_became_of_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (udder, kiwi, charter) = home_and_reader(dir.path()).await;
+    let read = vec!["standing roles read again on kiwi and applied".to_owned()];
+    assert_eq!(refresh(&udder).await, (Vec::new(), read.clone(), None));
+
+    declare_in(&charter, "wheelhouse-standing-next");
+    let changed = vec!["governor@wheelhouse: its settings changed".to_owned()];
+    // Asked at the reader, it runs at the home all the same.
+    assert_eq!(refresh(&kiwi).await, (changed, read, None));
+
+    TestDaemon::cut(&udder, &kiwi).await;
+    let (changes, entries, unapplied) = refresh(&udder).await;
+    let unapplied = unapplied.expect("the roles were not read");
+    assert!(changes.is_empty() && entries == [unapplied.clone()], "{changes:?} {entries:?}");
+    assert!(unapplied.starts_with("standing roles not sent by kiwi, which reads them: "), "{unapplied}");
+}
+
+const MAP: &str = "https://github.com/robert/map";
+
+/// `host`'s clone of the repository that declares wheelhouse, whose ops member is another.
+fn map(dir: &Path, host: &str) -> Ops {
+    let map = Ops(dir.join(host).join("map"));
+    init_git_repo_with_remote(&map.0, MAP);
+    let declaration = format!(
+        "name: wheelhouse\nmembers:\n  - alias: map\n    url: {MAP}\n    roles: [code]\n  - alias: ops\n    url: {OPS}\n    roles: [ops]\n"
+    );
+    map.commit(&[("wheelhouse/project.yaml", &declaration)]);
+    map.fetched();
+    map
+}
+
+async fn registers(daemon: &TestDaemon, dir: &Path) {
+    let registered = register(daemon, &map(dir, daemon.host_name().as_str())).await;
+    assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
+    tokio::time::sleep(Duration::from_secs(30)).await;
+}
+
+/// Has `daemon` hold the ops repository of wheelhouse, which declares no role yet, and register
+/// wheelhouse, which it then reads.
+async fn reads(daemon: &TestDaemon, dir: &Path) -> Ops {
+    let ops = Ops(dir.join(daemon.host_name().as_str()).join("ops"));
+    init_git_repo_with_remote(&ops.0, OPS);
+    ops.commit(&[("README.md", "No roles.\n")]);
+    ops.fetched();
+    let tracked = daemon.execute(CommandAction::TrackRepoPath { path: ops.0.clone() }).await;
+    assert!(!matches!(tracked, CommandValue::Error { .. }), "{tracked:?}");
+    registers(daemon, dir).await;
+    ops
+}
+
+/// Declares wheelhouse's governor at `home`, as the host `reader` reads it: what an earlier build's own
+/// record of the role opens there. Its convoy there.
+async fn opened_at(home: &TestDaemon, reader: &TestDaemon) -> String {
+    let hosts = reader.list::<Host>().await;
+    let host = hosts.into_iter().find(|host| host.spec.display_name == reader.host_name().as_str()).expect("the reader's Host");
+    let governor = role("governor", "wheelhouse-standing-next", vec![RepositorySpec::remote(MAP).expect("map").key()]);
+    let opened = CommandAction::StandingRolesDeclare {
+        namespace: NAMESPACE.into(),
+        project: "wheelhouse".into(),
+        host: host.metadata.name,
+        roles: vec![governor.into()],
+    };
+    let opened = home.execute(opened).await;
+    assert!(matches!(&opened, CommandValue::StandingRolesDeclared { changes } if changes.len() == 1), "{opened:?}");
+    let [name] = &open_governors(home).await[..] else { panic!("the role is open") };
+    name.clone()
+}
+
+/// Commits the governor to `ops`, kiwi's clone, or takes it out, and has a refresh at `home` read that.
+async fn declares(home: &TestDaemon, ops: &Ops, governs: bool) {
+    let entry = ops.0.join("governor.md");
+    if governs {
+        std::fs::write(entry, governor("wheelhouse-standing")).expect("the governor's entry");
+    } else {
+        std::fs::remove_file(entry).expect("the governor's entry");
+    }
+    ops.commit(&[]);
+    ops.fetched();
+    let (changes, entries, unapplied) = refresh(home).await;
+    assert_eq!(unapplied, None, "{entries:?}");
+    assert_eq!(entries, ["standing roles read again on kiwi and applied"]);
+    assert!(changes.iter().any(|change| change.starts_with("governor@wheelhouse: ")), "{changes:?}");
+}
+
+// Behaviour (#5633): a project bound to no host is read by a host that registered it and holds its
+// ops repository: a refresh at a home with no checkout of that has it read there.
+#[tokio::test(start_paused = true)]
+async fn a_refresh_finds_the_host_that_holds_an_unbound_projects_ops_repository() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let udder = host("udder").await;
+    registers(&udder, dir.path()).await;
+    let (.., unapplied) = refresh(&udder).await;
+    let unread = "operational entries refused: an ops member has no local checkout on this host";
+    assert_eq!(unapplied.as_deref(), Some(unread), "no host is known to read it");
+
+    let kiwi = host("kiwi").await;
+    let ops = reads(&kiwi, dir.path()).await;
+    TestDaemon::trust(&udder, &kiwi).await;
+    settle(&udder, &kiwi).await;
+    declares(&udder, &ops, true).await;
+    udder.wait_convoy("the governor", |convoy| governs(convoy) && convoy.here && live(convoy)).await;
+}
+
+// Behaviour (#5633): a home that loses what a set did there, as one put back on an earlier build
+// does, is sent the set again when it answers anew: the role git no longer declares is closed, with
+// no restart of the host that reads git.
+#[tokio::test(start_paused = true)]
+async fn a_home_that_comes_back_with_a_role_no_longer_declared_closes_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let udder = host("udder").await;
+    registers(&udder, dir.path()).await;
+    let kiwi = host("kiwi").await;
+    let ops = reads(&kiwi, dir.path()).await;
+    TestDaemon::trust(&udder, &kiwi).await;
+    settle(&udder, &kiwi).await;
+    declares(&udder, &ops, true).await;
+    declares(&udder, &ops, false).await;
+    assert_eq!(open_governors(&udder).await, [] as [String; 0]);
+
+    let name = opened_at(&udder, &kiwi).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert_eq!(open_governors(&udder).await, std::slice::from_ref(&name), "nothing sends the set while udder runs on");
+    let udder = udder.restart().await;
+    let closed = |convoy: &ConvoyRead| convoy.launch.name == name && !live(convoy);
+    udder.wait_convoy("the role git does not declare, closed", closed).await;
+    assert_eq!(open_governors(&udder).await, [] as [String; 0]);
+}
+
+// Behaviour (#5633): a project whose home is now another host has its standing roles sent there,
+// though git still says of them what the earlier home took.
+#[tokio::test(start_paused = true)]
+async fn a_project_whose_home_moved_has_its_roles_sent_to_the_new_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let udder = host("udder").await;
+    registers(&udder, dir.path()).await;
+    // porter registers wheelhouse before it has heard of udder, and holds a governor of its own.
+    let porter = host("porter").await;
+    registers(&porter, dir.path()).await;
+    let own = opened_at(&porter, &porter).await;
+    let kiwi = host("kiwi").await;
+    let ops = reads(&kiwi, dir.path()).await;
+    for (a, b) in [(&udder, &kiwi), (&porter, &udder), (&porter, &kiwi)] {
+        TestDaemon::trust(a, b).await;
+        settle(a, b).await;
+    }
+    ops.commit(&[("README.md", "Still no roles.\n")]);
+    ops.fetched();
+    let (_, entries, unapplied) = refresh(&udder).await;
+    assert_eq!((entries, unapplied), (vec!["standing roles read again on kiwi and applied".to_owned()], None));
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert_eq!(open_governors(&porter).await, std::slice::from_ref(&own), "udder is the project's home, and closes only its own");
+
+    let removed = CommandAction::ResourceDelete {
+        namespace: NAMESPACE.into(),
+        kind: "Project".into(),
+        name: "wheelhouse".into(),
+        replica_origin: None,
+    };
+    let removed = udder.execute(removed).await;
+    assert!(!matches!(removed, CommandValue::Error { .. }), "{removed:?}");
+    porter.wait_convoy_named(&own, "porter's governor closed", |convoy| convoy.here && !live(convoy)).await;
+    assert_eq!(open_governors(&porter).await, [] as [String; 0]);
 }

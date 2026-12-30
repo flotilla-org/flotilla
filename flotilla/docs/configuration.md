@@ -1928,6 +1928,12 @@ it, is unknown, refresh refuses, names the repository and changes nothing. The
 Project's `flotilla.work/project-bootstrap-commit` annotation is the commit
 read. Registering still reads the clone's `HEAD`.
 
+Refresh runs at the Project's home. Where another host reads the ops members,
+because their `charter_store` names it or because it alone holds a checkout of
+them, the home has that host read them again and send the standing roles they
+declare. The answer says the roles were applied, or names that host and why they
+were not sent, and says `already current` only when they were applied.
+
 The daemon writes `project-bootstraps.toml`, which rejects unknown fields:
 
 ```toml

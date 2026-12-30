@@ -4,7 +4,7 @@
 //! and broadcasts events — all within the same process.
 
 use flotilla_admission::admission_actions::AdmissionActions;
-use flotilla_admission::project_ops::{ProjectOperations, ProjectService, RepositoryIndex, StandingRolesNotDeclared};
+use flotilla_admission::project_ops::{ProjectOperations, ProjectService, RepositoryIndex, RolesReadAt, StandingRolesNotDeclared};
 use flotilla_admission::repository_inspection::inspect_project_ops_entries as inspect_operational_entries;
 use flotilla_admission::support::{
     canonical_placement_host_ref, ensure_repository_and_default_project_workflow, placement_actuator_host_ref,
@@ -83,10 +83,11 @@ use flotilla_admission::convoy_admission::PreparedConvoyAdmission;
 use flotilla_admission::convoy_admission::{ConvoyAdmission, ConvoyStartTask, StaticFulfilmentDecider};
 mod merge_check;
 mod repository_discovery;
+mod standing_sets;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_protocol::{
-    call::CommandCall, commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind,
-    CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
+    commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
+    CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
     FleetHealthResponse, FleetListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse,
     HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
     RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
@@ -831,9 +832,6 @@ impl std::ops::Deref for InProcessDaemon {
     }
 }
 
-/// Each project's declared standing roles, by namespace and name, with the home that owes them.
-type UndeclaredRoles = BTreeMap<(String, String), (NodeId, Vec<DeclaredRole>)>;
-
 /// What an [`InProcessDaemon`] holds.
 pub struct DaemonState {
     change_stream_rounds: change_stream::Rounds,
@@ -935,11 +933,8 @@ pub struct DaemonState {
     admission: ConvoyAdmission,
     /// The standing-convoy controller, composed over this daemon's ports.
     standing: flotilla_admission::reconcilers::standing::StandingReconciler,
-    /// The standing roles this host sent last of each project, by namespace and name, whose home did
-    /// not take them, and that home (#5633).
-    undeclared: std::sync::Mutex<UndeclaredRoles>,
-    /// Held while a set is sent to another home, so one sent again never follows a newer one.
-    declaring: tokio::sync::Mutex<()>,
+    /// The standing roles this host last read of each project's git, for its home (#5633).
+    standing_sets: standing_sets::StandingSets,
     crew: Arc<CrewService>,
     leaf_subscription_diagnostics: projection_ports::LeafSubscriptionDiagnostics,
     /// The engine's Message path over the decided store, opened at composition.
@@ -1913,8 +1908,7 @@ impl InProcessDaemon {
                 ))
                 .build(),
             standing,
-            undeclared: std::sync::Mutex::default(),
-            declaring: tokio::sync::Mutex::default(),
+            standing_sets: Default::default(),
 
             crew: Arc::clone(&crew),
             leaf_subscription_diagnostics: projection_ports::LeafSubscriptionDiagnostics(leaf_subscriptions),
@@ -4257,72 +4251,6 @@ impl InProcessDaemon {
         self.config.state_dir().join("charter-stores").into_path_buf()
     }
 
-    /// Sends `roles` to `project`'s home, or declares them here when this is it.
-    async fn send_standing_roles(
-        &self,
-        namespace: &str,
-        project: &str,
-        roles: Vec<DeclaredRole>,
-        _sending: &tokio::sync::MutexGuard<'_, ()>,
-    ) -> Result<Vec<String>, StandingRolesNotDeclared> {
-        use crate::{command_target::TargetHost, owner_calls::Called};
-        let here = self.environment_manager.local_host_id().to_string();
-        let key = (namespace.to_owned(), project.to_owned());
-        let home = match self.project_home_target(namespace, project).await.map_err(StandingRolesNotDeclared::NotSent)? {
-            TargetHost::Node(home) => home,
-            _ => {
-                self.undeclared.lock().expect("undeclared homes").remove(&key);
-                return self.standing.declare(namespace, project, &here, &roles).await.map_err(StandingRolesNotDeclared::Refused);
-            }
-        };
-        self.undeclared.lock().expect("undeclared homes").insert(key.clone(), (home.clone(), roles.clone()));
-        let action = CommandAction::StandingRolesDeclare {
-            namespace: namespace.to_owned(),
-            project: project.to_owned(),
-            host: here,
-            roles: roles.into_iter().map(Into::into).collect(),
-        };
-        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
-        let calls = self.owner_calls().map_err(StandingRolesNotDeclared::NotSent)?;
-        let called = calls.call(home.as_str(), call, &mut |_| {}).await;
-        if matches!(called, Called::Answered(..)) {
-            self.undeclared.lock().expect("undeclared homes").remove(&key);
-        }
-        match called {
-            Called::Answered(answer, _) => match *answer {
-                CommandValue::StandingRolesDeclared { changes } => Ok(changes),
-                CommandValue::Error { message } => Err(StandingRolesNotDeclared::Refused(message)),
-                value => Err(StandingRolesNotDeclared::Refused(format!("unexpected answer: {value:?}"))),
-            },
-            // A home on the build before this command refuses it unread, and takes it once updated.
-            Called::Unreachable(reason) | Called::Incompatible(reason) | Called::Refused(reason) | Called::Lost(reason) => {
-                Err(StandingRolesNotDeclared::NotSent(reason))
-            }
-        }
-    }
-
-    /// Sends each project's standing roles again whose home did not take them and is linked now.
-    pub async fn send_undeclared_standing_roles(&self) {
-        let owed: Vec<_> = {
-            let linked = self.linked_homes.borrow();
-            let undeclared = self.undeclared.lock().expect("undeclared homes");
-            undeclared.iter().filter(|(_, (home, _))| linked.contains(home)).map(|(project, _)| project.clone()).collect()
-        };
-        for key in owed {
-            let sending = self.declaring.lock().await;
-            // A newer set may have been taken, or taken this one's place, meanwhile.
-            let roles = self.undeclared.lock().expect("undeclared homes").get(&key).map(|(_, roles)| roles.clone());
-            let Some(roles) = roles else { continue };
-            let (namespace, project) = key;
-            match self.send_standing_roles(&namespace, &project, roles, &sending).await {
-                Ok(changes) => info!(%project, changes = %changes.join("; "), "a project's standing roles reached its home"),
-                Err(StandingRolesNotDeclared::Refused(reason) | StandingRolesNotDeclared::NotSent(reason)) => {
-                    warn!(%project, %reason, "a project's standing roles were not taken by its home")
-                }
-            }
-        }
-    }
-
     /// Each charter source head this host's reconciliation follows that moved.
     pub fn charter_heads_moved(&self) -> tokio::sync::broadcast::Receiver<flotilla_charter::charter_heads::Head> {
         self.charter_heads.subscribe()
@@ -6107,6 +6035,9 @@ impl InProcessDaemon {
             CommandAction::ProjectRefresh { .. } => {
                 return boxed_action!(admission.execute_action_project_refresh(id, &command, &self.project_service()))
             }
+            CommandAction::ProjectRolesRead { .. } => {
+                return boxed_action!(admission.execute_action_project_roles_read(id, &command, &self.project_service()))
+            }
             CommandAction::ImageCheck { .. } => return boxed_action!(admission.execute_action_image_check(id, &command)),
             CommandAction::ImageBuildRetry { .. } => return boxed_action!(admission.execute_action_image_build_retry(id, &command)),
             CommandAction::EnvironmentShell { .. } => return boxed_action!(self.execute_action_environment_shell(id, &command)),
@@ -6612,8 +6543,13 @@ impl ProjectOperations for InProcessDaemon {
         project: &str,
         roles: Vec<DeclaredRole>,
     ) -> Result<Vec<String>, StandingRolesNotDeclared> {
-        let sending = self.declaring.lock().await;
-        self.send_standing_roles(namespace, project, roles, &sending).await
+        self.send_read_roles(namespace, project, roles).await
+    }
+    fn standing_roles_taken(&self, namespace: &str, project: &str, roles: &[DeclaredRole]) -> bool {
+        self.took_standing_roles(namespace, project, roles)
+    }
+    async fn read_roles_elsewhere(&self, namespace: &str, project: &str) -> Result<Vec<RolesReadAt>, String> {
+        self.ask_reader_of_roles(namespace, project).await
     }
 
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {

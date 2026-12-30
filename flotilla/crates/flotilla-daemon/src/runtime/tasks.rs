@@ -90,7 +90,6 @@ pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> 
 pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("charter manifests"), async move {
         let mut moved = daemon.charter_heads_moved();
-        let mut linked = daemon.linked_homes();
         let reads = daemon.resource_reads();
         let watches = async {
             let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
@@ -107,24 +106,20 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
         // The hash of each Project's spec as last seen: its status is the pass's own write.
         let mut specs = BTreeMap::<String, u64>::new();
         loop {
-            // Watched from before the pass, so a home linked while a set to it fails is not missed.
-            linked.mark_unchanged();
             if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
                 warn!(%error, "bound project charter reconciliation failed");
             }
             loop {
                 tokio::select! {
-                    // A home that did not take its projects' standing roles is linked again (#5633).
-                    changed = linked.changed() => match changed {
-                        Ok(()) => daemon.send_undeclared_standing_roles().await,
-                        Err(_) => return,
-                    },
+                    // A home answers that may hold other than its projects' git last said (#5633).
+                    () = daemon.standing_roles_due() => daemon.send_standing_roles_due().await,
                     head = moved.recv() => match head {
                         Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     },
                     event = projects.next() => match event {
                         Some(Ok(event)) => {
+                            daemon.send_standing_roles_where_moved(&namespace, project_name(&event)).await;
                             if project_spec_changed(&mut specs, &event) {
                                 break;
                             }
@@ -146,6 +141,13 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
             }
         }
     }))
+}
+
+fn project_name(event: &ReadWatchEvent<flotilla_resources::Project>) -> &str {
+    match event {
+        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => &read.object.metadata.name,
+        ReadWatchEvent::Deleted { tombstone, .. } => &tombstone.name,
+    }
 }
 
 /// Whether `event` changed a Project's spec from the one last seen in `specs`, recording its hash.

@@ -48,6 +48,12 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
         self.declared.lock().unwrap().insert(project.to_owned(), roles);
         Ok(Vec::new())
     }
+    fn standing_roles_taken(&self, _: &str, project: &str, roles: &[flotilla_resources::DeclaredRole]) -> bool {
+        self.declared.lock().unwrap().get(project).is_some_and(|declared| declared == roles)
+    }
+    async fn read_roles_elsewhere(&self, _: &str, _: &str) -> Result<Vec<crate::project_ops::RolesReadAt>, String> {
+        Ok(Vec::new())
+    }
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
         RepositorySpec::remote(remote)
     }

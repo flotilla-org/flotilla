@@ -11,7 +11,7 @@ use flotilla_resources::{
     convoy_records::UnreadableLaunch,
     lifecycle_reads::LifecycleReads,
     standing::next_start,
-    CrewSource, Project, Resource,
+    CrewSource, Project, Resource, WorkPhase,
 };
 use flotilla_schema::{ColumnType, Described, TableSet};
 use flotilla_store::{ConvoyIdentity, ConvoyName, CONVOYS};
@@ -153,7 +153,9 @@ impl ConvoyTable {
             ("entry.due".into(), json!(due)),
         ]);
         if launch.standing() && !convoy.is_over() {
-            let failed = launch.last_failure_at.filter(|_| launch.failures > 0);
+            // Its count outlives the restart that answers it, as the start of a run of failures.
+            let failing = convoy.work.values().any(|work| work.phase == WorkPhase::Failed);
+            let failed = launch.last_failure_at.filter(|_| launch.failures > 0 && failing);
             let next = failed.map(|last| next_start(launch.failures, last));
             row.extend([
                 ("standing.started".into(), json!(launch.started())),

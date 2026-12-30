@@ -574,7 +574,11 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_and_is_co
     }
     standing.one_open_convoy(&convoy).await;
     // Its relaunched crew may stall again; the first failure is counted either way.
-    role_row(&standing.fleet, "governor", |row| row["standing.failures"].as_u64() >= Some(1)).await;
+    let counted = |row: &Row| row["standing.failures"].as_u64() >= Some(1);
+    role_row(&standing.fleet, "governor", counted).await;
+    // While that crew runs, the role waits for no start.
+    let running = role_row(&standing.fleet, "governor", |row| counted(row) && row["status.phase"] == "Active").await;
+    assert!(running["standing.next_start"].is_null(), "{running:?}");
 }
 
 /// What waits on the person.
