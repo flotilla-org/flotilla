@@ -487,6 +487,15 @@ with no generation switched. A start makes the same checks before it opens the
 store, so a start refused on its configuration leaves the store as the previous
 generation wrote it, and rollback can start that generation over it.
 
+A charter needing attention never rolls a host back. `flotilla fleet check`
+exits 3, not 1, when the daemon serves the host and only its charter is refused,
+and names the document or the source's error; a charter whose source could not
+be fetched it names and exits 0, since what was last applied stands.
+Confirmation takes either as a running build: it prints each as
+`fleet-install: ATTENTION: …`, keeps the new generation and goes on. It prints
+what the daemon has recorded by then; run `flotilla fleet check` later for a
+refusal the new build makes after it.
+
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured
 `daemon startup phase remains pending` warning written since this activation

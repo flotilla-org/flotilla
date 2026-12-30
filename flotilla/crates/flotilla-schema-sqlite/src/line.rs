@@ -25,7 +25,7 @@ use std::{
 
 use flotilla_schema::{
     engine::{
-        replay_logs, save_snapshot, snapshot_documents, start_logs, EngineState, EntryLog, LogWrite, PageLimit, Saved, ScratchState,
+        replay_logs, save_snapshot, snapshot_documents, start_logs, EngineState, Entry, EntryLog, LogWrite, PageLimit, Saved, ScratchState,
         SnapshotPart, Started,
     },
     reads,
@@ -216,6 +216,21 @@ pub(crate) fn now() -> Timestamp {
     Timestamp(i64::try_from(since.as_micros()).unwrap_or(i64::MAX))
 }
 
+/// The change that last wrote each of `home`'s records whose snapshot did not say which, from the
+/// record's newest entry: later writes for the same reason join it by that number.
+fn own_causes(log: &SqliteLog, home: &str, state: &MemoryState) -> Vec<(KindCode, String, u64)> {
+    let mut causes = Vec::new();
+    for (kind, name, position) in state.causes_unknown() {
+        match log.entry(home, position).map(|logged| logged.map(|logged| logged.entry)) {
+            Ok(Some(Entry::Event(event))) if event.kind == kind && *event.name == *name => causes.push((kind, event.name, event.change)),
+            Ok(_) => {}
+            // The state holds without it, so the store still starts.
+            Err(error) => tracing::warn!(%home, position, %error, "the change that wrote a record cannot be read: none joins it"),
+        }
+    }
+    causes
+}
+
 impl Core {
     /// Opens the log at `path` and builds the state it holds: each log from its newest usable
     /// snapshot and the entries after it. A log that cannot be rebuilt refuses to open.
@@ -253,6 +268,7 @@ impl Core {
             }
             started.push(start);
         }
+        state.know_causes(home, own_causes(&log, home, &state));
         state.settle();
         for change in changes {
             state.note_change(Arc::new(change));

@@ -76,6 +76,7 @@ if [[ "\${1:-}" == --socket && "\${3:-}" == fleet && "\${4:-}" == check ]]; then
   if [[ -n "\${FLEET_CHECK_LOG:-}" ]]; then printf '%s|%s|%s\\n' "\$0" "\$*" "\${FLOTILLA_CONTAINED_HOST_DAEMON:-}" >>"\$FLEET_CHECK_LOG"; fi
   if [[ "\${FLEET_HEALTH_FAIL_FOR:-}" == "$2" ]]; then printf 'fixture readiness failure\\n' >&2; exit 1; fi
   if [[ -n "\${FLEET_HEALTH_GATE:-}" && ! -e "\${FLEET_HEALTH_GATE:-}" ]]; then exit 1; fi
+  if [[ -n "\${FLEET_CHECK_CHARTER:-}" ]]; then printf '%s\\n' "\$FLEET_CHECK_CHARTER" >&2; exit "\${FLEET_CHECK_EXIT:-0}"; fi
   if [[ -n "\${WINDOW_FD_LOG:-}" ]] && { : >&9; } 2>/dev/null; then echo check >>"\$WINDOW_FD_LOG"; fi
   exit 0
 fi

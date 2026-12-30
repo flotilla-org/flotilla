@@ -2708,6 +2708,11 @@ def host_preflight(state_dir, floor, platform, pressure=None):
         raise ValidationError("critical memory pressure; relieve memory pressure before retrying fleet-install")
 
 
+# `flotilla fleet check` exits with this when the daemon serves the host and only its charter is
+# refused (CHARTER_REFUSED_EXIT in src/fleet_health.rs): no fault of the build, so no failed probe.
+CHARTER_REFUSED = 3
+
+
 def daemon_health(cli, socket, timeout):
     # Bound each CLI invocation as well as the outer confirmation loop.
     # The child inherits FLOTILLA_CONTAINED_HOST_DAEMON=1 from the shell's
@@ -2715,7 +2720,7 @@ def daemon_health(cli, socket, timeout):
     try:
         result = subprocess.run([cli, "--socket", socket, "fleet", "check"],
                                 stdout=subprocess.DEVNULL, timeout=max(0.1, min(5, timeout)), check=False)
-        return result.returncode == 0
+        return result.returncode in (0, CHARTER_REFUSED)
     except subprocess.TimeoutExpired:
         print("daemon health probe timed out", file=sys.stderr)
         return False

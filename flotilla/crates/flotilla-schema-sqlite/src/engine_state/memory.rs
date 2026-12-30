@@ -757,7 +757,8 @@ impl MemoryState {
         Ok(())
     }
 
-    /// Notes the change that last wrote each record a full copy brought: `causes` by kind and name.
+    /// Notes the change that last wrote each record a snapshot or full copy brought: `causes` by kind
+    /// and name.
     pub(crate) fn know_causes(&self, home: &str, causes: impl IntoIterator<Item = (KindCode, String, u64)>) {
         for (kind, name, seq) in causes {
             if let Found::Held(placed) = self.find_at(home, kind, &name) {
@@ -766,9 +767,19 @@ impl MemoryState {
         }
     }
 
+    /// This host's own records whose change names something but is not known by its position, as one
+    /// read from a snapshot: each one's kind, name and the position of its last entry, which says.
+    pub(crate) fn causes_unknown(&self) -> Vec<(KindCode, Arc<str>, u64)> {
+        let log = self.own.as_deref().and_then(|own| self.logs.get(own));
+        let records = log.into_iter().flat_map(|log| &log.kinds).flat_map(|(kind, state)| state.records.iter().map(|held| (*kind, held)));
+        let unknown = records.filter(|(_, (_, placed))| placed.change.get().is_none() && placed.flat.items().next().is_some());
+        unknown.map(|(kind, (name, placed))| (kind, Arc::clone(name), placed.position)).collect()
+    }
+
     /// Gives every record its id again, in the order their homes created them, and gathers the
     /// changes this host's records were last written by, by the records they name: once, when a
-    /// store has started from its log.
+    /// store has started from its log. A change whose position is not known is left out: nothing can
+    /// join it, and the next write for its reason is a change of its own.
     pub(crate) fn settle(&mut self) {
         let mut order = Vec::new();
         for (home, log) in &self.logs {
@@ -815,9 +826,10 @@ impl MemoryState {
                 self.undeclared.entry(kind).or_default().insert(id);
             }
             if own && placed.flat.items().next().is_some() {
-                let seq = placed.change.get().copied().unwrap_or(placed.position);
-                let change = noted.entry(seq).or_insert_with(|| Noted::new(seq, placed.flat.reason_alone()));
-                self.note_naming(change);
+                if let Some(seq) = placed.change.get().copied() {
+                    let change = noted.entry(seq).or_insert_with(|| Noted::new(seq, placed.flat.reason_alone()));
+                    self.note_naming(change);
+                }
             }
         }
     }
