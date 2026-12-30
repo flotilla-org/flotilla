@@ -214,7 +214,7 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
     let convoy = start(&machine, &daemon, "asking", DUMMY_FULFILMENT_KIND, "reporter ask=Which-file?").await;
     assert_eq!(
         convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() }
+        Some(PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() })
     );
     let name = convoy.launch.name;
     machine.once(&["convoy", "list"], |listed| listed.to_string().contains(&name).then_some(())).await;
@@ -309,13 +309,7 @@ async fn a_person_of_two_fleets_chooses_and_is_never_guessed_for() {
         }
     }
     for daemon in [&kiwi, &feta] {
-        assert!(
-            daemon
-                .convoys()
-                .iter()
-                .all(|convoy| convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref.name != "james"),
-            "one started"
-        );
+        assert!(daemon.convoys().iter().all(|convoy| convoy.launch.dispatcher_name() != "james"), "one started");
     }
     let unknown = machine.refusal(&["fleet", "use", "prod"]).await;
     assert!(unknown.contains("prod") && machine.files().is_empty(), "{unknown}");

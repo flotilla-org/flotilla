@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::CharterSource;
-use flotilla_schema::{Edge, EdgeError, KindRegistry, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Edge, EdgeError, KindRegistry, MayLack, RegistryError, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     edges, states, Admission, EdgeDef, Ended, Handle, Machine, MachineDef, RecordWrite, Resource, StoredWrite, WrongState,
 };
@@ -70,7 +70,9 @@ impl Outcome {
 pub struct ResolutionRecord {
     pub act: Act,
     pub token: Text,
-    pub by: Text,
+    /// Who asked. Shim `resolution-by`: absent where a later build wrote the request, whose change
+    /// says who asked (#5696).
+    pub by: MayLack<Text>,
     pub outcome: Outcome,
 }
 
@@ -183,7 +185,9 @@ pub struct RequestResolution {
     pub document: String,
     pub act: Act,
     pub token: String,
-    pub by: String,
+    /// Shim `resolution-by`: absent as [`ResolutionRecord::by`] is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// The reconciler's claim (`Started`) or settlement of a request.
@@ -554,7 +558,7 @@ impl Machine for ManifestRoot {
                         let record = ResolutionRecord {
                             act: requested.act,
                             token: requested.token.as_str().into(),
-                            by: requested.by.as_str().into(),
+                            by: MayLack(requested.by.as_deref().map(Text::from)),
                             outcome: Outcome::Requested,
                         };
                         set_resolution(h, &requested.document, record);

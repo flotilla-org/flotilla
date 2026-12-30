@@ -794,7 +794,10 @@ pub struct FailSeat {
 pub struct Link {
     pub subject: Address,
     pub source: LinkSource,
-    pub by: SeatName,
+    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
+    /// asked (#5696).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -802,7 +805,10 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unlink {
     pub subject: Address,
-    pub by: SeatName,
+    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
+    /// asked (#5696).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -812,7 +818,10 @@ pub struct Unlink {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rename {
     pub title: String,
-    pub by: SeatName,
+    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
+    /// asked (#5696).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -909,7 +918,10 @@ pub struct Deliver {
 /// abandons a convoy automatically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abandon {
-    pub by: SeatName,
+    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
+    /// asked (#5696).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<SeatName>,
     pub cause: AbandonCause,
     pub reason: String,
     pub authority: Ref<Authorisation>,

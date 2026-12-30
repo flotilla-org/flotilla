@@ -61,7 +61,9 @@ pub struct ManifestRootSpec {
 pub struct Resolution {
     pub action: ResolutionAction,
     pub token: String,
-    pub requested_by: String,
+    /// Who asked, where the record says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,7 +2,7 @@
 //! the later one with a column, a list and a state the earlier one lacks, and a kind only the
 //! later build registers.
 
-use flotilla_schema::{Kind, KindRegistry, State, Timestamp, Unknown};
+use flotilla_schema::{Kind, KindRegistry, MayLack, State, Timestamp, Unknown};
 use flotilla_schema_sqlite::{
     moving::{copy, MoveError},
     stream::{self, Follower, Service},
@@ -150,6 +150,40 @@ mod pass_later {
     pub struct Pass {
         pub holder: String,
         pub gate: Option<String>,
+    }
+}
+
+/// A slip whose required `by` a later build no longer has: as the build before this one declares
+/// it, as this one does, and as the later one does.
+mod slip_required {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Slip", code = "k5")]
+    pub struct Slip {
+        pub title: String,
+        pub by: String,
+    }
+}
+
+mod slip {
+    use flotilla_schema::{MayLack, Stored};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Slip", code = "k5")]
+    pub struct Slip {
+        pub title: String,
+        pub by: MayLack<String>,
+    }
+}
+
+mod slip_later {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Slip", code = "k5")]
+    pub struct Slip {
+        pub title: String,
     }
 }
 
@@ -440,6 +474,95 @@ fn an_earlier_build_seeds_from_a_later_homes_snapshot() {
     let after = earlier.applied_watermark("far").home_seq;
     let tail = Follower::new(&mut earlier).receive("far", |sink| stream::serve(&mut later, Some(after), Timestamp(2), sink).map(|_| ()));
     assert_eq!(tail.expect("the tail applies").applied, 1);
+}
+
+fn kinds_of<K: Kind + Send + Sync + 'static>() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<K>().expect("kind");
+    kinds
+}
+
+fn insert<K: Kind>(store: &mut Store, name: &str, record: &K) {
+    let mut write = store.write().expect("write");
+    write.insert(name, record, &origin()).expect("insert");
+    write.commit().expect("commit");
+}
+
+fn update<K: Kind>(store: &mut Store, name: &str, home: &str, record: &K) {
+    let current = {
+        let mut read = store.read().expect("read");
+        let id = read.resolve(K::CODE, name, home).expect("resolve").expect("stored");
+        read.load::<K>(id).expect("load").expect("present")
+    };
+    let mut write = store.write().expect("write");
+    write.update(&current, record, &origin()).expect("update");
+    write.commit().expect("commit");
+}
+
+// Behaviour (#5696): a later build no longer has a required column this one declares `MayLack`. Its
+// home's records read here with the value absent, from its full copy, from its entries, and after
+// this build restarts, on its own snapshot or not, asking for no other copy. A build that requires
+// the column still reads what this one writes.
+#[test]
+fn a_column_a_later_build_dropped_reads_as_absent() {
+    let slip = |title: &str, by: Option<&str>| slip::Slip { title: title.into(), by: MayLack(by.map(str::to_owned)) };
+    for snapshot in [false, true] {
+        let mut far = Store::in_memory("far", kinds_of::<slip_later::Slip>()).expect("later home");
+        insert(&mut far, "copied", &slip_later::Slip { title: "copied".into() });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("near.sqlite");
+        let near = Service::open(&path, "near", kinds_of::<slip::Slip>()).expect("this build");
+        near.with_store(|near| {
+            insert(near, "own", &slip("own", Some("robin")));
+            Ok(())
+        })
+        .expect("own slip");
+        round(&near, &mut far);
+        insert(&mut far, "followed", &slip_later::Slip { title: "followed".into() });
+        update(&mut far, "copied", "far", &slip_later::Slip { title: "edited".into() });
+        round(&near, &mut far);
+        let reads = |near: &Service| {
+            near.with_store(|near| {
+                assert_eq!(load::<slip::Slip>(near, "copied", "far"), slip("edited", None));
+                assert_eq!(load::<slip::Slip>(near, "followed", "far"), slip("followed", None));
+                assert_eq!(load::<slip::Slip>(near, "own", "near"), slip("own", Some("robin")));
+                Ok(())
+            })
+            .expect("reads");
+        };
+        reads(&near);
+        if snapshot {
+            near.with_store(|near| near.snapshot_now()).expect("snapshot");
+        }
+        drop(near);
+        let near = Service::open(&path, "near", kinds_of::<slip::Slip>()).expect("this build again");
+        assert!(near.has_watermark("far"), "snapshot {snapshot}: no other copy is asked for");
+        reads(&near);
+
+        let mut older = Store::in_memory("older", kinds_of::<slip_required::Slip>()).expect("older build");
+        near.with_store(|near| Follower::new(&mut older).receive("near", |sink| stream::serve(near, None, Timestamp(3), sink).map(|_| ())))
+            .expect("the older build follows");
+        let own = load::<slip_required::Slip>(&mut older, "own", "near");
+        assert_eq!(own, slip_required::Slip { title: "own".into(), by: "robin".into() });
+    }
+}
+
+// Behaviour (#5696): this build starts on a store a later build left, the later build's snapshot
+// without the column among it, as a host put back to this build does. It reads the records with the
+// value absent, edits one, and keeps it so.
+#[test]
+fn a_store_a_later_build_left_opens_without_the_column_it_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("home.sqlite");
+    let mut later = Store::open(&path, "home", kinds_of::<slip_later::Slip>()).expect("later build");
+    insert(&mut later, "slip", &slip_later::Slip { title: "first".into() });
+    later.snapshot_now().expect("the later build's snapshot");
+    drop(later);
+    let slip = |title: &str| slip::Slip { title: title.into(), by: MayLack(None) };
+    let mut home = Store::open(&path, "home", kinds_of::<slip::Slip>()).expect("put back");
+    assert_eq!(load::<slip::Slip>(&mut home, "slip", "home"), slip("first"));
+    update(&mut home, "slip", "home", &slip("second"));
+    assert_eq!(load::<slip::Slip>(&mut home, "slip", "home"), slip("second"));
 }
 
 // Behaviour: a snapshot names each table and column once, so a store restores another build's

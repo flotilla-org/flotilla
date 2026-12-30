@@ -211,7 +211,7 @@ impl ConvoyEngine {
             let authority = input(&name, if cause == AbandonCause::Failed { "fail" } else { "abandon" });
             world.authority.put(&Ref::new(authority.as_str()), true);
             let abandon = flotilla_state_machines::machines::convoy::Abandon {
-                by: by.clone(),
+                by: Some(by.clone()),
                 cause,
                 reason: reason.clone(),
                 authority: Ref::new(authority),
@@ -621,7 +621,7 @@ impl EngineConvoys for ConvoyEngine {
             }
             let authority = input(&name, "link");
             world.authority.put(&Ref::new(authority.as_str()), true);
-            Ok((vec![Link { subject: address.clone(), source, by: by.clone(), authority: Ref::new(authority) }.into()], ()))
+            Ok((vec![Link { subject: address.clone(), source, by: Some(by.clone()), authority: Ref::new(authority) }.into()], ()))
         })
         .await
     }
@@ -635,7 +635,7 @@ impl EngineConvoys for ConvoyEngine {
             }
             let authority = input(&name, "unlink");
             world.authority.put(&Ref::new(authority.as_str()), true);
-            Ok((vec![Unlink { subject: address.clone(), by: by.clone(), authority: Ref::new(authority) }.into()], ()))
+            Ok((vec![Unlink { subject: address.clone(), by: Some(by.clone()), authority: Ref::new(authority) }.into()], ()))
         })
         .await
     }
@@ -643,7 +643,7 @@ impl EngineConvoys for ConvoyEngine {
     async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String> {
         let (name, by, title) = (convoy.name.clone(), operator(principal), title.trim().to_owned());
         self.edit(convoy, move |current, world| {
-            let rename = Rename { title: title.clone(), by: by.clone(), authority: Ref::new(input(&name, "rename")) };
+            let rename = Rename { title: title.clone(), by: Some(by.clone()), authority: Ref::new(input(&name, "rename")) };
             // Renaming to the title it has writes nothing, so a repeat is done again.
             if current.spec().title == rename.titled() {
                 return Ok((Vec::new(), ()));

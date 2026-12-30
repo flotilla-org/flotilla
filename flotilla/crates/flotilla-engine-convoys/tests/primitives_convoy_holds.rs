@@ -115,7 +115,7 @@ fn document() -> AdmissionDocument {
         role: "fixer".into(),
         ensure_admission: None,
         naming: None,
-        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "robert".into() },
+        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
         continuation: None,
         inputs: BTreeMap::new(),
         repositories: Vec::new(),
@@ -252,8 +252,12 @@ impl Fixture {
 
     fn link(&self, number: u64) -> Address {
         let change = stored_change_request_address("github.com", "flotilla-org/flotilla", number, &[]).expect("change request");
-        let link =
-            Link { subject: change.clone(), source: LinkSource::Claim, by: SeatName::new("coder", ""), authority: Ref::new("granted") };
+        let link = Link {
+            subject: change.clone(),
+            source: LinkSource::Claim,
+            by: Some(SeatName::new("coder", "")),
+            authority: Ref::new("granted"),
+        };
         self.convoys.apply("fix-it", link, Timestamp(3_000_000)).expect("linked");
         change
     }
@@ -475,7 +479,7 @@ impl Fixture {
 
     fn abandon(&self) {
         let abandon = Abandon {
-            by: SeatName::new("coder", ""),
+            by: Some(SeatName::new("coder", "")),
             cause: AbandonCause::Operator,
             reason: "stopped".into(),
             authority: Ref::new("granted"),
@@ -966,8 +970,12 @@ async fn the_home_retires_a_standing_run_once_a_newer_one_replaces_it() {
     assert_eq!(fixture.holds(), held);
 
     let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
-    let ad_hoc =
-        Abandon { by: SeatName::new("coder", ""), cause: AbandonCause::Operator, reason: "stopped".into(), authority: Ref::new("granted") };
+    let ad_hoc = Abandon {
+        by: Some(SeatName::new("coder", "")),
+        cause: AbandonCause::Operator,
+        reason: "stopped".into(),
+        authority: Ref::new("granted"),
+    };
     fixture.convoys.apply("ad-hoc", ad_hoc, Timestamp(6_000_000)).expect("abandoned");
     let newer = admit(&fixture.convoys, of_role(&standing, Fixture::ensured("ensure-coder")), Timestamp(7_000_000));
     let retired = async {
@@ -993,7 +1001,7 @@ async fn a_role_with_no_open_run_holds_only_its_newest() {
         let run = ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), ..request(Fixture::ensured("ensure-coder")) };
         runs.push(admit(&fixture.convoys, run, Timestamp(at)));
         let stopped = Abandon {
-            by: SeatName::new("coder", ""),
+            by: Some(SeatName::new("coder", "")),
             cause: AbandonCause::Failed,
             reason: "failed".into(),
             authority: Ref::new("granted"),
@@ -1062,7 +1070,7 @@ async fn a_standing_run_is_held_until_it_is_replaced_and_its_news_is_sent() {
         let starter = StartedBy { harness: "claude".into(), thread: "thread".into(), call: None, session: session.clone() };
         let ended = admit(&fixture.convoys, run(Some(starter)), Timestamp(5_000_000));
         let stop = Abandon {
-            by: SeatName::new("coder", ""),
+            by: Some(SeatName::new("coder", "")),
             cause: AbandonCause::Operator,
             reason: "stopped".into(),
             authority: Ref::new("granted"),

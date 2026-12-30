@@ -35,7 +35,7 @@ async fn fleet_whose_vcs(vcs: &str) -> TestDaemon {
     let mut workflow = fleet.get::<WorkflowTemplate>(task).await.expect("the task workflow").spec;
     workflow.supervision = Some(vec![
         SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
-        SupervisionTarget::Address { address: "principal:operator".into() },
+        SupervisionTarget::Address { address: "person:operator".into() },
     ]);
     let nudged_once = StallNudgePolicy::builder().max_per_episode(1).idle_grace_seconds(60).build();
     workflow.stall_nudges.insert("work/worker".into(), nudged_once);

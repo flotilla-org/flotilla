@@ -425,13 +425,13 @@ impl Conformance for ConvoyConformance {
                 outcome(home.apply(&name, Start { configuration: configuration(&o["seats"], Vec::new()), duties }, &world, at))
             }
             "Link" => {
-                let link = Link { subject: address(&o["subject"]), source: link_source_of(&o["source"]), by, authority };
+                let link = Link { subject: address(&o["subject"]), source: link_source_of(&o["source"]), by: Some(by), authority };
                 outcome(home.apply(&name, link, &world, at))
             }
-            "Unlink" => outcome(home.apply(&name, Unlink { subject: address(&o["subject"]), by, authority }, &world, at)),
+            "Unlink" => outcome(home.apply(&name, Unlink { subject: address(&o["subject"]), by: Some(by), authority }, &world, at)),
             "Deliver" => outcome(home.apply(&name, Deliver { disposition: text(&o["disposition"]).into() }, &world, at)),
             "Abandon" => {
-                let abandon = Abandon { by, cause: cause_of(&o["cause"]), reason: text(&o["reason"]).into(), authority };
+                let abandon = Abandon { by: Some(by), cause: cause_of(&o["cause"]), reason: text(&o["reason"]).into(), authority };
                 outcome(home.apply(&name, abandon, &world, at))
             }
             "Retire" => {

@@ -190,7 +190,7 @@ async fn convoy_create_command_creates_convoy_resource() {
     assert_eq!(convoy.launch.workflow_ref.as_deref(), Some("scratch"));
     assert_eq!(
         convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        PrincipalRef::implicit_for_namespace("flotilla")
+        Some(PrincipalRef::implicit_for_namespace("flotilla"))
     );
     assert_eq!(convoy.launch.admission.as_ref().expect("started").inputs.len(), 1);
     assert!(convoy.launch.repositories().is_empty());
