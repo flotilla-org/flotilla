@@ -225,10 +225,10 @@ entry_point(CmdLine *cmdline)
   CFG_Node *window = cfg_node_new(rd_state->cfg, user, str8_lit("window"));
   // --look: the look to run in, else the default.
   String8 look = cmd_line_string(cmdline, str8_lit("look"));
-  if(look.size != 0) { cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, user, str8_lit("look")), look); }
+  if(look.size != 0) { rd_cfg_setting_write(user, str8_lit("look"), look); }
   // Nonzero spacing makes renderer/measurement drift observable.
-  cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, user, str8_lit("panel_gap")), str8_lit("1"));
-  cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, user, str8_lit("font_size")), str8_lit("16"));
+  rd_cfg_setting_write(user, str8_lit("panel_gap"), str8_lit("1"));
+  rd_cfg_setting_write(user, str8_lit("font_size"), str8_lit("16"));
   // Window chrome uses its own size even with a different View override.
   cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, window, str8_lit("font_size")), str8_lit("24"));
   cfg_node_new(rd_state->cfg, window, str8_lit("control_split_collapsed"));
@@ -695,8 +695,7 @@ entry_point(CmdLine *cmdline)
   //- With the system's file dialog, a command that needs a file runs once one
   // is picked, with the registers it was asked with; cancelled, never.
   {
-    CFG_Node *setting = cfg_node_new(rd_state->cfg, user, str8_lit("use_native_file_system_dialog"));
-    cfg_node_new(rd_state->cfg, setting, str8_lit("1"));
+    rd_cfg_setting_write(user, str8_lit("use_native_file_system_dialog"), str8_lit("1"));
     for(B32 pick = 0; pick <= 1; pick++)
     {
       UIShell_RegsScope(.window = window->id, .cmd_name = str8_lit("open_user"), .string = str8_lit("asked"))
@@ -719,7 +718,7 @@ entry_point(CmdLine *cmdline)
                          str8_match(ran->next->cmd.regs->file_path, str8_lit("/tmp/dir"), 0));
       }
     }
-    cfg_node_release(rd_state->cfg, setting);
+    rd_cfg_setting_write(user, str8_lit("use_native_file_system_dialog"), str8_zero());
   }
 
   //- The Renderer registry: docking's entries are its own, and View Spec

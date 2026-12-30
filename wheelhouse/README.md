@@ -284,8 +284,10 @@ is a directory under `dashboards/` in the platform's config folder
 within its workspaces, and the sidebar's sizes and collapsed sections, are this
 device's own, kept under `presentation/` in
 `${XDG_STATE_HOME:-~/.local/state}/wheelhouse`, the same macOS folder, or
-`%LOCALAPPDATA%\Wheelhouse`. The user file keeps this device's
-fonts, keybindings and theme. An explicit `--user` keeps all of these beside it.
+`%LOCALAPPDATA%\Wheelhouse`. Your settings and
+shortcuts are `you.kdl` in the config folder, holding only what you changed and
+yours to edit ([docs/design/settings.md](docs/design/settings.md)); the user file
+keeps what is this device's alone. An explicit `--user` keeps all of these beside it.
 Windows saved in a user file before Dashboards are not imported; they stay in it,
 unread, for an older build. See `native/src/uishell/uishell_dashboard.c` for the layout.
 

@@ -447,7 +447,7 @@ uishell_sidebar_layout_shots(UIShell_LayoutDiag *d)
   struct { F32 width; char *name; } widths[] = {{200, "narrow"}, {360, "wide"}};
   for EachElement(t, themes)
   {
-    d->theme = rd_theme_from_name_and_colors(scratch.arena, access, str8_cstring(themes[t].theme), (CFG_NodePtrList){0}, 1);
+    d->theme = rd_theme_from_name_and_colors(scratch.arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
     for EachElement(w, widths)
     {
 #define LayoutShot(what) LayoutCheck(uishell_sidebar_layout_shot(d, (char *)push_str8f(scratch.arena, "%s-%s-%s", what, themes[t].name, widths[w].name).str), "no picture of %s", what)

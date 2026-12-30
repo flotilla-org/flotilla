@@ -19,8 +19,10 @@ pub mod fleet;
 pub mod hub;
 pub mod inbox;
 mod page;
+mod settings;
 pub mod types;
 pub use page::Page;
+pub use settings::Settings;
 use types::{Delta, Intent, LevelMenuItem, Receipt, View};
 
 #[cfg(test)]

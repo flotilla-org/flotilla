@@ -350,18 +350,12 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   CFG_KeyMap *saved_keys=rd_state->key_map;
   UIShell_SidebarState *saved_sidebar=ws->sidebar,sidebar={0};
   ws->sidebar=&sidebar;
-  // An empty-profile first frame precedes the default-bindings command.
-  // Use explicit records through the production config/key-map reader.
-  CFG_Node *bindings=cfg_node_new(rd_state->cfg,cfg_node_child_from_string(cfg_node_root(),str8_lit("user")),str8_lit("keybindings"));
-  CFG_Node *palette_binding=cfg_node_new(rd_state->cfg,bindings,str8_zero());
-  cfg_node_new(rd_state->cfg,palette_binding,str8_lit("open_palette"));
-  CFG_Node *palette_key=cfg_node_new(rd_state->cfg,palette_binding,str8_lit("p"));
-  cfg_node_new(rd_state->cfg,palette_binding,str8_lit("accel"));
-  cfg_node_new(rd_state->cfg,palette_binding,str8_lit("shift"));
-  CFG_Node *accept_binding=cfg_node_new(rd_state->cfg,bindings,str8_zero());
-  cfg_node_new(rd_state->cfg,accept_binding,str8_lit("accept"));
-  cfg_node_new(rd_state->cfg,accept_binding,wm_key_cfg_name_table[WM_Key_Return]);
-  rd_state->key_map=cfg_key_map_from_cfg(scratch.arena);
+  CFG_NamedBinding bindings[3]={
+    {str8_lit("open_palette"),{WM_Key_P,WM_Modifier_Accel|WM_Modifier_Shift}},
+    {str8_lit("accept"),{WM_Key_Return,0}},
+    {str8_lit("open_url"),{WM_Key_R,WM_Modifier_Accel}},
+  };
+  rd_state->key_map=cfg_key_map_from_bindings(scratch.arena,(CFG_NamedBindingArray){bindings,2});
   CFG_Node *owner=cfg_node_new(rd_state->cfg,cfg_node_from_id(ws->cfg_id),str8_lit("workspace"));
   RD_PanelAddress panel=rd_fixture_leaf(rd_fixture_owner(owner));
   B32 generic=getenv("WHEELHOUSE_INPUT_TEST_GENERIC")!=0;
@@ -371,7 +365,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   WH_JS_Endpoint endpoint={producer?producer:"wheelhouse-input-diagnostic","",1,WH_JS_MEDIA_CPU,0,0};
   UIShell_JackstayView v={.view=rd_view_address_from_cfg(cfg),.web=!generic,.initialized=1,.content_focus=1,.focused=1};
   v.media.session=wh_js_create(endpoint,(WH_JS_Gpu){0},0,0);
-  if(!v.media.session) {ws->sidebar=saved_sidebar;rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,bindings);cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);return 0;}
+  if(!v.media.session) {ws->sidebar=saved_sidebar;rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);return 0;}
   snprintf(v.page,sizeof(v.page),"https://example.invalid/");
   if(!producer)
   {
@@ -494,9 +488,8 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     JSInputCheck(!uishell_route_edit_activation(scratch.arena,ws,&text,0));
     // A rebound palette shortcut has the same ownership; ordinary content
     // keys and non-global bindings are still left to the producer.
-    cfg_node_release(rd_state->cfg,palette_key);
-    palette_key=cfg_node_new(rd_state->cfg,palette_binding,str8_lit("k"));
-    rd_state->key_map=cfg_key_map_from_cfg(scratch.arena);
+    bindings[0].binding.key=WM_Key_K;
+    rd_state->key_map=cfg_key_map_from_bindings(scratch.arena,(CFG_NamedBindingArray){bindings,2});
     WM_Event rebound=palette;rebound.key=WM_Key_K;
     before=rd_state->cmds[0].count;
     JSInputCheck(uishell_route_content_activation(ws,&rebound,0));
@@ -508,11 +501,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     before=rd_state->cmds[0].count;
     JSInputCheck(uishell_route_content_activation(ws,&ordinary,0));
     JSInputCheck(rd_state->cmds[0].count==before);
-    CFG_Node *local_binding=cfg_node_new(rd_state->cfg,bindings,str8_zero());
-    cfg_node_new(rd_state->cfg,local_binding,str8_lit("open_url"));
-    cfg_node_new(rd_state->cfg,local_binding,str8_lit("r"));
-    cfg_node_new(rd_state->cfg,local_binding,str8_lit("accel"));
-    rd_state->key_map=cfg_key_map_from_cfg(scratch.arena);
+    rd_state->key_map=cfg_key_map_from_bindings(scratch.arena,(CFG_NamedBindingArray){bindings,3});
     WM_Event local=ordinary;local.key=WM_Key_R;local.modifiers=WM_Modifier_Accel;
     JSInputCheck(uishell_route_content_activation(ws,&local,0));
     JSInputCheck(rd_state->cmds[0].count==before);
@@ -520,12 +509,10 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     JSInputCheck(!uishell_route_content_activation(ws,&other_window,0));
     // Release capture stays available even if a global command is rebound
     // onto the reserved chord.
-    cfg_node_release(rd_state->cfg,palette_key);
-    cfg_node_new(rd_state->cfg,palette_binding,wm_key_cfg_name_table[WM_Key_Esc]);
-    cfg_node_new(rd_state->cfg,palette_binding,str8_lit("ctrl"));
+    bindings[0].binding=(CFG_Binding){WM_Key_Esc,WM_Modifier_Ctrl|WM_Modifier_Shift|WM_Modifier_Accel};
     WM_Event escape={.kind=WM_EventKind_Press,.window=ws->os,.key=WM_Key_Esc,
       .modifiers=WM_Modifier_Ctrl|WM_Modifier_Shift|WM_Modifier_Accel};
-    rd_state->key_map=cfg_key_map_from_cfg(scratch.arena);
+    rd_state->key_map=cfg_key_map_from_bindings(scratch.arena,(CFG_NamedBindingArray){bindings,3});
     JSInputCheck(str8_match(cfg_command_from_menu_or_binding(scratch.arena,rd_state->key_map,&escape),str8_lit("open_palette"),0));
     JSInputCheck(uishell_route_content_activation(ws,&escape,0));
     JSInputCheck(!v.focused && !v.content_focus && rd_state->cmds[0].count==before);
@@ -550,7 +537,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   uishell_jackstay_views=saved_views;ws->ui=saved_window_ui;ui_select_state(saved_ui);
   rd_state->cmds[0]=saved_cmds;
   ws->sidebar=saved_sidebar;
-  rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,bindings);
+  rd_state->key_map=saved_keys;
   cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);
   fprintf(stderr,"Jackstay input diagnostics: %s\n",ok?"passed":"FAILED");
   return ok;
