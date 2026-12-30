@@ -165,7 +165,9 @@ def processes_of(root):
 
 
 def ended(probe):
-    """Every process of the probe is gone; one just killed takes a moment to be."""
+    """Every process of the probe is gone, one just killed taking a moment to be, and every name for
+    its directory elsewhere."""
+    assert not [alias for alias in Path('/tmp').glob('flt-e-*') if os.readlink(alias).startswith(str(probe))]
     deadline = time.monotonic() + 5
     while left := processes_of(probe):
         assert time.monotonic() < deadline, left

@@ -757,7 +757,7 @@ and Retired and its records released.
 asks its own `drydockd` for environments and the engine for containers, and fails if
 either still has one. Every run then removes the environments through its
 `drydockd`, stops both daemons and `git daemon`, and removes any container left on
-the engine. It asks the engine last because a service manager that stops the canary
+the engine and the short name `flotillad` keeps in `/tmp` for its state directory. It asks the engine last because a service manager that stops the canary
 stops its `drydockd` too. Its containers are those with the label
 `drydock.provider=fleet-canary-<8 hex digits>`, which it prints as it starts; it never
 prunes, and never touches another's. It reaps the host Cleat daemon started by

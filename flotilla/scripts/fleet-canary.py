@@ -766,6 +766,10 @@ class Canary:
                 print(f"fleet-install: canary: asking Docker instead of the canary's drydockd: {error}", file=sys.stderr)
         self.end('drydockd')
         self.end('git-daemon')
+        # flotillad keeps a short name in /tmp for its state directory, for a restart this one never has.
+        for alias in Path('/tmp').glob('flt-e-*'):
+            if alias.is_symlink() and alias.readlink().is_relative_to(self.root.resolve()):
+                alias.unlink()
         if made_any:
             self.remove_containers()
 
