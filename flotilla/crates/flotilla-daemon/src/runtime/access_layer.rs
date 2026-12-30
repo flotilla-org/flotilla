@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use flotilla_credentials::{
     AgentMaterialRegistry, HarnessHome, HarnessLogin, SkillArchive, SkillSourceTokens, SkillTree, SkillTreeError, SkillTrees,
 };
-use flotilla_environment::environment::{vessel_ops, EntryKind, VesselAgent, VesselError};
+use flotilla_environment::environment::{vessel_ops, EntryKind, VesselAgent};
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::access_deliveries::HeldDelivery;
 use flotilla_resources::{
@@ -534,7 +534,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use flotilla_environment::environment::EnvironmentTool;
+    use flotilla_environment::environment::{EnvironmentTool, VesselError};
     use flotilla_provider_runtime::ProcessCommandRunner;
 
     use super::*;

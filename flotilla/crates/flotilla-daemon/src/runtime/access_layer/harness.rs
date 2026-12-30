@@ -10,7 +10,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_environment::environment::{VesselAgent, VesselError};
+use flotilla_environment::environment::VesselAgent;
 use flotilla_resources::{stdlib::stdlib_image_layers, ImageLayerSpec, PinUnpack};
 use flotilla_vessel_delivery::{
     ContentDigest, FetchBy, Mechanism, RelativePath, StepFailure, StoreDelivery, StoreEntry, TreeSources, Visibility,
@@ -144,6 +144,7 @@ async fn download(url: &str, sha256: &str, limit: u64) -> Result<tempfile::TempP
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flotilla_environment::environment::VesselError;
 
     // Behaviour (#3909): each built-in adapter's harness resolves to its stdlib pin's
     // artifact for the vessel's architecture; an architecture without one, or a harness
