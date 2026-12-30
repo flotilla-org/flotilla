@@ -598,8 +598,7 @@ body {
     text-align: center;
     color: var(--muted);
   }
-  .live[data-shows="fleet"] .ways button:first-child,
-  .live[data-shows="inbox"] .ways button:last-child {
+  .ways [aria-current] {
     color: inherit;
     font-weight: 600;
   }

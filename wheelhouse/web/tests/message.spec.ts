@@ -177,6 +177,32 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       expect(errors).toEqual([]);
     });
 
+    // As in the conversation's own box.
+    test("Enter answers, once, and Shift+Enter starts a line", async ({ page }) => {
+      const fleet = await flotillad(page, tables([message("a")]));
+      await talks(page);
+      await page.goto(link(at("a")));
+      const words = page.getByRole("textbox", { name: "Answer" });
+      await words.fill("The north one,");
+      await words.press("Shift+Enter");
+      await words.pressSequentially("until six.");
+      // Enter that ends a composition chooses a word.
+      await words.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+      await expect(words).toHaveValue("The north one,\nuntil six.");
+      expect(fleet.runs).toHaveLength(0);
+
+      const answer = fleet.hold();
+      await words.press("Enter");
+      await words.press("Enter");
+      await expect(page.locator(".outcome")).toHaveText("Sending…");
+      await words.press("Enter");
+      await expect(words).toHaveValue("The north one,\nuntil six.");
+      answer();
+      await expect(page.locator(".outcome")).toHaveText("Sent");
+      await expect(page.locator(".act .error:visible")).toHaveCount(0);
+      expect(fleet.runs.map(({ body }) => body.params)).toEqual([{ text: "The north one,\nuntil six." }]);
+    });
+
     test("a message that waits no more says why, and offers no box", async ({ page }) => {
       const ended = { answered: "it was answered", acknowledged: "it was acknowledged", replaced: "a newer message replaced it", withdrawn: "it was withdrawn", received: "nothing more is asked of you", undelivered: "it expired, or couldn't be delivered" };
       const old = message("old", over(null));
@@ -300,12 +326,18 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       await fits(page);
       if (phone) {
         await touchable(page.locator(".ways button, .inbox button"));
+        const here = page.getByRole("navigation", { name: "Page" }).locator('[aria-current="page"]');
+        await expect(here).toHaveText("Inbox");
+        await page.getByRole("button", { name: "Fleet" }).click();
+        await expect(here).toHaveText("Fleet");
+        await page.goBack();
         await expect(page.locator(".side")).toBeHidden();
       }
       await row.click();
       await expect(page).toHaveURL(new RegExp(`subject=${encodeURIComponent(at("a"))}$`));
       await expect(page.locator(".stands")).toHaveText("Waiting on you.");
       await expect(row).toHaveAttribute("aria-current", "true");
+      await expect(page.locator(".ways [aria-current]")).toHaveCount(0);
 
       await page.getByRole("button", { name: "Open this conversation" }).click();
       await expect(page.locator(".letter")).toBeHidden();

@@ -1,7 +1,7 @@
 // One message, opened by its address: what it says and whether it still waits,
 // above the conversation it belongs to, and below that what can be done with it.
 import type { ActField, InboxAct, MessageView, Page } from "./core/wheelhouse_wasm";
-import { button, element, place, say } from "./dom";
+import { button, element, place, say, sendsOnEnter } from "./dom";
 
 type Input = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 function inputFor(field: ActField): Input {
@@ -33,6 +33,7 @@ function createForm(page: Page, acted: () => void) {
     wrongly = refused ?? "";
     say(wrong, wrongly);
     ran ||= refused === undefined;
+    if (ran) run.disabled = true;
     acted();
   });
   return {
@@ -50,6 +51,7 @@ function createForm(page: Page, acted: () => void) {
         }
         input.value = before && before.input.value !== before.field.default ? before.input.value : field.default;
         input.required = field.required;
+        if (act.fields.length === 1 && input instanceof HTMLTextAreaElement) sendsOnEnter(input, run);
         label.append(text, input);
         return { field, label, input };
       });

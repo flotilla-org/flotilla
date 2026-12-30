@@ -26,7 +26,9 @@ export function live(core: Core, root: HTMLElement) {
   answer.setAttribute("aria-label", "Answer");
   // Where a phone, which shows one thing at a time, goes back to.
   const ways = element("nav", "ways");
-  ways.append(button("", "Fleet", () => go({})), button("", "Inbox", () => go({ inbox: "" })));
+  ways.setAttribute("aria-label", "Page");
+  const way = { fleet: button("", "Fleet", () => go({})), inbox: button("", "Inbox", () => go({ inbox: "" })) };
+  ways.append(way.fleet, way.inbox);
   const picker = element("select");
   picker.setAttribute("aria-label", "Table");
   // Shown while no table is, and not among those to choose.
@@ -118,7 +120,12 @@ export function live(core: Core, root: HTMLElement) {
     const [table, subject] = [searchParams.get("table") ?? undefined, searchParams.get("subject") ?? undefined];
     const opens = table === undefined && subject !== undefined ? page.opens(subject) : "row";
     const nothing = table === undefined && subject === undefined;
-    document.body.dataset.shows = !nothing ? "open" : searchParams.has("inbox") ? "inbox" : "fleet";
+    const shows = !nothing ? "open" : searchParams.has("inbox") ? "inbox" : "fleet";
+    document.body.dataset.shows = shows;
+    for (const [name, at] of Object.entries(way)) {
+      if (name === shows) at.setAttribute("aria-current", "page");
+      else at.removeAttribute("aria-current");
+    }
     conversation.close();
     message.leave();
     say(note, "");
