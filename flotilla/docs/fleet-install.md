@@ -86,9 +86,9 @@ log, leaves the channel and the current generation as they are, and carries on
 from there once released. Remove the file and restart the
 follower (`systemctl --user restart fleet-follow.service`, or `launchctl
 kickstart -k gui/$(id -u)/work.flotilla.fleet-follow`), or the next channel
-message resumes it. An install run by hand ignores the hold. A manual install while following restarts the follower so it
-runs the installer now current; the follower does not move the host until the
-channel moves again.
+message resumes it. An install run by hand ignores the hold. A manual install
+while following restarts the follower so it runs the installer now current; the
+follower does not move the host until the channel moves again.
 
 Configuration is `~/.config/flotilla/fleet-follow.json` (override the path with
 `FLEET_INSTALL_FOLLOW_CONFIG`), a JSON object whose keys all default:
@@ -670,9 +670,9 @@ naming the same generations at its next sequence, with the deploy key (one that
 can push only to `lab/fleet-channels`) and the pinned host keys; every host
 following `to`, the runner included, then installs it. On a failure `to` stays
 put. It stays put too when the hold file appeared while the canary ran: the pass
-is kept, and once released the runner moves `to` without probing again. Either result is posted to `fleet-status` as `fleet-canary <host>`, a
-failure as `UNHEALTHY` with the tail of the log. Hosts installing a generation
-run no canary. The runner needs the existing package reader token, Docker setup
+is kept, and once released the runner moves `to` without probing again. Either
+result is posted to `fleet-status` as `fleet-canary <host>`, a failure as
+`UNHEALTHY` with the tail of the log. Hosts installing a generation run no canary. The runner needs the existing package reader token, Docker setup
 (including registry authentication), and enough memory for the regular
 contained-crew policy.
 
