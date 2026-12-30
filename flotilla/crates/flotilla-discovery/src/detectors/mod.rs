@@ -1,3 +1,4 @@
+use flotilla_agent::adapter::PROBED_HARNESSES;
 use flotilla_cloud_agent::detectors::{self as cloud_agent, claude, codex, cursor};
 use flotilla_discovery_api::host_environment_keys;
 use flotilla_discovery_api::{HostDetector, RepoDetector};
@@ -15,7 +16,6 @@ pub fn default_host_detectors() -> Vec<Box<dyn HostDetector>> {
         Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)),
         Box::new(claude::ClaudeDetector),
         Box::new(codex::CodexAuthDetector),
-        Box::new(cloud_agent::codex_binary_detector()),
         Box::new(EnvVarDetector::new("CLEAT_RUNTIME_DIR")),
         Box::new(EnvVarDetector::new("CLEAT_DAEMON")),
         Box::new(EnvVarDetector::new("CODEX_HOME")),
@@ -31,6 +31,10 @@ pub fn default_host_detectors() -> Vec<Box<dyn HostDetector>> {
         Box::new(EnvVarDetector::new("COLORTERM")),
     ];
     detectors.extend(host_environment_keys().iter().map(|&key| Box::new(EnvVarDetector::new(key)) as Box<dyn HostDetector>));
+    // Every built-in harness, or an image that declares one is refused as lacking it. Claude Code
+    // has its own detector above.
+    let harnesses = PROBED_HARNESSES.into_iter().map(|harness| harness.binary).filter(|binary| *binary != "claude");
+    detectors.extend(harnesses.map(|binary| Box::new(cloud_agent::binary_presence_detector(binary)) as Box<dyn HostDetector>));
     detectors.extend(FEARNOUGHT_PROGRAMS.map(|program| Box::new(cloud_agent::binary_presence_detector(program)) as Box<dyn HostDetector>));
     detectors
 }
@@ -135,5 +139,22 @@ mod tests {
             )
             .await
             .expect("production-shaped discovery should supply Codex config location");
+    }
+
+    // Each built-in harness on PATH registers its adapter through the default list, so an image
+    // that declares it passes the check of its interior.
+    #[tokio::test]
+    async fn every_built_in_harness_on_path_registers_its_adapter() {
+        for harness in PROBED_HARNESSES {
+            let path = format!("/tools/{}\n", harness.binary);
+            let runner = DiscoveryMockRunner::builder()
+                .on_run("sh", &["-c", "command -v \"$1\"", "flotilla-binary-discovery", harness.binary], Ok(path))
+                .build();
+            let bag = run_host_detectors(&default_host_detectors(), &runner, &TestEnvVars::default()).await;
+
+            let adapters = flotilla_agent::adapter::AgentAdapterRegistry::discover(&bag, std::sync::Arc::new(runner));
+
+            assert_eq!(adapters.ids().collect::<Vec<_>>(), [harness.adapter]);
+        }
     }
 }

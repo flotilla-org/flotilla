@@ -4,11 +4,6 @@ pub mod cursor;
 use flotilla_discovery_api::detectors::resolve_binary_path;
 use flotilla_discovery_api::HostDetector;
 
-/// Detect the Codex binary and retain its resolved executable path.
-pub fn codex_binary_detector() -> impl HostDetector {
-    binary_presence_detector("codex")
-}
-
 /// Discover a harness executable without running it against ambient config.
 pub fn binary_presence_detector(binary: &'static str) -> impl HostDetector {
     BinaryPresenceDetector(binary)
@@ -47,12 +42,12 @@ mod tests {
     // These detectors compose the shared discovery-api probes; the mock answers
     // only the exact commands that discovery has always issued.
     #[tokio::test]
-    async fn codex_binary_detector_only_resolves_path() {
+    async fn binary_presence_detector_only_resolves_path() {
         let runner = DiscoveryMockRunner::builder()
             .on_run("sh", &["-c", "command -v \"$1\"", "flotilla-binary-discovery", "codex"], Ok("/tools/codex\n".into()))
             .build();
 
-        let assertions = codex_binary_detector().detect(&runner, &TestEnvVars::default()).await.expect("answered");
+        let assertions = binary_presence_detector("codex").detect(&runner, &TestEnvVars::default()).await.expect("answered");
 
         assert_eq!(assertions, vec![EnvironmentAssertion::binary("codex", "/tools/codex")]);
     }
@@ -109,7 +104,7 @@ mod tests {
     async fn harness_discovery_never_invokes_harnesses() {
         let detectors: Vec<Box<dyn HostDetector>> = vec![
             Box::new(claude::ClaudeDetector),
-            Box::new(codex_binary_detector()),
+            Box::new(binary_presence_detector("codex")),
             Box::new(cursor::binary_detector()),
             Box::new(binary_presence_detector("gemini")),
         ];
