@@ -849,10 +849,6 @@ elif args == ['message', 'acknowledge', 'project:fleet-canary/convoy:convoy-1f%2
     (root / 'acknowledged').touch()
 elif args[:4] == ['artifact', 'put', '--kind', 'test-report']:
     assert args[4:] == ['--about', 'fleet-canary-report', str(root / 'fleet-canary-report.json')], args
-    # The daemon has not recorded the crew's session at first.
-    if not (root / 'session').exists():
-        (root / 'session').touch()
-        raise SystemExit('calling process has no active crew session')
     (root / 'reported').touch()
 elif args == ['crew', 'promise', '--promise', 'baseline', '--kind', 'decision-ledger']:
     Path(os.environ['CANARY_COMPLETE_LOG'] + '.promise').touch()

@@ -774,12 +774,8 @@ class Canary:
             self.remove_containers()
 
     def remove_containers(self):
-        # A create the engine was already answering can still appear after the first look.
-        for look in range(3):
-            if look:
-                time.sleep(0.5)
-            for container in self.containers():
-                self.commands.request(self.provider.engine, 'DELETE', f'/containers/{container}?force=1&v=1')
+        for container in self.containers():
+            self.commands.request(self.provider.engine, 'DELETE', f'/containers/{container}?force=1&v=1')
         if left := self.containers():
             raise CanaryFailure(f'containers left on {self.provider.engine}: {", ".join(left)}')
 

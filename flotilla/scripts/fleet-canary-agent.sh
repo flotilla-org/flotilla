@@ -40,13 +40,8 @@ print(json.dumps({
 }))
 PY
 # Everything below goes through flotilla's crew socket, which the vessel agent carries to the
-# canary's daemon. The daemon takes no artifact from a crew whose session it has not yet recorded
-# as running, which this script can be ahead of.
-for ((left = 60; ; left--)); do
-  flotilla artifact put --kind test-report --about fleet-canary-report "$probe_dir/fleet-canary-report.json" && break
-  ((left > 0)) || { echo 'fleet canary: flotilla took no report' >&2; exit 1; }
-  sleep 1
-done
+# canary's daemon.
+flotilla artifact put --kind test-report --about fleet-canary-report "$probe_dir/fleet-canary-report.json"
 # The canary reads the report, checks it, and sends this crew a message to let it go: the only
 # message it is ever sent. Acknowledging it is the receipt the convoy's teardown waits for.
 release() {
