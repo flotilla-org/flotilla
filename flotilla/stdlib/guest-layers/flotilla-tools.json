@@ -18,7 +18,8 @@
       "install": "share/terminfo",
       "requires": [{"path": "x/xterm-ghostty", "format": "terminfo"}, {"path": "LICENSE"}]
     },
-    {"role": "table", "file": "bin/flotilla-table", "install": "bin/flotilla-table", "format": "elf"}
+    {"role": "table", "file": "bin/flotilla-table", "install": "bin/flotilla-table", "format": "elf"},
+    {"role": "mcp", "file": "bin/flotilla-mcp", "install": "bin/flotilla-mcp", "format": "elf"}
   ],
   "environment": {
     "path": ["bin"],

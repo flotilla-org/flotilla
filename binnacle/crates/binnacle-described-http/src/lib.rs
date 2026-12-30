@@ -129,6 +129,8 @@ impl std::fmt::Debug for Auth {
 pub struct Options {
     pub endpoint: Endpoint,
     pub auth: Auth,
+    /// Headers each request carries besides the transport's own; none by default.
+    pub headers: Vec<(String, String)>,
     /// The encoding to ask for (`Accept`); NDJSON by default.
     pub encoding: Encoding,
     pub backoff: Backoff,
@@ -160,6 +162,7 @@ impl Options {
         Options {
             endpoint,
             auth: Auth::None,
+            headers: Vec::new(),
             encoding: Encoding::Ndjson,
             backoff: Backoff::default(),
             timeout: Duration::from_secs(10),
@@ -172,6 +175,11 @@ impl Options {
 
     pub fn auth(mut self, auth: Auth) -> Options {
         self.auth = auth;
+        self
+    }
+
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Options {
+        self.headers.push((name.into(), value.into()));
         self
     }
 
@@ -460,6 +468,9 @@ impl Transport {
             .header(hyper::header::ACCEPT, accept);
         if body.is_some() {
             request = request.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
+        for (name, value) in &self.options.headers {
+            request = request.header(name.as_str(), value.as_str());
         }
         let secret = |text: String| {
             let mut value = hyper::header::HeaderValue::try_from(text).ok()?;

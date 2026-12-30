@@ -58,8 +58,7 @@ pub fn crew_seat() -> Option<Seat> {
 
 /// This process's crew claims, stated with each call: the daemon cannot read a forwarded
 /// caller's environment.
-#[cfg(unix)]
-fn claims() -> std::collections::BTreeMap<String, String> {
+pub(super) fn claims() -> std::collections::BTreeMap<String, String> {
     flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok())
 }
 

@@ -5,6 +5,7 @@ mod encode;
 pub(crate) mod filter;
 mod keyed;
 mod live;
+mod login;
 mod position;
 mod query;
 mod read;
@@ -732,7 +733,7 @@ impl Catalog {
                         let mut found = None;
                         // A read by name still finds a retired record.
                         state.record(&shape, Retired::Read, (home, &record), None, &mut |row| {
-                            if row.field(at)?.text().is_some_and(|text| text == address.as_str()) {
+                            if row.held(at)?.text().is_some_and(|text| text == address.as_str()) {
                                 found = Some(match nth {
                                     0 => Held::Here(whole(&shape, row)?),
                                     _ => Held::At(home.to_owned()),
