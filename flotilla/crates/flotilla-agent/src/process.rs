@@ -50,7 +50,8 @@ pub async fn remove_exit_receipt(runner: &dyn CommandRunner, cwd: &Path, launch_
 
 /// One observation per launch per batch. Consuming entries means a repeated
 /// reconcile gets fresh evidence, while expiry bounds delay for quiet sessions.
-/// Errors from the transport are never cached. Environments have separate locks.
+/// Errors from the transport are never cached. Environments have separate locks, and one is held
+/// only while a look at it runs or left something to read.
 #[derive(Default)]
 pub struct ExitReceiptObserver {
     environments: Mutex<BTreeMap<String, Arc<Mutex<ReceiptBatch>>>>,
@@ -62,6 +63,12 @@ struct ReceiptBatch {
     observations: BTreeMap<PathBuf, Result<Option<i32>, String>>,
 }
 
+impl ReceiptBatch {
+    fn fresh(&self) -> bool {
+        self.observed_at.is_some_and(|at| at.elapsed() < OBSERVATION_MAX_AGE) && !self.observations.is_empty()
+    }
+}
+
 impl ExitReceiptObserver {
     pub async fn observe<F: std::future::Future<Output = Result<Vec<PathBuf>, String>> + Send>(
         &self,
@@ -70,9 +77,14 @@ impl ExitReceiptObserver {
         requested: PathBuf,
         candidates: impl FnOnce() -> F + Send,
     ) -> Result<Option<i32>, String> {
-        let batch = self.environments.lock().await.entry(environment.to_string()).or_default().clone();
+        let batch = {
+            let mut environments = self.environments.lock().await;
+            // One in use is held by whoever uses it, or locked.
+            environments.retain(|_, batch| Arc::strong_count(batch) > 1 || batch.try_lock().is_ok_and(|batch| batch.fresh()));
+            environments.entry(environment.to_string()).or_default().clone()
+        };
         let mut batch = batch.lock().await;
-        if batch.observed_at.is_some_and(|at| at.elapsed() < OBSERVATION_MAX_AGE) {
+        if batch.fresh() {
             if let Some(observation) = batch.observations.remove(&requested) {
                 return observation;
             }
@@ -452,5 +464,22 @@ mod tests {
             Some(0)
         );
         assert_eq!(exited.calls.load(Ordering::SeqCst), 2);
+    }
+
+    // An environment holds something only while a look at it left receipts to read: those read, and
+    // those left past their time, are let go of at the next look at any.
+    #[tokio::test(start_paused = true)]
+    async fn environments_no_longer_looked_at_are_let_go_of() {
+        let (first, quiet) = (PathBuf::from("/checkout/first"), PathBuf::from("/checkout/quiet"));
+        let runner = MemoryReceiptRunner { values: [(first.clone(), None), (quiet.clone(), None)].into(), calls: AtomicUsize::new(0) };
+        let observer = ExitReceiptObserver::default();
+        for environment in 0..10 {
+            let launches = if environment < 5 { vec![first.clone()] } else { vec![first.clone(), quiet.clone()] };
+            observer.observe(&format!("env-{environment}"), &runner, first.clone(), || async { Ok(launches) }).await.expect("a look");
+        }
+        assert_eq!(observer.environments.lock().await.len(), 5, "those with a receipt left to read");
+        tokio::time::advance(OBSERVATION_MAX_AGE).await;
+        observer.observe("last", &runner, first.clone(), || async { Ok(vec![first.clone()]) }).await.expect("a look");
+        assert_eq!(observer.environments.lock().await.len(), 1);
     }
 }

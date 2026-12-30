@@ -173,7 +173,7 @@ struct Awaiting<N> {
     /// How many door changes the runner has taken, and the count at each home's latest change.
     taken: u64,
     last_change: BTreeMap<String, u64>,
-    /// The count when each resource's latest flight started.
+    /// The count when each resource's flight still out, or now landing, started.
     flown_at: BTreeMap<N, u64>,
     /// For each resource that waits, the task that tells when another home is the one to ask.
     elsewhere: BTreeMap<N, AbortOnDropHandle<()>>,
@@ -209,6 +209,11 @@ impl<N: Clone + Ord + Send + 'static> Awaiting<N> {
 
     fn flying(&mut self, name: N) {
         self.flown_at.insert(name, self.taken);
+    }
+
+    /// `name`'s flight has landed and its wait, if any, is recorded.
+    fn landed(&mut self, name: &N) {
+        self.flown_at.remove(name);
     }
 
     /// `name` waits on `home`, or until `elsewhere` returns; at once, when `home`'s door changed since
@@ -576,6 +581,10 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                         let written = self.written.clone();
                         written.collecting(policy.landed(&mut self, name.clone(), done)).await;
                         self.records.landed(&name);
+                        // Its landing may have started its next flight.
+                        if !self.in_flight.contains(&name) {
+                            self.doors.landed(&name);
+                        }
                     }
                     Err(error) => warn!(kind, %error, "controller flight did not finish"),
                 },
