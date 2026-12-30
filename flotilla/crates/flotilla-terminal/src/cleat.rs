@@ -22,6 +22,8 @@ use flotilla_provider_runtime::CommandRunner;
 const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(1);
 /// Matches a recognized composer that holds no draft.
 const EMPTY_COMPOSER: &str = "composer[value='']";
+/// Matches no screen: a value is not two values.
+const NO_COMPOSER: &str = "composer[value='a'][value='b']";
 const RECORDING_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// `$1`/`$2` name the daemon; the rest are the session directories cleat lists for it.
 /// Cleat does not list a session that ended normally, but leaves an `ended` file in its
@@ -176,11 +178,16 @@ impl CleatTerminalPool {
             args.extend(["--key", key]);
         }
         args.extend(["--", session_name, text]);
-        let label = flotilla_provider_runtime::command_channel_label(&self.binary, &args);
+        self.send(&args, key).await
+    }
+
+    /// One guarded `cleat send` with `args`, keyed by `key` when given.
+    async fn send(&self, args: &[&str], key: Option<&str>) -> Result<TerminalSubmission, String> {
+        let label = flotilla_provider_runtime::command_channel_label(&self.binary, args);
         // Inspect the raw process result. Runner/spawn errors must never be
         // mistaken for a daemon's explicit pre-write rejection, even if their
         // context happens to contain one of the refusal strings.
-        let output = self.runner.run_output(&self.binary, &args, Path::new("/"), &label).await?;
+        let output = self.runner.run_output(&self.binary, args, Path::new("/"), &label).await?;
         if output.success() {
             // A repeated key writes nothing and answers `already <unix-ms>`.
             if let Some(at) = key.and(output.stdout.trim().strip_prefix("already ")) {
@@ -513,6 +520,16 @@ impl TerminalPool for CleatTerminalPool {
         // Always keyed: a cleat that cannot record the key refuses the send rather than
         // risk duplicating the turn on a retype.
         self.submit(session_name, text, Some(key)).await
+    }
+
+    async fn accepted(&self, session_name: &str, key: &str) -> Result<bool, String> {
+        // Cleat looks a key up before every guard, so a send whose guard no screen meets only asks.
+        let args = ["send", "--paste", "--if", NO_COMPOSER, "--key", key, "--", session_name, ""];
+        match self.send(&args, Some(key)).await? {
+            TerminalSubmission::AlreadySubmitted { .. } => Ok(true),
+            TerminalSubmission::Refused(_) => Ok(false),
+            TerminalSubmission::Submitted { .. } => Err("cleat accepted a send that no screen allows".into()),
+        }
     }
 
     async fn operator_deliver(&self, session_name: &str, text: &str) -> Result<(), String> {
@@ -1108,6 +1125,26 @@ mod tests {
         let calls = logical_calls(&runner);
         let keyed = [&GUARDED_SEND[..], &["--key", "turn-k", "--", "agent", "turn"]].concat();
         assert_eq!(calls.iter().map(|call| call.1.clone()).collect::<Vec<_>>(), vec![keyed.clone(), keyed]);
+    }
+
+    // Behaviour: asking whether a key was accepted sends no text, under a guard no screen meets.
+    #[tokio::test]
+    async fn a_key_is_looked_up_without_writing() {
+        use flotilla_provider_runtime::CommandOutput;
+        let refused = |stderr: &str, code| CommandOutput { stdout: String::new(), stderr: stderr.into(), exit_code: Some(code) };
+        let runner = Arc::new(MockRunner::with_outputs(vec![
+            Ok(CommandOutput { stdout: "already 1763371622123\n".into(), stderr: String::new(), exit_code: Some(0) }),
+            Ok(refused("not-matched: composer did not match", 1)),
+            Ok(refused("unsupported: no recognizer", 2)),
+            Ok(refused("connection lost", 2)),
+        ]));
+        let pool = test_pool(runner.clone(), "cleat");
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(true));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(false));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(false));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Err("connection lost".into()));
+        let asked = ["send", "--paste", "--if", "composer[value='a'][value='b']", "--key", "turn-k", "--", "agent", ""];
+        assert!(logical_calls(&runner).iter().all(|call| call.1 == asked));
     }
 
     // Behaviour: a cleat that cannot record the key refuses the send, and the turn fails with

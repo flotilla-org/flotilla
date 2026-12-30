@@ -42,19 +42,11 @@ use flotilla_discovery::environments::EnvironmentLifecycle;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_provider_runtime::CommandRunner;
 
-/// Host-owned rollout result. Serialization failure remains distinct from an
-/// installation failure: the former refuses the command before its finish event.
-pub struct PostInstallReport {
-    pub failed: bool,
-    pub report: Result<serde_json::Value, String>,
-}
-
 /// Host-owned provider discovery, repository administration and intent admission.
 /// Execution collaborators and shared resource/cancellation state are supplied
 /// directly; the port contains only orchestration that remains owned by the host.
 #[async_trait]
 pub trait ExecutorActionPort: Send + Sync {
-    async fn post_install_cleat(&self, incoming: &Path, generation: &str, diagnostics_dir: &Path) -> Result<PostInstallReport, String>;
     fn vcs_resolver(&self) -> Result<Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>, String>;
     async fn resolve_repo_for_command(&self, command: &Command) -> Result<PathBuf, String>;
     /// The runner `repository`'s `gh` reads are made on: the one of the credential that reads it.
@@ -570,19 +562,6 @@ impl ExecutorActions<'_> {
 }
 
 impl ExecutorActions<'_> {
-    pub async fn execute_action_fleet_post_install(&self, id: u64, command: &Command) -> Result<u64, String> {
-        let CommandAction::FleetPostInstall { cleat_bin, generation, diagnostics_dir } = &command.action else {
-            return Err("FleetPostInstall action selected the wrong handler".into());
-        };
-        self.run_action(id, command, async {
-            Ok(match self.port.post_install_cleat(cleat_bin, generation, diagnostics_dir).await {
-                Ok(report) => CommandValue::FleetPostInstall { failed: report.failed, report: report.report? },
-                Err(message) => CommandValue::Error { message },
-            })
-        })
-        .await
-    }
-
     pub async fn execute_action_fleet_forget_home(&self, id: u64, command: &Command) -> Result<u64, String> {
         let CommandAction::FleetForgetHome { home } = &command.action else {
             return Err("FleetForgetHome action selected the wrong handler".into());

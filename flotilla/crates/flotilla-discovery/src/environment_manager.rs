@@ -91,6 +91,8 @@ pub struct EnvironmentManager {
     retries: Mutex<HashMap<usize, Retry>>,
     /// Ticks when detection changes the local environment's facts after startup.
     local_facts: watch::Sender<()>,
+    /// Ticks when a provisioned environment is removed.
+    removals: watch::Sender<()>,
 }
 
 /// A detector being asked until it answers; dropping it stops the asking.
@@ -241,6 +243,7 @@ impl EnvironmentManager {
             host_detectors,
             retries: Mutex::default(),
             local_facts: watch::Sender::new(()),
+            removals: watch::Sender::new(()),
         }
     }
 
@@ -609,10 +612,22 @@ impl EnvironmentManager {
         match managed.get(env_id) {
             Some(ManagedEnvironmentKind::Direct(_)) => None,
             Some(ManagedEnvironmentKind::Provisioned(_)) => match managed.remove(env_id) {
-                Some(ManagedEnvironmentKind::Provisioned(state)) => Some(state),
+                Some(ManagedEnvironmentKind::Provisioned(state)) => {
+                    self.removals.send_replace(());
+                    Some(state)
+                }
                 _ => None,
             },
             None => None,
+        }
+    }
+
+    /// Resolves once `env_id` is not registered here, at once where it is not now.
+    pub async fn removed(&self, env_id: &EnvironmentId) {
+        // Subscribed before the first look, so no removal passes unseen.
+        let mut removals = self.removals.subscribe();
+        while self.managed_environment(env_id, |_| ()).is_some() {
+            removals.changed().await.expect("the manager holds the sender");
         }
     }
 

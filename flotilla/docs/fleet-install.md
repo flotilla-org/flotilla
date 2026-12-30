@@ -985,6 +985,10 @@ advisory `CleatBuildSkew` until retry or environment relaunch. Vessels created
 before this tools contract retain their old mounts and may refuse handover;
 relaunch those vessels to acquire the generation parent mount.
 
+Vessels are turned over eight at a time, so one that does not answer does not hold up
+the others. A vessel released meanwhile is reported as gone, not as a failed
+handover. The command waits for the report however long the vessels take.
+
 After each post-install, local pruning checks host kernel file identities across
 process executables, mapped libraries, and open descriptors for the host UID
 that Docker uses for vessel tools. Unrelated system UIDs are outside that
