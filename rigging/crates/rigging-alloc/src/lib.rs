@@ -19,6 +19,9 @@
 //! somebody accounts for (a tracing layer, inside a span) and all the rest. Both are counted as
 //! they happen, so neither is a remainder.
 //!
+//! A thread also keeps what it holds of what it allocated since a [`Stretch`] of its work began, and
+//! the most that came to.
+//!
 //! [`sampling`] records which code allocates, when asked to. [`held`] is what each part of the
 //! process holds of what is not freed.
 //!
@@ -108,6 +111,11 @@ struct Counters {
     allocated_bytes: AtomicU64,
     frees: AtomicU64,
     freed_bytes: AtomicU64,
+    /// What allocated less freed bytes comes to when nothing of the thread's [`Stretch`] is held.
+    /// It wraps, as they may.
+    floor: AtomicU64,
+    /// The most bytes held at once: inside, in the stretch the thread is in; outside, in any.
+    most_held: AtomicU64,
 }
 
 impl Counters {
@@ -117,7 +125,26 @@ impl Counters {
             allocated_bytes: AtomicU64::new(0),
             frees: AtomicU64::new(0),
             freed_bytes: AtomicU64::new(0),
+            floor: AtomicU64::new(0),
+            most_held: AtomicU64::new(0),
         }
+    }
+
+    /// Allocated less freed bytes.
+    #[inline(always)]
+    fn net(&self) -> u64 {
+        self.allocated_bytes.load(Ordering::Relaxed).wrapping_sub(self.freed_bytes.load(Ordering::Relaxed))
+    }
+
+    /// What the thread holds of its stretch; negative once it has freed more than that.
+    #[inline(always)]
+    fn held(&self) -> i64 {
+        self.net().wrapping_sub(self.floor.load(Ordering::Relaxed)) as i64
+    }
+
+    /// Starts a stretch that holds `held` bytes.
+    fn hold(&self, held: u64) {
+        self.floor.store(self.net().wrapping_sub(held), Ordering::Relaxed);
     }
 
     fn read(&self) -> Counts {
@@ -130,7 +157,7 @@ impl Counters {
     }
 }
 
-/// One thread's counters, on a cache line no other thread writes.
+/// One thread's counters, on cache lines no other thread writes.
 #[repr(align(64))]
 struct Slot {
     inside: Counters,
@@ -143,6 +170,14 @@ static HELD: [AtomicU64; SLOTS / 64] = [const { AtomicU64::new(0) }; SLOTS / 64]
 /// Where threads count that have no slot: those past [`SLOTS`], and one ending, once its slot is
 /// given up.
 static SHARED: Counters = Counters::new();
+
+/// Only the thread whose counters these are writes them, so no increment can be lost between the
+/// load and the store.
+#[inline(always)]
+fn add(calls: &AtomicU64, sizes: &AtomicU64, bytes: usize) {
+    calls.store(calls.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+    sizes.store(sizes.load(Ordering::Relaxed) + bytes as u64, Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holding {
@@ -169,26 +204,43 @@ thread_local! {
 
 impl Local {
     #[inline(always)]
-    fn count(&self, field: impl Fn(&Counters) -> (&AtomicU64, &AtomicU64), bytes: usize) {
+    fn allocated(&self, bytes: usize) {
         // SAFETY: the pointer is null or to one half of a slot of `TABLE`, which is static.
         match unsafe { self.counters.get().as_ref() } {
             Some(counters) => {
-                let (calls, sizes) = field(counters);
-                // Only this thread writes these, so no increment can be lost between the two.
-                calls.store(calls.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
-                sizes.store(sizes.load(Ordering::Relaxed) + bytes as u64, Ordering::Relaxed);
+                add(&counters.allocations, &counters.allocated_bytes, bytes);
+                let held = counters.held();
+                if held > counters.most_held.load(Ordering::Relaxed) as i64 {
+                    counters.most_held.store(held as u64, Ordering::Relaxed);
+                }
             }
-            None => self.count_without_slot(field, bytes),
+            None => self.count_without_slot(|counters| (&counters.allocations, &counters.allocated_bytes), bytes),
         }
     }
 
+    #[inline(always)]
+    fn freed(&self, bytes: usize) {
+        // SAFETY: as in `allocated`.
+        match unsafe { self.counters.get().as_ref() } {
+            Some(counters) => {
+                add(&counters.frees, &counters.freed_bytes, bytes);
+                if counters.held() < 0 {
+                    counters.hold(0);
+                }
+            }
+            None => self.count_without_slot(|counters| (&counters.frees, &counters.freed_bytes), bytes),
+        }
+    }
+
+    /// The first call of a thread, or any of one that shares. It raises no [`Counters::most_held`]
+    /// itself.
     #[cold]
     #[inline(never)]
     fn count_without_slot(&self, field: impl Fn(&Counters) -> (&AtomicU64, &AtomicU64), bytes: usize) {
         if self.holding.get() == Holding::Nothing {
             self.take_slot();
         }
-        // SAFETY: as in `count`.
+        // SAFETY: as in `allocated`.
         let counters = unsafe { self.counters.get().as_ref() }.unwrap_or(&SHARED);
         let (calls, sizes) = field(counters);
         calls.fetch_add(1, Ordering::Relaxed);
@@ -219,6 +271,7 @@ impl Local {
             Some(slot) => {
                 self.holding.set(Holding::Slot(slot));
                 self.counters.set(&raw const TABLE[slot].outside);
+                TABLE[slot].outside.hold(0);
                 exit::give_up_at_exit(slot);
             }
             None => self.holding.set(Holding::Shared),
@@ -238,7 +291,7 @@ mod exit {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use super::{HELD, Holding, LOCAL};
+    use super::{HELD, Holding, LOCAL, TABLE};
 
     /// The key plus one; zero until it is made.
     static KEY: AtomicU64 = AtomicU64::new(0);
@@ -280,6 +333,7 @@ mod exit {
             local.counters.set(ptr::null());
             local.holding.set(Holding::Shared);
         });
+        TABLE[slot].inside.most_held.store(0, Ordering::Relaxed);
         HELD[slot / 64].fetch_and(!(1 << (slot % 64)), Ordering::Release);
     }
 }
@@ -327,15 +381,55 @@ pub fn allocations(work: impl FnOnce()) -> u64 {
 /// Picks the half this thread counts in from here on: see [`Totals`]. A thread without a slot
 /// always counts outside.
 pub fn set_inside(inside: bool) {
+    start_stretch(inside, 0);
+}
+
+/// What a thread held over a stretch of its work, of what it allocated in that stretch: a block
+/// counts until this thread frees it, and freeing what was allocated before or by another thread
+/// takes nothing below zero. A block being resized counts at both sizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stretch {
+    /// Bytes held at its end.
+    pub held: u64,
+    /// The most bytes held at once.
+    pub most_held: u64,
+}
+
+/// Ends the stretch this thread was in and starts one that holds `held` bytes already, counted
+/// inside or outside as [`set_inside`] has it. `most_held` of a stretch outside is that of every
+/// one so far in this thread's slot. Without a slot a thread's stretches are not measured.
+pub fn start_stretch(inside: bool, held: u64) -> Stretch {
     LOCAL.with(|local| {
         if local.holding.get() == Holding::Nothing {
             local.take_slot();
         }
-        if let Holding::Slot(slot) = local.holding.get() {
-            let slot = &TABLE[slot];
-            local.counters.set(if inside { &raw const slot.inside } else { &raw const slot.outside });
-        }
-    });
+        let Holding::Slot(slot) = local.holding.get() else { return Stretch::default() };
+        let slot = &TABLE[slot];
+        // SAFETY: with a slot, the pointer is to one of its halves, which are static.
+        let counters = unsafe { &*local.counters.get() };
+        let ended = Stretch { held: counters.held() as u64, most_held: counters.most_held.load(Ordering::Relaxed) };
+        slot.inside.most_held.store(if inside { held } else { 0 }, Ordering::Relaxed);
+        let counters = if inside { &slot.inside } else { &slot.outside };
+        counters.hold(held);
+        local.counters.set(counters);
+        ended
+    })
+}
+
+/// The most bytes one thread held at once, by the half it counted in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MostHeld {
+    /// In the stretches threads are in now.
+    pub inside: u64,
+    /// In any stretch so far.
+    pub outside: u64,
+}
+
+pub fn most_held() -> MostHeld {
+    TABLE.iter().fold(MostHeld::default(), |most, slot| MostHeld {
+        inside: most.inside.max(slot.inside.most_held.load(Ordering::Relaxed)),
+        outside: most.outside.max(slot.outside.most_held.load(Ordering::Relaxed)),
+    })
 }
 
 /// What every thread so far has counted, ended ones included.
@@ -353,7 +447,7 @@ pub struct CountingAllocator;
 #[inline(always)]
 fn allocated(block: *mut u8, bytes: usize) {
     if !block.is_null() {
-        LOCAL.with(|local| local.count(|counters| (&counters.allocations, &counters.allocated_bytes), bytes));
+        LOCAL.with(|local| local.allocated(bytes));
         if sampling::on() {
             record_allocated(block, bytes);
         }
@@ -389,7 +483,7 @@ unsafe fn recorded_dealloc(block: *mut u8, layout: Layout) {
 
 #[inline(always)]
 fn freed(bytes: usize) {
-    LOCAL.with(|local| local.count(|counters| (&counters.frees, &counters.freed_bytes), bytes));
+    LOCAL.with(|local| local.freed(bytes));
 }
 
 // Never inlined, so that each is one call into this crate however the program is optimized: a

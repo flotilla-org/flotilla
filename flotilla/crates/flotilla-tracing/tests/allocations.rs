@@ -95,7 +95,10 @@ fn a_task_adds_up_over_the_threads_that_poll_it() {
     assert_eq!(line(&report(), "polled").1.bytes, 5000, "counted while the task still runs");
     allocate(90_000);
     thread::scope(|scope| scope.spawn(|| assert_eq!(poll(&mut task), Poll::Ready(()))).join().expect("second poll"));
-    assert_eq!(line(&report(), "polled"), (1, Allocated { bytes: 5700, allocations: 2, freed_bytes: 5700, frees: 2 }));
+    assert_eq!(
+        line(&report(), "polled"),
+        (1, Allocated { bytes: 5700, allocations: 2, freed_bytes: 5700, frees: 2, most_held_bytes: Some(5000) })
+    );
 }
 
 /// Every line, with spans entered and left on several threads, others inside no span, and one
@@ -250,4 +253,113 @@ fn a_scope_opened_again_inside_itself_is_not_another_run() {
     let (runs, allocated) = line(&report, "again: scope");
     assert_eq!(runs, 2, "another scope in between makes it a run of its own");
     assert!((50_000..60_000).contains(&allocated.bytes), "{allocated:?}");
+}
+
+fn most_held(operation: &str) -> u64 {
+    line(&report(), operation).1.most_held_bytes.expect("counted")
+}
+
+/// `bytes`, and a little that making spans takes.
+fn about(bytes: u64) -> std::ops::Range<u64> {
+    bytes..bytes + 4_000
+}
+
+/// A run's buffer grows over its polls, on two threads, and its next run starts from nothing.
+#[test]
+fn a_run_holds_what_it_keeps_from_one_poll_to_the_next() {
+    let _alone = alone();
+    let dispatch = counted();
+    let _default = tracing::dispatcher::set_default(&dispatch);
+    for _ in 0..3 {
+        let mut task = Box::pin(
+            async {
+                let first = black_box(vec![1_u8; 300_000]);
+                once_pending().await;
+                let second = black_box(vec![1_u8; 200_000]);
+                drop((first, second));
+                allocate(400_000);
+            }
+            .instrument(info_span!("held.polled")),
+        );
+        let mut poll = || tracing::dispatcher::with_default(&dispatch, || task.as_mut().poll(&mut Context::from_waker(Waker::noop())));
+        assert_eq!(poll(), Poll::Pending);
+        thread::scope(|scope| scope.spawn(|| assert_eq!(poll(), Poll::Ready(()))).join().expect("second poll"));
+    }
+    assert_eq!(most_held("held.polled"), 500_000);
+}
+
+/// A span holds its own; what it leaves as it closes is the span's it was in.
+#[test]
+fn what_a_span_leaves_passes_to_the_one_it_was_in() {
+    let _alone = alone();
+    let _default = tracing::dispatcher::set_default(&counted());
+    info_span!("left.outer").in_scope(|| {
+        let own = black_box(vec![1_u8; 100_000]);
+        let answer = info_span!("left.inner").in_scope(|| {
+            allocate(500_000);
+            black_box(vec![1_u8; 300_000])
+        });
+        drop(own);
+        let written = black_box(vec![1_u8; 300_000]);
+        drop((answer, written));
+        allocate(550_000);
+    });
+    assert_eq!(most_held("left.inner"), 500_000);
+    assert!(about(600_000).contains(&most_held("left.outer")), "{}", most_held("left.outer"));
+}
+
+/// Freeing what another run allocated hides nothing this one allocates.
+#[test]
+fn freeing_what_others_allocated_takes_nothing_below_zero() {
+    let _alone = alone();
+    let _default = tracing::dispatcher::set_default(&counted());
+    let given = black_box(vec![1_u8; 1_000_000]);
+    info_span!("given").in_scope(|| {
+        drop(given);
+        allocate(700_000);
+    });
+    assert_eq!(most_held("given"), 700_000);
+}
+
+/// A loop hands on all it makes. Its scope starts over at each poll, and work in no span as it
+/// is left for one, so neither adds up.
+#[test]
+fn a_loop_and_work_outside_spans_start_over() {
+    let _alone = alone();
+    // A thread of its own: what earlier work outside held is not this test's.
+    let dispatch = counted();
+    let outside = || report().outside.most_held_bytes.expect("counted");
+    let before = outside();
+    thread::spawn(move || {
+        tracing::dispatcher::with_default(&dispatch, || {
+            let mut handed = Vec::with_capacity(100);
+            let mut task = pin!(attributed(caller("held: loop"), async {
+                for _ in 0..50 {
+                    handed.push(black_box(vec![1_u8; 200_000]));
+                    once_pending().await;
+                }
+            }));
+            let mut kept = Vec::with_capacity(100);
+            while task.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+                kept.push(black_box(vec![1_u8; 3_000_000]));
+            }
+        });
+    })
+    .join()
+    .expect("thread");
+    assert!(about(200_000).contains(&most_held("held: loop")), "{}", most_held("held: loop"));
+    let outside = outside();
+    assert!((3_000_000..3_100_000).contains(&outside), "{outside}, {before} before");
+}
+
+#[test]
+fn a_span_still_running_shows_what_it_has_held() {
+    let _alone = alone();
+    let _default = tracing::dispatcher::set_default(&counted());
+    let running = info_span!("held.running").entered();
+    allocate(2_000_000);
+    let held = report().running.most_held_bytes.expect("counted");
+    drop(running);
+    assert!(about(2_000_000).contains(&held), "{held}");
+    assert_eq!(report().running.most_held_bytes, Some(0));
 }
