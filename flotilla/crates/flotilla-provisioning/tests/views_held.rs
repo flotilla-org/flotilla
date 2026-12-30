@@ -65,6 +65,10 @@ impl LogSource for Only {
         self.of.written(home, kinds, after, through)
     }
 
+    fn reaches(&self, home: &str, position: u64) -> Result<bool, StoreError> {
+        self.of.reaches(home, position)
+    }
+
     fn on_commit(&self, listener: Weak<CommitListener>) {
         self.of.on_commit(listener)
     }

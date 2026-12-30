@@ -335,8 +335,17 @@ impl<'a> View<'a> {
         }
     }
 
-    fn sql(&self, kind: KindCode) -> Result<&'a KindSql, StoreError> {
+    pub(crate) fn sql(&self, kind: KindCode) -> Result<&'a KindSql, StoreError> {
         self.state.schema.codec.tables().get(&kind).ok_or(StoreError::UnknownKind { code: kind })
+    }
+
+    pub(crate) fn home(&self) -> &'a str {
+        &self.core.home
+    }
+
+    /// The log a read reads: what it holds is on disk.
+    pub(crate) fn entries(&self) -> &'a crate::SqliteLog {
+        &self.core.log
     }
 
     /// The entries this write has not queued yet, in order.

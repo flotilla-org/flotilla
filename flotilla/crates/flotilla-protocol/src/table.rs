@@ -32,6 +32,11 @@ pub enum Message {
     Synced {
         #[serde(deserialize_with = "integer")]
         sequence: u64,
+        /// Where in the logs its rows are read from every change up to here has been told: opaque, and
+        /// given back in a subscribe's `cursor`. Absent for a table no log is read for, and from an
+        /// earlier build.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<String>,
     },
     Upsert {
         key: Vec<Value>,
@@ -47,6 +52,9 @@ pub enum Message {
     Progress {
         #[serde(deserialize_with = "integer")]
         sequence: u64,
+        /// As [`Message::Synced`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        position: Option<String>,
     },
     Resync {
         reason: String,
@@ -63,7 +71,7 @@ pub enum Message {
     },
     /// A field's distinct values and how many rows hold each, over the rows matching `scope` and
     /// every `where` that does not mention only `field`: the most frequent first, at most 100.
-    /// In a watch, only the changed entries; a count of 0 means the value is gone from the list.
+    /// In a watch, only the changed entries, unless it is `whole`; a count of 0 means the value is gone from the list.
     Values {
         field: String,
         values: Vec<ValueCount>,
@@ -71,6 +79,9 @@ pub enum Message {
         more: bool,
         #[serde(deserialize_with = "integer")]
         sequence: u64,
+        /// Whether this is the whole list, in place of one a client that came back still holds.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
     },
 }
 

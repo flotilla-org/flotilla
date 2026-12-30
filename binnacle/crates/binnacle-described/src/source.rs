@@ -694,11 +694,15 @@ impl DescribedSource {
                 field,
                 values,
                 more,
+                whole,
                 ..
             } if self.values.contains(&field) => {
                 // Deltas apply in stream order, which the one stream keeps:
                 // the `sequence` is not needed for them.
                 let (list, more_held) = self.lists.entry(field).or_default();
+                if whole {
+                    list.clear();
+                }
                 for (value, count) in values {
                     // By identity, so a NaN matches itself.
                     let id = deterministic_cbor(&value);

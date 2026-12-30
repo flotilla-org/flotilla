@@ -6,7 +6,7 @@ use super::{
     decided,
     summary_tests::{check_mirror, clauses, params, rows, summarised, Clause, Field, Mirror},
     testing::{self, next_past, synced},
-    Message, Row, Shape, TableSource,
+    Message, Query, Resume, Row, Shape, TableSource,
 };
 use flotilla_engine_store::stream::Service;
 use flotilla_provisioning_testkit::{replicate_home, replicate_home_tail};
@@ -14,27 +14,27 @@ use flotilla_schema::{Described, KindRegistry, NewChange, Timestamp};
 use futures::{stream::BoxStream, FutureExt, StreamExt};
 use hegel::generators as gs;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 #[derive(flotilla_schema::Stored, Clone)]
 #[store(kind = "WatchedOwner", code = "wo")]
-struct WatchedOwner {
-    label: String,
-    other: i64,
+pub(super) struct WatchedOwner {
+    pub(super) label: String,
+    pub(super) other: i64,
 }
 
 #[derive(flotilla_schema::Stored, Clone)]
 #[store(kind = "WatchedItem", code = "wi", index(name = "by_owner", eq(owner)))]
-struct WatchedItem {
-    owner: String,
-    group: String,
+pub(super) struct WatchedItem {
+    pub(super) owner: String,
+    pub(super) group: String,
     #[store(child)]
-    tags: Vec<WatchedTag>,
+    pub(super) tags: Vec<WatchedTag>,
 }
 
 #[derive(flotilla_schema::Stored, Clone)]
-struct WatchedTag {
-    text: String,
+pub(super) struct WatchedTag {
+    pub(super) text: String,
 }
 
 const ITEM: &[Described] = &[Described::Joined { table: "watched_owner", on: Some("owner"), columns: &[("owner_label", "label")] }];
@@ -47,29 +47,41 @@ fn kinds() -> KindRegistry {
     kinds
 }
 
-const HERE: &str = "here";
-const THERE: &str = "there";
+pub(super) const HERE: &str = "here";
+pub(super) const THERE: &str = "there";
 
 /// This home's store, and that of a home it follows.
-struct Homes {
-    _directory: tempfile::TempDir,
-    here: Arc<Service>,
-    there: Arc<Service>,
+pub(super) struct Homes {
+    directory: tempfile::TempDir,
+    pub(super) here: Arc<Service>,
+    pub(super) there: Arc<Service>,
 }
 
 impl Homes {
-    fn open() -> Self {
+    pub(super) fn open() -> Self {
         let directory = tempfile::tempdir().expect("directory");
-        let open = |home: &str| Arc::new(Service::open(&directory.path().join(home), home, kinds()).expect("open the store"));
-        Self { here: open(HERE), there: open(THERE), _directory: directory }
+        Self { here: Self::store(&directory, HERE), there: Self::store(&directory, THERE), directory }
     }
 
-    fn table(&self, name: &str) -> TableSource {
+    fn store(directory: &tempfile::TempDir, home: &str) -> Arc<Service> {
+        Arc::new(Service::open(&directory.path().join(home), home, kinds()).expect("open the store"))
+    }
+
+    /// This home's daemon started again over its store, which nothing else may still hold.
+    pub(super) fn restart(&mut self) {
+        let mut held = Arc::clone(&self.there);
+        std::mem::swap(&mut held, &mut self.here);
+        assert_eq!(Arc::strong_count(&held), 1, "the store is let go");
+        drop(held);
+        self.here = Self::store(&self.directory, HERE);
+    }
+
+    pub(super) fn table(&self, name: &str) -> TableSource {
         TableSource::Decided { service: Arc::clone(&self.here), name: name.into(), subject: None }
     }
 
     /// Writes, at the followed home or here.
-    fn write(&self, away: bool, writes: &[Write]) {
+    pub(super) fn write(&self, away: bool, writes: &[Write]) {
         let service = if away { &self.there } else { &self.here };
         for write in writes {
             write.make(service);
@@ -81,7 +93,7 @@ impl Homes {
 }
 
 #[derive(Clone, Debug)]
-enum Write {
+pub(super) enum Write {
     Item { name: String, owner: String, group: String, tags: Vec<String> },
     Owner { name: String, label: String },
     NoItem(String),
@@ -89,7 +101,7 @@ enum Write {
 }
 
 /// `value` as the record `name`, or no record of that name.
-fn put<K: flotilla_schema::Kind + Clone>(service: &Service, name: &str, value: Option<&K>) {
+pub(super) fn put<K: flotilla_schema::Kind + Clone>(service: &Service, name: &str, value: Option<&K>) {
     let change = NewChange::new("test", Timestamp(1));
     service
         .with_store(|store| {
@@ -111,7 +123,7 @@ fn put<K: flotilla_schema::Kind + Clone>(service: &Service, name: &str, value: O
 }
 
 impl Write {
-    fn make(&self, service: &Service) {
+    pub(super) fn make(&self, service: &Service) {
         match self {
             Self::Item { name, owner, group, tags } => {
                 let tags = tags.iter().map(|text| WatchedTag { text: text.clone() }).collect();
@@ -123,7 +135,7 @@ impl Write {
         }
     }
 
-    fn drawn(tc: &hegel::TestCase) -> Self {
+    pub(super) fn drawn(tc: &hegel::TestCase) -> Self {
         let one = |of: &[&str]| of[tc.draw(gs::integers::<usize>().max_value(of.len() - 1))].to_owned();
         match tc.draw(gs::integers::<u8>().max_value(6)) {
             0..=2 => Self::Item {
@@ -145,29 +157,78 @@ fn key(row: &Row, keys: &[String]) -> Vec<Value> {
 }
 
 /// A watch, and what its client holds.
-struct Watching {
+pub(super) struct Watching {
     stream: BoxStream<'static, Message>,
     keys: Vec<String>,
-    rows: BTreeMap<String, Row>,
+    pub(super) rows: BTreeMap<String, Row>,
     summary: Mirror,
     seen: u64,
-    resyncs: Vec<String>,
+    pub(super) resyncs: Vec<String>,
+    /// The key of each row told by itself.
+    pub(super) told: Vec<String>,
+    pub(super) incarnation: String,
+    /// The last position given.
+    pub(super) position: Option<String>,
+    wanted: Vec<(String, String)>,
 }
 
 impl Watching {
-    async fn open(source: &TableSource, params: &[(String, String)]) -> Self {
-        let params: Vec<_> = params.iter().cloned().chain([("watch".to_owned(), "true".to_owned())]).collect();
-        let mut stream = testing::messages(source, &params).await;
+    pub(super) async fn open(source: &TableSource, params: &[(String, String)]) -> Self {
+        let wanted: Vec<_> = params.iter().cloned().chain([("watch".to_owned(), "true".to_owned())]).collect();
+        let mut stream = testing::messages(source, &wanted).await;
         let (answer, seen) = synced(&mut stream).await;
-        let mut watching = Self { stream, keys: Vec::new(), rows: BTreeMap::new(), summary: Mirror::default(), seen, resyncs: Vec::new() };
+        let mut watching = Self {
+            stream,
+            keys: Vec::new(),
+            rows: BTreeMap::new(),
+            summary: Mirror::default(),
+            seen,
+            resyncs: Vec::new(),
+            told: Vec::new(),
+            incarnation: String::new(),
+            position: None,
+            wanted,
+        };
         answer.into_iter().for_each(|message| watching.apply(message));
         watching
+    }
+
+    /// Stops reading. What the client holds stays.
+    pub(super) fn stop(&mut self) {
+        self.stream = futures::stream::pending().boxed();
+    }
+
+    /// Applies up to `count` of the messages waiting, wherever that leaves it.
+    pub(super) async fn some(&mut self, count: usize) {
+        for _ in 0..count {
+            // The store wakes a watch from a thread of its own.
+            let Ok(Some(message)) = tokio::time::timeout(Duration::from_millis(1), self.stream.next()).await else { return };
+            self.apply(message);
+        }
+    }
+
+    /// What it says to come back.
+    pub(super) fn left(&self) -> Resume {
+        Resume { incarnation: self.incarnation.clone(), sequence: self.seen, position: self.position.clone() }
+    }
+
+    /// Comes back to `source` with what it was last given, and applies what it is told through `synced`.
+    pub(super) async fn back(&mut self, source: &TableSource) {
+        let resume = self.left();
+        self.told.clear();
+        let description = source.describe().await.expect("described");
+        let query = Query::parse(&self.wanted, &description.shape).expect("a query");
+        self.stream =
+            testing::decoded(source.clone().messages(description, query, Some(resume), testing::carrier()).await.expect("a watch"));
+        let (answer, _) = synced(&mut self.stream).await;
+        answer.into_iter().for_each(|message| self.apply(message));
     }
 
     fn apply(&mut self, message: Message) {
         self.summary.apply(&message);
         match message {
-            Message::Table { schema, sequence, .. } => {
+            Message::Table { schema, sequence, incarnation, .. } => {
+                (self.incarnation, self.position) = (incarnation, None);
                 let keys = schema["primaryKey"].as_array().expect("a key");
                 self.keys = keys.iter().map(|name| name.as_str().expect("a name").to_owned()).collect();
                 (self.rows, self.seen) = (BTreeMap::new(), sequence);
@@ -178,23 +239,33 @@ impl Watching {
                 }
             }
             Message::Upsert { key, row, sequence } => {
+                self.told.push(json!(key).to_string());
                 self.rows.insert(json!(key).to_string(), row);
                 self.seen = sequence;
             }
             Message::Delete { key, sequence } => {
+                self.told.push(json!(key).to_string());
                 self.rows.remove(&json!(key).to_string());
                 self.seen = sequence;
             }
             Message::Resync { reason } => self.resyncs.push(reason),
-            Message::Synced { sequence } | Message::Progress { sequence } => self.seen = sequence,
+            Message::Synced { sequence, position } | Message::Progress { sequence, position } => {
+                self.seen = sequence;
+                self.position = position.or(self.position.take());
+            }
             Message::Count { .. } | Message::Values { .. } => {}
         }
     }
 
+    /// The rows of `fresh`, a read of its table, by their keys as it holds them.
+    pub(super) fn keyed(&self, fresh: &[Message]) -> BTreeMap<String, Row> {
+        rows(fresh).into_iter().map(|row| (json!(key(&row, &self.keys)).to_string(), row)).collect()
+    }
+
     /// Applies what the watch sends until its client holds what `fresh`, a read just made, returned. A
     /// watch says nothing of a write its rows are not read from.
-    async fn settle(&mut self, fresh: &[Message]) {
-        let expected: BTreeMap<String, Row> = rows(fresh).into_iter().map(|row| (json!(key(&row, &self.keys)).to_string(), row)).collect();
+    pub(super) async fn settle(&mut self, fresh: &[Message]) {
+        let expected = self.keyed(fresh);
         let summary = Mirror::of(fresh);
         while self.rows != expected || self.summary != summary {
             let message = next_past(&mut self.stream, self.seen).await;
@@ -208,20 +279,20 @@ impl Watching {
     }
 }
 
-async fn read(source: &TableSource, params: &[(String, String)]) -> Vec<Message> {
+pub(super) async fn read(source: &TableSource, params: &[(String, String)]) -> Vec<Message> {
     testing::messages(source, params).await.collect().await
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime")
 }
 
-const ITEM_FIELDS: &[Field] = &[
+pub(super) const ITEM_FIELDS: &[Field] = &[
     Field { column: "group", spelling: "group", literals: &[r#""a""#, r#""b""#, r#""""#], has: true },
     Field { column: "owner_label", spelling: "owner_label", literals: &[r#""L""#, r#""M""#], has: true },
     Field { column: "owner", spelling: "owner", literals: &[r#""o0""#, r#""none""#], has: true },
 ];
-const TAG_FIELDS: &[Field] = &[Field { column: "text", spelling: "text", literals: &[r#""x""#, r#""y""#], has: true }];
+pub(super) const TAG_FIELDS: &[Field] = &[Field { column: "text", spelling: "text", literals: &[r#""x""#, r#""y""#], has: true }];
 
 /// One watch of `table` through `steps`, each some writes at one home.
 fn follows(table: &str, before: &[Write], steps: &[(bool, Vec<Write>)], params: &[(String, String)]) {
@@ -259,11 +330,11 @@ fn a_watch_holds_what_a_fresh_read_returns(tc: hegel::TestCase) {
     follows(table, &before, &steps, &params);
 }
 
-fn item(name: &str, owner: &str, group: &str) -> Write {
+pub(super) fn item(name: &str, owner: &str, group: &str) -> Write {
     Write::Item { name: name.into(), owner: owner.into(), group: group.into(), tags: Vec::new() }
 }
 
-fn owner(name: &str, label: &str) -> Write {
+pub(super) fn owner(name: &str, label: &str) -> Write {
     Write::Owner { name: name.into(), label: label.into() }
 }
 
@@ -322,10 +393,10 @@ fn a_position_the_log_no_longer_reaches_gets_the_rows_again() {
 }
 
 // A client that reads nothing while more is written than the store keeps of what records were: its
-// rows are still told one by one where nothing else was held of them, and its counts are read again.
+// rows and its counts are still told one by one, from the records' own entries.
 #[test]
 fn a_watch_behind_what_is_kept_of_replaced_records_ends_right() {
-    for (summary, again) in [(false, 0), (true, 1)] {
+    for summary in [false, true] {
         runtime().block_on(async {
             let homes = Homes::open();
             homes.write(false, &[item("i0", "o0", "a"), item("i1", "o0", "a")]);
@@ -350,7 +421,7 @@ fn a_watch_behind_what_is_kept_of_replaced_records_ends_right() {
                 .expect("write");
             homes.write(false, &[Write::NoItem("i1".into())]);
             watching.settle(&read(&source, &params).await).await;
-            assert_eq!(watching.resyncs.len(), again, "{:?}", watching.resyncs);
+            assert_eq!(watching.resyncs, Vec::<String>::new());
         });
     }
 }
@@ -376,7 +447,7 @@ async fn every_registered_tables_joins_find_their_rows() {
 }
 
 /// Writes item `name` at `home` at time `at`; none deletes it, and then archives it.
-fn at(homes: &Homes, away: bool, at: i64, name: &str, group: Option<&str>) {
+pub(super) fn at(homes: &Homes, away: bool, at: i64, name: &str, group: Option<&str>) {
     let service = if away { &homes.there } else { &homes.here };
     let change = NewChange::new("test", Timestamp(at));
     let item = |group: &str| WatchedItem { owner: "o0".into(), group: group.into(), tags: Vec::new() };
@@ -403,7 +474,7 @@ fn at(homes: &Homes, away: bool, at: i64, name: &str, group: Option<&str>) {
     }
 }
 
-fn newest(limit: usize) -> Vec<(String, String)> {
+pub(super) fn newest(limit: usize) -> Vec<(String, String)> {
     vec![("sort".into(), "-at".into()), ("limit".into(), limit.to_string())]
 }
 
