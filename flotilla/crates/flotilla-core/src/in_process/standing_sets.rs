@@ -2,10 +2,10 @@
 //! (#5633). A home applies a set whole, and the same set again changes nothing there, so the set
 //! last read is sent whenever its home is linked anew, a run of the home's daemon first answers, or
 //! the project's home is another: whatever the home did meanwhile, on whichever build, it is told
-//! what git says.
+//! what git says. A host that learns it is now a project's home asks the host that reads its git, so
+//! which of the two hears of the move first makes no difference.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use flotilla_admission::{
     homes::{project_home, DefinitionHome},
@@ -39,6 +39,8 @@ struct ReadRoles {
 #[derive(Default)]
 pub(super) struct StandingSets {
     read: std::sync::Mutex<BTreeMap<ProjectKey, ReadRoles>>,
+    /// The home of each project as last seen here.
+    homes: std::sync::Mutex<BTreeMap<ProjectKey, NodeId>>,
     /// Held while a set is sent, so a home is given a project's sets in the order they were read.
     sending: tokio::sync::Mutex<()>,
     /// A home answers that may be owed a set.
@@ -52,11 +54,6 @@ impl StandingSets {
         change(&mut self.read.lock().expect("standing role sets"))
     }
 }
-
-/// How often a set refused by a home the project has just moved to is offered again, and how long
-/// after the first: that home may hear of the move after this one.
-const MOVED_HOME_ATTEMPTS: u32 = 5;
-const MOVED_HOME_BACKOFF: Duration = Duration::from_millis(100);
 
 impl InProcessDaemon {
     /// `home` answers this host's calls again: `anew` when it is linked anew or another run of its
@@ -121,66 +118,93 @@ impl InProcessDaemon {
         }
     }
 
-    /// A Project `name` was written or removed at some home: a set read of its git goes to the home
-    /// it has now, when that is another.
-    pub async fn send_standing_roles_where_moved(&self, namespace: &str, name: &str) {
+    /// Notes the home of every project held here, as [`Self::project_home_seen`] does for one: at the
+    /// start, and when changes to them were missed.
+    pub async fn project_homes_seen(&self, namespace: &str) {
+        let projects = match self.listed::<Project>().query(namespace, &StoreQuery { include_replicas: true, ..Default::default() }).await {
+            Ok(projects) => projects,
+            Err(error) => {
+                warn!(%error, "the homes of the projects held here could not be read");
+                return;
+            }
+        };
+        let held = projects.into_iter().map(|project| project.object.metadata.name);
+        let seen = self.standing_sets.homes.lock().expect("project homes").keys().cloned().collect::<Vec<_>>();
+        let names: BTreeSet<String> =
+            held.chain(seen.into_iter().filter(|(held_in, _)| held_in == namespace).map(|(_, name)| name)).collect();
+        for name in names {
+            self.project_home_seen(namespace, &name).await;
+        }
+    }
+
+    /// Project `name` was written or removed at some home. Where its home is now another, a set this
+    /// host read of its git goes there; and where that home is this host, the host that reads its
+    /// git is asked for its set, which this one refused if it was sent before this one knew.
+    pub async fn project_home_seen(&self, namespace: &str, name: &str) {
         let key = (namespace.to_owned(), name.to_owned());
-        let Some(before) = self.standing_sets.with(|sets| sets.get(&key).map(|set| set.home.clone())) else { return };
         let home = match self.home_of_project(namespace, name).await {
             Ok(DefinitionHome::At(home)) => home,
             Ok(DefinitionHome::Unheld) => {
+                self.standing_sets.homes.lock().expect("project homes").remove(&key);
                 self.standing_sets.with(|sets| sets.remove(&key));
                 return;
             }
             Ok(DefinitionHome::Undecided(_)) | Err(_) => return,
         };
-        if before.as_ref() == Some(&home) {
-            return;
-        }
-        self.standing_sets.with(|sets| {
-            if let Some(set) = sets.get_mut(&key) {
+        let before = self.standing_sets.homes.lock().expect("project homes").insert(key.clone(), home.clone());
+        let (read_here, sent_elsewhere) = self.standing_sets.with(|sets| {
+            let Some(set) = sets.get_mut(&key) else { return (false, false) };
+            let elsewhere = set.home.as_ref() != Some(&home);
+            if elsewhere {
                 set.taken = false;
                 set.told = None;
             }
+            (true, elsewhere)
         });
-        for attempt in 0..MOVED_HOME_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(MOVED_HOME_BACKOFF * (1 << (attempt - 1))).await;
-            }
-            if !self.send_roles_due(&key).await {
-                return;
+        if sent_elsewhere {
+            self.send_roles_due(&key).await;
+        } else if !read_here && home == self.node_id && before.is_some_and(|before| before != home) {
+            match self.ask_reader_of_roles(namespace, name).await {
+                Ok(asked) => {
+                    for RolesReadAt { host, read } in asked {
+                        if let Err(reason) = read {
+                            warn!(project = %name, %host, %reason, "the host that reads a project's git did not send its standing roles to their new home");
+                        }
+                    }
+                }
+                Err(error) => warn!(project = %name, %error, "the host that reads a project's git could not be found"),
             }
         }
     }
 
-    /// Sends the kept set of project `key`, if its home has not taken it: whether that home was
-    /// reached and refused it.
-    async fn send_roles_due(&self, key: &ProjectKey) -> bool {
+    /// Sends the kept set of project `key`, if its home has not taken it.
+    async fn send_roles_due(&self, key: &ProjectKey) {
         let _sending = self.standing_sets.sending.lock().await;
         // Another set may have been read, or this one taken, meanwhile.
         let owed = self.standing_sets.with(|sets| sets.get(key).filter(|set| !set.taken).map(|set| (set.roles.clone(), set.ever_taken)));
-        let Some((roles, ever_taken)) = owed else { return false };
+        let Some((roles, ever_taken)) = owed else { return };
         let home = match self.home_of_project(&key.0, &key.1).await {
             Ok(DefinitionHome::At(home)) => home,
             // It is sent once the project's home is known here.
-            _ => return false,
+            _ => return,
         };
         if home != self.node_id && !self.linked_homes.borrow().contains(&home) {
-            return false;
+            return;
         }
         match self.speaks_for_roles(key, &home, ever_taken).await {
             Ok(true) => {}
             Ok(false) => {
                 debug!(project = %key.1, "this host no longer reads a project's standing roles for its home");
                 self.standing_sets.with(|sets| sets.remove(key));
-                return false;
+                return;
             }
             Err(error) => {
                 warn!(project = %key.1, %error, "a project's standing roles were not sent: the project could not be read");
-                return false;
+                return;
             }
         }
-        matches!(self.send_kept_roles(key, roles).await, Err(StandingRolesNotDeclared::Refused(_)))
+        // What came of it is kept and logged there.
+        let _ = self.send_kept_roles(key, roles).await;
     }
 
     /// Whether what this host last read of a project's git is still its home's to apply: the home is

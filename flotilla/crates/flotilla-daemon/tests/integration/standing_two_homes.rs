@@ -14,7 +14,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_client::address_context::convoy_reference;
-use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon, NAMESPACE};
+use flotilla_daemon_testkit::daemon::{ForgeTransport, Linked, TestDaemon, NAMESPACE};
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
@@ -520,21 +520,23 @@ async fn a_home_that_comes_back_with_a_role_no_longer_declared_closes_it() {
     assert_eq!(open_governors(&udder).await, [] as [String; 0]);
 }
 
-// Behaviour (#5633): a project whose home is now another host has its standing roles sent there,
-// though git still says of them what the earlier home took.
-#[tokio::test(start_paused = true)]
-async fn a_project_whose_home_moved_has_its_roles_sent_to_the_new_one() {
-    let dir = tempfile::tempdir().expect("tempdir");
+/// udder, which is wheelhouse's home; porter, which registered it too and holds a governor of its
+/// own; and kiwi, which reads its git, where no governor is declared. kiwi and each of the others
+/// call and follow each other; porter and udder follow each other while the link returned is held.
+/// The name of porter's governor.
+async fn two_registered_and_a_reader(dir: &Path) -> ([TestDaemon; 3], Linked, String) {
     let udder = host("udder").await;
-    registers(&udder, dir.path()).await;
-    // porter registers wheelhouse before it has heard of udder, and holds a governor of its own.
+    registers(&udder, dir).await;
+    // porter registers wheelhouse before it has heard of udder.
     let porter = host("porter").await;
-    registers(&porter, dir.path()).await;
+    registers(&porter, dir).await;
     let own = opened_at(&porter, &porter).await;
     let kiwi = host("kiwi").await;
-    let ops = reads(&kiwi, dir.path()).await;
-    for (a, b) in [(&udder, &kiwi), (&porter, &udder), (&porter, &kiwi)] {
-        TestDaemon::trust(a, b).await;
+    let ops = reads(&kiwi, dir).await;
+    TestDaemon::trust(&udder, &kiwi).await;
+    TestDaemon::trust(&porter, &kiwi).await;
+    let to_udder = TestDaemon::link(&porter, &udder).await;
+    for (a, b) in [(&porter, &udder), (&porter, &kiwi), (&udder, &kiwi)] {
         settle(a, b).await;
     }
     ops.commit(&[("README.md", "Still no roles.\n")]);
@@ -543,15 +545,45 @@ async fn a_project_whose_home_moved_has_its_roles_sent_to_the_new_one() {
     assert_eq!((entries, unapplied), (vec!["standing roles read again on kiwi and applied".to_owned()], None));
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     assert_eq!(open_governors(&porter).await, std::slice::from_ref(&own), "udder is the project's home, and closes only its own");
+    ([udder, porter, kiwi], to_udder, own)
+}
 
+/// Removes wheelhouse at `home`, which leaves the next copy's host its home.
+async fn removed_at(home: &TestDaemon) {
     let removed = CommandAction::ResourceDelete {
         namespace: NAMESPACE.into(),
         kind: "Project".into(),
         name: "wheelhouse".into(),
         replica_origin: None,
     };
-    let removed = udder.execute(removed).await;
+    let removed = home.execute(removed).await;
     assert!(!matches!(removed, CommandValue::Error { .. }), "{removed:?}");
+}
+
+// Behaviour (#5633): a project whose home is now another host has its standing roles sent there,
+// though git still says of them what the earlier home took.
+#[tokio::test(start_paused = true)]
+async fn a_project_whose_home_moved_has_its_roles_sent_to_the_new_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ([udder, porter, _kiwi], _to_udder, own) = two_registered_and_a_reader(dir.path()).await;
+    removed_at(&udder).await;
+    porter.wait_convoy_named(&own, "porter's governor closed", |convoy| convoy.here && !live(convoy)).await;
+    assert_eq!(open_governors(&porter).await, [] as [String; 0]);
+}
+
+// Behaviour (#5633): a new home that hears of the move long after the host that reads git, and
+// refused the set meanwhile, has it sent again once it hears.
+#[tokio::test(start_paused = true)]
+async fn a_new_home_that_hears_of_the_move_late_has_the_roles_sent_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ([udder, porter, kiwi], to_udder, own) = two_registered_and_a_reader(dir.path()).await;
+    drop(to_udder);
+    removed_at(&udder).await;
+    settle(&udder, &kiwi).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert_eq!(open_governors(&porter).await, std::slice::from_ref(&own), "porter has not heard that it is the home");
+    // Nothing links anew at kiwi, which has sent the set once and had it refused.
+    let _to_udder = TestDaemon::link(&porter, &udder).await;
     porter.wait_convoy_named(&own, "porter's governor closed", |convoy| convoy.here && !live(convoy)).await;
     assert_eq!(open_governors(&porter).await, [] as [String; 0]);
 }

@@ -105,6 +105,7 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
         };
         // The hash of each Project's spec as last seen: its status is the pass's own write.
         let mut specs = BTreeMap::<String, u64>::new();
+        daemon.project_homes_seen(&namespace).await;
         loop {
             if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
                 warn!(%error, "bound project charter reconciliation failed");
@@ -119,7 +120,7 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                     },
                     event = projects.next() => match event {
                         Some(Ok(event)) => {
-                            daemon.send_standing_roles_where_moved(&namespace, project_name(&event)).await;
+                            daemon.project_home_seen(&namespace, project_name(&event)).await;
                             if project_spec_changed(&mut specs, &event) {
                                 break;
                             }
@@ -127,6 +128,7 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                         // Which specs changed is not known: reconcile, and take each as new when next seen.
                         Some(Err(ResourceError::WatchExpired { .. })) => {
                             specs.clear();
+                            daemon.project_homes_seen(&namespace).await;
                             break;
                         }
                         // The watch reads the change again at the store's next commit.
