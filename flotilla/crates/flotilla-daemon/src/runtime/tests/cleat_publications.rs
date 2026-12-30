@@ -4,7 +4,7 @@
 //! see, so the tests run in real time and their bounds are real seconds.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     lifecycle_reads::RecordChange,
-    terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
+    terminal_records::{TerminalLaunchFacts, TerminalProgram, TerminalRecord},
     ConditionValue,
 };
 use flotilla_schema::KindCode;
@@ -172,8 +172,7 @@ pub(super) fn launch(number: u64, environment: &str, root: &Path, daemon: &str) 
         role: "coder".into(),
         pool: "cleat".into(),
         cwd: "/workspace".into(),
-        env: BTreeMap::new(),
-        source: TerminalLaunchSource::Tool { command: "bash".into() },
+        program: TerminalProgram::Tool { command: "bash".into() },
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: LifecycleReading::Ready { identity: format!("terminal-work-coder-{number}") },

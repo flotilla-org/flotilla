@@ -312,12 +312,12 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     let agent = TerminalLaunchSource::Agent { capability: "code".into(), adapter: None, model: None, brief };
     for source in [request.source.clone(), agent] {
         let unowned = TerminalLaunchRequest { vessel: None, source, ..request.clone() };
-        let error = terminal.ensure_session(&requested(&unowned), &[]).await.expect_err("missing vessel");
+        let error = terminal.ensure_session(&requested(&unowned), &starting(&unowned), &[]).await.expect_err("missing vessel");
         assert!(error.contains("requires a session vessel identity"), "{error}");
     }
     let launch = engine(&daemon).terminals.request(&request);
     let session = engine(&daemon).terminals.record(&launch);
-    let launched = terminal.ensure_session(&session, &[]).await.expect("tool in vessel");
+    let launched = terminal.ensure_session(&session, &starting(&request), &[]).await.expect("tool in vessel");
     let session_id = launched.session_id;
     assert_eq!(vessel_pool.0.ensured.lock().await.len(), 1);
     assert!(pool.ensured.lock().await.is_empty(), "host pool must not launch tool crews");

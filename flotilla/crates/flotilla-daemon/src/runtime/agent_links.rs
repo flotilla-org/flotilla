@@ -95,7 +95,7 @@ impl AgentLinks {
         if open.is_empty() && !self.any_down() {
             return Ok(());
         }
-        let vessels = vessel_reads::of_launches(reads, vessel_reads::listed_launches_here(reads)?)?;
+        let vessels = vessel_reads::of_launches(reads, vessel_reads::listed_launches_here(reads)?, [])?;
         // An SSH host's vessel is torn down with no look that says so.
         self.links().retain(|agent, _| agent.vessel.as_ref().is_none_or(|name| vessels.iter().any(|vessel| vessel.name() == name)));
         let mut standing = BTreeSet::new();

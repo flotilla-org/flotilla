@@ -22,7 +22,7 @@ use flotilla_resources::{
     address::{stored_change_request_address, subject_for},
     convoy::{admission::AdmissionDocument, engine::seat_address},
     convoy_reads::ConvoyRead,
-    convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, Ending, SeatRecord, SeatStall},
+    convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, Ending, ListedConvoy, ListedRecord, SeatRecord, SeatStall},
     workflow_template::single_agent_workflow_spec,
     ConvoyPhase, SubjectDiscoverySource, WorkflowSnapshot,
 };
@@ -538,4 +538,37 @@ async fn a_handoff_reads_as_handed_back() {
     assert_eq!(record.seats["work"]["reviewer"].parent.as_ref().map(|(_, role)| role.as_str()), Some("coder"));
     assert_eq!(record.seats["work"]["coder"].parent, None);
     assert_eq!(record.promises["work"].keys().collect::<Vec<_>>(), ["reviewer"]);
+}
+
+// Behaviour: what a convoy's record alone says is read without the admission document it names: with
+// every document gone from the store, only the read of the whole record fails.
+#[tokio::test]
+async fn a_convoy_read_by_name_for_its_own_fields_fetches_no_document() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir);
+    let convoys = Convoys::open(HOME, &service).expect("open");
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
+    convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
+    let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
+    convoys
+        .create_reserved(&reserved, request(), flotilla_engine_convoys::admitting::Uniqueness::of(&request()), Timestamp(1_000_000))
+        .expect("admitted");
+    let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
+    settled(&service).await;
+    assert_eq!(records.get(&launch, None).expect("reads").expect("held").admission.as_deref(), Some(&document()));
+
+    let documents = rusqlite::Connection::open(dir.path().join("decided.sqlite")).expect("the store's file");
+    documents.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM document;").expect("the documents go");
+
+    let listed = ListedConvoy {
+        name: launch.clone(),
+        home: HOME.into(),
+        read: Some(ListedRecord { open: true, project: "fleet".into(), title: None, started_by: None }),
+    };
+    assert_eq!(records.copies(&launch), Ok(vec![listed.clone()]));
+    assert_eq!(records.unretired(), Ok(vec![listed]));
+    assert_eq!(records.copies("no-such-launch#1"), Ok(Vec::new()));
+    let whole = records.get(&launch, None);
+    assert!(whole.is_err(), "a read of the whole record needs its admission: {whole:?}");
 }

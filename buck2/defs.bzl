@@ -114,7 +114,7 @@ rustfmt_check = rule(
 )
 
 def dev_opt_level(level):
-    """The flag for a workspace crate the dev profile optimizes (the root Cargo.toml). None in a
+    """The flag for a crate the dev profile optimizes (the root Cargo.toml). None in a
     release build, whose toolchain flags optimize every crate further and come before a crate's own."""
     return [] if read_config("flotilla", "release", "") == "true" else ["-Copt-level={}".format(level)]
 

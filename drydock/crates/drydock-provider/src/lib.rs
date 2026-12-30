@@ -147,8 +147,11 @@ impl<T> Provisioned<T> {
     }
 }
 /// No host-side provider lock. Implementations own any internal synchronization.
-/// Capability declarations are stable. The server gates optional calls in one place;
-/// optional ports are stable for the configured lifetime. Omit unsupported ports.
+/// Capability declarations are stable, but for what the provider's engine or
+/// machine states of itself (its platforms, its workspace root, whether it
+/// remaps users): the server reads those after each refresh of readiness, so a
+/// module that reports itself ready must state them as they are now. The
+/// server gates optional calls in one place; optional ports are stable for the configured lifetime. Omit unsupported ports.
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn operations(&self) -> Operations<'_> {

@@ -145,9 +145,13 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     if !harness_in_image {
         seed_pinned_harness(&root.join("vessel"), "claude-code");
     }
-    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
-        .await
-        .expect("launch");
+    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
+        &requested(&session),
+        &starting(&session),
+        &[],
+    ))
+    .await
+    .expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -259,7 +263,7 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_it
         },
     };
     let terminals = TerminalControllerRuntime { state: Arc::clone(&stand_in.state) };
-    held(terminals.ensure_session(&requested(&session), &[])).await.expect("launch");
+    held(terminals.ensure_session(&requested(&session), &starting(&session), &[])).await.expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -586,7 +590,7 @@ async fn a_drydock_container_vessel_running_as_its_images_user_starts_its_crews_
             },
         },
     };
-    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &starting(&session), &[]))
         .await
         .expect("the crew's terminal session starts");
     assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
@@ -701,7 +705,7 @@ async fn a_crew_starts_once_when_its_images_first_pull_is_slow() {
             },
         },
     };
-    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &starting(&session), &[]))
         .await
         .expect("the crew's terminal session starts");
     assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
@@ -1244,10 +1248,7 @@ async fn a_killed_vessels_session_log_stays_open() {
 async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
     use flotilla_agent_connector::ThreadId;
-    use flotilla_resources::{
-        terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
-        TerminalBrief,
-    };
+    use flotilla_resources::terminal_records::{TerminalLaunchFacts, TerminalProgram, TerminalRecord};
     use flotilla_session_log_shipper::{read, Settings, StreamKey};
     use flotilla_state_machines::machines::agent_session::Activity;
     const CLEARED: &str = "5f0c2a9e-1b7d-4c3a-9e8f-0a1b2c3d4e5f";
@@ -1277,13 +1278,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
         role: "coder".into(),
         pool: "cleat".into(),
         cwd: "/workspace".into(),
-        env: Default::default(),
-        source: TerminalLaunchSource::Agent {
-            capability: "coding".into(),
-            adapter: Some("claude-code".into()),
-            model: None,
-            brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
-        },
+        program: TerminalProgram::Agent { capability: "coding".into(), adapter: Some("claude-code".into()), model: None },
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },

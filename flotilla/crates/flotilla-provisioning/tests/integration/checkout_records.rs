@@ -125,7 +125,15 @@ async fn a_launch_read_without_its_integration_does_not_read_its_inspection() {
     assert!(fixture.checkouts.inspected(&held, Inspection { clean: Some(true), ..Inspection::default() }).expect("written"));
     let inspections = |counts: &flotilla_schema::reads::ReadCounts| counts.get("CheckoutIntegration").map_or(0, |kind| kind.keyed);
 
-    for which in [Launches::Named { name: "co", home: None }, Launches::Held(&holder), Launches::Here, Launches::Every] {
+    let repository = repository();
+    let selectors = [
+        Launches::Named { name: "co", home: None },
+        Launches::Held(&holder),
+        Launches::Live,
+        Launches::LiveOf(&repository),
+        Launches::Every,
+    ];
+    for which in selectors {
         let (launches, counts) = flotilla_schema::reads::measure_now(|| fixture.checkouts.launches(which).expect("launches"));
         assert_eq!(launches.into_iter().map(|launch| launch.name).collect::<Vec<_>>(), std::slice::from_ref(&held), "{which:?}");
         assert_eq!(inspections(&counts), 0, "{which:?}: {counts:?}");

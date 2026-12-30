@@ -76,11 +76,14 @@ impl Host {
     /// they never run under the bindings lock.
     async fn declaration(&self, name: String, config: ProviderConfiguration, p: Arc<dyn Provider>) -> ProviderDeclaration {
         p.refresh_readiness(&self.credentials).await;
+        // Readiness first: a refresh in between then never shows a provider
+        // ready with the capabilities it had before.
+        let readiness = p.readiness(&self.credentials);
         ProviderDeclaration {
             provider: name,
             module: config.module,
             capabilities: p.capabilities(),
-            readiness: p.readiness(&self.credentials),
+            readiness,
             rate_limits: p.rate_limits(),
             time_limits: p.time_limits(),
             ports: p.operations().into(),

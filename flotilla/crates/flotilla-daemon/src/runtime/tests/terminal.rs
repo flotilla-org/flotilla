@@ -110,7 +110,7 @@ async fn contained_terminal_session_never_falls_back_from_the_requested_interior
     };
 
     let error = runtime
-        .ensure_session(&requested(&spec), &[])
+        .ensure_session(&requested(&spec), &starting(&spec), &[])
         .await
         .expect_err("a missing interior cleat must fail instead of launching through passthrough");
 
@@ -201,7 +201,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         },
     };
 
-    let launched = runtime.ensure_session(&requested(&spec), &[]).await.expect("replace stale session");
+    let launched = runtime.ensure_session(&requested(&spec), &starting(&spec), &[]).await.expect("replace stale session");
 
     assert_eq!(pool.killed.lock().await.as_slice(), &[session_name.to_string()]);
     assert_eq!(pool.ensured.lock().await.len(), 1, "the fresh agent command must actually be launched");
@@ -223,7 +223,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         "Implement the issue."
     );
 
-    runtime.cleanup_session_artifacts(&requested(&spec)).await.expect("cleanup generated briefs");
+    runtime.cleanup_session_artifacts(&requested(&spec), &starting(&spec)).await.expect("cleanup generated briefs");
     assert!(!session_cwd.join(".flotilla/briefs/coder.md").exists(), "session brief should be removed");
     assert!(!durable_checkout.join(".flotilla/briefs/coder.md").exists(), "durable brief copy should be removed");
     assert!(!durable_checkout.join(".flotilla/briefs").exists(), "empty durable brief directory should be removed");
@@ -709,7 +709,10 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
             },
         };
         request_session(&daemon, &spec);
-        TerminalControllerRuntime { state }.ensure_session(&requested(&spec), &[]).await.expect("launch host-direct Claude Code");
+        TerminalControllerRuntime { state }
+            .ensure_session(&requested(&spec), &starting(&spec), &[])
+            .await
+            .expect("launch host-direct Claude Code");
 
         let ensured = pool.ensured.lock().await;
         let [launch] = ensured.as_slice() else { panic!("expected one launch") };

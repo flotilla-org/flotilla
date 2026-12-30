@@ -2486,9 +2486,11 @@ impl InProcessDaemon {
     async fn repository_has_live_checkouts(&self, repository: &RepositoryKey) -> Result<bool, String> {
         let reads = self.lifecycle_reads();
         let repository = repository.clone();
-        let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.of_repository(&repository)))
-            .await
-            .map_err(|error| error.to_string())??;
+        let launches = tokio::task::spawn_blocking(carry(move || {
+            reads.checkouts()?.launches(flotilla_resources::checkout_records::Launches::LiveOf(&repository))
+        }))
+        .await
+        .map_err(|error| error.to_string())??;
         Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.reading.ended()))
     }
 
@@ -3334,9 +3336,8 @@ impl InProcessDaemon {
         // ended namesake of its own beside it.
         let reads = self.lifecycle_reads();
         let convoys = reads.convoys()?;
-        let held = convoys.named(&record_name, None)?;
-        let names = held.records.iter().map(|record| &record.home).chain(held.unreadable.iter().map(|launch| &launch.home));
-        let Some(node_id) = names.filter(|held_at| held_at.as_str() != convoys.home()).min().map(NodeId::new) else {
+        let held_at = convoys.copies(&record_name)?.into_iter().map(|copy| copy.home);
+        let Some(node_id) = held_at.filter(|held_at| held_at != convoys.home()).min().map(NodeId::new) else {
             return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
         };
         let last_seen_at = projection_ports::agent_sessions::heard_from(&self.decided_store()).remove(&node_id);
@@ -3344,7 +3345,9 @@ impl InProcessDaemon {
     }
 
     pub async fn has_authoritative_convoy(&self, name: &str) -> Result<bool, String> {
-        Ok(convoy_reads::here(self.lifecycle_reads().as_ref(), name)?.is_some())
+        let reads = self.lifecycle_reads();
+        let convoys = reads.convoys()?;
+        Ok(convoys.copies(name)?.iter().any(|copy| copy.home == convoys.home()))
     }
 
     async fn local_host_counts(&self) -> HashMap<EnvironmentId, HostCounts> {
@@ -3663,7 +3666,12 @@ impl InProcessDaemon {
             // Another home's is discovered there.
             return convoy_reads::held(reads.as_ref(), convoy_name).map(drop);
         };
-        let checkouts = self.crew.held_checkouts(&convoy).await?;
+        self.discover_branch_subjects_of(namespace, &convoy, branch).await
+    }
+
+    /// [`Self::discover_convoy_branch_subjects`] for `convoy`, one of this home's as it reads now.
+    pub async fn discover_branch_subjects_of(&self, namespace: &str, convoy: &ConvoyRead, branch: &str) -> Result<(), String> {
+        let checkouts = self.crew.held_checkouts(convoy).await?;
         let checkouts = flotilla_resources::checkout_records::latest_launches(checkouts);
         let forges = self.namespace_forges(namespace).await?;
         let mut subjects = Vec::new();
@@ -3700,7 +3708,7 @@ impl InProcessDaemon {
             let address = flotilla_resources::address::subject_address(subject, &forges).ok()?;
             change_requests.get(&flotilla_resources::address::record_name(&address)?)?.status.as_ref()?.state.value
         };
-        let observed_subjects = observed_change_request_subjects(&convoy, &checkouts, &forges, &state_of)?;
+        let observed_subjects = observed_change_request_subjects(convoy, &checkouts, &forges, &state_of)?;
         for subject in &observed_subjects {
             if should_discover(subject) {
                 subjects.push((subject.clone(), flotilla_protocol::Relationship::Produces));
@@ -3735,24 +3743,24 @@ impl InProcessDaemon {
                 Ok(_) => {}
                 // A checkout completes the scan its landing waits for, whether or not the records read.
                 Err(error) if checked_out => {
-                    tracing::warn!(convoy = convoy_name, %branch, repository = %repository.repo_ref, %error, "a checked out branch's change request record did not read");
+                    tracing::warn!(convoy = convoy.name(), %branch, repository = %repository.repo_ref, %error, "a checked out branch's change request record did not read");
                 }
                 Err(error) => errors.push(error),
             }
         }
         if !subjects.is_empty() {
             let subjects = subjects.into_iter().map(|(subject, _)| subject);
-            self.link_convoy_subjects(&convoy, subjects, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan").await?;
+            self.link_convoy_subjects(convoy, subjects, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan").await?;
         }
         let notes = &convoy.notes;
         if errors.is_empty() && (notes.branch_subject_scan_at.is_none() || notes.branch_subject_scan_error.is_some()) {
             let scanned = NotePatch::RecordBranchSubjectScan { at: self.clock.now() };
-            flotilla_resources::convoy::engine::note(&self.convoy_engine_path, &convoy, &scanned)?;
+            flotilla_resources::convoy::engine::note(&self.convoy_engine_path, convoy, &scanned)?;
         }
         if let Some(error) = errors.into_iter().next() {
             if notes.branch_subject_scan_error.as_deref() != Some(error.as_str()) {
                 let failed = NotePatch::RecordBranchSubjectScanFailure { error: error.clone() };
-                flotilla_resources::convoy::engine::note(&self.convoy_engine_path, &convoy, &failed)?;
+                flotilla_resources::convoy::engine::note(&self.convoy_engine_path, convoy, &failed)?;
             }
             return Err(error);
         }
@@ -4638,7 +4646,7 @@ impl InProcessDaemon {
                 warn!(repo = %repo_identity.path, "could not resolve repository identity while deleting observed checkouts");
             }
         }
-        self.retire_checkout_providers().await?;
+        self.retire_checkout_providers(None).await?;
         drop(observed_reconciliation);
 
         if stop_observing {

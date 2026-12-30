@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_protocol::CrewCommandContext;
 use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
+use flotilla_resources::terminal_records::TerminalLaunchRequest;
 use flotilla_resources::{
     crew_sessions::{self, CrewState},
     CrewWorkPhase,
@@ -351,7 +351,7 @@ async fn image_capabilities_of(environment: impl Fn(&str) -> flotilla_resources:
     let session = crew_sessions::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
     // A command-source card exercises the same image reader without unrelated vessel-placement setup.
     let mut launch = session.terminal().expect("a terminal").launch.clone();
-    launch.source = TerminalLaunchSource::Tool { command: "true".into() };
+    launch.program = flotilla_resources::terminal_records::TerminalProgram::Tool { command: "true".into() };
     let session = crew_sessions::of_launch(held.engine.reads().as_ref(), launch).expect("session");
     let endpoints = BTreeMap::new();
     let accounts = std::sync::Arc::clone(&held.engine.home.engine.ports.accounts);

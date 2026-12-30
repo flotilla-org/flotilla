@@ -180,6 +180,8 @@ pub trait TerminalProvider: Send + Sync {
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String>;
     /// Removes the files `launch`'s harness was prepared with.
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String>;
+    /// Drops what this daemon keeps of launch `name`'s hooks: it is over, and reports no more.
+    fn forget(&self, _name: &str) {}
     /// The sessions `launch`'s pool runs now, by session id.
     async fn pool_sessions(&self, launch: &TerminalRecord) -> Result<Vec<String>, String>;
 }
@@ -353,6 +355,7 @@ where
         // An ended container's teardown removed its sessions, pool and harness with it; a
         // host-direct environment's end stops nothing, so its sessions are still killed here.
         if environment.ended && environment.ends_processes {
+            self.provider.forget(name);
             info!(session = name, "terminal session released: its environment's teardown ended it");
             return Ok(());
         }
@@ -375,6 +378,7 @@ where
         }
         match errors.is_empty() {
             true => {
+                self.provider.forget(name);
                 info!(session = name, "terminal session released");
                 Ok(())
             }

@@ -1583,7 +1583,7 @@ impl MessageDelivery {
             let adapter = &launch.agent()?.adapter;
             let hooked = flotilla_agent::parser_for_harness(adapter).is_ok()
                 || flotilla_protocol::agent_choice::session_logs(adapter).is_some_and(|logs| logs.records_prompts());
-            if !hooked || launch.brief().is_none() {
+            if !hooked || !launch.is_agent() {
                 return None;
             }
             let agent = self.state.daemon.lifecycle_reads().agent_sessions().and_then(|agents| agents.read(&holder.consumer.id, None));

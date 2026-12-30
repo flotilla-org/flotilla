@@ -43,6 +43,25 @@ pub enum TerminalLaunchSource {
     Agent { capability: String, adapter: Option<String>, model: Option<String>, brief: TerminalBrief },
 }
 
+/// What a launch runs, as its record says it: the brief an agent starts with is read apart, by
+/// [`TerminalRecords::start`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalProgram {
+    /// A tool's command line.
+    Tool { command: String },
+    /// An agent harness chosen by capability.
+    Agent { capability: String, adapter: Option<String>, model: Option<String> },
+}
+
+/// What only starting a launch, or another beside it, reads of its request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerminalStart {
+    /// Declared, non-secret launch values.
+    pub env: BTreeMap<String, String>,
+    /// The brief its agent starts with; none for a tool's.
+    pub brief: Option<TerminalBrief>,
+}
+
 /// The harness an agent launch resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentLaunch {
@@ -86,9 +105,7 @@ pub struct TerminalRecord {
     pub role: String,
     pub pool: String,
     pub cwd: String,
-    /// Declared, non-secret launch values.
-    pub env: BTreeMap<String, String>,
-    pub source: TerminalLaunchSource,
+    pub program: TerminalProgram,
     /// When this launch was requested.
     pub requested_at: DateTime<Utc>,
     /// When it entered its current state: realised, while running; ended, once it has.
@@ -125,24 +142,16 @@ impl TerminalRecord {
 
     /// The harness and model its crew asked for; none for a tool's.
     pub fn selector(&self) -> Option<Selector> {
-        match &self.source {
-            TerminalLaunchSource::Agent { capability, adapter, model, .. } => {
+        match &self.program {
+            TerminalProgram::Agent { capability, adapter, model } => {
                 Some(Selector { capability: capability.clone(), adapter: adapter.clone(), model: model.clone(), shape: None })
             }
-            TerminalLaunchSource::Tool { .. } => None,
-        }
-    }
-
-    /// The brief its agent starts with; none for a tool's.
-    pub fn brief(&self) -> Option<&TerminalBrief> {
-        match &self.source {
-            TerminalLaunchSource::Agent { brief, .. } => Some(brief),
-            TerminalLaunchSource::Tool { .. } => None,
+            TerminalProgram::Tool { .. } => None,
         }
     }
 
     pub fn is_agent(&self) -> bool {
-        matches!(self.source, TerminalLaunchSource::Agent { .. })
+        matches!(self.program, TerminalProgram::Agent { .. })
     }
 
     /// When it started running: its Realise, while it runs.
@@ -228,9 +237,16 @@ pub trait TerminalRecords: Send + Sync {
     /// `name` held at `home`, or at this home when `None`. A launch name (`<session>#<n>`) reads
     /// that launch; a session's name reads its newest launch there.
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<TerminalRecord>, String>;
+    /// What launch `launch` held at `home`, or at this home when `None`, starts with.
+    fn start(&self, launch: &str, home: Option<&str>) -> Result<Option<TerminalStart>, String>;
     /// Session (or launch) `name` at each home holding it, read by key at each: a session's name
     /// reads its newest launch there.
     fn named(&self, name: &str) -> Result<Vec<TerminalRecord>, String>;
+    /// The vessel launches those [`TerminalRecords::named`] reads are held for, read without the
+    /// rest of them where the port can.
+    fn vessels_of(&self, name: &str) -> Result<Vec<String>, String> {
+        Ok(self.named(name)?.into_iter().filter_map(|record| record.vessel).collect())
+    }
     /// Every launch held at `home`, ended or not; refused while one of them cannot be read.
     fn at(&self, home: &str) -> Result<Vec<TerminalRecord>, String>;
     /// This home's launches that have not ended: requested or running. Its cost follows them,
@@ -373,8 +389,7 @@ mod tests {
             role: "tool".into(),
             pool: "cleat".into(),
             cwd: "/".into(),
-            env: BTreeMap::new(),
-            source: TerminalLaunchSource::Tool { command: "sh".into() },
+            program: TerminalProgram::Tool { command: "sh".into() },
             requested_at: DateTime::UNIX_EPOCH,
             since: DateTime::UNIX_EPOCH,
             reading: LifecycleReading::InProgress,

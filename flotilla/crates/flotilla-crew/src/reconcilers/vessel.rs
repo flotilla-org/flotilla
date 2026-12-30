@@ -628,28 +628,26 @@ mod seats;
 pub(crate) use seats::{feeder_choice, feeder_name, FeederChoice};
 
 impl VesselPlanning {
-    /// `obj`'s convoy, at the home that holds it: this one's, or the one that placed `obj` here.
-    fn convoy(&self, obj: &VesselRead) -> Result<Option<ConvoyRead>, ResourceError> {
+    /// `launch`'s convoy, at the home that holds it: this one's, or the one that placed `launch` here.
+    fn convoy(&self, launch: &VesselRecord) -> Result<Option<ConvoyRead>, String> {
         let reads = self.lifecycle_reads.as_ref();
-        let read = || {
-            let home = match obj.launch.away_from_convoy() {
-                true if self.local_host_ref.is_none() => return Ok(None),
-                true => obj.launch.convoy_home.as_str(),
-                false => reads.convoys()?.home(),
-            };
-            let named = convoy_reads::named(reads, &obj.launch.convoy, Some(home))?;
-            match named.unreadable.first() {
-                Some(launch) => Err(format!("convoy {} at {home} cannot be read: {}", obj.launch.convoy, launch.reason)),
-                None => Ok(named.convoys.into_iter().next()),
-            }
+        let home = match launch.away_from_convoy() {
+            true if self.local_host_ref.is_none() => return Ok(None),
+            true => launch.convoy_home.as_str(),
+            false => reads.convoys()?.home(),
         };
-        read().map_err(ResourceError::other)
+        let named = convoy_reads::named(reads, &launch.convoy, Some(home))?;
+        match named.unreadable.first() {
+            Some(unread) => Err(format!("convoy {} at {home} cannot be read: {}", launch.convoy, unread.reason)),
+            None => Ok(named.convoys.into_iter().next()),
+        }
     }
 
-    async fn prepare_plan(&self, obj: &VesselRead) -> Result<VesselPrepared, ResourceError> {
+    /// The plan of `obj`, whose convoy reads as `convoy`; none is held where it is not.
+    async fn prepare_plan(&self, obj: &VesselRead, convoy: Option<ConvoyRead>) -> Result<VesselPrepared, ResourceError> {
         // A placed vessel is realised away from its convoy's home, and reads a replica of it.
         let placed = obj.launch.away_from_convoy();
-        let convoy = match self.convoy(obj)? {
+        let convoy = match convoy {
             Some(convoy) => convoy,
             // A placed vessel's convoy replicates apart from the vessel, so it may not be here yet;
             // the convoy's changes wake the vessel. On the convoy's own host it is a failed try.
@@ -1308,10 +1306,13 @@ impl VesselPlanner for VesselPlanning {
     /// in its environment. A ready launch is checked for a crew that cannot be seated, which breaks
     /// it; once realised, its crews are seated ([`seats`]), and their sessions are holdings too.
     async fn plan(&self, launch: &str) -> Result<VesselPlan, String> {
-        let obj =
-            vessel_reads::get(self.lifecycle_reads.as_ref(), launch)?.ok_or_else(|| format!("vessel launch {launch} is not held here"))?;
+        let reads = self.lifecycle_reads.as_ref();
+        let not_held = || format!("vessel launch {launch} is not held here");
+        let record = reads.vessels()?.find(launch)?.ok_or_else(not_held)?;
+        let convoy = self.convoy(&record)?;
+        let obj = vessel_reads::of_launches(reads, vec![record], &convoy)?.pop().ok_or_else(not_held)?;
         let realised_in = obj.launch.environment().map(str::to_owned);
-        let prepared = self.prepare_plan(&obj).await.map_err(|error| error.to_string())?;
+        let prepared = self.prepare_plan(&obj, convoy).await.map_err(|error| error.to_string())?;
         Ok(match prepared.patch {
             // Its convoy has ended, or placed it elsewhere: its requester releases it.
             PlannedPatch::None => VesselPlan::Waiting { reason: "its release".into(), held: prepared.held, realised_in },
@@ -1623,7 +1624,8 @@ impl ConvoyVesselWake {
     }
 
     /// The convoy, and what its vessels' plans read of it now, that changed record `composed`
-    /// names; none when it names no convoy, and no facts when the convoy is gone.
+    /// names; none when it names no convoy, and no facts when the convoy is gone or has no live
+    /// launch here.
     async fn planning(&self, composed: Composed) -> Result<Option<(String, Option<Box<PlanningFacts>>)>, String> {
         let reads = Arc::clone(&self.reads);
         tokio::task::spawn_blocking(carry(move || {
@@ -1642,6 +1644,12 @@ impl ConvoyVesselWake {
                     }
                 }
             };
+            // Nothing here plans for a convoy with no live launch here, whatever it reads as.
+            let vessels = reads.vessels()?;
+            let serves = |vessel: &VesselRecord| vessel.home == vessels.home() && !vessel.reading.ended();
+            if !vessels.of_convoy(&convoy)?.iter().any(serves) {
+                return Ok(Some((convoy, None)));
+            }
             let read = convoy_reads::named(reads.as_ref(), &convoy, Some(&home))?;
             if let Some(launch) = read.unreadable.first() {
                 return Err(format!("convoy {convoy} at {home} cannot be read: {}", launch.reason));
@@ -2064,7 +2072,7 @@ mod tests {
                 units: Default::default(),
             });
             let record = engine_reads.vessels().expect("vessels").get(&launch, None).expect("read").expect("held");
-            let vessel = vessel_reads::of_launches(engine_reads.as_ref(), vec![record]).expect("read").remove(0);
+            let vessel = vessel_reads::of_launches(engine_reads.as_ref(), vec![record], []).expect("read").remove(0);
             let resolve = |name: &'static str, decision: Option<PlacementDecision>| {
                 let (reconciler, vessel) = (&reconciler, &vessel);
                 async move { reconciler.placement_dependency(vessel, name, decision.as_ref()).await }

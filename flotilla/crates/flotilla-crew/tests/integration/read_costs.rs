@@ -515,6 +515,7 @@ async fn crewed_convoys(others: usize, own_environments: bool) -> CrewedConvoys 
         let environment = if own_environments { format!("env-{n}") } else { "env".to_owned() };
         if own_environments || n == 0 {
             engine.environments.request(&environment, &host_direct, Some(&vessel));
+            engine.environments.ready(&environment, "host", Default::default());
         }
         engine.vessels.ready(&vessel, &environment);
         let session = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", &environment));
@@ -567,17 +568,18 @@ async fn first_listing_reads(convoys: usize, own_environments: bool) -> flotilla
 }
 
 // Behaviour: a start's first listing of terminal sessions reads each Vessel and session launch, and
-// each launch's facts, once, from the engine's views: one read of each kind, joined in memory. The
+// each launch's facts, once, from the engine's views: one read of each kind, joined in memory, the
+// sessions and their facts field by field, with no record decoded. The
 // environments the sessions run in are read once each, shared or each its own.
 #[tokio::test(start_paused = true)]
 async fn a_first_listing_reads_each_joined_row_once() {
     for own_environments in [false, true] {
         let (small, large) = (first_listing_reads(5, own_environments).await, first_listing_reads(40, own_environments).await);
         for (n, reads) in [(5, &small), (40, &large)] {
-            for kind in ["Vessel", "TerminalSession", "TerminalLaunchFacts"] {
+            for (kind, decoded) in [("Vessel", n), ("TerminalSession", 0), ("TerminalLaunchFacts", 0)] {
                 let counts = reads.get(kind).copied().unwrap_or_default();
                 assert_eq!((counts.keyed, counts.index, counts.whole_kind), (0, 0, 1), "{kind} is read in one call: {reads:#?}");
-                assert_eq!((counts.rows, counts.decoded), (n, n), "each {kind} row is read once: {reads:#?}");
+                assert_eq!((counts.rows, counts.decoded), (n, decoded), "each {kind} row is read once: {reads:#?}");
             }
             let environments = if own_environments { n } else { 1 };
             let counts = reads.get("Environment").copied().unwrap_or_default();
@@ -677,7 +679,10 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
         let joins = reads.joins().expect("the held joins").held();
         HeldWork {
             joins: (joins.vessels, joins.sessions),
-            listed: (vessel_reads::listed(reads).expect("the vessels").len(), crew_sessions::listed(reads).expect("the sessions").len()),
+            listed: (
+                vessel_reads::listed(reads, []).expect("the vessels").len(),
+                crew_sessions::listed(reads).expect("the sessions").len(),
+            ),
         }
     };
     let running = held().await;

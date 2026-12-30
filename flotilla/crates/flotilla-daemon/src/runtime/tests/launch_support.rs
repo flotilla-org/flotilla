@@ -314,7 +314,7 @@ interactions:
     };
 
     let launched = TerminalControllerRuntime { state }
-        .ensure_session(&TerminalRecord { name: launch_name.clone(), ..requested(&spec) }, &tags)
+        .ensure_session(&TerminalRecord { name: launch_name.clone(), ..requested(&spec) }, &starting(&spec), &tags)
         .await
         .expect("launch contained Claude with its granted credential");
 

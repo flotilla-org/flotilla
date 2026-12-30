@@ -252,7 +252,7 @@ impl Runtime {
                     diagnostic_secrets: self.diagnostic_secrets.clone(),
                     provider,
                     auth,
-                    capabilities,
+                    gated: capabilities,
                     rate_limits,
                     events: sink,
                     ways_in,

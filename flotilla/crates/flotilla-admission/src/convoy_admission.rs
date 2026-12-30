@@ -482,14 +482,13 @@ impl ConvoyAdmission {
     /// of `repository_keys`, in their order; with none, the first read that failed.
     async fn branch_change_request(&self, repository_keys: &[RepositoryKey], branch: &str) -> Result<Option<ConvoyChangeRequest>, String> {
         let namespace = self.provisioning_namespace().await;
-        let reads = self.change_request_read_inventory(&namespace, repository_keys, "").await?;
         let mut failures = Vec::new();
         let mut seen = BTreeSet::new();
         for key in repository_keys {
             if !seen.insert(key.clone()) {
                 continue;
             }
-            match self.recorded_branch_change_request(&reads, &namespace, key, branch).await {
+            match self.recorded_branch_change_request(&namespace, key, branch).await {
                 Ok(Some(request)) => return Ok(Some(request)),
                 Ok(None) => {}
                 Err(error) => failures.push(error),
@@ -511,19 +510,19 @@ impl ConvoyAdmission {
     /// reads only their records, from every home.
     async fn recorded_branch_change_request(
         &self,
-        reads: &AdmissionKinds,
         namespace: &str,
         key: &RepositoryKey,
         branch: &str,
     ) -> Result<Option<ConvoyChangeRequest>, String> {
         let branches = self.change_request_branches.get().ok_or("the change request branch records are not installed")?;
-        let repository = reads.repositories.get_read(namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
-        let forges = reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+        let repository = self.kinds.repositories.get_read(namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
+        // A remote's host resolves through the Forge it names.
+        let remotes = repository.object.spec.remotes();
+        let forges = flotilla_store::forge_definitions_named(&*self.kinds.forges, namespace, remotes.iter().map(|remote| remote.as_str()))
+            .await
+            .map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        let address = repository
-            .object
-            .spec
-            .remotes()
+        let address = remotes
             .iter()
             .find_map(|remote| flotilla_resources::address::repository_address(remote, &forges).ok())
             .ok_or_else(|| format!("repository {key} has no remote a Forge names"))?;
@@ -2108,7 +2107,7 @@ impl AdmissionReadContext<'_> {
         let checkouts = self.runtime.lifecycle_reads.checkouts()?;
         let mut live = Vec::new();
         for key in &keys {
-            let launches = checkouts.of_repository(key)?;
+            let launches = checkouts.launches(flotilla_resources::checkout_records::Launches::LiveOf(key))?;
             live.extend(
                 flotilla_resources::checkout_records::latest_launches(launches)
                     .into_values()
