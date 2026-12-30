@@ -563,9 +563,14 @@ nothing changed but the time saves nothing.
 
 `runtime::Store` has memory and atomic file adapters. File saves sync a private
 temporary file, atomically replace the record, and sync the directory before
-acknowledgment. The clock mark, in a file beside the record, is written in place
-and not synced: it has to outlive the process, not the boot, whose end changes the
-epoch. One that cannot be read expires prior grants. One host owns each store; an advisory file lock rejects competing
+acknowledgment. The clock mark is one line in `authority.clock` beside the
+record, written in place and not synced: it has to outlive the process, not the
+boot, whose end changes the epoch. Every save marks its tick first, so on reload
+a mark that is missing, unreadable, of another epoch or behind the record is one
+that was lost, and expires prior grants. A record without `marks` is an earlier
+build's, which saved at every tick: its own clock is judged alone.
+
+One host owns each store; an advisory file lock rejects competing
 processes. Storage failure refuses subsequent work and closes live streams;
 operators must restore storage and reopen the authority. Unreadable, malformed,
 unsupported-version, or identity-mismatched state is refused, never overwritten
