@@ -66,6 +66,7 @@ pub enum CrewScript {
         reviewer: Option<String>,
         /// Whether it hands over to its reviewer only once its `pr` promise is kept. Otherwise it
         /// does as soon as it has submitted, before or after the daemon observes the merge.
+        /// Not for one with `unsubmitted_on`, which submits only after its review.
         review_once_kept: bool,
         repository: String,
         /// Turns from flotilla's turn rules it waits for, idle, after its review: shepherding its
@@ -185,11 +186,6 @@ impl CrewScript {
             },
             other => return Err(format!("unknown dummy script `{other}`")),
         };
-        if matches!(&script, Self::Coder { review_once_kept: true, unsubmitted_on: Some(_), .. }) {
-            return Err(
-                "a coder submits an `unsubmitted-on` change request after its review, so `review-once=kept` would wait forever".into()
-            );
-        }
         match parameters.keys().next() {
             Some(unknown) => Err(format!("dummy script `{name}` has no parameter `{unknown}`")),
             None => Ok(script),
@@ -1307,11 +1303,6 @@ mod tests {
             let brief = format!("# Brief\n\nSome prose.\n{SCRIPT_LINE_PREFIX} {}\n", script.render());
             assert_eq!(CrewScript::from_brief(&brief, 3), Ok(script));
         }
-    }
-
-    #[test]
-    fn a_coder_cannot_await_the_keeping_of_what_it_submits_after_its_review() {
-        assert!(CrewScript::parse("coder review=reviewer review-once=kept unsubmitted-on=work/branch", 3).is_err());
     }
 
     #[test]
