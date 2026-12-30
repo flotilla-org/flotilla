@@ -253,6 +253,15 @@ pub struct Change {
     pub name: String,
     pub home: String,
     pub what: Happened,
+    /// The key its home stores it under, where that says more than `name`.
+    pub stored: Option<String>,
+}
+
+impl Change {
+    /// The key its home stores it under.
+    pub fn stored(&self) -> &str {
+        self.stored.as_deref().unwrap_or(&self.name)
+    }
 }
 
 /// What changed since a [`LogPosition`].
@@ -273,7 +282,7 @@ pub fn settled(changes: Vec<Change>) -> Vec<Change> {
     let mut at = std::collections::HashMap::<(String, String), usize>::new();
     for change in changes {
         let what = change.what;
-        match at.entry((change.name.clone(), change.home.clone())) {
+        match at.entry((change.stored().to_owned(), change.home.clone())) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(settled.len());
                 settled.push((change, what));
@@ -445,6 +454,11 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     /// listing leaves out.
     async fn sources_named(&self, name: &str) -> Result<Vec<Record<R>>, String> {
         self.copies(name).await
+    }
+    /// The record `change` is of as [`KindRecords::sources_named`] finds it, among any others of its
+    /// name: read by the key its home stores it under.
+    async fn sources_changed(&self, change: &Change) -> Result<Vec<Record<R>>, String> {
+        self.sources_named(&change.name).await
     }
     /// The newest record at any home whose labels hold `labels`, one that only a read by name
     /// finds included (a retired convoy); `None` when the port reads none so.

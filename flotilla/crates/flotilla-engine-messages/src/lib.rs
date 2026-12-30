@@ -45,7 +45,7 @@ use self::{
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
-    views::{ViewRead, Views},
+    views::{Found, ViewRead, Views},
     StoreLog,
 };
 use flotilla_inbox::{
@@ -951,6 +951,25 @@ pub fn replies_at(read: &impl EngineRead, message: &MessageRef, home: &str) -> R
         }
     }
     Ok(replies)
+}
+
+/// The message at `home` that a bare record name names: that name says no inbox, so it is looked for
+/// among every message's name, and the first `home` wrote is taken.
+fn first_named(read: &ViewRead, name: &str, home: &str) -> Result<Option<String>, StoreError> {
+    let mut first: Option<(i64, String)> = None;
+    for message in read.in_place().every_at::<MessageSpec>(home)? {
+        let message = message?;
+        let full = message.name();
+        // Compared as text first: an address is parsed only where it could match.
+        if !full.ends_with(name) || record_name(full).as_deref() != Some(name) {
+            continue;
+        }
+        let Some(arrival) = read.arrival(Resource::<Message>::CODE, full, home) else { continue };
+        if first.as_ref().is_none_or(|(held, _)| arrival < *held) {
+            first = Some((arrival, full.to_owned()));
+        }
+    }
+    Ok(first.map(|(_, full)| full))
 }
 
 /// The message of `inbox` delivered last and not dropped since: its name and home.
@@ -2584,20 +2603,36 @@ impl MessagePrimitives {
         let held = match record_name(name) {
             Some(_) => read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose(),
             None => {
-                let named = read.homes().find_map(|home| {
-                    let names = read.names(Resource::<Message>::CODE, "", home);
-                    // Compared as text first: an address is parsed only where it could match.
-                    let named = names.filter(|full| full.ends_with(name) && record_name(full).as_deref() == Some(name));
-                    let held =
-                        named.filter_map(|full| read.held(Resource::<Message>::CODE, full, home).ok().flatten().map(|held| (full, held)));
-                    held.min_by_key(|(_, held)| held.arrival).map(|(full, _)| (full, home))
-                });
-                named.map_or(Ok(None), |(full, home)| read.found::<Resource<Message>>(full, home))
+                let mut named = None;
+                for home in read.homes() {
+                    if let Some(full) = first_named(&read, name, home).map_err(|error| ResourceError::other(error.to_string()))? {
+                        named = Some((full, home));
+                        break;
+                    }
+                }
+                named.map_or(Ok(None), |(full, home)| read.found::<Resource<Message>>(&full, home))
             }
         };
-        let Some(found) = held.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
+        let found = held.map_err(|error| ResourceError::other(error.to_string()))?;
+        found.map(|found| self.stored_read(&read, namespace, &found)).transpose()
+    }
+
+    /// The message `home` stores as `full`, its whole address, as [`Self::verb_listing`] shows it.
+    pub(crate) fn verb_get_at(&self, namespace: &str, full: &str, home: &str) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let found = read.found::<Resource<Message>>(full, home).map_err(|error| ResourceError::other(error.to_string()))?;
+        found.map(|found| self.stored_read(&read, namespace, &found)).transpose()
+    }
+
+    /// `found` as the record the engine stores, with what it waits for.
+    fn stored_read(
+        &self,
+        read: &ViewRead,
+        namespace: &str,
+        found: &Found<Resource<Message>>,
+    ) -> Result<ReadResourceObject<OldMessage>, ResourceError> {
         let object = view::stored_view(&found.value, found.created_at, namespace).map_err(ResourceError::invalid)?;
-        Ok(Some(self.saying_what_it_waits_for(&read, &found.home, found.created_at, &found.value, object)))
+        Ok(self.saying_what_it_waits_for(read, &found.home, found.created_at, &found.value, object))
     }
 
     /// The open messages to `receiver`, as [`Self::verb_listing`] shows them: Pending then Awaiting,

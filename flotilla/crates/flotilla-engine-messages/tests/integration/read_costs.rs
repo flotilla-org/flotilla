@@ -1,12 +1,14 @@
 //! A receiver's waiting messages and a message by name are read without loading the rest of the
 //! replica (#3108): with settled messages held, each read through an inbox's index or
 //! by name loads and converts only the messages it answers with. The generic verb's listing is the
-//! one read that loads the whole table.
+//! one read that loads the whole table, and a read by a bare record name the one that looks at every
+//! message for its own. A watch reads each change by the name its home stores the message under.
 
 use flotilla_engine_messages_testkit::agent_session_request;
 use std::future::Future;
 
 use flotilla_address::Address;
+use futures::StreamExt as _;
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages::{
     inbox_view::{waiting_on, InboxView},
@@ -17,7 +19,9 @@ use flotilla_inbox::InboxBackend;
 use flotilla_messaging::Intent;
 use flotilla_resources::{engine_records::KindRecords as _, Clock, MessageRelation};
 use flotilla_schema::Timestamp;
+use flotilla_resources::ReadWatchEvent;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
+use flotilla_store::kind_ports::KindListed as _;
 use flotilla_store::load_metrics::{measure, measure_now, ReadCounts};
 use flotilla_store_testkit::PausedClock;
 use std::sync::{Arc, RwLock};
@@ -106,10 +110,10 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let records = MessageRecords::new(Arc::clone(primitives), Arc::new(RwLock::new(NAMESPACE.to_owned())));
     let (bare, cost) = measured(records.get("settled-17")).await;
     assert_eq!(bare.expect("bare-name read").expect("held").name, "settled-17");
-    assert_eq!(cost.0, 1, "a read by a bare record name, as a watch reads each change, loads one message");
+    assert_eq!(cost.0, total as u64 + 1, "a bare record name says no inbox: every message's is looked at, then the one is loaded");
     let (missing, cost) = measured(records.get("17")).await;
     assert!(missing.expect("bare-name read").is_none(), "part of a name names none");
-    assert_eq!(cost, (0, 0), "a miss by a bare name loads nothing");
+    assert_eq!(cost, (total as u64, 0), "a miss by a bare name looks at every message and converts none");
 
     let quiet_inbox = party(QUIET);
     let (named, cost) = measured_now(|| primitives.admitted(&quiet_inbox, "quiet-1"));
@@ -167,4 +171,28 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let (waiting, cost) = measured(waiting_on(table.as_ref(), "operator")).await;
     assert_eq!(waiting.expect("the person's inbox").len(), 2);
     assert!(cost.0 <= 4, "a change loads the message it is of, and a read the two it answers with, for their bodies: {cost:?}");
+}
+
+/// The Messages a watch reads to tell of one admitted beside `held` others.
+async fn told_of_one_beside(held: usize) -> u64 {
+    let home = EngineHome::open_with("home-a", NAMESPACE, Arc::new(PausedClock::start()));
+    designate_fleet(home.reads(), NAMESPACE).await;
+    let primitives = home.messages.primitives();
+    for n in 0..held {
+        let name = format!("held-{n}");
+        primitives.admit(&name, &intent(BUSY, &name)).await.expect("admit");
+    }
+    home.views_caught_up().await;
+    let mut events = home.listed::<flotilla_resources::Message>().watch(NAMESPACE).await.expect("watch");
+    primitives.admit("new", &intent(QUIET, "new")).await.expect("admit");
+    let (event, cost) = measured(events.next()).await;
+    let Some(Ok(ReadWatchEvent::Added(told))) = event else { panic!("the new message is told of: {event:?}") };
+    assert_eq!(told.object.metadata.name, "new");
+    cost.0
+}
+
+// Behaviour: a watch reads the message a change is of, however many others the home holds.
+#[tokio::test(start_paused = true)]
+async fn a_watch_reads_the_message_a_change_is_of_alone() {
+    assert_eq!((told_of_one_beside(3).await, told_of_one_beside(SETTLED).await), (1, 1));
 }

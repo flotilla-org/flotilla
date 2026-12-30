@@ -355,6 +355,8 @@ pub struct History<'a> {
     pub name: &'a str,
     /// The first position read: the lowest, or the highest when `newest_first`.
     pub from: u64,
+    /// The lowest position read.
+    pub down_to: u64,
     pub newest_first: bool,
     /// Only entries that are this.
     pub only: Option<What>,
@@ -364,7 +366,7 @@ pub struct History<'a> {
 impl<'a> History<'a> {
     /// Every entry of a record from its first, up to `limit`.
     pub fn of(log: &'a str, kind: &'a str, name: &'a str, limit: u32) -> History<'a> {
-        History { log, kind, name, from: 0, newest_first: false, only: None, limit }
+        History { log, kind, name, from: 0, down_to: 0, newest_first: false, only: None, limit }
     }
 
     pub fn from(self, from: u64) -> History<'a> {
@@ -378,6 +380,11 @@ impl<'a> History<'a> {
     /// The same, from its newest entry back.
     pub fn newest_first(self) -> History<'a> {
         History { from: u64::MAX, newest_first: true, ..self }
+    }
+
+    /// The same, less its entries before `position`.
+    pub fn down_to(self, position: u64) -> History<'a> {
+        History { down_to: position, ..self }
     }
 }
 

@@ -1470,9 +1470,12 @@ fn legible_waiting_for(mut waiting_for: String, placement_decision: Option<&Plac
 
 /// What woke [`ConvoyVesselWake`].
 enum ConvoyWoken {
-    /// A brief artifact of convoy `0` was written, or one of its crews' account bindings changed:
-    /// its vessels plan, and seat their crews, again.
+    /// Convoy `0` changed what its vessels plan on: they plan again.
     Convoy(String),
+    /// A brief artifact of convoy `0` was written, or one of its crews' account bindings changed:
+    /// its vessels plan, and seat their crews, again. Admission writes both before the convoy, when
+    /// nothing waits for them: the vessels it then requests plan once they are made.
+    Beside(String),
     /// A launch, or a record it is read with (a vessel launch of its
     /// works, a session of its crews), changed: read to judge whether what its vessels' plans read
     /// of it moved.
@@ -1594,7 +1597,7 @@ impl ConvoyVesselWake {
             .map_err(ResourceError::other)?
             .filter_map(|change| async move {
                 match change {
-                    Ok(ArtifactChange::Convoy(convoy)) => Some(ConvoyWoken::Convoy(convoy)),
+                    Ok(ArtifactChange::Convoy(convoy)) => Some(ConvoyWoken::Beside(convoy)),
                     Ok(ArtifactChange::Rescanned) => Some(ConvoyWoken::Every),
                     Err(error) => {
                         warn!(%error, "the vessels' brief artifacts could not be read");
@@ -1610,7 +1613,7 @@ impl ConvoyVesselWake {
             .map_err(ResourceError::other)?
             .filter_map(|change| async move {
                 match change {
-                    Ok(AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. }) => convoy.map(ConvoyWoken::Convoy),
+                    Ok(AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. }) => convoy.map(ConvoyWoken::Beside),
                     // A reported limit is recorded on a binding, whose change wakes the vessel.
                     Ok(AccountChange::Limit { .. }) => None,
                     Err(error) => {
@@ -1663,14 +1666,21 @@ impl ConvoyVesselWake {
     /// This home's live vessel launches `woken` names.
     async fn launches(&self, woken: &ConvoyWoken) -> Result<Vec<String>, String> {
         let reads = Arc::clone(&self.reads);
-        let woken = match woken {
-            ConvoyWoken::Convoy(convoy) => Some(convoy.clone()),
-            ConvoyWoken::Launch(_) | ConvoyWoken::Every => None,
+        let (convoy, beside) = match woken {
+            ConvoyWoken::Convoy(convoy) => (Some(convoy.clone()), false),
+            ConvoyWoken::Beside(convoy) => (Some(convoy.clone()), true),
+            ConvoyWoken::Launch(_) | ConvoyWoken::Every => (None, false),
         };
         tokio::task::spawn_blocking(carry(move || {
             let vessels = reads.vessels()?;
+            // One that does not read is held: only a name no home holds has no vessels yet.
+            if let Some(convoy) = convoy.as_ref().filter(|_| beside) {
+                if matches!(reads.convoys()?.over(convoy), Ok(None)) {
+                    return Ok(Vec::new());
+                }
+            }
             let here = vessels.home().to_owned();
-            let records = match &woken {
+            let records = match &convoy {
                 Some(convoy) => vessels.of_convoy(convoy)?,
                 // One that does not read is not planned; the others are.
                 None => vessels.every()?,
@@ -1730,7 +1740,7 @@ impl ConvoyVesselWake {
                     seen.clear();
                     (ConvoyWoken::Every, true)
                 }
-                woken @ ConvoyWoken::Convoy(_) => (woken, true),
+                woken @ (ConvoyWoken::Convoy(_) | ConvoyWoken::Beside(_)) => (woken, true),
             };
             if !moved {
                 continue;

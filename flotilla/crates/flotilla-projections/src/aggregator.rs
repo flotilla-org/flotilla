@@ -64,7 +64,7 @@ use convoys::{ConvoyKey, Convoys, ConvoysChanged, HeldConvoy};
 mod held_launches;
 use held_launches::HeldLaunches;
 mod readiness;
-use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder};
+use flotilla_resources::checkout_records::CheckoutHolder;
 use readiness::{apply_readiness_event, next_checkout_change, readiness_resources, HeldCheckouts};
 
 type RepositorySourceKey = (String, String, Option<flotilla_protocol::NodeId>);
@@ -156,11 +156,7 @@ pub struct Aggregator {
     hosts: BTreeMap<String, ResourceObject<flotilla_resources::Host>>,
     #[builder(skip)]
     fulfilment_kinds: BTreeMap<RepositorySourceKey, ReadResourceObject<FulfilmentKind>>,
-    /// The engine's adopted checkouts at every home it follows: each name's latest launch that
-    /// has not ended (#3108).
-    #[builder(skip)]
-    engine_checkouts: Vec<flotilla_resources::checkout_records::CheckoutLaunch>,
-    /// Every launch the engine holds at every home it follows, indexed by holder.
+    /// Every checkout launch the engine holds at every home it follows, indexed by holder.
     #[builder(skip)]
     held_launches: HeldLaunches,
     /// This home, as the engine's checkouts name it.
@@ -247,7 +243,6 @@ impl Aggregator {
             discovered_namespace: String::new(),
             fulfilment_kinds: BTreeMap::new(),
             hosts: BTreeMap::new(),
-            engine_checkouts: Vec::new(),
             held_launches: HeldLaunches::default(),
             engine_checkout_home: None,
             bootstrapping: false,
@@ -717,23 +712,7 @@ impl Aggregator {
         let reads = Arc::clone(&self.lifecycle_reads);
         if self.held_launches.read_all(reads.checkouts()) {
             self.engine_checkout_home = reads.checkouts().ok().map(|checkouts| checkouts.home().to_owned());
-            self.derive_engine_checkouts();
         }
-    }
-
-    /// The adopted checkouts among the launches held: each name's latest launch at its home that
-    /// has not ended.
-    fn derive_engine_checkouts(&mut self) {
-        let mut by_home = BTreeMap::<&str, Vec<_>>::new();
-        for launch in self.held_launches.launches() {
-            by_home.entry(&launch.home).or_default().push(launch);
-        }
-        self.engine_checkouts = by_home
-            .into_values()
-            .flat_map(|records| latest_launches(records).into_values())
-            .filter(|record| matches!(record.spec, CheckoutSpec::Observed(_)) && !record.reading.ended())
-            .cloned()
-            .collect();
     }
 
     /// After a commit of the engine's checkouts: a changed launch is read alone, and only the
@@ -760,7 +739,6 @@ impl Aggregator {
             self.rebuild_local_projection().await;
             return Ok(());
         };
-        self.derive_engine_checkouts();
         let origin = flotilla_protocol::NodeId::new(home.as_str());
         if self.engine_checkout_home.as_deref() != Some(home.as_str()) && !self.known_origins.contains(&origin) {
             self.refresh_origin_hosts();
@@ -1396,7 +1374,7 @@ impl Aggregator {
                 self.local_host.clone(),
             ));
         }
-        for record in &self.engine_checkouts {
+        for record in self.held_launches.adopted() {
             let CheckoutSpec::Observed(spec) = &record.spec else { continue };
             let Some(host) = self.engine_home_host(&record.home) else { continue };
             // The engine holds an observed checkout only once it adopted it.
@@ -1636,8 +1614,8 @@ impl Aggregator {
             .cloned()
             .chain(self.crews.other_homes().map(flotilla_protocol::NodeId::new))
             .chain(
-                self.engine_checkouts
-                    .iter()
+                self.held_launches
+                    .adopted()
                     .filter(|checkout| self.engine_checkout_home.as_deref() != Some(checkout.home.as_str()))
                     .map(|checkout| flotilla_protocol::NodeId::new(checkout.home.as_str())),
             )
@@ -3954,7 +3932,7 @@ mod tests {
         records: Vec<flotilla_resources::checkout_records::CheckoutLaunch>,
     ) {
         aggregator.engine_checkout_home = Some(home.to_owned());
-        aggregator.engine_checkouts = records;
+        aggregator.held_launches.hold(records);
         aggregator.refresh_origin_hosts();
         aggregator.rebuild_checkout_rows().await.expect("checkout rows");
     }

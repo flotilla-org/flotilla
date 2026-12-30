@@ -138,7 +138,7 @@ impl KindRecords<FleetDesignation> for Designation {
         Ok(LogPosition::logged(BTreeMap::new()))
     }
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let change = Change { name: FLEET_DESIGNATION_NAME.to_owned(), home: self.home(), what: Happened::Changed };
+        let change = Change { name: FLEET_DESIGNATION_NAME.to_owned(), home: self.home(), what: Happened::Changed, stored: None };
         Ok(Since::Changed { changes: vec![change], through: position.clone() })
     }
     async fn copies(&self, _name: &str) -> Result<Vec<Record<FleetDesignation>>, String> {
