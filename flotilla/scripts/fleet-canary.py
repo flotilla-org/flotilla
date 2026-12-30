@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Exercise a finalized generation without touching a fleet daemon.
 
+It runs the generation's own flotillad and drydockd, beside the host's and apart from
+them, and places one scripted crew on this host's Docker engine through them, as the
+host's drydockd places its crews.
+
 All external operations pass through Commands, the process boundary used by
 contract tests. No test-only success path exists in the production gate.
 """
@@ -10,6 +14,7 @@ import json
 import os
 import re
 from pathlib import Path
+import secrets
 import select
 import shutil
 import signal
@@ -30,8 +35,16 @@ class Refused(CanaryFailure):
     """The probe reached an end it cannot recover from; waiting longer changes nothing."""
 
 
+class Interrupted(BaseException):
+    """A signal asked the canary to stop."""
+
+    def __init__(self, signum):
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
 class UnixHTTPConnection(http.client.HTTPConnection):
-    """HTTP to the daemon's Unix socket, which serves the same router as its loopback listener."""
+    """HTTP to a Unix socket: flotillad's, drydockd's or a Docker engine's."""
     def __init__(self, path, timeout):
         super().__init__('flotilla.local', timeout=timeout)
         self.path = path
@@ -43,10 +56,11 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 
 def canary_image(image):
-    """Probe an explicitly selected built image, as a literal pinned by digest; never a retired
-    tag fallback."""
-    if not isinstance(image, str) or not re.fullmatch(r'(?:[^\s@]+@)?sha256:[0-9a-f]{64}', image):
-        raise CanaryFailure('FLEET_CANARY_IMAGE must name a built local image ID or registry reference pinned by digest')
+    """Probe an explicitly selected built image, by its registry reference pinned by digest: drydock
+    pulls every image it runs, and takes no local image ID."""
+    if not isinstance(image, str) or not re.fullmatch(r'[^\s@/]+/[^\s@]+@sha256:[0-9a-f]{64}', image):
+        raise CanaryFailure('FLEET_CANARY_IMAGE must name a built image by its registry reference pinned by digest '
+                            f'(registry/name@sha256:...), not {image!r}')
     return image
 
 
@@ -100,9 +114,29 @@ class Commands:
                 raise CanaryFailure(f'table {table}: resync: {message.get("reason")}')
         return rows
 
+    def request(self, unix_socket, method, path):
+        """The JSON a Unix socket's HTTP API answers, or None for an empty answer."""
+        self.log.write(json.dumps([method, str(unix_socket), path]) + '\n')
+        self.log.flush()
+        connection = UnixHTTPConnection(str(unix_socket), timeout=60)
+        try:
+            connection.request(method, path, headers={'Connection': 'close'})
+            response = connection.getresponse()
+            body = response.read()
+        except (OSError, http.client.HTTPException) as error:
+            raise CanaryFailure(f'{method} {path} on {unix_socket}: {error}') from error
+        finally:
+            connection.close()
+        if response.status == 404 and method == 'DELETE':
+            return None
+        if not 200 <= response.status < 300:
+            raise CanaryFailure(f'{method} {path} on {unix_socket}: {response.status} {body.decode(errors="replace").strip()}')
+        return json.loads(body) if body.strip() else None
+
     def start(self, args, log):
-        return subprocess.Popen(args, cwd='/', env=self.environment, stdout=log, stderr=log,
-                                start_new_session=True)
+        # Its starter holds signals back meanwhile, and a process takes that with it.
+        return subprocess.Popen(args, cwd='/', env=self.environment, stdout=log, stderr=log, start_new_session=True,
+                                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, []))
 
     def reap_host_cleat(self, root, binary):
         # Host discovery can start an empty Cleat daemon even though the crew
@@ -169,7 +203,11 @@ def verify_baseline(report):
         identity = report['git'].get(key)
         if not isinstance(identity, str) or not identity.startswith(expected_identity + ' '):
             raise CanaryFailure(f'baseline git identity {key} missing or incorrect')
-    if report['git'].get('push.default') != 'current':
+    # flotilla configures pushes for the host's worktree, whose own config a vessel cannot write.
+    # A vessel's own clone, as on a rootless engine, is given none.
+    if report.get('checkout') not in ('worktree', 'clone'):
+        raise CanaryFailure(f"baseline checkout missing: {report.get('checkout')!r}")
+    if report['checkout'] == 'worktree' and report['git'].get('push.default') != 'current':
         raise CanaryFailure('baseline git config push.default missing or incorrect')
     if 'consistency-review/SKILL.md' not in report['skills']:
         raise CanaryFailure('baseline crew skills missing')
@@ -181,6 +219,22 @@ def verify_baseline(report):
 REGISTRY_CREDENTIAL = 'lab-forgejo-registry-pull'
 CANARY_FLEET = 'fleet-canary'
 CANARY_HOST_NAME = 'fleet-canary'
+# The publication the probe's flotillad knows its drydockd by; nothing publishes it.
+CANARY_DRYDOCK = {'scope': 'drydock:fleet-canary', 'name': 'drydock/api'}
+# The label drydock's docker_engine module gives each container it makes: its provider instance.
+OWNER_LABEL = 'drydock.provider'
+# What of an instance's table decides how a crew starts. `ownership` is never taken: an instance that
+# owned its account would list, and this canary would then remove, every container on the engine.
+PROVIDER_KEYS = ('module', 'settings', 'egress', 'semantics', 'overcommit')
+# The probe runs a shell script; a crew's kind asks for more.
+CANARY_SIZE = {'cpus': 1, 'memory_bytes': 2 << 30}
+# The one name flotilla makes a service of drydockd's machine reachable by in a vessel, and its port there
+# (`lab_reach`). The probe's vessel clones its scratch repository from it.
+VESSEL_REPOSITORIES = 'git://forgejo.lab.flotilla.work:443'
+# The fingerprint of no Tender instance. A designation lists a home, and nobody reaches this one.
+NO_TENDER_HOME = '0' * 64
+REPORT_SUBJECT = 'fleet-canary-report'
+STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 def registry_credential(host_home, live_spec=None):
@@ -262,15 +316,14 @@ CREW_PROJECT = 'flotilla'
 
 
 def vessel_image(facts):
-    """The image a vessel runs, as a reference the canary can run: pinned in its registry, else local."""
+    """The image a vessel runs, by its registry reference; None where it has only a local ID."""
     registry = facts.get('registry_digest')
-    if isinstance(registry, str) and re.fullmatch(r'[^\s@]+@sha256:[0-9a-f]{64}', registry):
-        return registry
-    return facts.get('local_image_id')
+    return registry if isinstance(registry, str) and '@sha256:' in registry else None
 
 
-def live_canary_image(log):
-    """The image this host last gave a flotilla crew, never another project's."""
+def live_canary_image(log, default=None):
+    """The image this host last gave a flotilla crew from a registry, never another project's; else
+    `default`, the one its crew provider names."""
     override = os.environ.get('FLEET_CANARY_IMAGE')
     if override is not None:
         canary_image(override)
@@ -288,9 +341,11 @@ def live_canary_image(log):
         # Vessels made on this host, whichever home admitted their convoy; a home numbers its launches in order.
         imaged = [(row['launch'], image) for row in table('vessel') if row['host'] == host and row['convoy'] in convoys
                   and (image := images.get((row['resource.home'], f'vessel:{row["resource.name"]}')))]
+        if not imaged and default is not None:
+            return canary_image(default)
         if not imaged:
             raise CanaryFailure(f'canary image: no {CREW_PROJECT} crew image on this host: no vessel of project '
-                                f'{CREW_PROJECT} shows one; set FLEET_CANARY_IMAGE to a built digest')
+                                f'{CREW_PROJECT} shows one pinned in a registry; set FLEET_CANARY_IMAGE to one')
         _, image = max(imaged)
         canary_image(image)
         return image
@@ -298,37 +353,109 @@ def live_canary_image(log):
         raise CanaryFailure(f'canary image: invalid host {CREW_PROJECT} crew records: {error}') from error
 
 
-def docker_vessels(host_home, probe_config):
-    """Give the probe daemon the host's [docker_vessels]: Docker crews refuse to run without it."""
-    probe = probe_config / 'daemon.toml'
-    existing = probe.read_text() if probe.exists() else ''
-    if 'docker_vessels' in tomllib.loads(existing):
-        return
-    host = host_home / '.config/flotilla/daemon.toml'
+def toml(value):
+    """`value` as TOML writes it inline."""
+    if isinstance(value, dict):
+        return '{ ' + ', '.join(f'{json.dumps(key)} = {toml(item)}' for key, item in value.items()) + ' }'
+    if isinstance(value, list):
+        return '[' + ', '.join(map(toml, value)) + ']'
+    if isinstance(value, (bool, int, float, str)):
+        return json.dumps(value)
+    raise CanaryFailure(f'cannot write {value!r} as TOML')
+
+
+class CrewProvider:
+    """The instance of the host's drydockd that makes its crews' containers: its name there, its
+    table, and the socket of its engine."""
+
+    def __init__(self, name, table, engine):
+        self.name = name
+        self.table = table
+        self.engine = Path(engine)
+
+    def probe_table(self, instance):
+        """The same provider as `instance` of the canary's own drydockd, with none of the host's containers."""
+        table = {key: self.table[key] for key in PROVIDER_KEYS if key in self.table}
+        # The host's crews mount their worktree where the instance's storage is this machine's. The
+        # canary's flotillad names this machine by its own host name.
+        if self.table.get('storage_host') is not None:
+            table['storage_host'] = CANARY_HOST_NAME
+        return f'[providers.{instance}]\n' + ''.join(f'{key} = {toml(value)}\n' for key, value in table.items())
+
+
+def crew_provider(host_home):
+    """This host's crew provider, from its drydockd's configuration, or from the file an operator names
+    to try an engine that the host's drydockd does not have."""
+    config = Path(os.environ.get('FLEET_CANARY_DRYDOCK_CONFIG')
+                  or Path(os.environ.get('XDG_CONFIG_HOME') or host_home / '.config') / 'drydock/drydock.toml')
     try:
-        table = tomllib.loads(host.read_text()).get('docker_vessels')
-    except (OSError, tomllib.TOMLDecodeError) as error:
-        raise CanaryFailure(f'[docker_vessels]: cannot read {host}: {error}') from error
-    if not isinstance(table, dict) or not table:
-        raise CanaryFailure(f'[docker_vessels]: {host} sets none, so Docker crews cannot run')
-    if not all(isinstance(value, (str, int)) and not isinstance(value, bool) for value in table.values()):
-        raise CanaryFailure(f'[docker_vessels]: {host} has a value that is not a string or integer')
-    lines = ''.join(f'{key} = {json.dumps(value)}\n' for key, value in table.items())
-    probe.write_text(f'{existing.rstrip()}\n\n[docker_vessels]\n{lines}'.lstrip())
+        providers = tomllib.loads(config.read_text()).get('providers', {})
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise CanaryFailure(f"crew provider: cannot read this host's drydockd configuration: {error}") from error
+    engines = {}
+    for name, table in providers.items() if isinstance(providers, dict) else ():
+        if not isinstance(table, dict) or table.get('module') != 'docker_engine' or table.get('parent') is not None:
+            continue  # An instance with a parent is on another machine.
+        endpoint = (table.get('settings') or {}).get('endpoint')
+        if isinstance(endpoint, str) and endpoint.startswith('unix:///'):
+            engines[name] = CrewProvider(name, table, endpoint.removeprefix('unix://'))
+    chosen = os.environ.get('FLEET_CANARY_PROVIDER')
+    if chosen is not None:
+        if chosen not in engines:
+            raise CanaryFailure(f'crew provider: FLEET_CANARY_PROVIDER names {chosen!r}, which {config} does not have as '
+                                f"a docker_engine instance on this host's engine; it has {sorted(engines) or 'none'}")
+        return engines[chosen]
+    if not engines:
+        raise CanaryFailure(f'crew provider: {config} has no docker_engine instance with a unix:// endpoint on this '
+                            'machine, so this host runs no crews in Docker and cannot probe a generation')
+    if len(engines) > 1:
+        raise CanaryFailure(f'crew provider: {config} has several docker_engine instances on this machine '
+                            f'({", ".join(sorted(engines))}); set FLEET_CANARY_PROVIDER to the one its crews run on')
+    return next(iter(engines.values()))
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        return listener.getsockname()[1]
 
 
 class Canary:
-    def __init__(self, release, root, commands, timeout=180, *, host_home=None, live_spec=None, image=None):
+    def __init__(self, release, root, commands, timeout=180, *, host_home=None, live_spec=None, image=None,
+                 provider=None, instance=None):
         self.release = Path(release)
         self.root = Path(root)
         self.commands = commands
         self.host_home = Path.home() if host_home is None else Path(host_home)
         self.live_spec = live_spec
         self.image = image
+        self.provider = provider
+        # The canary's own instance, new for each run. Docker holds each container's under OWNER_LABEL,
+        # so whatever is the canary's is found by this name, and nothing else ever is.
+        self.instance = instance or f'fleet-canary-{secrets.token_hex(4)}'
         self.timeout = timeout
         self.socket = self.root / 'config/run/flotilla.sock'
-        self.containers = set()
-        self.daemon = None
+        self.drydock = self.root / 'drydock/run/drydock.sock'
+        self.processes = {}
+
+    def spawn(self, name, args):
+        """Start one of the canary's own processes, its output in `<name>.log`."""
+        # An interruption between the two would leave the process running and unknown.
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        try:
+            with (self.root / f'{name}.log').open('w') as log:
+                self.processes[name] = self.commands.start(list(map(str, args)), log)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+    def ended(self):
+        """What became of a process that should be running, with the last it said."""
+        for name, process in self.processes.items():
+            status = process.poll()
+            if status is not None:
+                said = (self.root / f'{name}.log').read_text(errors='replace').strip().splitlines()
+                return f'{name} exited ({status}): {said[-1] if said else "it said nothing"}'
+        return None
 
     def cli(self, *args):
         return self.commands.run([str(self.release / 'bin/flotilla'), '--socket', str(self.socket), '--json', *args])
@@ -340,8 +467,8 @@ class Canary:
         deadline = time.monotonic() + self.timeout
         last = 'no evidence'
         while time.monotonic() < deadline:
-            if self.daemon is not None and self.daemon.poll() is not None:
-                raise CanaryFailure(f'{assertion}: canary daemon exited')
+            if ended := self.ended():
+                raise CanaryFailure(f'{assertion}: the candidate\'s {ended}')
             try:
                 result = probe()
                 if result:
@@ -350,7 +477,7 @@ class Canary:
                 raise CanaryFailure(f'{assertion}: {error}') from error
             except (CanaryFailure, json.JSONDecodeError) as error:
                 last = str(error)
-            time.sleep(1)
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
         raise CanaryFailure(f'{assertion}: timed out; {last}')
 
     # The engine never deletes what a convoy held: each record ends in a state and stays
@@ -379,7 +506,10 @@ class Canary:
             ended = [f'{row["resource.name"]} {row.get("ending")}' for row in rows]
             raise CanaryFailure(f'no live {table}' + (f'; ended: {", ".join(ended)}' if ended else ''))
         row = live[0]
-        return row if self.reached(table, {row['resource.name']}, 'Realised') else None
+        if not self.reached(table, {row['resource.name']}, 'Realised'):
+            raise CanaryFailure(f'{table} {row["resource.name"]} is {row.get("state")}'
+                                + (f'; it last failed: {cause}' if (cause := row.get('last_failure_cause_detail')) else ''))
+        return row
 
     def released(self, table, names):
         """Whether every one of `names` is Gone, each Released rather than lost or failed."""
@@ -407,24 +537,78 @@ class Canary:
         self.run_convoy()
 
     def prepare(self):
-        """Start the isolated daemon and admit the probe, before observing Docker."""
+        """Start the canary's own drydockd and flotillad and admit the probe."""
         self.registry_spec = registry_credential(self.host_home, self.live_spec)
-        for directory in ('config/run', 'state', 'home', 'cleat', 'tender'):
+        self.image = canary_image(self.image if self.image is not None else os.environ.get('FLEET_CANARY_IMAGE'))
+        for directory in ('config/run', 'state', 'home', 'cleat', 'tender', 'served'):
             (self.root / directory).mkdir(parents=True)
+        # drydockd refuses a socket directory another account can enter.
+        self.drydock.parent.mkdir(parents=True, mode=0o700)
+        port = self.serve_repository()
+        self.start_drydockd()
         # Left unnamed, the probe's Host would take this machine's name, which a fleet host has.
         config = self.root / 'config/daemon.toml'
         # A caller may seed settings first, as the real-daemon contract does; they are kept.
         existing = config.read_text() if config.exists() else ''
         # The probe is a fleet of its own, so no fleet host follows its front door (#4980).
-        config.write_text(f'fleet = "{CANARY_FLEET}"\nhost_name = "{CANARY_HOST_NAME}"\n{existing}')
-        docker_vessels(self.host_home, self.root / 'config')
-        with (self.root / 'daemon.log').open('w') as log:
-            self.daemon = self.commands.start([
-                str(self.release / 'bin/flotillad'), '--timeout', '0',
-                '--config-dir', str(self.root / 'config'), '--state-dir', str(self.root / 'state'),
-                '--socket', str(self.socket)], log)
-            self.wait('isolated daemon ready', lambda: self.rows('host'))
-            self.admit_convoy()
+        config.write_text(f'fleet = "{CANARY_FLEET}"\nhost_name = "{CANARY_HOST_NAME}"\n{existing}\n'
+                          f'[[drydock.drydockd]]\nsocket = {toml(str(self.drydock))}\npublication = {toml(CANARY_DRYDOCK)}\n'
+                          + self.repository_reach(port))
+        self.spawn('flotillad', [
+            self.release / 'bin/flotillad', '--timeout', '0',
+            '--config-dir', self.root / 'config', '--state-dir', self.root / 'state', '--socket', self.socket])
+        self.wait('isolated daemon ready', lambda: self.rows('host'))
+        self.wait("the candidate's drydockd reaches the Docker engine", self.provider_ready)
+        self.admit_convoy()
+
+    def start_drydockd(self):
+        """The candidate's drydockd on a configuration of its own, whose one instance is the host's crew
+        provider under the canary's name."""
+        config = self.root / 'drydock/drydock.toml'
+        config.write_text(self.provider.probe_table(self.instance))
+        drydockd = str(self.release / 'bin/drydockd')
+        try:
+            self.commands.run([drydockd, '--config', str(config), '--check'])
+        except (CanaryFailure, OSError) as error:
+            raise CanaryFailure(f"the candidate's drydockd takes the settings of this host's instance {self.provider.name}: "
+                                f'{error}') from error
+        self.spawn('drydockd', [drydockd, '--config', config, '--socket', self.drydock])
+        self.wait("the candidate's drydockd answers", lambda: self.commands.request(
+            self.drydock, 'GET', '/v1/hello') is not None)
+
+    def provider_ready(self):
+        for row in self.rows('host_observation_providers'):
+            if row['key'] == self.instance:
+                if row['readiness'] == 'Ready':
+                    return True
+                raise CanaryFailure(f'provider {self.instance} is {row["readiness"]}: {row["readiness_reason"]}')
+        raise CanaryFailure(f'the probe daemon advertises no provider {self.instance}')
+
+    def serve_repository(self):
+        """Make the probe's scratch repository, and serve it on this machine's loopback; returns the port.
+
+        A vessel clones it where the host's worktree cannot be mounted, as on a rootless engine."""
+        repo = self.root / 'repository'
+        (repo / '.flotilla').mkdir(parents=True)
+        shutil.copyfile(self.release / 'fleet-canary-agent.sh', repo / '.flotilla/fleet-canary-agent.sh')
+        git = ['git', '-C', str(repo)]
+        self.commands.run([*git, 'init', '--initial-branch=main'])
+        self.commands.run([*git, 'add', '.'])
+        self.commands.run([*git, '-c', 'user.name=Canary', '-c', 'user.email=canary@localhost', 'commit', '-m', 'canary probe'])
+        self.commands.run(['git', 'clone', '--bare', str(repo), str(self.root / 'served/upstream')])
+        self.commands.run([*git, 'remote', 'add', 'origin', f'{VESSEL_REPOSITORIES}/upstream'])
+        # A local upstream preserves ordinary pushed/clean teardown checks
+        # without a remote server or credentials. The probe makes no commits.
+        self.commands.run([*git, 'config', 'branch.fleet-canary.remote', '.'])
+        self.commands.run([*git, 'config', 'branch.fleet-canary.merge', 'refs/heads/main'])
+        port = free_port()
+        self.spawn('git-daemon', ['git', 'daemon', '--listen=127.0.0.1', f'--port={port}', '--export-all',
+                                  f'--base-path={self.root / "served"}', self.root / 'served'])
+        return port
+
+    def repository_reach(self, port):
+        """The table of daemon.toml that has the probe's vessel reach the scratch repository."""
+        return f'[drydock.provider.{self.instance}]\nlab_reach = {toml({"hostname": "127.0.0.1", "port": port})}\n'
 
     def admit_convoy(self):
         # Rows of every home: another's here would mean the probe had joined a fleet.
@@ -432,37 +616,16 @@ class Canary:
         if len(hosts) != 1:
             raise CanaryFailure('canary must have exactly one unfederated host')
         host = hosts[0]['resource.name']
-        image = canary_image(self.image if self.image is not None else os.environ.get('FLEET_CANARY_IMAGE'))
-        repo = self.root / 'repository'
-        repo.mkdir()
-        (repo / '.flotilla').mkdir()
-        shutil.copyfile(self.release / 'fleet-canary-agent.sh', repo / '.flotilla/fleet-canary-agent.sh')
-        git = ['git', '-C', str(repo)]
-        self.commands.run([*git, 'init', '--initial-branch=main'])
-        self.commands.run([*git, 'add', '.'])
-        self.commands.run([*git, '-c', 'user.name=Canary', '-c', 'user.email=canary@localhost', 'commit', '-m', 'canary probe'])
-        # A file transport makes the Repository clonable without forge credentials.
-        # Host worktrees use the checkout directly; Docker never needs this path.
-        remote = (self.root / 'upstream.git').as_uri()
-        self.commands.run(['git', 'clone', '--bare', str(repo), str(self.root / 'upstream.git')])
-        self.commands.run([*git, 'remote', 'add', 'origin', remote])
-        # A local upstream preserves ordinary pushed/clean teardown checks
-        # without a remote server or credentials. The probe makes no commits.
-        self.commands.run([*git, 'config', 'branch.fleet-canary.remote', '.'])
-        self.commands.run([*git, 'config', 'branch.fleet-canary.merge', 'refs/heads/main'])
-        self.cli('project', 'add', str(repo), '--name', 'fleet-canary')
-        self.apply('CredentialSpec', REGISTRY_CREDENTIAL, self.registry_spec)
-        self.apply('CredentialGrant', 'fleet-canary-registry', {
-            'selector': {'projects': ['fleet-canary']}, 'credentials': [REGISTRY_CREDENTIAL]})
+        self.cli('project', 'add', str(self.root / 'repository'), '--name', 'fleet-canary')
+        # From here Git on this machine, in the canary's own HOME, reads the repository itself. Before
+        # it, `project add` would record that path as the remote, which no vessel reaches.
+        (self.root / 'home/.gitconfig').write_text(
+            f'[url "{(self.root / "served").as_uri()}/"]\n\tinsteadOf = {VESSEL_REPOSITORIES}/\n')
+        self.declare_image_cache(host)
         self.apply('FulfilmentKind', 'fleet-canary', {
-            'host_ref': host, 'pool': 'cleat', 'cost_class': 'owned_idle', 'realisation': 'docker_per_vessel',
-            'image': image})
-        # A literal image offers the adapters its host probed it for.
-        self.wait('host probes the canary image for its harness', lambda: any(
-            (row['facts_key'], row['key']) == ('fleet-canary', 'fleet-canary')
-            for row in self.rows('host_observation_facts_harnesses')))
-        self.wait('host observes registry credential', lambda: any(
-            row['value'] == REGISTRY_CREDENTIAL for row in self.rows('host_observation_held_credentials')))
+            'host_ref': '', 'pool': 'cleat', 'cost_class': 'owned_idle', 'grants': ['platform:linux', 'network:open'],
+            'realisation': 'drydock', 'drydock': CANARY_DRYDOCK, 'provider': self.instance, 'size': CANARY_SIZE,
+            'image': self.image})
         self.apply('WorkflowTemplate', 'fleet-canary', {
             'exit': 'claim', 'vessels': [{'name': 'work', 'crew': [
                 {'role': 'probe', 'selector': {'capability': 'code'},
@@ -472,25 +635,34 @@ class Canary:
                  '--escalation-reason', 'fleet generation canary', '--agent', 'fleet-canary',
                  '--skill', 'rjwittams/rjw-skills@consistency-review', '--no-attach')
 
+    def declare_image_cache(self, host):
+        """The probe's image comes from its registry with the host's own credential, as the fleet's
+        composed images do. One in another registry is pulled without a credential."""
+        repository = self.image.partition('@')[0]
+        if repository.partition('/')[0] != self.registry_spec['consumer'].get('registry'):
+            return
+        self.apply('CredentialSpec', REGISTRY_CREDENTIAL, self.registry_spec)
+        self.apply('CredentialGrant', 'fleet-canary-registry', {
+            'selector': {'host_action': {'action': 'image-pull', 'hosts': [host]}}, 'credentials': [REGISTRY_CREDENTIAL]})
+        self.apply('FleetDesignation', 'fleet', {
+            'fleet': CANARY_FLEET, 'project': 'fleet-canary', 'homes': [NO_TENDER_HOME], 'image_cache': {
+                'repository': repository, 'pull_credential': REGISTRY_CREDENTIAL, 'push_credential': REGISTRY_CREDENTIAL}})
+
     def run_convoy(self):
         launch = self.wait('convoy admitted', self.convoy)['resource.name']
-        vessel = self.wait('vessel Realised', lambda: self.realised('vessel', names('convoy', launch)))['resource.name']
+        vessel = self.wait_for_vessel(launch)
         environment = self.wait("vessel's environment Realised",
                                 lambda: self.realised('environment', names('holder', vessel)))
         # Real Cleat refuses managed coordinates supplied via --env; reaching
         # Realised is the acceptance oracle for this assertion, not an env dump.
         session = self.wait('terminal session Realised (Cleat accepted launch environment)',
                             lambda: self.realised('terminal_session', names('holder', vessel)))
-        # Docker realises the vessel's environment under its container.
-        container = environment.get('identity')
-        if not container:
-            raise CanaryFailure(f"environment {environment['resource.name']} is realised under no container")
-        self.containers.add(container)
-        report = self.wait('stub agent dumps environment', lambda: json.loads(
-            self.commands.run(['docker', 'exec', container, 'cat', '/tmp/fleet-canary-report.json'])))
-        (self.root / 'crew-report.json').write_text(json.dumps(report, indent=2))
+        # The crew's report, and the message that lets it go, both pass through its vessel's agent.
+        report = self.wait('the crew reports through flotilla', lambda: self.report(launch))
         verify_baseline(report)
-        self.commands.run(['docker', 'exec', container, 'touch', '/tmp/fleet-canary-continue'])
+        print(f"fleet-install: canary: the crew runs in a vessel on a {report['checkout']}", flush=True)
+        self.cli('crew', 'supervise', '--convoy', 'probe@fleet-canary', '--vessel', 'work', '--role', 'probe',
+                 'resume', '--message', 'The report passed: settle.')
         self.wait('convoy settles (Delivered)', lambda: self.delivered(launch))
         held = {'vessel': {vessel}, 'environment': {environment['resource.name']},
                 'terminal_session': {session['resource.name']}}
@@ -500,13 +672,50 @@ class Canary:
         self.wait('canary resources are released', lambda: all(self.released(table, held[table]) for table in held))
         # Retirement needs every hold on the convoy released: the end of its teardown.
         self.wait('convoy retires', lambda: self.reached('convoy', {launch}, 'Retired'))
-        # Inspect only IDs owned by this daemon; never use fleet-wide rm/prune.
-        remaining = set(self.commands.run(['docker', 'ps', '-aq', '--no-trunc']).split())
-        if remaining & self.containers:
-            raise CanaryFailure('canary Docker containers were not reaped')
-        # The only crew endpoint is inside the reaped container. Its removal,
-        # together with the terminal session Released, proves the session is gone;
-        # querying host Cleat here would start an unnecessary host daemon.
+        self.wait("the canary's drydockd holds no environment", lambda: self.none_left(
+            'environments', [environment['id'] for environment in self.environments()]))
+        self.wait("Docker holds none of the canary's containers", lambda: self.none_left('containers', self.containers()))
+
+    def wait_for_vessel(self, launch):
+        """The probe's vessel, once Realised. One that gives up says only what its last attempt met, so
+        the first failure of its environment, which its row shows until the next attempt, is told too."""
+        first = []
+
+        def realised():
+            for row in self.rows('environment'):
+                if (cause := row.get('last_failure_cause_detail')) and not first:
+                    first.append(cause)
+            return self.realised('vessel', names('convoy', launch))
+        try:
+            return self.wait('vessel Realised', realised)['resource.name']
+        except CanaryFailure as error:
+            raise CanaryFailure(f'{error}; its environment first failed: {first[0]}' if first else str(error)) from error
+
+    @staticmethod
+    def none_left(what, found):
+        if found:
+            raise CanaryFailure(f'{what} left: {", ".join(found)}')
+        return True
+
+    def environments(self):
+        """What the canary's own drydockd says it has made and not removed."""
+        return self.commands.request(self.drydock, 'GET', f'/v1/providers/{self.instance}/environments')
+
+    def containers(self):
+        """The canary's containers, stopped ones included, as the engine itself lists them."""
+        filters = quote(json.dumps({'label': [f'{OWNER_LABEL}={self.instance}']}))
+        return [container['Id'] for container in self.commands.request(
+            self.provider.engine, 'GET', f'/containers/json?all=1&filters={filters}')]
+
+    def report(self, launch):
+        """What the probe's crew stored as its report, once it has."""
+        stored = [row['resource.name'] for row in self.rows('artifact') if row.get('subject') == REPORT_SUBJECT
+                  and row.get('artifact_kind') == 'test-report' and names('convoy', launch)(row)]
+        if not stored:
+            raise CanaryFailure('the crew has stored no report')
+        path = self.root / 'crew-report.json'
+        self.cli('artifact', 'get', f'artifact/{stored[-1]}', '--output', str(path))
+        return json.loads(path.read_text())
 
     def convoy(self):
         """The probe's convoy launch, once admission has opened it."""
@@ -525,31 +734,50 @@ class Canary:
             raise Refused(f'convoy {launch} was abandoned ({row.get("cause")}): {row.get("reason")}')
         return False
 
-    def stop(self):
-        """Stop the probe's daemon, then remove every container it started, whether the probe passed or not."""
-        environments = set()
-        if self.daemon is not None and self.daemon.poll() is None:
-            # Read while the daemon still answers: Docker labels each container with its environment's name.
+    def end(self, name):
+        """Stop one of the canary's processes and whatever it started."""
+        process = self.processes.pop(name, None)
+        if process is None:
+            return
+        for signum, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, None)):
+            # The second signal ends what outlived its parent, too.
             try:
-                rows = self.rows('environment')
-            except CanaryFailure:
-                rows = []
-            environments = {row['resource.name'] for row in rows}
-            os.killpg(self.daemon.pid, signal.SIGTERM)
+                os.killpg(process.pid, signum)
+            except ProcessLookupError:
+                pass
             try:
-                self.daemon.wait(timeout=10)
+                process.wait(timeout=seconds)
             except subprocess.TimeoutExpired:
-                os.killpg(self.daemon.pid, signal.SIGKILL)
-                self.daemon.wait()
-        started = set()
-        for environment in sorted(environments):
-            started.update(self.commands.run(
-                ['docker', 'ps', '-aq', '--no-trunc', '--filter', f'label=flotilla.environment={environment}']).split())
-        if self.containers - started:
-            # The daemon could not say; the containers the probe saw are still its own.
-            started.update(self.containers & set(self.commands.run(['docker', 'ps', '-aq', '--no-trunc']).split()))
-        if started:
-            self.commands.run(['docker', 'rm', '--force', *sorted(started)])
+                pass
+
+    def stop(self):
+        """Stop the canary's processes and remove every container they made, whatever became of the probe.
+
+        The canary's drydockd is asked first. Docker is asked last, since a service manager that stops
+        the canary may end drydockd with it, and since only Docker knows what a drydockd that failed made."""
+        made_any = 'drydockd' in self.processes
+        self.end('flotillad')
+        if made_any:
+            try:
+                for environment in self.environments():
+                    self.commands.request(self.drydock, 'DELETE',
+                                          f'/v1/providers/{self.instance}/environments/{quote(environment["id"], safe="")}')
+            except CanaryFailure as error:
+                print(f"fleet-install: canary: asking Docker instead of the canary's drydockd: {error}", file=sys.stderr)
+        self.end('drydockd')
+        self.end('git-daemon')
+        if made_any:
+            self.remove_containers()
+
+    def remove_containers(self):
+        # A create the engine was already answering can still appear after the first look.
+        for look in range(3):
+            if look:
+                time.sleep(0.5)
+            for container in self.containers():
+                self.commands.request(self.provider.engine, 'DELETE', f'/containers/{container}?force=1&v=1')
+        if left := self.containers():
+            raise CanaryFailure(f'containers left on {self.provider.engine}: {", ".join(left)}')
 
 
 def isolated_environment(release, root):
@@ -561,11 +789,9 @@ def isolated_environment(release, root):
                    'FLOTILLA_FLEET_CANARY': '1',
                    'FLOTILLA_SKILLS_DIR': str(release / 'share/flotilla/skills'),
                    'FLOTILLA_CODEX_HOME_TEMPLATE': str(release / 'share/flotilla/codex-home')}
-    # The private HOME hides the operator's Docker contexts, so an endpoint other than the
-    # system socket (rootless Docker) arrives only as DOCKER_HOST. It names an endpoint and
-    # carries no credential; ambient DOCKER_CONFIG stays out.
-    if os.environ.get('DOCKER_HOST'):
-        environment['DOCKER_HOST'] = os.environ['DOCKER_HOST']
+    # As drydockd's own unit names them: the provider host it runs, and the agent it puts in a vessel.
+    environment['DRYDOCK_HOST_BIN'] = f'{release}/bin/drydock-host'
+    environment['DRYDOCK_AGENT_BIN_LINUX_AMD64'] = f'{release}/share/flotilla/guest-tools/linux-amd64/bin/drydock-agent'
     return environment
 
 
@@ -578,35 +804,55 @@ def main(argv=None):
     root = Path(tempfile.mkdtemp(prefix='fleet-canary.', dir='/tmp'))
     root.chmod(0o700)
     environment = isolated_environment(args.release, root)
-    print(f'fleet-install: canary logs: {root}', flush=True)
-    success = False
-    with (root / 'commands.log').open('w') as log:
-        commands = Commands(environment, log)
-        canary = Canary(args.release, root, commands, args.timeout)
-        try:
-            canary.live_spec = live_registry_spec(log)
-            canary.image = live_canary_image(log)
-            canary.exercise()
-            success = True
-        except (CanaryFailure, OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f'fleet-install: canary failed: {error}; logs: {root}', file=sys.stderr)
-        finally:
-            try:
-                canary.stop()
-            except (CanaryFailure, OSError, subprocess.SubprocessError) as error:
-                success = False
-                print(f'fleet-install: canary cleanup failed: {error}; logs: {root}', file=sys.stderr)
-            finally:
-                try:
-                    commands.reap_host_cleat(root, args.release / 'bin/cleat')
-                except (CanaryFailure, OSError, subprocess.SubprocessError) as error:
-                    success = False
-                    print(f'fleet-install: canary Cleat cleanup failed: {error}; logs: {root}', file=sys.stderr)
-    if success:
-        shutil.rmtree(root)
+
+    def interrupt(signum, _frame):
+        raise Interrupted(signum)
+    before = {signum: signal.signal(signum, interrupt) for signum in STOPS}
+    result = 1
+    try:
+        with (root / 'commands.log').open('w') as log:
+            result = probe(args, root, Commands(environment, log), log)
+    finally:
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+    if result == 1:
+        return result
+    # A pass, or an interruption, which reached no result there is anything to read about.
+    shutil.rmtree(root, ignore_errors=result != 0)
+    if result == 0:
         print('fleet-install: canary passed', flush=True)
-        return 0
-    return 1
+    return result
+
+
+def probe(args, root, commands, log):
+    """Run the gate and clean up after it. Returns 0 for a pass, 1 for a failure, and as a shell does,
+    128 and the signal's number for an interruption."""
+    canary = Canary(args.release, root, commands, args.timeout)
+    result = 1
+    try:
+        print(f"fleet-install: canary logs: {root}; its containers have the label {OWNER_LABEL}={canary.instance}", flush=True)
+        canary.provider = crew_provider(canary.host_home)
+        canary.live_spec = live_registry_spec(log)
+        canary.image = live_canary_image(log, canary.provider.table.get('image'))
+        canary.exercise()
+        result = 0
+    except (CanaryFailure, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'fleet-install: canary failed: {error}; logs: {root}', file=sys.stderr)
+    except Interrupted as error:
+        result = 128 + error.signum
+        print(f'fleet-install: canary stopped by {error}; removing what it made', file=sys.stderr)
+    finally:
+        # A second signal must not cut the cleanup short.
+        for signum in STOPS:
+            signal.signal(signum, signal.SIG_IGN)
+        for what, clean in (('', canary.stop),
+                            (' Cleat', lambda: commands.reap_host_cleat(root, args.release / 'bin/cleat'))):
+            try:
+                clean()
+            except (CanaryFailure, OSError, ValueError, subprocess.SubprocessError) as error:
+                result = 1
+                print(f'fleet-install: canary{what} cleanup failed: {error}; logs: {root}', file=sys.stderr)
+    return result
 
 
 if __name__ == '__main__':

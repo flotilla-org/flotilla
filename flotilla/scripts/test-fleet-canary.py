@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lifecycle scenarios at the daemon/Docker subprocess boundary (#2828)."""
+"""Lifecycle scenarios at the canary's process and socket boundary (#2828)."""
 import contextlib
 import io
 import shutil
@@ -14,6 +14,7 @@ import tempfile
 import time
 import signal
 import unittest
+from urllib.parse import unquote
 
 spec = importlib.util.spec_from_file_location('fleet_canary', Path(__file__).with_name('fleet-canary.py'))
 canary = importlib.util.module_from_spec(spec)
@@ -23,7 +24,7 @@ CREW_NAME = 'flotilla-crew'
 CREW_EMAIL = 'flotilla-crew@flotilla.invalid'
 # Live crews receive identity and Git settings through environment injection;
 # user.name/user.email are empty in the repository config.
-REPORT = {'environment': {
+REPORT = {'checkout': 'worktree', 'environment': {
     'GIT_AUTHOR_NAME': CREW_NAME, 'GIT_AUTHOR_EMAIL': CREW_EMAIL,
     'GIT_COMMITTER_NAME': CREW_NAME, 'GIT_COMMITTER_EMAIL': CREW_EMAIL,
     'GIT_CONFIG_COUNT': '3', 'GIT_CONFIG_KEY_0': 'push.default', 'GIT_CONFIG_VALUE_0': 'current',
@@ -36,40 +37,105 @@ REPORT = {'environment': {
     'toolchain': {'cargo': 'cargo 1.99.0 (5f94df478 2026-08-27)', 'rustc': 'rustc 1.99.0 (b940084d7 2026-09-28)'}}
 
 
+IMAGE = 'forgejo.lab.flotilla.work/lab/crew@sha256:' + 'a' * 64
+ENGINE = Path('/run/stand-in/docker.sock')
+INSTANCE = 'fleet-canary-1'
+
+
 class Process:
+    def __init__(self, status=None):
+        self.status = status
+
     def poll(self):
-        return None
+        return self.status
+
+
+def provider(**table):
+    return canary.CrewProvider('b3-docker', {
+        'module': 'docker_engine', 'settings': {'endpoint': f'unix://{ENGINE}', 'slice': 'crews.slice'}, **table}, ENGINE)
 
 
 class Processes:
-    """Stand-in for external flotillad, flotilla and Docker processes."""
+    """Stand-in for the canary's flotillad, drydockd and flotilla, and for the host's Docker engine."""
     def __init__(self, root, failure=None):
         self.root = root
         self.failure = failure
         self.calls = []
-        self.started = False
+        self.started = []
+        self.instance = INSTANCE
         self.completed = False
         self.manifests = {}
         self.removed = []
 
     def containers(self):
-        """The host's containers by environment: a fleet crew's, and the probe's until its teardown reaps it."""
-        running = {'fleet-container': 'env-fleet-work-1'}
-        if not (self.completed and self.failure != 'container'):
-            running['canary-container'] = self.ENVIRONMENT
-        return {container: environment for container, environment in running.items() if container not in self.removed}
+        """The engine's containers by the instance that made them: a fleet crew's, and the probe's until
+        its teardown reaps it."""
+        running = {'fleet-container': 'b3-docker'}
+        if 'drydockd' in self.started and not (self.completed and self.failure != 'container'):
+            running['canary-container'] = self.instance
+        return {container: instance for container, instance in running.items() if container not in self.removed}
+
+    def request(self, unix_socket, method, path):
+        self.calls.append([method, str(unix_socket), path])
+        if unix_socket == ENGINE:
+            if method == 'DELETE':
+                container = path.removeprefix('/containers/').partition('?')[0]
+                if self.containers()[container] != self.instance:
+                    raise AssertionError(f"the canary removed another's container {container}")
+                self.removed.append(container)
+                return None
+            query = unquote(path.partition('?')[2])
+            label, = json.loads(query.partition('filters=')[2])['label']
+            if 'all=1' not in query:
+                raise AssertionError('a stopped container is a leftover too')
+            return [{'Id': container} for container, instance in self.containers().items()
+                    if label == f'drydock.provider={instance}']
+        if unix_socket != self.root / 'drydock/run/drydock.sock':
+            raise AssertionError('the canary must ask only its own drydockd and the crews\' engine')
+        if self.failure == 'dead-drydockd' and self.completed is False and method == 'GET' and path != '/v1/hello':
+            raise canary.CanaryFailure('drydockd does not answer')
+        if path == '/v1/hello':
+            return {}
+        environments = f'/v1/providers/{self.instance}/environments'
+        if method == 'GET' and path == environments:
+            gone = (self.completed and self.failure != 'environment') or 'canary-environment' in self.removed
+            return [] if gone else [{'id': 'canary-environment'}]
+        if (method, path) == ('DELETE', f'{environments}/canary-environment'):
+            self.removed.append('canary-environment')
+            return None
+        raise AssertionError([method, path])
 
     def start(self, args, log):
         self.calls.append(args)
-        self.started = True
+        name = Path(args[0]).name
+        self.started.append(name)
+        if name == 'git':
+            if '--listen=127.0.0.1' not in args:
+                raise AssertionError('the scratch repository must be served on loopback alone')
+            return Process()
+        if name == 'drydockd':
+            config = Path(args[args.index('--config') + 1])
+            self.providers = canary.tomllib.loads(config.read_text())['providers']
+            self.instance, = self.providers
+            socket = Path(args[args.index('--socket') + 1])
+            if not config.is_relative_to(self.root) or not socket.is_relative_to(self.root):
+                raise AssertionError('drydockd escaped the canary root')
+            if socket.parent.stat().st_mode & 0o777 != 0o700:
+                raise AssertionError('drydockd refuses a socket directory others can enter')
+            if self.failure == 'drydockd':
+                log.write('starting\ndrydockd: no provider host\n')
+                return Process(1)
+            return Process()
         if '--config-dir' not in args or '--state-dir' not in args or '--socket' not in args:
             raise AssertionError('canary must isolate every daemon directory')
         for option in ('--config-dir', '--state-dir', '--socket'):
             if not Path(args[args.index(option) + 1]).is_relative_to(self.root):
                 raise AssertionError('daemon directory escaped the canary root')
-        config = canary.tomllib.loads((Path(args[args.index('--config-dir') + 1]) / 'daemon.toml').read_text())
-        if config.get('host_name') != canary.CANARY_HOST_NAME:
+        self.daemon = canary.tomllib.loads((Path(args[args.index('--config-dir') + 1]) / 'daemon.toml').read_text())
+        if self.daemon.get('host_name') != canary.CANARY_HOST_NAME:
             raise AssertionError("the probe daemon must not take this machine's host name")
+        if [drydock['socket'] for drydock in self.daemon['drydock']['drydockd']] != [str(self.root / 'drydock/run/drydock.sock')]:
+            raise AssertionError("the probe daemon must reach the canary's own drydockd alone")
         return Process()
 
     # The engine's records of one probe convoy: what each table lists and the states its log shows.
@@ -98,11 +164,17 @@ class Processes:
         if failure == 'terminal':
             session = ({'resource.name': self.SESSION, 'state': 'GaveUp', 'holder': 'vessel:' + self.VESSEL,
                         'cause_detail': 'cleat refused the launch'}, [])
+        vessel = {'resource.name': self.VESSEL, 'state': 'GaveUp', 'convoy': self.LAUNCH,
+                  'cause_detail': 'adoption failed: the environment is stopped'}
+        environment = {'resource.name': self.ENVIRONMENT, 'state': 'Requested', 'holder': 'vessel:' + self.VESSEL,
+                       'last_failure_cause_detail': 'bootstrap: its agent did not answer'}
         return {
             'convoy': [(convoy, convoy_states)],
-            'vessel': [lifecycle(self.VESSEL, ('Realised', None) if failure == 'resources' else
+            'artifact': [({'resource.name': 'report-1', 'artifact_kind': 'test-report', 'subject': 'fleet-canary-report',
+                           'convoy': self.LAUNCH}, [])],
+            'vessel': [(vessel, [])] if failure == 'agent' else [lifecycle(self.VESSEL, ('Realised', None) if failure == 'resources' else
                                  ('Gone', 'Lost') if failure == 'lost' else released, convoy=self.LAUNCH)],
-            'environment': [lifecycle(self.ENVIRONMENT, released, holder='vessel:' + self.VESSEL, identity='canary-container')],
+            'environment': [(environment, [])] if failure == 'agent' else [lifecycle(self.ENVIRONMENT, released, holder='vessel:' + self.VESSEL)],
             'terminal_session': [session],
             'checkout': [lifecycle(self.CHECKOUT, released, holder='convoy:' + self.LAUNCH)],
         }
@@ -114,10 +186,11 @@ class Processes:
         host = {'resource.home': 'home', 'resource.name': 'canary-host'}
         observed = {
             'host': [host] + ([{'resource.home': 'fleet', 'resource.name': 'fleet-host'}] if self.failure == 'federated' else []),
-            'host_observation_facts_harnesses': [] if self.failure == 'harness-observation' else [
-                {**host, 'facts_key': 'fleet-canary', 'key': 'fleet-canary', 'value': '5.2.21'}],
-            'host_observation_held_credentials': [] if self.failure == 'credential-observation' else [
-                {**host, 'value': canary.REGISTRY_CREDENTIAL}],
+            'host_observation_providers': [{**host, 'key': 'other', 'readiness': 'Ready', 'readiness_reason': None}] + (
+                [] if self.failure == 'no-provider' else
+                [{**host, 'key': self.instance, 'readiness': 'Unavailable', 'readiness_reason': 'engine refused the slice'}]
+                if self.failure == 'provider' else
+                [{**host, 'key': self.instance, 'readiness': 'Ready', 'readiness_reason': None}]),
         }
         if table in observed:
             return observed[table]
@@ -135,27 +208,14 @@ class Processes:
     def run(self, args, *, cwd=None):
         self.calls.append(args)
         if args[0] == 'git':
-            # Git repository construction is real; only daemon/Docker calls are fake.
+            # Git repository construction is real; only calls to the daemons and the engine are fake.
             return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL)
-        if args[0] == 'docker':
-            if args[1:3] == ['exec', 'canary-container']:
-                if args[3:] == ['cat', '/tmp/fleet-canary-report.json']:
-                    report = copy.deepcopy(REPORT)
-                    if self.failure == 'skills':
-                        report['skills'] = []
-                    return json.dumps(report)
-                if args[3:] == ['touch', '/tmp/fleet-canary-continue']:
-                    self.completed = True
-                    return ''
-            if args[1:] == ['ps', '-aq', '--no-trunc']:
-                return ''.join(f'{container}\n' for container in self.containers())
-            if args[1:5] == ['ps', '-aq', '--no-trunc', '--filter'] and args[5].startswith('label=flotilla.environment='):
-                labelled = args[5].partition('=')[2].partition('=')[2]
-                return ''.join(f'{container}\n' for container, environment in self.containers().items() if environment == labelled)
-            if args[1:3] == ['rm', '--force']:
-                self.removed.extend(args[3:])
-                return ''
-            raise AssertionError(args)
+        if Path(args[0]).name == 'drydockd':
+            if args[1] != '--config' or args[3:] != ['--check']:
+                raise AssertionError(args)
+            if self.failure == 'drydockd-config':
+                raise canary.CanaryFailure('unknown field `slice`')
+            return ''
         if Path(args[0]).name != 'flotilla' or args[1:4] != ['--socket', str(self.root / 'config/run/flotilla.sock'), '--json']:
             raise AssertionError('all CLI calls must use the incoming binary and canary socket')
         command = args[4:]
@@ -176,14 +236,23 @@ class Processes:
             if upstream != head:
                 raise AssertionError('local upstream must contain the probe commit')
             remote = subprocess.check_output(['git', '-C', str(repo), 'remote', 'get-url', 'origin'], text=True).strip()
-            if remote != (self.root / 'upstream.git').as_uri():
-                raise AssertionError('scratch repository must use its private file transport')
+            if remote != 'git://forgejo.lab.flotilla.work:443/upstream':
+                raise AssertionError('the recorded remote must be one a vessel reaches')
             return ''
         if command[:2] == ['convoy', 'start']:
             if self.failure == 'admission':
                 raise canary.CanaryFailure('canary admission failed')
             if command[command.index('--agent') + 1] != 'fleet-canary' or '--no-attach' not in command:
                 raise AssertionError('probe must use the credential-free agent without attachment')
+            return ''
+        if command[:3] == ['artifact', 'get', 'artifact/report-1']:
+            report = copy.deepcopy(REPORT)
+            if self.failure == 'skills':
+                report['skills'] = []
+            Path(command[command.index('--output') + 1]).write_text(json.dumps(report))
+            return ''
+        if command[:2] == ['crew', 'supervise'] and 'resume' in command:
+            self.completed = True
             return ''
         raise AssertionError(args)
 
@@ -198,25 +267,25 @@ class Contract(unittest.TestCase):
             token = root / '.config/flotilla/credentials/lab-forgejo-registry-pull.token'
             token.parent.mkdir(parents=True)
             token.write_text('test-registry-token\n')
-            (root / '.config/flotilla/daemon.toml').write_text('[docker_vessels]\nslice = "crews.slice"\nmemory_ceiling_gib = 8\n')
             processes = Processes(root / 'probe', failure)
-            gate = canary.Canary(release, root / 'probe', processes, timeout=0.02, host_home=root, image="sha256:" + "a" * 64)
-            if failure:
-                with self.assertRaises(canary.CanaryFailure) as error:
-                    gate.exercise()
-                return str(error.exception), processes
-            gate.exercise()
+            gate = canary.Canary(release, root / 'probe', processes, timeout=0.02, host_home=root, image=IMAGE,
+                                 provider=provider(), instance=INSTANCE)
+            with contextlib.redirect_stdout(io.StringIO()):
+                if failure:
+                    with self.assertRaises(canary.CanaryFailure) as error:
+                        gate.exercise()
+                    return str(error.exception), processes
+                gate.exercise()
             return None, processes
 
     # The host CLI is a process-boundary fake: live declarations win and only
     # a successful response without the named credential permits defaults.
     def test_canary_image_requires_explicit_built_identity(self):
-        # Cover local/registry identities, absent/empty/mutable inputs, malformed
+        # Cover absent, empty and mutable inputs, a local ID, which drydock does not run, malformed
         # digests and whitespace; no previous baseline can be selected implicitly.
-        for image in ['sha256:' + 'a' * 64, 'registry.example/crew@sha256:' + 'b' * 64]:
-            self.assertEqual(canary.canary_image(image), image)
-        for image in [None, '', 'crew:latest', 'sha256:' + 'a' * 63, 'sha256:' + 'g' * 64,
-                      'registry.example/crew@sha256:' + 'a' * 65, ' sha256:' + 'a' * 64]:
+        self.assertEqual(canary.canary_image(IMAGE), IMAGE)
+        for image in [None, '', 'crew:latest', 'sha256:' + 'a' * 64, 'registry.example/crew@sha256:' + 'g' * 64,
+                      'registry.example/crew@sha256:' + 'a' * 65, ' ' + IMAGE]:
             with self.subTest(image=image), self.assertRaisesRegex(canary.CanaryFailure, 'FLEET_CANARY_IMAGE'):
                 canary.canary_image(image)
 
@@ -260,7 +329,7 @@ class Contract(unittest.TestCase):
         return patch.object(canary.Commands, 'run', run)
 
     # The newest vessel among flotilla's crews on this host names the image, however much newer another
-    # project's or host's crews are; a drydock vessel's registry reference is runnable where its digest is not.
+    # project's or host's crews are; a crew whose image only this host holds names none.
     def test_canary_image_is_the_one_flotilla_crews_run(self):
         def image(digit):
             return {'local_image_id': 'sha256:' + digit * 64, 'registry_digest': None}
@@ -275,9 +344,13 @@ class Contract(unittest.TestCase):
                 with self.host(convoys, vessels):
                     self.assertEqual(canary.live_canary_image(io.StringIO()), 'forgejo.example/lab/crew@sha256:' + 'b' * 64)
             with self.host(convoys, [older, porthole]):
-                self.assertEqual(canary.live_canary_image(io.StringIO()), 'sha256:' + 'a' * 64)
-        with patch.dict(os.environ, {'FLEET_CANARY_IMAGE': 'sha256:' + 'c' * 64}), patch.object(canary.Commands, 'run') as run:
-            self.assertEqual(canary.live_canary_image(io.StringIO()), 'sha256:' + 'c' * 64)
+                with self.assertRaisesRegex(canary.CanaryFailure, 'pinned in a registry; set FLEET_CANARY_IMAGE'):
+                    canary.live_canary_image(io.StringIO())
+                self.assertEqual(canary.live_canary_image(io.StringIO(), IMAGE), IMAGE, "the crew provider's own")
+                with self.assertRaisesRegex(canary.CanaryFailure, 'pinned by digest'):
+                    canary.live_canary_image(io.StringIO(), 'registry.example/crew:latest')
+        with patch.dict(os.environ, {'FLEET_CANARY_IMAGE': IMAGE}), patch.object(canary.Commands, 'run') as run:
+            self.assertEqual(canary.live_canary_image(io.StringIO()), IMAGE)
             run.assert_not_called()
 
     # Without a flotilla crew image the gate refuses, saying so, and has started nothing.
@@ -286,11 +359,13 @@ class Contract(unittest.TestCase):
         convoys = [('convoy-p#1', 'porthole')]
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
                 self.host(convoys, [porthole]), patch.object(canary, 'live_registry_spec', return_value=None), \
+                patch.object(canary, 'crew_provider', return_value=provider()), patch.object(canary.Commands, 'request') as request, \
                 patch.object(canary.tempfile, 'mkdtemp', return_value=directory), \
                 patch.object(canary.Commands, 'start') as start, contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.assertEqual(canary.main([directory]), 1)
             start.assert_not_called()
+            request.assert_not_called()
             self.assertIn('no flotilla crew image on this host', stderr.getvalue())
             self.assertEqual(sorted(path.name for path in Path(directory).iterdir()), ['commands.log'])
 
@@ -323,7 +398,11 @@ class Contract(unittest.TestCase):
         self.assertEqual(credential['spec']['source']['kind'], 'file')
         self.assertNotIn('/probe/home/', credential['spec']['source']['path'])
         self.assertEqual(processes.manifests['CredentialGrant']['spec'], {
-            'selector': {'projects': ['fleet-canary']}, 'credentials': [canary.REGISTRY_CREDENTIAL]})
+            'selector': {'host_action': {'action': 'image-pull', 'hosts': ['canary-host']}}, 'credentials': [canary.REGISTRY_CREDENTIAL]})
+        # The fleet's image cache is where the daemon looks for the credential that pulls the image.
+        self.assertEqual(processes.manifests['FleetDesignation']['spec']['image_cache'], {
+            'repository': IMAGE.partition('@')[0], 'pull_credential': canary.REGISTRY_CREDENTIAL,
+            'push_credential': canary.REGISTRY_CREDENTIAL})
         admission = next(i for i, call in enumerate(processes.calls) if call[4:6] == ['convoy', 'start'])
         credential_apply = next(i for i, call in enumerate(processes.calls)
                                 if call[-1].endswith('/lab-forgejo-registry-pull.json'))
@@ -392,34 +471,80 @@ class Contract(unittest.TestCase):
             self.assertIn(str(root / '.config/flotilla/credentials/lab-forgejo-registry-pull.token'), str(error.exception))
             self.assertEqual(processes.calls, [])
 
-    # The probe daemon takes the host's [docker_vessels], keeping its own settings;
-    # a host without the table fails before starting a daemon.
-    def test_probe_daemon_takes_the_host_docker_vessels(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'probe/config').mkdir(parents=True)
-            (root / 'probe/config/daemon.toml').write_text('machine_id = "probe"\n')
-            (root / '.config/flotilla').mkdir(parents=True)
-            with self.assertRaisesRegex(canary.CanaryFailure, r'\[docker_vessels\]: cannot read'):
-                canary.docker_vessels(root, root / 'probe/config')
-            (root / '.config/flotilla/daemon.toml').write_text('machine_id = "host"\n')
-            with self.assertRaisesRegex(canary.CanaryFailure, r'sets none, so Docker crews cannot run'):
-                canary.docker_vessels(root, root / 'probe/config')
-            (root / '.config/flotilla/daemon.toml').write_text('[docker_vessels]\nslice = "crews.slice"\nmemory_ceiling_gib = 8\n')
-            canary.docker_vessels(root, root / 'probe/config')
-            canary.docker_vessels(root, root / 'probe/config')
-            probe = canary.tomllib.loads((root / 'probe/config/daemon.toml').read_text())
-            self.assertEqual(probe, {'machine_id': 'probe', 'docker_vessels': {'slice': 'crews.slice', 'memory_ceiling_gib': 8}})
+    @contextlib.contextmanager
+    def drydock(self, config):
+        """A host home whose drydockd has `config`, or none."""
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            if config is not None:
+                (Path(directory) / '.config/drydock').mkdir(parents=True)
+                (Path(directory) / '.config/drydock/drydock.toml').write_text(config)
+            yield Path(directory)
+
+    # The canary's instance takes from the host's what decides how a crew starts, and nothing that
+    # would have it hold, or publish as, what the host's does.
+    def test_probe_takes_the_hosts_crew_provider(self):
+        config = """
+[providers.crews]
+module = "docker_engine"
+settings = { endpoint = "unix:///run/user/1000/docker.sock", slice = "flotilla-crews.slice", pull_seconds = 900, tls = true }
+overcommit = { memory = 1.5 }
+storage_host = "b3"
+ownership = "account"
+size = { cpus = 8 }
+
+[providers.elsewhere]
+module = "docker_engine"
+settings = { endpoint = "unix:///run/docker.sock" }
+parent = "bridge"
+
+[providers.remote]
+module = "docker_engine"
+settings = { endpoint = "https://docker.example:2376" }
+
+[providers.cloud]
+module = "e2b"
+credential = { kind = "file", path = "/token" }
+"""
+        with self.drydock(config) as home:
+            chosen = canary.crew_provider(home)
+            self.assertEqual((chosen.name, chosen.engine), ('crews', Path('/run/user/1000/docker.sock')))
+            table = canary.tomllib.loads(chosen.probe_table('fleet-canary-1'))['providers']
+        self.assertEqual(table, {'fleet-canary-1': {
+            'module': 'docker_engine', 'overcommit': {'memory': 1.5}, 'storage_host': canary.CANARY_HOST_NAME,
+            'settings': {'endpoint': 'unix:///run/user/1000/docker.sock', 'slice': 'flotilla-crews.slice',
+                         'pull_seconds': 900, 'tls': True}}})
+        # An engine that cannot mount this machine's files has no storage host, and the probe claims none.
+        self.assertNotIn('storage_host', provider().probe_table('fleet-canary-1'))
+
+    # A host with no instance that makes its crews here is refused with the reason, whatever its
+    # daemon.toml says; one with several says which its crews run on.
+    def test_a_host_without_one_crew_provider_is_refused(self):
+        def docker(name):
+            return f'[providers.{name}]\nmodule = "docker_engine"\nsettings = {{ endpoint = "unix:///{name}.sock" }}\n'
+        for config, diagnostic in [(None, 'cannot read'), ('providers = [', 'cannot read'), ('', 'runs no crews in Docker'),
+                                   ('[providers.cloud]\nmodule = "e2b"\n', 'runs no crews in Docker'),
+                                   (docker('a') + docker('b'), r'several docker_engine instances .*a, b.*FLEET_CANARY_PROVIDER')]:
+            with self.subTest(config=config), self.drydock(config) as home:
+                (home / '.config/flotilla').mkdir(parents=True)
+                (home / '.config/flotilla/daemon.toml').write_text('[docker_vessels]\nslice = "crews.slice"\nmemory_ceiling_gib = 8\n')
+                with self.assertRaisesRegex(canary.CanaryFailure, 'crew provider: .*' + diagnostic):
+                    canary.crew_provider(home)
+        with self.drydock(docker('a') + docker('b')) as home:
+            with patch.dict(os.environ, {'FLEET_CANARY_PROVIDER': 'b'}):
+                self.assertEqual(canary.crew_provider(home).engine, Path('/b.sock'))
+            other = home / 'rootful.toml'
+            other.write_text(docker('rootful'))
+            with patch.dict(os.environ, {'FLEET_CANARY_DRYDOCK_CONFIG': str(other)}):
+                self.assertEqual(canary.crew_provider(home).name, 'rootful')
+            with patch.dict(os.environ, {'FLEET_CANARY_PROVIDER': 'c'}), \
+                    self.assertRaisesRegex(canary.CanaryFailure, "names 'c'.*it has \\['a', 'b'\\]"):
+                canary.crew_provider(home)
 
     # The canary environment must ignore ambient Docker login configuration.
     def test_no_ambient_docker_config(self):
         with patch.dict(os.environ, {'DOCKER_CONFIG': '/ambient/docker'}):
             self.assertNotIn('DOCKER_CONFIG', canary.isolated_environment(Path('/release'), Path('/probe')))
             self.assertNotIn('DOCKER_HOST', canary.isolated_environment(Path('/release'), Path('/probe')))
-        # The private HOME hides Docker contexts; an operator's endpoint (rootless Docker) carries over.
-        with patch.dict(os.environ, {'DOCKER_HOST': 'unix:///run/user/1000/docker.sock'}):
-            self.assertEqual(canary.isolated_environment(Path('/release'), Path('/probe'))['DOCKER_HOST'],
-                             'unix:///run/user/1000/docker.sock')
 
     # The probe never reaches the account's Tender (#4708): it is found by uid, so the probe names a
     # private Tender root where none runs, whatever the operator's environment says.
@@ -449,8 +574,8 @@ class Contract(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('real_canary', Path(__file__).with_name('test-fleet-canary-real.py'))
         real = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(real)
-        with patch.object(os.sys, 'argv', ['test', '/unused/flotilla', '/unused/flotillad']), \
-                patch.object(real.canary.Canary, 'prepare', side_effect=OSError('original setup failure')), \
+        with patch.object(os.sys, 'argv', ['test', *(f'/unused/{name}' for name in real.PROGRAMS)]), \
+                patch.object(real, 'stage', side_effect=OSError('original setup failure')), \
                 contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(OSError, 'original setup failure'):
                 real.main()
@@ -483,38 +608,50 @@ class Contract(unittest.TestCase):
         self.assertEqual(probe['promises'], [{'kind': 'decision-ledger', 'owner': 'probe'}])
         self.assertFalse(probe.get('deliverer', False))
         self.assertEqual(processes.manifests['FulfilmentKind']['spec'], {
-            'host_ref': 'canary-host', 'pool': 'cleat', 'cost_class': 'owned_idle', 'realisation': 'docker_per_vessel',
-            'image': canary.canary_image('sha256:' + 'a' * 64)})
+            'host_ref': '', 'pool': 'cleat', 'cost_class': 'owned_idle', 'grants': ['platform:linux', 'network:open'],
+            'realisation': 'drydock', 'drydock': canary.CANARY_DRYDOCK, 'provider': INSTANCE, 'size': canary.CANARY_SIZE,
+            'image': IMAGE})
+        self.assertEqual(list(processes.providers), [INSTANCE])
+        self.assertEqual(processes.daemon['drydock']['drydockd'][0]['publication'], canary.CANARY_DRYDOCK)
+        reach = processes.daemon['drydock']['provider'][INSTANCE]['lab_reach']
+        self.assertIn(['git', 'daemon', f'--port={reach["port"]}'],
+                      [[*call[:2], call[3]] for call in processes.calls if call[:2] == ['git', 'daemon']])
         self.assertNotIn('PlacementPolicy', processes.manifests, 'admission reads only FulfilmentKinds')
         self.assertNotIn('CrewImageBaseline', processes.manifests)
         self.assertFalse(any('systemctl' in str(call) or 'fleet-container' in call for call in processes.calls))
-        self.assertFalse(any(call[0] == 'docker' and 'rm' in call for call in processes.calls))
+        self.assertFalse(any(call[0] in ('docker', 'DELETE') for call in processes.calls))
 
     # Each missing lifecycle assertion must independently prevent a successful gate.
     # Cases cover admission, launch, isolation, baseline, settlement and cleanup failures.
     def test_lifecycle_failures_name_the_failed_assertion(self):
         for failure, diagnostic in [('federated', 'unfederated'), ('admission', 'admission'),
-                                    ('credential-observation', 'host observes registry credential'),
-                                    ('harness-observation', 'host probes the canary image for its harness'),
+                                    ('drydockd-config', "drydockd takes the settings of this host's instance b3-docker: unknown field"),
+                                    ('drydockd', "drydockd answers: the candidate's drydockd exited (1): drydockd: no provider host"),
+                                    ('no-provider', 'reaches the Docker engine: timed out; the probe daemon advertises no provider'),
+                                    ('provider', 'reaches the Docker engine: timed out; provider fleet-canary-1 is Unavailable: '
+                                                 'engine refused the slice'),
+                                    ('agent', 'vessel Realised: vessel convoy-1f-work#9 gave up: adoption failed: the environment is '
+                                              'stopped; its environment first failed: bootstrap: its agent did not answer'),
                                     ('terminal', 'cleat refused the launch'), ('skills', 'crew skills'),
                                     ('settlement', 'convoy settles'), ('abandoned', 'abandoned by test'),
                                     ('resources', 'vessel not yet released: convoy-1f-work#9 Realised'),('lost', 'ended Gone Lost'),
                                     ('retirement', 'convoy retires'),
-                                    ('container', 'containers were not reaped')]:
+                                    ('environment', "drydockd holds no environment: timed out; environments left: canary-environment"),
+                                    ('container', "none of the canary's containers: timed out; containers left: canary-container")]:
             with self.subTest(failure=failure):
                 message, _ = self.exercise(failure)
                 self.assertIn(diagnostic, message)
 
     @contextlib.contextmanager
-    def gate(self, failure):
-        """Run the whole gate through main over the fake process boundary: (exit status, boundary, stderr)."""
+    def gate(self, failure, interrupt=None):
+        """Run the whole gate through main over the fake process boundary: (exit status, boundary, stderr).
+        `interrupt` is a signal it gets once the crew has reported."""
         with tempfile.TemporaryDirectory() as directory:
             release = Path(directory)
             (release / 'fleet-canary-agent.sh').write_text('#!/bin/bash\n')
             token = release / '.config/flotilla/credentials/lab-forgejo-registry-pull.token'
             token.parent.mkdir(parents=True)
             token.write_text('test-registry-token\n')
-            (release / '.config/flotilla/daemon.toml').write_text('[docker_vessels]\nslice = "crews.slice"\nmemory_ceiling_gib = 8\n')
             processes = []
 
             def factory(environment, log):
@@ -524,22 +661,31 @@ class Contract(unittest.TestCase):
                 self.assertEqual(environment['CLEAT_RUNTIME_DIR'], str(root / 'cleat'))
                 self.assertEqual(environment['FLOTILLA_SKILLS_DIR'], str(release / 'share/flotilla/skills'))
                 fake = Processes(root, failure)
-                # A real stand-in process verifies shutdown without a daemon/socket.
-                def start(args, daemon_log):
-                    Processes.start(fake, args, daemon_log)
-                    fake.process = subprocess.Popen(['/bin/sleep', '60'], start_new_session=True,
-                                                    stdout=daemon_log, stderr=daemon_log)
-                    return fake.process
+                fake.running = {}
+
+                # Real stand-in processes verify shutdown without a daemon or its socket.
+                def start(args, output):
+                    status = Processes.start(fake, args, output).poll()
+                    process = commands(environment, log).start(['/bin/sleep', '60'] if status is None else ['/bin/false'], output)
+                    fake.running[Path(args[0]).name] = process
+                    return process
                 fake.start = start
                 processes.append(fake)
                 return fake
 
+            def verify(report):
+                if interrupt is not None:
+                    os.kill(os.getpid(), interrupt)
+                verify_baseline(report)
+            verify_baseline, commands = canary.verify_baseline, canary.Commands
             stdout, stderr = io.StringIO(), io.StringIO()
-            with patch.object(canary, 'Commands', factory), patch.object(canary, 'live_registry_spec', return_value=None), \
-                    patch.object(canary, 'live_canary_image', return_value='sha256:' + 'a' * 64), \
+            with patch.object(canary, 'Commands', factory), patch.object(canary, 'verify_baseline', verify), \
+                    patch.object(canary, 'crew_provider', return_value=provider()), \
+                    patch.object(canary, 'live_registry_spec', return_value=None), \
+                    patch.object(canary, 'live_canary_image', return_value=IMAGE), \
                     patch.object(Path, 'home', return_value=release), \
                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                result = canary.main([str(release)])
+                result = canary.main([str(release), '--timeout', '5'])
             try:
                 yield result, processes[0], stderr.getvalue()
             finally:
@@ -551,12 +697,14 @@ class Contract(unittest.TestCase):
         for failure in (None, 'skills'):
             with self.gate(failure) as (result, processes, stderr):
                 root = processes.root
-                self.assertIsNotNone(processes.process.poll())
+                self.assertEqual(sorted(processes.running), ['drydockd', 'flotillad', 'git'])
+                for process in processes.running.values():
+                    self.assertIsNotNone(process.poll())
                 self.assertIn(['reap-host-cleat', str(root)], processes.calls)
                 self.assertEqual(result, 1 if failure else 0)
                 if failure:
                     self.assertTrue((root / 'crew-report.json').is_file())
-                    self.assertTrue((root / 'daemon.log').is_file())
+                    self.assertTrue((root / 'flotillad.log').is_file())
                     self.assertIn('baseline crew skills', stderr)
                     self.assertIn(str(root), stderr)
                 else:
@@ -566,8 +714,46 @@ class Contract(unittest.TestCase):
     def test_failed_canary_removes_its_containers(self):
         with self.gate('skills') as (result, processes, _):
             self.assertEqual(result, 1)
-            self.assertEqual(processes.removed, ['canary-container'])
+            self.assertEqual(processes.removed, ['canary-environment', 'canary-container'])
             self.assertEqual(list(processes.containers()), ['fleet-container'])
+
+    # Nor does one whose drydockd no longer answers: Docker is asked for what has the canary's label.
+    def test_a_dead_drydockd_leaves_no_container(self):
+        with self.gate('dead-drydockd', signal.SIGTERM) as (result, processes, stderr):
+            self.assertEqual(result, 128 + signal.SIGTERM, stderr)
+            self.assertIn("asking Docker instead of the canary's drydockd: drydockd does not answer", stderr)
+            self.assertEqual(processes.removed, ['canary-container'])
+
+    # A canary that failed before its drydockd started has made nothing, and asks no engine.
+    def test_a_canary_that_made_nothing_asks_no_engine(self):
+        with self.gate('drydockd-config') as (result, processes, _):
+            self.assertEqual(result, 1)
+            self.assertFalse([call for call in processes.calls if call[1] == str(ENGINE)])
+
+    # Each signal that asks for a stop ends the probe as a shell reports it, with everything it made
+    # removed and its scratch directory with it; the caller tells that from a failure.
+    def test_interruption_cleans_up_and_is_no_result(self):
+        for signum in canary.STOPS:
+            handler = signal.getsignal(signum)
+            with self.subTest(signum=signum), self.gate(None, signum) as (result, processes, stderr):
+                self.assertEqual(result, 128 + signum, stderr)
+                self.assertIn(f'canary stopped by {signum.name}', stderr)
+                self.assertEqual(processes.removed, ['canary-environment', 'canary-container'])
+                for process in processes.running.values():
+                    self.assertIsNotNone(process.poll())
+                self.assertFalse(processes.root.exists())
+                self.assertEqual(signal.getsignal(signum), handler)
+
+    # Containers that cannot be removed fail the canary, however the probe went.
+    def test_a_leftover_that_stays_is_a_failure(self):
+        def request(self, unix_socket, method, path):
+            if unix_socket == ENGINE and method == 'DELETE':
+                return None
+            return answer(self, unix_socket, method, path)
+        answer = Processes.request
+        with patch.object(Processes, 'request', request), self.gate('skills') as (result, _, stderr):
+            self.assertEqual(result, 1)
+            self.assertIn(f'containers left on {ENGINE}: canary-container', stderr)
 
     # PID files are not authority to signal arbitrary processes. Cleanup must
     # match both the candidate executable and the private runtime before reaping.
@@ -609,9 +795,9 @@ class Contract(unittest.TestCase):
         commands = canary.Commands({}, io.StringIO())
         with tempfile.TemporaryDirectory() as directory:
             probe = canary.Canary(Path(directory), Path(directory), commands, timeout=0.001)
-            with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired(['docker'], 30)):
-                with self.assertRaisesRegex(canary.CanaryFailure, 'stub reports.*command timed out: docker'):
-                    probe.wait('stub reports', lambda: commands.run(['docker', 'exec', 'probe']))
+            with patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired(['flotilla'], 30)):
+                with self.assertRaisesRegex(canary.CanaryFailure, 'stub reports.*command timed out: flotilla'):
+                    probe.wait('stub reports', lambda: commands.run(['flotilla', 'host', 'list']))
 
     def test_credential_patterns_are_rejected(self):
         for key in ('GITHUB_TOKEN_FILE', 'FORGEJO_TOKEN', 'CUSTOM_API_KEY', 'CUSTOM_TOKEN_FILE'):
@@ -621,7 +807,7 @@ class Contract(unittest.TestCase):
                 canary.verify_baseline(report)
 
     # The real stub must dump its terminal environment before claiming completion,
-    # and may claim only after the installer releases its handshake marker.
+    # and may claim only after the canary's message lets it go, which it acknowledges.
     def test_real_stub_reports_and_waits_before_completion(self):
         self.run_real_stub()
 
@@ -644,16 +830,31 @@ class Contract(unittest.TestCase):
             # Stand-in for the CLI subprocess, not a Flotilla/model implementation.
             cli = bin_dir / 'flotilla'
             cli.write_text("""#!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
 import sys
 
 args = sys.argv[1:]
-if args == ['crew', 'promise', '--promise', 'baseline', '--kind', 'decision-ledger']:
+root = Path(os.environ['HOME'])
+if args == ['--json', 'convoy', 'convoy-1f#7', 'explain']:
+    waiting = (root / 'message').exists()
+    print(json.dumps({'messages': [{'name': 'm-1', 'receiver': 'fleet-canary/convoy-1f#7/work/probe'}]} if waiting else {}))
+elif args == ['message', 'acknowledge', 'project:fleet-canary/convoy:convoy-1f%237/role:probe/message:m-1']:
+    (root / 'acknowledged').touch()
+elif args[:4] == ['artifact', 'put', '--kind', 'test-report']:
+    assert args[4:] == ['--about', 'fleet-canary-report', str(root / 'fleet-canary-report.json')], args
+    # The daemon has not recorded the crew's session at first.
+    if not (root / 'session').exists():
+        (root / 'session').touch()
+        raise SystemExit('calling process has no active crew session')
+    (root / 'reported').touch()
+elif args == ['crew', 'promise', '--promise', 'baseline', '--kind', 'decision-ledger']:
     Path(os.environ['CANARY_COMPLETE_LOG'] + '.promise').touch()
 elif args[:2] == ['artifact', 'put']:
     assert args[2:4] == ['--kind', 'decision-ledger'], args
     assert Path(os.environ['CANARY_COMPLETE_LOG'] + '.promise').exists()
+    assert (root / 'acknowledged').exists(), 'the receipt comes before the ledger that settles'
     ledger = Path(args[4])
     assert ledger.is_file() and ledger.parent == Path(os.environ['HOME'])
     assert not ledger.resolve().is_relative_to(Path.cwd().resolve()), 'ledger must be outside checkout'
@@ -685,7 +886,7 @@ else:
             completion = root / 'completion'
             # HOME excludes user global config; NOSYSTEM excludes system config.
             environment = {'PATH': f'{bin_dir}:/usr/local/bin:/usr/bin:/bin', 'HOME': str(root),
-                           'CLAUDE_CONFIG_DIR': str(home),
+                           'CLAUDE_CONFIG_DIR': str(home), 'FLOTILLA_CONVOY': 'convoy-1f#7',
                            'CANARY_COMPLETE_LOG': str(completion), 'GIT_CONFIG_NOSYSTEM': '1',
                            **REPORT['environment']}
             if missing_identity:
@@ -721,8 +922,12 @@ else:
                         canary.verify_baseline(report)
                     return
                 canary.verify_baseline(report)
-                self.assertFalse(completion.exists(), 'completion must wait for Running/baseline checks')
-                (root / 'fleet-canary-continue').touch()
+                self.assertEqual(report['checkout'], 'clone')
+                while not (root / 'reported').exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue((root / 'reported').exists(), 'the report must be stored once flotilla takes it')
+                self.assertFalse((root / 'acknowledged').exists() or completion.exists(), 'settlement must wait for the message')
+                (root / 'message').touch()
                 deadline = time.monotonic() + 5
                 while not completion.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
@@ -779,6 +984,15 @@ else:
             report = copy.deepcopy(REPORT)
             report['git'].pop(key)
             with self.subTest(key=key), self.assertRaisesRegex(canary.CanaryFailure, key):
+                canary.verify_baseline(report)
+        # flotilla sets push.default for a mounted worktree alone.
+        report = copy.deepcopy(REPORT)
+        report['checkout'] = 'clone'
+        report['git']['push.default'] = ''
+        canary.verify_baseline(report)
+        for checkout in (None, 'none'):
+            report['checkout'] = checkout
+            with self.subTest(checkout=checkout), self.assertRaisesRegex(canary.CanaryFailure, 'checkout missing'):
                 canary.verify_baseline(report)
         report = copy.deepcopy(REPORT)
         report['skills'] = []
