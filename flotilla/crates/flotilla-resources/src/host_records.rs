@@ -46,9 +46,9 @@ impl HostFacts {
     }
 }
 
-/// How many changes a slow follower of a [`HostRecords`] may fall behind by; one that lags wakes
-/// every waiter, as a rescan does.
-pub const HOST_CHANGES: usize = 256;
+/// How many changes a slow follower of a [`HostRecords`] may fall behind by: more than a fleet's
+/// hosts, each of which writes one now and then. One that lags wakes every waiter, as a rescan does.
+pub const HOST_CHANGES: usize = 32;
 
 /// The Host port the planners take. Every read is by name.
 pub trait HostRecords: Send + Sync {

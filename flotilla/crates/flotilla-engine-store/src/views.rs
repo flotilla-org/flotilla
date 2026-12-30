@@ -33,9 +33,9 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{
     nodes::TreeMap,
     stream::{CommitListener, Committed},
-    trees, MemoryReading, Moment, Packed, StoreError, StoreHandle, DESCRIPTIONS,
+    trees, MemoryReading, Moment, Packed, StoreError, StoreHandle,
 };
-use rigging_alloc::held::{self, Claim, Figure, HeapBytes, Holds, Parts};
+use rigging_alloc::held::{self, HeapBytes, Holds, Parts};
 use tokio::sync::Notify;
 
 use crate::unreadable::{sets, texts, Selected, Unreadable};
@@ -599,8 +599,8 @@ struct Moved {
 
 struct Inner {
     source: Arc<dyn LogSource>,
-    kinds: KindRegistry,
-    _kinds_held: Claim,
+    /// The store's own.
+    kinds: Arc<KindRegistry>,
     published: RwLock<Arc<Published>>,
     /// Why each unreadable record held does not read, as last logged: each is logged once.
     logged: Mutex<BTreeMap<Identity, flotilla_schema::DecodeError>>,
@@ -635,13 +635,11 @@ pub struct Views {
 impl Views {
     /// Views of every home `source` holds, brought to its state now and kept current by a
     /// materialiser on the runtime's blocking threads from now on. Blocking: it reads every record.
-    pub fn open(source: Arc<dyn LogSource>, kinds: KindRegistry) -> Result<Self, StoreError> {
+    pub fn open(source: Arc<dyn LogSource>, kinds: Arc<KindRegistry>) -> Result<Self, StoreError> {
         let published = Arc::new(Published { moment: source.moment(), partitions: BTreeMap::new() });
-        let kinds_held = Figure::new(DESCRIPTIONS).claim(kinds.heap_bytes(), 0);
         let inner = Arc::new(Inner {
             source,
             kinds,
-            _kinds_held: kinds_held,
             published: RwLock::new(published),
             logged: Mutex::default(),
             runtime: tokio::runtime::Handle::try_current()
@@ -689,7 +687,7 @@ impl Views {
         if let Some(inner) = store.attached().and_then(|held| held.downcast::<Inner>().ok()) {
             return Ok(Self { inner });
         }
-        let kinds = store.reader()?.kinds().clone();
+        let kinds = Arc::clone(store.reader()?.kinds());
         let opened = Self::open(Arc::new(StoreLogSource::new(Arc::clone(store), &kinds)), kinds)?;
         let attached = store.attach(Arc::clone(&opened.inner) as Arc<dyn Any + Send + Sync>);
         let inner =

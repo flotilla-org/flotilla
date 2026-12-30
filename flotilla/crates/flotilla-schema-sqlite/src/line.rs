@@ -152,7 +152,8 @@ type WaitingDocument = (u64, Arc<[u8]>);
 
 pub(crate) struct Inner {
     pub home: String,
-    pub kinds: KindRegistry,
+    /// Shared with the readers over the store, and claimed here.
+    pub kinds: Arc<KindRegistry>,
     _kinds_held: Claim,
     pub log: Arc<SqliteLog>,
     pub options: StoreOptions,
@@ -288,7 +289,7 @@ impl Core {
         let kinds_held = Figure::new(DESCRIPTIONS).claim(kinds.heap_bytes(), 0);
         let inner = Inner {
             home: home.to_owned(),
-            kinds,
+            kinds: Arc::new(kinds),
             _kinds_held: kinds_held,
             log,
             options,
@@ -435,7 +436,7 @@ impl Core {
 }
 
 /// The part that holds what is known of the kinds, whatever is stored of them.
-pub const DESCRIPTIONS: &str = "kind descriptions";
+pub(crate) const DESCRIPTIONS: &str = "kind descriptions";
 
 impl Holds for Inner {
     fn held(&self, parts: &mut Parts) {
@@ -543,7 +544,7 @@ impl Inner {
             let logs = state.log_names().map(|log| (log.to_string(), counted.get(&**log).copied().unwrap_or(0)));
             logs.filter(|(_, bytes)| due(*bytes)).collect()
         };
-        let kinds = self.kinds.clone();
+        let kinds = Arc::clone(&self.kinds);
         let scratch: Box<ScratchState> = Box::new(move || Box::new(MemoryState::new(&kinds)) as Box<dyn EngineState>);
         let mut taken = Vec::new();
         for (log, bytes) in logs {

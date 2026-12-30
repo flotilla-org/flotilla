@@ -14,6 +14,7 @@ use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     convoy::engine::{Actor, Delivery, EngineConvoys, SettlementEvidence, VerdictScope},
     convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, SeatRecord},
+    lifecycle_reads::RecordChange,
     promises::{
         self, DispatchPromise, PromiseKind, PromiseOperation, PromiseSource as OldSource, PromiseState, Submission, SubmissionVerdict,
     },
@@ -565,10 +566,12 @@ async fn an_admission_with_a_label_clash_is_refused() {
 async fn followers_hear_of_an_engine_edge() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    let mut changes = fixture.engine.changes();
+    drop(fixture.records.follow().expect("follow"));
+    let mut changes = fixture.records.changes();
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");
     assert_eq!(old_promise(&reread(&fixture, "c").await, "work", "coder", "template/pr").state, PromiseState::Submitted);
-    assert_eq!(changes.try_recv().expect("a change"), convoy.name, "followers hear of the engine edge");
+    let told = RecordChange::Changed { name: convoy.name, home: fixture.convoys.home().to_owned() };
+    assert_eq!(changes.recv().await.expect("a change"), told, "followers hear of the engine edge");
 }
 
 // Behaviour (#3587 layer 8): a reader at another home sees a replicated convoy's promises from

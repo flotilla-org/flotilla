@@ -64,7 +64,8 @@ use super::{
 use flotilla_engine_messages::awaiting::OpenAwaiting;
 use tracing::Instrument;
 
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
+/// How many changes a slow follower may fall behind by. One that lags rereads everything, and as
+/// sixty convoys start at once the slowest is this far behind.
 const CHANGES: usize = 256;
 
 /// The [`ConvoyRecords`] port over one decided store, read from its views.
@@ -76,6 +77,7 @@ pub struct EngineConvoyRecords {
     /// Every home's open AwaitingReply records, which say which seats are stalled.
     stalls: Arc<OpenAwaiting>,
     changes: tokio::sync::broadcast::Sender<RecordChange>,
+    _changes_held: rigging_alloc::held::Claim,
     /// When the open launches' links were written.
     linked: LinkTimes,
     /// Whether the views held an open launch without a stored role when first asked: one admitted
@@ -98,13 +100,16 @@ impl EngineConvoyRecords {
     /// `convoy-unstored-role`). Blocking when it opens the views.
     pub fn new(home: &str, service: Arc<Service>, memory: Arc<ConvoyMemory>, stalls: Arc<OpenAwaiting>) -> Result<Self, String> {
         let views = Views::of(&service.store()).map_err(|error| format!("engine convoys' views: {error}"))?;
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("record changes being told", || tokio::sync::broadcast::channel(CHANGES).0);
         let records = Self {
             home: home.to_owned(),
             service,
             views,
             memory,
             stalls,
-            changes: tokio::sync::broadcast::channel(CHANGES).0,
+            changes,
+            _changes_held,
             linked: LinkTimes::default(),
             unstored_roles: Arc::default(),
         };

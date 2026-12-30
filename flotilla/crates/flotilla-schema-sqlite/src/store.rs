@@ -218,7 +218,7 @@ impl Store {
         &self.core.home
     }
 
-    pub fn kinds(&self) -> &KindRegistry {
+    pub fn kinds(&self) -> &Arc<KindRegistry> {
         &self.core.kinds
     }
 

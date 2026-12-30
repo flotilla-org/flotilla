@@ -1280,7 +1280,7 @@ fn convoy_controller(
         None => reconciler,
     };
     let mut rows = table.reconciler_wakes("flotilla".into());
-    let mut edits = home.path().changes();
+    let mut edits = home.reads().convoys().expect("the convoys").changes();
     let vessels = Arc::clone(&home.fixture().vessels.vessels);
     let follower = vessels.follow(Arc::clone(home.service())).expect("follow the vessels");
     let mut vessel_changes = vessels.changes();
@@ -1311,8 +1311,8 @@ fn convoy_controller(
                     None => return Ok(()),
                 },
                 edit = edits.recv() => match edit {
-                    Ok(name) => name,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(RecordChange::Changed { name, .. }) => name,
+                    Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
                 change = vessel_changes.recv() => match change {

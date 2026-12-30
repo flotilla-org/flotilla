@@ -716,6 +716,10 @@ use flotilla_resources::definition_provenance::SUPERSEDED_BY_ANNOTATION;
 /// The caller a command's reads count for when whoever sent it names none.
 const COMMANDS: &str = "commands";
 
+/// How many events a slow client may fall behind by. What one that lags has missed, a command's steps
+/// among it, is not told again, so this is well above what a client that keeps up needs.
+const EVENTS: usize = 256;
+
 /// The caller the daemon's composition and its runtime's start read as.
 pub const DAEMON_STARTUP: &str = "daemon startup";
 
@@ -1362,7 +1366,7 @@ impl InProcessDaemon {
         discovery.runner =
             Arc::new(flotilla_forge_github::forge_budget::BudgetedRunner { inner: discovery.runner, budgets: forge_budgets.clone() });
         let discovery = Arc::new(discovery);
-        let event_source = Arc::new(BroadcastEventSink::with_capacity(256));
+        let event_source = Arc::new(BroadcastEventSink::with_capacity(EVENTS));
         let event_sink: Arc<dyn EventSink> = event_source.clone();
         let mut repos: HashMap<flotilla_protocol::RepoIdentity, RepoState> = HashMap::new();
         let mut order = Vec::new();

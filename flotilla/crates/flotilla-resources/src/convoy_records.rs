@@ -850,10 +850,14 @@ pub struct ConvoyMemory {
     held: [Arc<Figure>; 3],
 }
 
+/// How many notes a slow follower may fall behind by. One that lags reads every convoy again, and as
+/// sixty convoys start at once the slowest is this far behind.
+const NOTES: usize = 256;
+
 impl Default for ConvoyMemory {
     fn default() -> Self {
         let (changes, _changes_held) =
-            rigging_alloc::held::made("convoy note changes being told", || tokio::sync::broadcast::channel(256).0);
+            rigging_alloc::held::made("convoy note changes being told", || tokio::sync::broadcast::channel(NOTES).0);
         Self {
             notes: Mutex::default(),
             changes,

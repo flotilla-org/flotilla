@@ -42,10 +42,14 @@ pub struct Observations<T> {
     changed: Mutex<u64>,
 }
 
+/// How many observations a slow follower may fall behind by. One that lags reads every crew again,
+/// and as sixty convoys start at once the slowest is this far behind.
+const CHANGES: usize = 256;
+
 impl<T> Default for Observations<T> {
     fn default() -> Self {
         let (changes, _changes_held) =
-            rigging_alloc::held::made("launch observations being told", || tokio::sync::broadcast::channel(256).0);
+            rigging_alloc::held::made("launch observations being told", || tokio::sync::broadcast::channel(CHANGES).0);
         Self { held: Mutex::new(HashMap::new()), changes, _changes_held, changed: Default::default() }
     }
 }

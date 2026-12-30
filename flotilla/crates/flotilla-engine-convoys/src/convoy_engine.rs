@@ -4,8 +4,8 @@
 //! home's engine Convoys ([`super::convoys::Convoys`]). Each method maps the crew `(vessel, role)`
 //! and promise ids its callers use through [`super::convoy_map`], records what the gates take as
 //! given (a project's existence, a reference's durability, an operator's authority) in the world,
-//! applies the edges under one writer lock, and returns the machine's refusal to the caller. Each
-//! edit publishes the convoy's name ([`EngineConvoys::changes`]), so its followers run again.
+//! applies the edges under one writer lock, and returns the machine's refusal to the caller.
+//! Its followers hear of each edit from the log.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,14 +56,7 @@ pub struct ConvoyEngine {
     /// The namespace they are declared in.
     namespace: String,
     clock: Arc<dyn flotilla_resources::Clock>,
-    changes: tokio::sync::broadcast::Sender<String>,
-    _changes_held: rigging_alloc::held::Claim,
 }
-
-/// How many changed-convoy names a slow follower may fall behind by; a
-/// follower that lags further misses names, and the reconciler's resync
-/// covers them.
-const CHANGES: usize = 1024;
 
 impl ConvoyEngine {
     /// The writer of `convoys`, resolving subjects through the `forges` declared in `namespace`.
@@ -73,9 +66,7 @@ impl ConvoyEngine {
         namespace: &str,
         clock: Arc<dyn flotilla_resources::Clock>,
     ) -> Self {
-        let (changes, _changes_held) =
-            rigging_alloc::held::made("convoy changes being told", || tokio::sync::broadcast::channel(CHANGES).0);
-        Self { convoys, forges, namespace: namespace.to_owned(), clock, changes, _changes_held }
+        Self { convoys, forges, namespace: namespace.to_owned(), clock }
     }
 
     /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role,
@@ -107,19 +98,12 @@ impl ConvoyEngine {
         Ok(record.map(|record| (record, identity)))
     }
 
-    fn changed(&self, name: &str) {
-        // No follower is no error: the reconciler may not be running yet.
-        let _ = self.changes.send(name.to_owned());
-    }
-
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
     }
 
-    /// Applies the edges `plan` works out, off the async workers, then
-    /// publishes the change whenever any edge applied, a partial edit
-    /// included. A refusal comes back as the error; the plan's other output
-    /// as the value.
+    /// Applies the edges `plan` works out, off the async workers. A refusal comes back as the error;
+    /// the plan's other output as the value.
     async fn edit<T: Send + 'static>(
         &self,
         convoy: &ConvoyRecord,
@@ -151,13 +135,6 @@ impl ConvoyEngine {
         let edited = tokio::task::spawn_blocking(carry(move || convoys.edit_opening(&name, now, bindings, plan)))
             .await
             .map_err(|error| error.to_string())?;
-        let applied = match &edited {
-            Ok((applied, _)) => *applied,
-            Err(error) => error.applied(),
-        };
-        if applied > 0 {
-            self.changed(&convoy.name);
-        }
         edited.map(|(_, output)| output).map_err(|error: EditError| error.to_string())
     }
 
@@ -301,10 +278,7 @@ impl EngineConvoys for ConvoyEngine {
         .await
         .map_err(|error| error.to_string())?;
         match admitted {
-            Ok(()) => {
-                self.changed(&launch);
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(WriteError::Log(error)) if error.source().downcast_ref::<Held>().is_some() => Err(error.to_string()),
             Err(error) => match error.refusal() {
                 Some(refusal) => Err(format!("the engine refused convoy `{launch}`: {refusal:?}")),
@@ -529,14 +503,10 @@ impl EngineConvoys for ConvoyEngine {
     async fn deliver(&self, convoy: &ConvoyRecord, disposition: &str, evidence: &SettlementEvidence) -> Result<Delivery, String> {
         let convoys = Arc::clone(&self.convoys);
         let (name, now, disposition, evidence) = (convoy.name.clone(), self.now(), disposition.to_owned(), evidence.clone());
-        let delivered = tokio::task::spawn_blocking(carry(move || convoys.deliver(&name, now, &disposition, evidence)))
+        tokio::task::spawn_blocking(carry(move || convoys.deliver(&name, now, &disposition, evidence)))
             .await
             .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        if delivered == Delivery::Delivered {
-            self.changed(&convoy.name);
-        }
-        Ok(delivered)
+            .map_err(|error| error.to_string())
     }
 
     fn delivered(&self, convoy: &ConvoyRecord) -> Option<String> {
@@ -682,10 +652,6 @@ impl EngineConvoys for ConvoyEngine {
             Ok((vec![rename.into()], ()))
         })
         .await
-    }
-
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
-        self.changes.subscribe()
     }
 
     fn memory(&self) -> &flotilla_resources::convoy_records::ConvoyMemory {

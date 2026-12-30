@@ -13,8 +13,13 @@ use tracing::Instrument;
 
 use super::{kind_cursor::KindCursor, reads::StoreReads, watch::EngineWatch};
 
-/// How many changes a slow follower may fall behind by; one that lags reads afresh.
-const CHANGES: usize = 256;
+/// How many changes a follower of the records each crew has its own of may fall behind by. A follower
+/// that lags reads them all afresh, and as sixty convoys start at once the slowest is this far behind.
+pub const EACH_CREW: usize = 256;
+
+/// How many changes a follower of the records crews share, clones and image builds, may fall behind
+/// by: a write of one is rare, and few are written at once.
+pub const SHARED: usize = 32;
 
 /// The changes of the records one port reads from `codes`, each a write of one of them.
 pub struct RecordFeed {
@@ -33,14 +38,15 @@ pub fn written(followed: Followed) -> RecordChange {
 }
 
 impl RecordFeed {
-    /// The feed of the records read from `codes`, each write telling the name written.
-    pub fn new(codes: impl IntoIterator<Item = KindCode>) -> Self {
-        Self::telling(codes, written)
+    /// The feed of the records read from `codes`, each write telling the name written, whose
+    /// followers may fall `behind` changes behind.
+    pub fn new(codes: impl IntoIterator<Item = KindCode>, behind: usize) -> Self {
+        Self::telling(codes, behind, written)
     }
 
-    /// The feed of the records read from `codes`, each write told as `change`.
-    pub fn telling(codes: impl IntoIterator<Item = KindCode>, change: fn(Followed) -> RecordChange) -> Self {
-        let (changes, _held) = held::made("record changes being told", || tokio::sync::broadcast::channel(CHANGES).0);
+    /// [`RecordFeed::new`], with each write told as `change`.
+    pub fn telling(codes: impl IntoIterator<Item = KindCode>, behind: usize, change: fn(Followed) -> RecordChange) -> Self {
+        let (changes, _held) = held::made("record changes being told", || tokio::sync::broadcast::channel(behind).0);
         Self { codes: codes.into_iter().collect(), change, changes, _held }
     }
 
