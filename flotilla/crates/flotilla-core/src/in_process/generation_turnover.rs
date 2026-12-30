@@ -13,7 +13,8 @@ impl InProcessDaemon {
     }
 
     /// Whether the records say environment `env_ref` is released: torn down on purpose, or due to
-    /// be since the vessel it is held for has ended. One lost or failed is not. Its backing is taken down only after that, and its registration goes last.
+    /// be since the vessel it is held for has ended. One lost or failed is not. The records come
+    /// first: only then is its backing taken down, and its registration goes last.
     fn environment_released(&self, env_ref: &str) -> bool {
         let reads = self.lifecycle_reads();
         let Some(environment) = reads.environments().ok().and_then(|environments| environments.find(env_ref).ok().flatten()) else {
@@ -109,12 +110,14 @@ mod tests {
     use crate::testkits::replay::testing::MockRunner;
     use async_trait::async_trait;
     use flotilla_config::ConfigStore;
+    use flotilla_daemon_api::daemon::DaemonHandle;
     use flotilla_discovery_api::EnvironmentAssertion;
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_environment::environment::ProvisionedEnvironment;
     use flotilla_environment::environment::ProvisionedMount;
     use flotilla_protocol::{qualified_path::HostId, EnvironmentId, HostName, ImageId};
     use flotilla_provider_runtime::CommandRunner;
+    use flotilla_provisioning::engine::reads::{LifecycleReadPort, StoreReads};
     use flotilla_resources::{
         terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords},
         ConditionValue,
@@ -250,8 +253,14 @@ mod tests {
         (daemon, directory)
     }
 
-    async fn daemon_and_records_with_unadopted_vessel(
-    ) -> (Arc<InProcessDaemon>, tempfile::TempDir, flotilla_provisioning_testkit::EnvironmentFixture) {
+    /// The records of `vessel-env` and of the vessel launch it is held for.
+    struct Records {
+        environments: flotilla_provisioning_testkit::EnvironmentFixture,
+        vessels: flotilla_provisioning_testkit::VesselsFixture,
+        launch: String,
+    }
+
+    async fn daemon_and_records_with_unadopted_vessel() -> (Arc<InProcessDaemon>, tempfile::TempDir, Records) {
         let directory = tempfile::tempdir().expect("config");
         std::fs::write(directory.path().join("daemon.toml"), "machine_id = \"cleat-roll-test\"\n").expect("daemon identity");
         let daemon =
@@ -262,12 +271,18 @@ mod tests {
         }}))
         .expect("stored Docker spec");
         let environments = flotilla_provisioning_testkit::EnvironmentFixture::default();
-        environments.request("vessel-env", &spec, None);
+        let vessels = flotilla_provisioning_testkit::VesselsFixture::over("home", Arc::clone(&environments.store));
+        let launch = vessels.request("convoy", "work", "host");
+        environments.request("vessel-env", &spec, Some(&launch));
+        vessels.ready(&launch, "vessel-env");
         let terminals = flotilla_provisioning_testkit::TerminalsFixture::over("home", Arc::clone(&environments.store));
         running_session(&terminals, "coder", Some("work-vessel"), "vessel-env", "/var/lib/flotilla/cleat", "default@1");
-        let environments = environments.serving_terminals(Arc::clone(&terminals.terminals) as Arc<dyn TerminalRecords>);
-        daemon.install_lifecycle_reads(environments.reads.clone()).expect("engine reads");
-        (daemon, directory, environments)
+        let reads = LifecycleReadPort::new(StoreReads::new(Arc::clone(&environments.store)), "home".into())
+            .with_environments(environments.environments.clone())
+            .with_vessels(vessels.vessels.clone())
+            .with_terminals(terminals.terminals.clone());
+        daemon.install_lifecycle_reads(Arc::new(reads)).expect("engine reads");
+        (daemon, directory, Records { environments, vessels, launch })
     }
 
     /// A tool session `name` running in `env_ref` for `vessel`, its cleat daemon `daemon` under
@@ -341,8 +356,8 @@ mod tests {
     // environment is released, so it is no unreachable runner.
     #[tokio::test(start_paused = true)]
     async fn a_released_vessel_whose_session_is_still_recorded_is_no_error() {
-        let (daemon, directory, environments) = daemon_and_records_with_unadopted_vessel().await;
-        environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
+        let (daemon, directory, records) = daemon_and_records_with_unadopted_vessel().await;
+        records.environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
         let report = daemon
             .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
             .await
@@ -350,11 +365,43 @@ mod tests {
         assert!(!report.errors.iter().any(|error| error.contains("runner unavailable")), "{:?}", report.errors);
     }
 
+    // A crew's relaunch replaces its vessel: the vessel's launch ends first, while its environment
+    // still reads live and is still registered.
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_vessel_is_gone_before_its_environment_is() {
+        let (daemon, directory, records) = daemon_and_records_with_unadopted_vessel().await;
+        adopt_vessel_env(&daemon);
+        records.vessels.step(&records.launch, flotilla_resources::vessel_records::VesselStep::Replaced);
+        let report = daemon
+            .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
+            .await
+            .expect("report");
+        assert!(!report.attempts.iter().any(|attempt| attempt.environment == "vessel-env"), "{:?}", report.attempts);
+        assert!(report.information.iter().any(|line| line == "work-vessel: vessel gone, released during the turnover"));
+    }
+
+    // A post-install already accepted ends, its diagnostics written, before the daemon stops.
+    #[tokio::test(start_paused = true)]
+    async fn the_daemon_stops_only_after_an_accepted_post_install() {
+        let (daemon, directory) = daemon_with_unadopted_vessel().await;
+        let diagnostics = directory.path().join("diagnostics");
+        daemon.begin_environment_adoption();
+        let action = flotilla_protocol::CommandAction::FleetPostInstall {
+            cleat_bin: "/missing/release/bin/cleat".into(),
+            generation: "gen".into(),
+            diagnostics_dir: diagnostics.clone(),
+        };
+        daemon.execute(flotilla_protocol::Command::builder().action(action).build()).await.expect("accepted");
+        assert!(!diagnostics.exists(), "accepted while adoption is still pending");
+        daemon.stop().await;
+        assert_eq!(std::fs::read_dir(&diagnostics).expect("diagnostics").count(), 1);
+    }
+
     // One whose backing vanished was not released: its sessions are lost, and the report says so.
     #[tokio::test(start_paused = true)]
     async fn a_lost_vessel_whose_session_is_still_recorded_is_an_error() {
-        let (daemon, directory, environments) = daemon_and_records_with_unadopted_vessel().await;
-        environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Lost("container"));
+        let (daemon, directory, records) = daemon_and_records_with_unadopted_vessel().await;
+        records.environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Lost("container"));
         let report = daemon
             .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
             .await
@@ -365,9 +412,9 @@ mod tests {
     // Its registration outlives its release while its backing is taken down.
     #[tokio::test(start_paused = true)]
     async fn a_released_vessel_still_registered_is_reported_gone() {
-        let (daemon, directory, environments) = daemon_and_records_with_unadopted_vessel().await;
+        let (daemon, directory, records) = daemon_and_records_with_unadopted_vessel().await;
         adopt_vessel_env(&daemon);
-        environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
+        records.environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
         let report = daemon
             .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
             .await
