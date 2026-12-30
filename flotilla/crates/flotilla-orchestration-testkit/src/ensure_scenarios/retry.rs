@@ -173,7 +173,7 @@ pub async fn resolved_default_branch_dependency_change_retries_admission_before_
         .expect("require discovered default branch");
 
     let refusal = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("unresolved default branch refuses admission");
-    assert!(refusal.contains("no resolved default branch"), "{refusal}");
+    assert!(refusal.contains("still being looked up"), "{refusal}");
     let refused = quartermaster(&daemon).await;
     assert_eq!(refused.strikes, 0);
     assert!(refused.next_attempt.is_some());

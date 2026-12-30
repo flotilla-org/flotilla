@@ -68,6 +68,7 @@ pub use dispatch_weights::{
     convoy_features, AtLimit, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, FeatureRow, FeatureSource,
     HarnessWeights, Weight,
 };
+pub mod default_branch_lookups;
 pub mod discovered_checkouts;
 pub use digest::{digest_bucket, DIGEST_FANOUT};
 pub mod clone_records;
