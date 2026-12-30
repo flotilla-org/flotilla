@@ -293,14 +293,25 @@ pub const Client = struct {
     pub fn close(self: *Client) void {
         c.ft_input_client_close(self.handle);
     }
+    /// Sends with no outcome yet, not counting those a reset cancelled.
+    pub fn unsettled(self: *const Client) u64 {
+        return c.ft_input_client_unsettled(self.handle);
+    }
+    /// Lets the source finish what was sent, then closes; one limit covers both.
     /// Close an unadopted setup owner too: destruction alone does not confirm
-    /// remote cleanup. The caller reports false/error before releasing it.
+    /// remote cleanup. The caller reports false/error, and anything still
+    /// `unsettled`, before releasing it.
     pub fn closeAndWait(self: *Client, timeout_ns: u64) !bool {
         const os = @import("platform");
-        self.close();
+        c.ft_input_client_finish(self.handle);
         const deadline = os.time.nanoTimestamp() + timeout_ns;
         while (os.time.nanoTimestamp() < deadline) {
-            while (try self.poll()) |status| if (status == .closed) return status.closed.clean;
+            while (try self.poll()) |status| switch (status) {
+                .closed => |result| return result.clean,
+                .completed => |result| if (result.outcome != .executed) std.log.warn("Jackstay input sequence={d} outcome={s}", .{ result.sequence, @tagName(result.outcome) }),
+                .refused => |result| std.log.warn("Jackstay input sequence={d} refused={d}", .{ result.sequence, result.result }),
+                .reset, .coalesced => {},
+            };
             os.time.sleep(std.time.ns_per_ms);
         }
         return false;

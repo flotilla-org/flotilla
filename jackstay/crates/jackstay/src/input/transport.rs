@@ -153,6 +153,29 @@ struct ClientState {
     alive: bool,
     closing: bool,
     resetting: bool,
+    /// Accepted sends with no outcome yet, and the last send a reset cancelled.
+    unsettled: u64,
+    cancelled: u64,
+    /// Close once nothing is unsettled.
+    finishing: bool,
+}
+impl ClientState {
+    fn close(&mut self) {
+        self.closing = true;
+        self.queue.clear();
+        self.bytes = 0;
+        self.queue.push_back(Wire::Close);
+    }
+    /// Count the outcomes in a reply as it arrives, whenever the owner polls it.
+    fn settle(&mut self, status: &Status) {
+        let settled = match status {
+            Status::Completed { sequence, .. } | Status::Rejected { sequence, .. } => u64::from(*sequence > self.cancelled),
+            // While a reset is pending these are motions it already cancelled.
+            Status::Coalesced { count } if !self.resetting => *count,
+            _ => 0,
+        };
+        self.unsettled = self.unsettled.saturating_sub(settled);
+    }
 }
 #[derive(Debug)]
 pub enum ConnectError {
@@ -210,6 +233,9 @@ impl Client {
             alive: true,
             closing: false,
             resetting: false,
+            unsettled: 0,
+            cancelled: 0,
+            finishing: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -236,7 +262,7 @@ impl Client {
     }
     pub fn send(&self, event: Event) -> Result<u64, Error> {
         let mut s = self.state.lock().unwrap();
-        if !s.alive || s.closing {
+        if !s.alive || s.closing || s.finishing {
             return Err(Error::Closed);
         }
         if s.resetting {
@@ -252,26 +278,42 @@ impl Client {
         let sequence = s.sequence;
         let epoch = s.welcome.epoch;
         s.bytes += event.bytes();
+        s.unsettled += 1;
         s.queue.push_back(Wire::Submit { epoch, sequence, event });
         Ok(sequence)
     }
     pub fn reset(&self) -> Result<(), Error> {
         let mut s = self.state.lock().unwrap();
-        if !s.alive || s.closing {
+        if !s.alive || s.closing || s.finishing {
             return Err(Error::Closed);
         }
         s.queue.clear();
         s.bytes = 0;
+        s.cancelled = s.sequence;
+        s.unsettled = 0;
         s.queue.push_back(Wire::Reset);
         s.resetting = true;
         Ok(())
     }
+    /// Ends the session at once, cancelling whatever the executor has not run.
     pub fn close(&self) {
+        self.state.lock().unwrap().close();
+    }
+    /// Ends the session once every accepted send has an outcome. Refuses further
+    /// sends, and returns at once: poll until [`Status::Closed`]. It has no time
+    /// limit of its own. An executor that has stopped keeps the session open until
+    /// the owner calls [`Client::close`] or drops the client.
+    pub fn finish(&self) {
         let mut s = self.state.lock().unwrap();
-        s.closing = true;
-        s.queue.clear();
-        s.bytes = 0;
-        s.queue.push_back(Wire::Close);
+        s.finishing = true;
+        if s.alive && !s.closing && s.unsettled == 0 {
+            s.close();
+        }
+    }
+    /// Accepted sends with no outcome yet. Those cancelled by [`Client::reset`] do
+    /// not count. Once the session has ended, these are lost.
+    pub fn unsettled(&self) -> u64 {
+        self.state.lock().unwrap().unsettled
     }
     pub fn poll(&self) -> Option<Status> {
         self.state.lock().unwrap().status.pop_front()
@@ -332,6 +374,10 @@ fn drive_client(
                 Wire::Heartbeat => {}
                 Wire::Reply(status) => {
                     let mut s = state.lock().unwrap();
+                    s.settle(&status);
+                    if s.finishing && !s.closing && s.unsettled == 0 {
+                        s.close();
+                    }
                     if let Status::Reset { epoch, geometry } = &status {
                         s.resetting = false;
                         s.welcome.epoch = *epoch;
@@ -343,7 +389,8 @@ fn drive_client(
                     if s.status.back_mut().is_some_and(|pending| pending.merge_coalesced(&status)) {
                         continue;
                     }
-                    if s.status.len() >= s.welcome.config.max_events * 2 + 4 {
+                    // A finishing client's results are bounded by what it has sent.
+                    if !s.finishing && s.status.len() >= s.welcome.config.max_events * 2 + 4 {
                         return Err(io::Error::other("unconsumed input results"));
                     }
                     s.status.push_back(status);
@@ -430,6 +477,9 @@ mod tests {
             alive: true,
             closing: true,
             resetting: false,
+            unsettled: 0,
+            cancelled: 0,
+            finishing: false,
         }));
         let heartbeat = Instant::now() - Duration::from_secs(2);
         drive_client(wire, state.clone(), Arc::new(AtomicBool::new(false)), &SystemClock, heartbeat).unwrap();

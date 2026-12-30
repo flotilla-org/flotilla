@@ -723,6 +723,20 @@ pub unsafe extern "C" fn ft_input_client_close(client: *mut FtInputClient) {
     }
 }
 /// # Safety
+/// Client is null or live; destruction cannot race this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ft_input_client_finish(client: *mut FtInputClient) {
+    if let Some(c) = unsafe { client.as_ref() } {
+        c.0.finish();
+    }
+}
+/// # Safety
+/// Client is null or live; destruction cannot race this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ft_input_client_unsettled(client: *const FtInputClient) -> u64 {
+    unsafe { client.as_ref() }.map_or(0, |c| c.0.unsettled())
+}
+/// # Safety
 /// Slot is writable and exclusively owns its client handle, or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ft_input_client_destroy(client: *mut *mut FtInputClient) {

@@ -105,6 +105,40 @@ test "presenter exit delivers input the source has not executed yet" {
     try f.finish();
 }
 
+test "presenter exit leaves input cancelled by focus loss cancelled" {
+    var f = try Fixture.init();
+    try f.model.feed("ab");
+    try f.controller.pump(&f.model);
+    try f.model.feed("\x1b[O");
+    try f.controller.pump(&f.model);
+    try std.testing.expect(f.controller.resetting);
+    try std.testing.expectEqual(@as(u64, 0), f.controller.client.unsettled());
+    var source = LateSource{ .target = &f.target };
+    try source.close(&f, 30 * std.time.ns_per_s);
+    try std.testing.expectEqual(@as(usize, 0), source.texts + source.keys);
+    try std.testing.expect(f.controller.clean);
+    try f.finish();
+}
+
+test "presenter exit gives up on a stopped source and counts what was lost" {
+    var f = try Fixture.init();
+    try f.model.feed("ab");
+    try f.controller.pump(&f.model);
+    const start = os.time.nanoTimestamp();
+    f.controller.finish(200 * std.time.ns_per_ms);
+    try std.testing.expect(os.time.nanoTimestamp() - start >= 200 * std.time.ns_per_ms);
+    try std.testing.expect(!f.controller.clean);
+    try std.testing.expectEqual(@as(u64, 6), f.controller.client.unsettled());
+    f.controller.deinit();
+    f.server.deinit();
+    while (try f.target.next()) |value| {
+        var work = value;
+        try work.complete(.executed);
+    }
+    try f.target.deinit();
+    f.model.deinit();
+}
+
 test "presenter sends logical keys and intact UTF8 text with separate execution results" {
     var f = try Fixture.init();
     try f.model.feed("\xc3");

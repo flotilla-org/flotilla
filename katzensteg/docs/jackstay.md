@@ -254,8 +254,10 @@ Input disconnect disables forwarding while leaving video running. If media
 attachment fails, or setup is abandoned, any admitted input owner is explicitly
 closed and polled before destruction.
 
-Closing the presenter requests cleanup and polls for confirmation for up to two
-seconds; expiration logs an unconfirmed outcome. Destruction never proves remote
+Closing the presenter lets the source finish the input already sent, then requests
+cleanup and polls for confirmation, all within two seconds. It logs how many sent
+events have no outcome, and an unconfirmed cleanup. Input cancelled by focus loss
+stays cancelled. Destruction never proves remote
 cleanup. A host shutdown during a stalled handshake may force process exit under
 the existing host/launcher grace deadline because the handshake cannot be cancelled.
 Once the handshake finishes, stalled media attachment remains cancellable. A forced
