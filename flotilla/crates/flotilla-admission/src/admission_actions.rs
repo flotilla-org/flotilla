@@ -27,6 +27,7 @@ use crate::convoy_ensure::ConvoyEnsureAdmission;
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
 use crate::project_ops::ProjectService;
+use crate::project_ops::RepositoriesNotReady;
 use crate::reconcilers::convoy_ensure::EnsureReconciler;
 use crate::support::{
     adopted_checkout_spec, parse_and_validate_workflow_template_yaml, parse_project_yaml, placement_target_host, AdoptedCheckoutRequest,
@@ -233,18 +234,9 @@ impl AdmissionActions<'_> {
                     return Ok(id);
                 }
             };
-            let repositories = match super::project_ops::snapshot_named_project_repositories(
-                &*kinds.projects,
-                &*kinds.repositories,
-                &*kinds.forges,
-                &namespace,
-                project_ref,
-                None,
-            )
-            .await
-            {
+            let repositories = match self.admission.snapshot_project_repositories(&namespace, project_ref, None).await {
                 Ok(repositories) => repositories,
-                Err(message) => {
+                Err(RepositoriesNotReady { message, .. }) => {
                     self.finish_admission(id, empty_identity, CommandValue::Error { message });
                     return Ok(id);
                 }

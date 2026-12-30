@@ -456,7 +456,14 @@ impl<'a> RequestDispatcher<'a> {
                 Ok(principal_ref) => {
                     let mut caller = self.caller.clone();
                     caller.principal_ref = principal_ref.unwrap_or_else(|| self.caller.principal_ref.clone());
-                    let start = matches!(command.action, CommandAction::ConvoyStart { .. });
+                    // What may wait before it admits a convoy, and admits none once its caller has gone.
+                    let start = matches!(
+                        command.action,
+                        CommandAction::ConvoyStart { .. }
+                            | CommandAction::ConvoyCreate { .. }
+                            | CommandAction::ConvoyEnsureRoll { .. }
+                            | CommandAction::ResourceReconcileNow { .. }
+                    );
                     let execute = self.remote_command_router.dispatch_execute_for_caller_typed(command, Some(caller.clone()));
                     match self.daemon.execute_keyed(request_key.as_deref(), Some(&caller), execute).await {
                         Ok(command_id) => {
