@@ -205,10 +205,7 @@ internal void
 uishell_overview_diagnostic_set_user(String8 name, String8 value)
 {
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  if(user == &cfg_nil_node) { return; }
-  if(value.size == 0) { cfg_node_release(rd_state->cfg, cfg_node_child_from_string(user, name)); return; }
-  CFG_Node *node = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, name);
-  cfg_node_new_replacef(rd_state->cfg, node, "%S", value);
+  rd_cfg_setting_write(user, name, value);
 }
 
 internal B32

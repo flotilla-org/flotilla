@@ -797,3 +797,10 @@ impl From<IntentReceipt> for Receipt {
         }
     }
 }
+
+/// A command and the keys that run it, such as `ctrl+shift+p`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+pub struct Shortcut {
+    pub command: String,
+    pub keys: String,
+}

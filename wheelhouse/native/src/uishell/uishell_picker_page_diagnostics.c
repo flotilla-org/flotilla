@@ -691,7 +691,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     for EachElement(t, themes) for EachElement(wi, widths) for(U32 shot = 0; shot < UIShell_PickerShot_COUNT; shot += 1)
     {
       Temp scratch = scratch_begin(&arena, 1);
-      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (CFG_NodePtrList){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->dim = v2f32(widths[wi], wi == 0 ? 1240 : 900);
       B32 made = uishell_picker_diag_state(d, shot);
       uishell_picker_diag_frames(d, 40);

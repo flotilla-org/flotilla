@@ -65,8 +65,7 @@ uishell_overview_clock_ms(UIShell_SidebarState *state)
 internal U32
 uishell_overview_view_mode_setting(void)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  String8 value = cfg_node_child_from_string(user, str8_lit("overview_view_mode"))->first->string;
+  String8 value = rd_user_setting(str8_lit("overview_view_mode"));
   return str8_match(value, str8_lit("grid"), StringMatchFlag_CaseInsensitive) ? WHEELHOUSE_OVERVIEW_GRID : WHEELHOUSE_OVERVIEW_ROWS;
 }
 
@@ -82,8 +81,7 @@ uishell_overview_set_view_mode_setting(U32 view_mode)
 {
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
   if(user == &cfg_nil_node) { return 0; }
-  CFG_Node *node = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("overview_view_mode"));
-  cfg_node_new_replacef(rd_state->cfg, node, "%s", view_mode == WHEELHOUSE_OVERVIEW_GRID ? "grid" : "rows");
+  rd_cfg_setting_write(user, str8_lit("overview_view_mode"), view_mode == WHEELHOUSE_OVERVIEW_GRID ? str8_lit("grid") : str8_lit("rows"));
   return 1;
 }
 
@@ -92,8 +90,7 @@ uishell_overview_set_view_mode_setting(U32 view_mode)
 internal U32
 uishell_overview_grid_packing_setting(void)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  String8 value = cfg_node_child_from_string(user, str8_lit("overview_grid_packing"))->first->string;
+  String8 value = rd_user_setting(str8_lit("overview_grid_packing"));
   return str8_match(value, str8_lit("treemap"), StringMatchFlag_CaseInsensitive) ? WHEELHOUSE_OVERVIEW_TREEMAP : WHEELHOUSE_OVERVIEW_SHELVES;
 }
 
@@ -102,10 +99,8 @@ uishell_overview_grid_packing_setting(void)
 internal F64
 uishell_overview_readable_width_setting(void)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  String8 value = cfg_node_child_from_string(user, str8_lit("overview_readable_tile_width"))->first->string;
-  F64 width = value.size != 0 ? f64_from_str8(value) : 160.0;
-  return width > 0 ? width : 0;
+  WheelhouseSettingQuery query = rd_setting_query_from_cfg(str8_lit("overview_readable_tile_width"), rd_user_cfg());
+  return rd_setting_read(&query, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
 internal B32

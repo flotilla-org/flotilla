@@ -570,7 +570,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
     CFG_Binding binding = n->v->binding;
     B32 rebinding_active_for_this_binding = (rd_state->bind_change_active &&
                                              str8_match(rd_state->bind_change_cmd_name, name, 0) &&
-                                             n->v->cfg_id == rd_state->bind_change_binding_id);
+                                             MemoryMatchStruct(&binding, &rd_state->bind_change_binding));
     
     //- rjf: grab all conflicts
     B32 has_conflicts = 0;
@@ -635,7 +635,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
           arena_clear(rd_state->bind_change_arena);
           rd_state->bind_change_active = 1;
           rd_state->bind_change_cmd_name = push_str8_copy(rd_state->bind_change_arena, name);
-          rd_state->bind_change_binding_id = n->v->cfg_id;
+          rd_state->bind_change_binding = binding;
         }
       }
       else if(rd_state->bind_change_active && ui_clicked(sig))
@@ -667,7 +667,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
       UI_Signal sig = rd_icon_button(RD_IconKind_X, 0, str8_lit("###delete_binding"));
       if(ui_clicked(sig))
       {
-        cfg_node_release(rd_state->cfg, cfg_node_from_id(rd_state->bind_change_binding_id));
+        rd_shortcut_change(name, binding, (CFG_Binding){0});
         rd_state->bind_change_active = 0;
       }
     }
@@ -678,7 +678,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
   {
     B32 adding_new_binding = (rd_state->bind_change_active &&
                               str8_match(rd_state->bind_change_cmd_name, name, 0) &&
-                              rd_state->bind_change_binding_id == 0);
+                              rd_state->bind_change_binding.key == WM_Key_Null);
     ui_spacer(ui_em(1.f, 1.f));
     RD_Font(RD_FontSlot_Icons) UI_TagF(adding_new_binding ? "pop" : "") UI_CornerRadius(ui_top_font_size()*0.5f)
     {
@@ -700,7 +700,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
           arena_clear(rd_state->bind_change_arena);
           rd_state->bind_change_active = 1;
           rd_state->bind_change_cmd_name = push_str8_copy(rd_state->bind_change_arena, name);
-          rd_state->bind_change_binding_id = 0;
+          rd_state->bind_change_binding = (CFG_Binding){0};
         }
         else if(adding_new_binding && ui_clicked(sig))
         {

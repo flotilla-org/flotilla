@@ -16,6 +16,14 @@ struct UIShell_Dashboard
   // Presentation State there: its windows, with their workspaces.
   String8 device_dir;
   String8 presentation_path;
+  // The person's settings, the same for every Dashboard (uishell_you.c).
+  String8 you_path;
+  B32 you_is_open;
+  // What of the user file is this device's settings, as it was last read or
+  // written: it is only written once they change.
+  Arena *user_file_arena;
+  String8 user_file_path;
+  String8 user_file_settings;
   // Whether its ID and "last opened" are written yet.
   B32 identity_saved;
   // The windows a user file saved before Dashboards, written back to it

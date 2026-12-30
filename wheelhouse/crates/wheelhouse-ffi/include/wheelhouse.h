@@ -615,6 +615,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_LIST_FILE 6
 
+// Something to say about the rows after it, which does nothing.
+#define WHEELHOUSE_LIST_NOTICE 7
+
 // How a row's value is shown and changed.
 #define WHEELHOUSE_LIST_NO_CONTROL 0
 
@@ -632,6 +635,14 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // The host supplies the action, under the name `host`.
 #define WHEELHOUSE_LIST_HOST_ACTION 5
+
+// What a setting's row can do about this device differing: nothing, get a
+// value of its own here, or go back to the same as everywhere.
+#define WHEELHOUSE_LIST_HERE_NOTHING 0
+
+#define WHEELHOUSE_LIST_HERE_CAN_DIFFER 1
+
+#define WHEELHOUSE_LIST_HERE_DIFFERS 2
 
 // A local edit's kind; WheelhouseLocalIntent says which fields each reads.
 #define WHEELHOUSE_LOCAL_ADD_SECTION 0
@@ -1096,11 +1107,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_SETTING_WINDOW 3
 
-#define WHEELHOUSE_SETTING_USER 4
+// This device, for all the person's windows.
+#define WHEELHOUSE_SETTING_DEVICE 4
 
-#define WHEELHOUSE_SETTING_PROJECT 5
+// What the person changed, which WheelhouseSettings holds: `saved` has
+// nothing of theirs.
+#define WHEELHOUSE_SETTING_YOU 5
 
-#define WHEELHOUSE_SETTING_LEVELS 6
+#define WHEELHOUSE_SETTING_PROJECT 6
+
+#define WHEELHOUSE_SETTING_LEVELS 7
 
 // The type a setting is read as.
 #define WHEELHOUSE_SETTING_SWITCH 0
@@ -1110,6 +1126,24 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_SETTING_AMOUNT 2
 
 #define WHEELHOUSE_SETTING_TEXT 3
+
+// Nothing changed: the value isn't of the setting's type.
+#define WHEELHOUSE_WRITTEN_NOWHERE 0
+
+// The person's settings have it.
+#define WHEELHOUSE_WRITTEN_YOU 1
+
+// It is this device's, for the host to save.
+#define WHEELHOUSE_WRITTEN_DEVICE 2
+
+// The modifiers held with a shortcut's key.
+#define WHEELHOUSE_MODIFIER_CTRL 1
+
+#define WHEELHOUSE_MODIFIER_SHIFT 2
+
+#define WHEELHOUSE_MODIFIER_ALT 4
+
+#define WHEELHOUSE_MODIFIER_SUPER 8
 
 // A View Spec's content: a local command (argv when argc is nonzero, else
 // the shell line in command; optional cwd).
@@ -2528,7 +2562,7 @@ typedef struct {
   WheelhouseText name;
   // The View's kind.
   WheelhouseText kind;
-  // The user's `look`, as saved.
+  // This device's own `look`, if it has one.
   WheelhouseText look;
   // By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
   WheelhouseText saved[WHEELHOUSE_SETTING_LEVELS];
@@ -2563,6 +2597,10 @@ typedef struct {
   // What an editor of the value starts with.
   WheelhouseText typed;
   WheelhouseText host;
+  // Where its value comes from: "This device", "You", "Default".
+  WheelhouseText from;
+  // WHEELHOUSE_LIST_HERE_NOTHING to _DIFFERS.
+  uint32_t here;
   float along;
   uint32_t depth;
   // A folder whose contents are listed under it.
@@ -3260,12 +3298,33 @@ typedef struct {
   uint32_t on;
   uint64_t count;
   float amount;
-  // As saved, or a default, which lives as long as the library.
+  // As saved, which for the person's own lives until it changes; or a
+  // default, which lives as long as the library.
   WheelhouseText text;
   // Set the first time a saved value can't be read, when `value` is the
   // default instead: what to tell the user. It lives until the next read.
   WheelhouseText message;
 } WheelhouseSettingValue;
+
+// A command and the keys that run it.
+typedef struct {
+  WheelhouseText command;
+  // The key's name, such as `page_up`.
+  WheelhouseText key;
+  uint32_t modifiers;
+} WheelhouseShortcut;
+
+// A setting an older file has: its name and what it saved.
+typedef struct {
+  WheelhouseText name;
+  WheelhouseText value;
+} WheelhouseOldSetting;
+
+// A theme color an older file has: its tags, and its value as 0xrrggbbaa.
+typedef struct {
+  WheelhouseText tags;
+  uint32_t value;
+} WheelhouseOldColor;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -5039,8 +5098,10 @@ uint32_t wheelhouse_list_file(WheelhouseList *h,
                               WheelhouseText needle,
                               uint32_t depth);
 
-// Adds the settings of `scope` that are shown, for `owner`.
+// Adds the settings of `scope` that are shown, for `owner`, with what the
+// person changed from `settings`.
 void wheelhouse_list_settings(WheelhouseList *h,
+                              const WheelhouseSettings *settings,
                               WheelhouseText scope,
                               uint64_t owner,
                               WheelhouseListSaved saved,
@@ -5049,6 +5110,7 @@ void wheelhouse_list_settings(WheelhouseList *h,
 // Adds an amount declared in C code, as a setting. `range` is its least and
 // greatest, or NULL.
 void wheelhouse_list_declared(WheelhouseList *h,
+                              const WheelhouseSettings *settings,
                               const WheelhouseListItem *add,
                               float default_,
                               const float *range,
@@ -5993,8 +6055,9 @@ uint32_t wheelhouse_rich_text_reveal(WheelhouseRichText *h,
                                      uint32_t byte,
                                      char **error_out);
 
-// Reads settings, and remembers which saved values it has said it can't
-// read. Free it with wheelhouse_settings_free.
+// Reads settings, holds "You" (what a person changed, the same on every
+// device), and remembers which saved values it has said it can't read. Free
+// it with wheelhouse_settings_free.
 WheelhouseSettings *wheelhouse_settings_new(void);
 
 void wheelhouse_settings_free(WheelhouseSettings *h);
@@ -6009,6 +6072,74 @@ uint32_t wheelhouse_setting_read(WheelhouseSettings *h,
 
 // Whether `name` in `scope` holds a path.
 uint32_t wheelhouse_setting_is_path(WheelhouseText scope, WheelhouseText name);
+
+// Whether the user's setting `name` is this device's alone, not the person's.
+uint32_t wheelhouse_setting_is_devices(WheelhouseText name);
+
+// What the person changed `name` to, or empty. It lives until it changes.
+WheelhouseText wheelhouse_setting_yours(const WheelhouseSettings *h, WheelhouseText name);
+
+// Gives the user's setting `name` a value; an empty one goes back to what it
+// has without. `differs`: this device already has its own. Returns where it
+// went, a WHEELHOUSE_WRITTEN_NOWHERE to _DEVICE.
+uint32_t wheelhouse_setting_write(WheelhouseSettings *h,
+                                  WheelhouseText name,
+                                  WheelhouseText value,
+                                  uint32_t differs);
+
+// Moves whenever what the person changed does.
+uint64_t wheelhouse_you_generation(const WheelhouseSettings *h);
+
+// Starts from what the person's file holds: `text`, or NULL where there is
+// no file.
+void wheelhouse_you_load(WheelhouseSettings *h, const WheelhouseText *text);
+
+// What is wrong in the file, by line, naming it `file`; or empty. It lives
+// until the next call.
+WheelhouseText wheelhouse_you_report(WheelhouseSettings *h, WheelhouseText file);
+
+// Whether there is anything to write to the file.
+uint32_t wheelhouse_you_unsaved(const WheelhouseSettings *h);
+
+// What to write to the file, given what it holds now (NULL where there is
+// none): returns 0 for nothing, and for a file with a mistake in it. Free
+// `out` with wheelhouse_bytes_free, and say so with wheelhouse_you_saved
+// once it is written.
+uint32_t wheelhouse_you_save(WheelhouseSettings *h,
+                             const WheelhouseText *now,
+                             WheelhouseBytes *out);
+
+void wheelhouse_you_saved(WheelhouseSettings *h, WheelhouseText text);
+
+// A theme color the person changed: its tags, and its value as 0xrrggbbaa.
+// Returns 0 past the last.
+uint32_t wheelhouse_you_color(const WheelhouseSettings *h,
+                              size_t index,
+                              WheelhouseText *tags,
+                              uint32_t *value);
+
+// The shortcut at `index`: where two commands have the same keys, the first
+// has them. Returns 0 past the last. Its texts live until one changes.
+uint32_t wheelhouse_shortcut(const WheelhouseSettings *h, size_t index, WheelhouseShortcut *out);
+
+// Changes one of `command`'s shortcuts from `was` to `now`: NULL for `was`
+// adds one, NULL for `now` removes one.
+void wheelhouse_shortcut_change(WheelhouseSettings *h,
+                                WheelhouseText command,
+                                const WheelhouseShortcut *was,
+                                const WheelhouseShortcut *now);
+
+void wheelhouse_shortcuts_reset(WheelhouseSettings *h);
+
+// Reads an older file's settings into the person's, once: what differs from
+// the defaults.
+void wheelhouse_you_import(WheelhouseSettings *h,
+                           const WheelhouseOldSetting *settings,
+                           size_t setting_count,
+                           const WheelhouseOldColor *colors,
+                           size_t color_count,
+                           const WheelhouseShortcut *shortcuts,
+                           size_t shortcut_count);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,

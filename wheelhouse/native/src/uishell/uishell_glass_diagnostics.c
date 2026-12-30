@@ -22,17 +22,7 @@ uishell_glass_frames(U64 count)
 internal void
 uishell_glass_set_user(String8 key, String8 value)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *node = cfg_node_child_from_string(user, key);
-  if(value.size == 0)
-  {
-    cfg_node_release(rd_state->cfg, node);
-  }
-  else
-  {
-    if(node == &cfg_nil_node) { node = cfg_node_new(rd_state->cfg, user, key); }
-    cfg_node_new_replace(rd_state->cfg, node, value);
-  }
+  rd_device_setting_write(rd_user_cfg(), key, value);
 }
 
 // A panel that is built, to open its menu.
@@ -178,7 +168,7 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
   ui_select_state(ws->ui);
   ui_ctx_menu_close();
 
-  //- the old keys load as the matching level, and are dropped
+  //- the old keys come over as the matching level, and are left where they are
   {
     struct { char *label; char *text; char *glass; } files[] =
     {
@@ -193,12 +183,16 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
       CFG_Node *root = cfg_node_new(rd_state->cfg, cfg_node_root(), str8_lit("glass_diagnostic_user"));
       CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, str8_zero(), str8_cstring(files[file_idx].text));
       for(CFG_NodePtrNode *n = loaded.first; n != 0; n = n->next) { cfg_node_insert_child(rd_state->cfg, root, root->last, n->v); }
-      rd_glass_migrate_cfg(root);
-      String8 glass = cfg_node_child_from_string(root, str8_lit("glass"))->first->string;
+      WheelhouseSettings *mine = rd_state->settings;
+      rd_state->settings = wheelhouse_settings_new();
+      uishell_you_import(root);
+      String8 glass = push_str8_copy(scratch.arena, uishell_list_string(wheelhouse_setting_yours(rd_state->settings, rd_setting_text(str8_lit("glass")))));
+      wheelhouse_settings_free(rd_state->settings);
+      rd_state->settings = mine;
       B32 pass = (str8_match(glass, str8_cstring(files[file_idx].glass), 0) &&
-                  cfg_node_child_from_string(root, str8_lit("background_blur")) == &cfg_nil_node &&
-                  cfg_node_child_from_string(root, str8_lit("opaque_backgrounds")) == &cfg_nil_node);
-      fprintf(stderr, "%s glass: a config with %s loads as glass \"%.*s\", without the old keys\n",
+                  (cfg_node_child_from_string(root, str8_lit("background_blur")) != &cfg_nil_node ||
+                   cfg_node_child_from_string(root, str8_lit("opaque_backgrounds")) != &cfg_nil_node));
+      fprintf(stderr, "%s glass: a config with %s comes over as glass \"%.*s\", and keeps the old keys\n",
               pass ? "PASS" : "FAIL", files[file_idx].label, str8_varg(glass));
       ok = ok && pass;
       cfg_node_release(rd_state->cfg, root);
