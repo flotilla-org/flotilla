@@ -46,6 +46,11 @@ const RELAYED_REFRESH_FLOOR: Duration = Duration::from_secs(15 * 60);
 /// to replace this cadence.
 const BRANCH_PROBE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
+/// How many confirmed records the leaf engine may fall behind by before it judges every row again.
+/// Each is told of after a write or a read of its own, and with sixty convoys running it was at most
+/// 7 behind.
+const CONFIRMATIONS: usize = 64;
+
 // Deadline arithmetic on the judge path must remain total even for a cadence
 // outside chrono's duration range or an observation near its final timestamp.
 fn cadence_deadline(at: DateTime<Utc>, cadence: Duration) -> DateTime<Utc> {
@@ -209,7 +214,7 @@ impl ChangeRequestRefresher {
         clock: Arc<dyn Clock>,
     ) -> Self {
         let (confirmations, _confirmations_held) =
-            rigging_alloc::held::made("change request confirmations being told", || broadcast::channel(1024).0);
+            rigging_alloc::held::made("change request confirmations being told", || broadcast::channel(CONFIRMATIONS).0);
         Self {
             inner: Arc::new(ChangeRequestRefresherInner {
                 reads,

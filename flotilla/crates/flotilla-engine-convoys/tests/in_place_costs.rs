@@ -288,7 +288,7 @@ async fn provisioned_costs() {
     let live = || rigging_alloc::process().sum().live_bytes();
     let store = busy.service().store();
     let (before, kinds) = (live(), decided_registry().expect("registry"));
-    let views = Views::open(Arc::new(StoreLogSource::new(store, &kinds)), kinds).expect("views");
+    let views = Views::open(Arc::new(StoreLogSource::new(store, &kinds)), Arc::new(kinds)).expect("views");
     println!("the views hold {} bytes", live() - before);
     drop(views);
     let asked: Vec<(String, &str)> = generated::every_unretired().map(|n| (generated::launch(n), generated::home_of(n))).collect();

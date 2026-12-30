@@ -38,8 +38,6 @@ const NAMESPACE: &str = "flotilla";
 struct Recording {
     holds: bool,
     promises: Mutex<Vec<(String, String, PromiseOperation, Actor)>>,
-    /// The engine's change feed, when the test publishes on one.
-    changes: Mutex<Option<tokio::sync::broadcast::Sender<String>>>,
     /// The disposition the engine delivered the convoy with, once it has.
     delivered: Option<String>,
     /// How many times the convoy was delivered.
@@ -102,12 +100,6 @@ impl EngineConvoys for Recording {
     async fn fail(&self, _: &ConvoyRecord, _: &str, reason: &str) -> Result<(), String> {
         self.failures.lock().expect("failures").push(reason.to_owned());
         Ok(())
-    }
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
-        match self.changes.lock().expect("changes").as_ref() {
-            Some(sender) => sender.subscribe(),
-            None => tokio::sync::broadcast::channel(1).1,
-        }
     }
     fn memory(&self) -> &flotilla_resources::convoy_records::ConvoyMemory {
         &self.memory

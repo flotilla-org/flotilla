@@ -74,7 +74,7 @@ pub mod stream;
 pub use error::{Malformed, StoreError, StreamResourceLimit};
 pub use handle::{Hold, HoldTimer, Kept, Reader, StoreGuard, StoreHandle, WaitingFor};
 pub use index::{Keys, Plan, Plans};
-pub use line::{LogCheck, Replayed, StoreOptions, DESCRIPTIONS};
+pub use line::{LogCheck, Replayed, StoreOptions};
 pub use query::{Cursor, Page, MAX_PAGE};
 pub use record::{
     AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, InChange, Loaded, NeedsReceipts, ResourceId, Snapshot, Stamp,

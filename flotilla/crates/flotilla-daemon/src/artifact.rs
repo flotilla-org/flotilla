@@ -17,7 +17,7 @@ use flotilla_resources::{
     crew_sessions::{self, CrewSession},
     lifecycle_reads::LifecycleReads,
     terminal_records::launched,
-    Artifact, ArtifactSpec, InputMeta, ReadWatchEvent, ResourceError, ResourceObject,
+    Artifact, ArtifactSpec, InputMeta, ResourceError, ResourceObject,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
@@ -429,13 +429,8 @@ impl ArtifactService<'_> {
     /// What retention reads, from one listing of every home's artifacts; a blob's last reference
     /// going makes it collectable `grace` later.
     pub(crate) async fn retention(&self, grace: std::time::Duration) -> Result<Retention, String> {
-        let listed = self.artifacts.sources(self.namespace).await;
-        let mut retention = Retention::new(grace);
-        let now = flotilla_resources::clock::now();
-        for item in listed.map_err(|error| error.to_string())? {
-            retention.apply(ReadWatchEvent::Added(item), now);
-        }
-        Ok(retention)
+        let listed = self.artifacts.sources(self.namespace).await.map_err(|error| error.to_string())?;
+        Ok(Retention::of(listed, grace))
     }
 
     /// Refused, naming it, while an artifact held here, at any home, is unreadable.

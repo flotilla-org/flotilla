@@ -63,8 +63,9 @@ use crate::{
 
 pub const INBOX: &str = "inbox";
 
-/// Changes a slow watcher may fall behind by before it reads again.
-const CHANGES: usize = 1024;
+/// Changes a slow watcher may fall behind by before it reads the table again: one pass tells of every
+/// message its writes changed at once, and few passes change as many as this.
+const CHANGES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 enum State {
