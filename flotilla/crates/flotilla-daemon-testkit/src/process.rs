@@ -18,7 +18,8 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_provider_runtime::{execution_context::AccountState, CommandRunner};
 use flotilla_terminal::{
-    TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSize, TerminalSubmission,
+    SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSize,
+    TerminalSubmission,
 };
 use tokio::sync::watch;
 
@@ -114,6 +115,10 @@ impl TerminalPool for Pool {
 
     async fn session_liveness(&self, session: &str) -> Result<TerminalSessionLiveness, String> {
         self.1.run(self.0.session_liveness(session)).await
+    }
+
+    async fn listing(&self) -> Result<SessionListing, String> {
+        self.1.run(self.0.listing()).await
     }
 
     async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {

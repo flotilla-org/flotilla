@@ -224,6 +224,10 @@ impl VesselRecords for CountedVessels {
         self.port().live_on(host, home)
     }
 
+    fn live(&self) -> Result<Vec<VesselRecord>, String> {
+        self.port().live()
+    }
+
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
         self.port().every()
     }

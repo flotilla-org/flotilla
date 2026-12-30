@@ -156,23 +156,28 @@ pub(super) fn tried_again(message: String) -> ProviderFailure {
 /// This host's terminal pools and agent harnesses, as the TerminalSession controller uses them.
 #[async_trait]
 pub trait TerminalProvider: Send + Sync {
+    /// The listings of its pools, each made when first asked for: a reader that hands one value to
+    /// several reads has each pool listed once for them all, and an empty one has it listed anew.
+    type Listings: Default + Send + Sync;
     /// What `launch` still waits for on this host before it can start, such as its brief's
     /// artifact or its environment's adoption; none once it can start.
     async fn launch_waits_for(&self, launch: &TerminalRecord) -> Result<Option<String>, String>;
     /// Starts `launch`'s process: its harness prepared, its credentials delivered, its brief
     /// written.
     async fn launch(&self, launch: &TerminalRecord) -> Result<TerminalLaunched, LaunchFailure>;
-    async fn liveness(&self, launch: &TerminalRecord, session_id: &str) -> Result<TerminalLiveness, String>;
+    /// Whether `launch`'s session runs, as its pool's listing in `pools` shows it.
+    async fn liveness(&self, launch: &TerminalRecord, session_id: &str, pools: &Self::Listings) -> Result<TerminalLiveness, String>;
     /// The exit code an agent launch's process left in its receipt, once it exited.
     async fn exit_code(&self, launch: &TerminalRecord) -> Result<Option<i32>, String>;
     /// Why an agent that exited with `code` failed, if its harness says it did.
     async fn exit_failure(&self, launch: &TerminalRecord, session_id: &str, code: i32) -> Result<Option<String>, String>;
     /// Why an agent's settled screen says it cannot work (a refused credential), if it does.
-    async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<String>, String>;
+    async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str, pools: &Self::Listings) -> Result<Option<String>, String>;
     /// Why `launch`'s crew cannot reach this daemon, if it cannot.
     async fn daemon_reach(&self, launch: &TerminalRecord) -> Result<Option<String>, String>;
     /// Reads `launch`'s screen; none when it cannot be read now.
-    async fn read_screen(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<ScreenReading>, String>;
+    async fn read_screen(&self, launch: &TerminalRecord, session_id: &str, pools: &Self::Listings)
+        -> Result<Option<ScreenReading>, String>;
     /// Waits, within the provider's bound, for a turn already typed into `session_id` to settle.
     async fn settle_turn(&self, session_id: &str);
     async fn kill(&self, launch: &TerminalRecord, session_id: &str) -> Result<(), String>;
@@ -195,8 +200,13 @@ fn transient(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 
-/// What became of a realised launch, or `None` while it runs.
-async fn ended<P: TerminalProvider + ?Sized>(provider: &P, record: &TerminalRecord, session_id: &str) -> Result<Option<Backing>, Cause> {
+/// What became of a realised launch, or `None` while it runs, as `pools` shows its pool.
+async fn ended<P: TerminalProvider + ?Sized>(
+    provider: &P,
+    record: &TerminalRecord,
+    session_id: &str,
+    pools: &P::Listings,
+) -> Result<Option<Backing>, Cause> {
     // An agent's exit is read before its session's liveness: its session can outlive it.
     if record.is_agent() {
         if let Some(code) = provider.exit_code(record).await.map_err(transient)? {
@@ -208,14 +218,14 @@ async fn ended<P: TerminalProvider + ?Sized>(provider: &P, record: &TerminalReco
             }));
         }
     }
-    match provider.liveness(record, session_id).await.map_err(transient)? {
+    match provider.liveness(record, session_id, pools).await.map_err(transient)? {
         TerminalLiveness::Running => {}
         TerminalLiveness::Stopped => return Ok(Some(Backing::Absent { reason: Some(PROCESS_EXITED.into()) })),
         TerminalLiveness::Lost(reason) => return Ok(Some(Backing::Absent { reason: Some(reason) })),
         TerminalLiveness::Unavailable(message) => return Err(transient(message)),
     }
     if record.is_agent() {
-        if let Some(reason) = provider.screen_failure(record, session_id).await.map_err(transient)? {
+        if let Some(reason) = provider.screen_failure(record, session_id, pools).await.map_err(transient)? {
             return Ok(Some(Backing::Failed { reason }));
         }
     }
@@ -317,7 +327,7 @@ where
         let record = self.record(name)?;
         // A launch never started is started now; a realised one is looked at.
         let Some(session_id) = record.session_id().map(str::to_owned) else { return Ok(Backing::Absent { reason: None }) };
-        Ok(ended(&*self.provider, &record, &session_id).await?.unwrap_or(Backing::Present { identity: session_id }))
+        Ok(ended(&*self.provider, &record, &session_id, &Default::default()).await?.unwrap_or(Backing::Present { identity: session_id }))
     }
 
     async fn realise(&self, name: &str, request: &TerminalSessionRequest) -> Result<String, ProviderFailure> {
@@ -569,23 +579,24 @@ where
                 return true;
             }
         };
+        let pools = P::Listings::default();
         for record in records.into_iter().filter(TerminalRecord::is_running) {
             let Some(session_id) = record.session_id().map(str::to_owned) else { continue };
-            match ended(&*self.provider, &record, &session_id).await {
+            match ended(&*self.provider, &record, &session_id, &pools).await {
                 Ok(Some(observed)) => {
                     self.records.observations().forget(&record.name);
                     if self.backings.send(BackingEvent { name: record.name.clone(), observed }).await.is_err() {
                         return false;
                     }
                 }
-                Ok(None) => self.observe(&record, &session_id).await,
+                Ok(None) => self.observe(&record, &session_id, &pools).await,
                 Err(cause) => debug!(launch = %record.name, ?cause, "terminal probe could not tell whether the launch runs"),
             }
         }
         true
     }
 
-    async fn observe(&self, record: &TerminalRecord, session_id: &str) {
+    async fn observe(&self, record: &TerminalRecord, session_id: &str, pools: &P::Listings) {
         match self.provider.daemon_reach(record).await {
             Ok(unreachable) => {
                 self.records.observations().update(&record.name, |observation| observation.daemon_unreachable = unreachable);
@@ -593,7 +604,7 @@ where
             Err(error) => warn!(launch = %record.name, %error, "daemon reach observation failed"),
         }
         let now = flotilla_resources::clock::now();
-        match self.provider.read_screen(record, session_id).await {
+        match self.provider.read_screen(record, session_id, pools).await {
             Ok(Some(reading)) => {
                 let output = self.progress.as_ref().zip(record.crew_id()).zip(reading.output_digest.as_deref());
                 if let Some(((progress, crew), digest)) = output {

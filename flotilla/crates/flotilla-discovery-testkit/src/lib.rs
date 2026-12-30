@@ -11,7 +11,10 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command as ProcessCommand,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, RwLock,
+    },
 };
 
 use async_trait::async_trait;
@@ -863,6 +866,8 @@ pub struct FakeChangeRequest {
 }
 
 pub struct FakeTerminalPool {
+    /// How often its sessions were listed.
+    pub listings: Arc<AtomicUsize>,
     pub sessions: Arc<TokioMutex<Vec<flotilla_terminal::TerminalSession>>>,
     liveness_override: Arc<TokioMutex<Option<Result<TerminalSessionLiveness, String>>>>,
     pub killed: Arc<TokioMutex<Vec<String>>>,
@@ -898,6 +903,7 @@ impl FakeTerminalPool {
 
     pub fn new() -> Self {
         Self {
+            listings: Default::default(),
             sessions: Arc::new(TokioMutex::new(Vec::new())),
             liveness_override: Arc::new(TokioMutex::new(None)),
             killed: Arc::new(TokioMutex::new(Vec::new())),
@@ -943,7 +949,6 @@ impl FakeTerminalPool {
         sessions.push(flotilla_terminal::TerminalSession {
             session_name: session_name.to_string(),
             status: TerminalStatus::Running,
-            command: Some(command.to_string()),
             working_directory: Some(cwd.clone()),
             screen_activity: None,
         });
@@ -964,11 +969,17 @@ impl TerminalPool for FakeTerminalPool {
         })
     }
 
+    async fn listing(&self) -> Result<flotilla_terminal::SessionListing, String> {
+        let unlisted = self.liveness_override.lock().await.clone().unwrap_or(Ok(TerminalSessionLiveness::Stopped))?;
+        Ok(flotilla_terminal::SessionListing { sessions: self.list_sessions().await?, ended: Default::default(), unlisted })
+    }
+
     fn tracks_session_liveness(&self) -> bool {
         true
     }
 
     async fn list_sessions(&self) -> Result<Vec<flotilla_terminal::TerminalSession>, String> {
+        self.listings.fetch_add(1, Ordering::Relaxed);
         Ok(self.sessions.lock().await.clone())
     }
 

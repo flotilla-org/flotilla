@@ -22,7 +22,8 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_terminal::{
-    ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSubmission,
+    ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag,
+    TerminalSubmission,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -222,6 +223,11 @@ impl DummySessions {
     /// Whether the pool lost `name`.
     fn is_lost(&self, name: &str) -> bool {
         self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
+    }
+
+    /// The names of the sessions their pool lost.
+    fn lost(&self) -> Vec<String> {
+        self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
     }
 
     /// Whether `environment`'s backing was destroyed.
@@ -465,6 +471,11 @@ impl TerminalPool for DummyTerminalPool {
         })
     }
 
+    async fn listing(&self) -> Result<SessionListing, String> {
+        let ended = self.fleet.sessions.lost().into_iter().map(|name| (name, TerminalSessionLiveness::Absent)).collect();
+        Ok(SessionListing { sessions: self.list_sessions().await?, ended, unlisted: TerminalSessionLiveness::Stopped })
+    }
+
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
         Ok(self
             .fleet
@@ -476,7 +487,6 @@ impl TerminalPool for DummyTerminalPool {
                 TerminalSession::builder()
                     .session_name(name.clone())
                     .status(TerminalStatus::Running)
-                    .command(session.command.clone())
                     .working_directory(session.cwd.clone())
                     .screen_activity(if session.working() { ScreenActivity::Active } else { ScreenActivity::Stable })
                     .build()

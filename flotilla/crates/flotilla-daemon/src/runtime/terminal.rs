@@ -36,7 +36,10 @@ use flotilla_resources::{
     CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_SESSION_TAG,
 };
 use flotilla_state_machines::machines::agent_session::Activity;
-use flotilla_terminal::{drafts::ComposerDrafts, ScreenActivity, TerminalPool, TerminalSessionLiveness, TerminalSize, TerminalSubmission};
+use flotilla_terminal::{
+    drafts::ComposerDrafts, ScreenActivity, SessionListing, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSize,
+    TerminalSubmission,
+};
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -129,7 +132,9 @@ pub(super) async fn observe_terminal_screen(
     session_id: &str,
     now: chrono::DateTime<Utc>,
 ) -> Result<Option<ScreenReading>, String> {
-    Ok(read_terminal_screen(pool, adapter, session_id, now).await?.map(|(observation, _)| observation))
+    let sessions = pool.list_sessions().await?;
+    let Some(session) = sessions.iter().find(|session| session.session_name == session_id) else { return Ok(None) };
+    Ok(Some(read_terminal_screen(pool, adapter, session, now).await.0))
 }
 
 /// The terminal's observation, and the agent activity its adapter read from the
@@ -137,12 +142,10 @@ pub(super) async fn observe_terminal_screen(
 async fn read_terminal_screen(
     pool: &dyn TerminalPool,
     adapter: Option<&dyn AgentAdapter>,
-    session_id: &str,
+    session: &TerminalSession,
     now: chrono::DateTime<Utc>,
-) -> Result<Option<(ScreenReading, Option<TerminalAttentionState>)>, String> {
-    let Some(session) = pool.list_sessions().await?.into_iter().find(|session| session.session_name == session_id) else {
-        return Ok(None);
-    };
+) -> (ScreenReading, Option<TerminalAttentionState>) {
+    let session_id = session.session_name.as_str();
     let occupancy = match session.status {
         TerminalStatus::Running => TerminalOccupancy::Occupied,
         TerminalStatus::Disconnected | TerminalStatus::Exited(_) => TerminalOccupancy::Vacant,
@@ -168,7 +171,7 @@ async fn read_terminal_screen(
             ScreenActivity::Stable => TerminalAttentionState::Idle,
         })
     });
-    Ok(Some((
+    (
         ScreenReading {
             output_digest,
             obstruction,
@@ -180,7 +183,7 @@ async fn read_terminal_screen(
             occupancy,
         },
         agent,
-    )))
+    )
 }
 
 /// The agent activity an adapter's screen reading shows; an unreadable screen shows none.
@@ -647,13 +650,18 @@ impl TerminalControllerRuntime {
         Ok(TerminalLaunched { session_id, facts: TerminalLaunchFacts { endpoint, agent: crew, build_jobs: None } })
     }
 
-    pub(super) async fn session_liveness(&self, session_id: &str, launch: &TerminalRecord) -> Result<TerminalLiveness, String> {
+    pub(super) async fn session_liveness(
+        &self,
+        session_id: &str,
+        launch: &TerminalRecord,
+        pools: &PoolListings,
+    ) -> Result<TerminalLiveness, String> {
         let pool = match self.pool_for_launch(launch).await {
             Ok(pool) => pool,
             Err(message) => return Ok(TerminalLiveness::Unavailable(message)),
         };
-        Ok(match pool.session_liveness(session_id).await {
-            Ok(liveness) => terminal_liveness(launch.is_agent(), liveness),
+        Ok(match pools.of(&pool).await {
+            Ok(listing) => terminal_liveness(launch.is_agent(), listing.liveness(session_id)),
             Err(message) => TerminalLiveness::Unavailable(message),
         })
     }
@@ -702,7 +710,12 @@ impl TerminalControllerRuntime {
         }
     }
 
-    pub(super) async fn observe_attention(&self, session_id: &str, launch: &TerminalRecord) -> Result<Option<ScreenReading>, String> {
+    pub(super) async fn observe_attention(
+        &self,
+        session_id: &str,
+        launch: &TerminalRecord,
+        pools: &PoolListings,
+    ) -> Result<Option<ScreenReading>, String> {
         let pool = self.pool_for_launch(launch).await?;
         if launch.is_agent() {
             let harness = match launch.agent() {
@@ -717,7 +730,9 @@ impl TerminalControllerRuntime {
         }
         let adapter = self.adapter_for_launch(launch).await?;
         let now = flotilla_resources::clock::now();
-        let Some((observation, agent)) = read_terminal_screen(&*pool, adapter.as_deref(), session_id, now).await? else { return Ok(None) };
+        let listing = pools.of(&pool).await?;
+        let Some(session) = listing.session(session_id) else { return Ok(None) };
+        let (observation, agent) = read_terminal_screen(&*pool, adapter.as_deref(), session, now).await;
         if let (Some(record), Some(activity)) = (launch.agent_session.as_deref(), agent.and_then(screen_activity)) {
             self.observe_agent_screen(launch, record, activity, now).await;
         }
@@ -797,20 +812,20 @@ impl TerminalControllerRuntime {
         })
     }
 
-    pub(super) async fn observe_failure(&self, session_id: &str, launch: &TerminalRecord) -> Result<Option<String>, String> {
+    pub(super) async fn observe_failure(
+        &self,
+        session_id: &str,
+        launch: &TerminalRecord,
+        pools: &PoolListings,
+    ) -> Result<Option<String>, String> {
         if !launch.is_agent() {
             return Ok(None);
         }
         let requirement = requirement_of(launch)?;
         let adapter = self.session_adapter(launch, &requirement.adapter).await?;
         let pool = self.pool_for_launch(launch).await?;
-        let stable = pool
-            .list_sessions()
-            .await?
-            .into_iter()
-            .find(|session| session.session_name == session_id)
-            .and_then(|session| session.screen_activity)
-            == Some(ScreenActivity::Stable);
+        let listing = pools.of(&pool).await?;
+        let stable = listing.session(session_id).and_then(|session| session.screen_activity) == Some(ScreenActivity::Stable);
         if !stable {
             return Ok(None);
         }
@@ -1044,6 +1059,24 @@ impl TerminalControllerRuntime {
     }
 }
 
+type Listed = Result<Arc<SessionListing>, String>;
+
+/// What each terminal pool answered when it was first asked for its sessions, a refusal included.
+#[derive(Default)]
+pub(super) struct PoolListings(tokio::sync::Mutex<Vec<(Arc<dyn TerminalPool>, Listed)>>);
+
+impl PoolListings {
+    async fn of(&self, pool: &Arc<dyn TerminalPool>) -> Listed {
+        let mut listed = self.0.lock().await;
+        if let Some((_, listing)) = listed.iter().find(|(held, _)| Arc::ptr_eq(held, pool)) {
+            return listing.clone();
+        }
+        let listing = pool.listing().await.map(Arc::new);
+        listed.push((Arc::clone(pool), listing.clone()));
+        listing
+    }
+}
+
 impl TerminalControllerRuntime {
     /// Whether environment `env_ref` is recorded suspended.
     async fn suspended(&self, env_ref: &str) -> bool {
@@ -1054,6 +1087,8 @@ impl TerminalControllerRuntime {
 
 #[async_trait]
 impl TerminalProvider for TerminalControllerRuntime {
+    type Listings = PoolListings;
+
     async fn launch_waits_for(&self, launch: &TerminalRecord) -> Result<Option<String>, String> {
         let launch: &TerminalRecord = launch;
         if !self.brief_ready_for(launch).await? {
@@ -1099,13 +1134,13 @@ impl TerminalProvider for TerminalControllerRuntime {
 
     /// A session that stopped or disappeared with its environment's backing is not judged: the
     /// environment is judged lost, which ends the session with it and relaunches its vessel.
-    async fn liveness(&self, launch: &TerminalRecord, session_id: &str) -> Result<TerminalLiveness, String> {
+    async fn liveness(&self, launch: &TerminalRecord, session_id: &str, pools: &PoolListings) -> Result<TerminalLiveness, String> {
         let launch: &TerminalRecord = launch;
         // A suspended vessel's sessions cannot be asked, and are kept for its resume.
         if self.suspended(&launch.environment).await {
             return Ok(TerminalLiveness::Unavailable(format!("environment {} is suspended", launch.environment)));
         }
-        let liveness = self.session_liveness(session_id, launch).await?;
+        let liveness = self.session_liveness(session_id, launch, pools).await?;
         if matches!(liveness, TerminalLiveness::Stopped | TerminalLiveness::Lost(_)) {
             if let Some(gone) = backing_gone_now(&self.state, &launch.environment).await {
                 return Ok(TerminalLiveness::Unavailable(gone));
@@ -1122,16 +1157,16 @@ impl TerminalProvider for TerminalControllerRuntime {
         self.agent_exit_failure(launch, session_id, code).await
     }
 
-    async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<String>, String> {
-        self.observe_failure(session_id, launch).await
+    async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str, pools: &PoolListings) -> Result<Option<String>, String> {
+        self.observe_failure(session_id, launch, pools).await
     }
 
     async fn daemon_reach(&self, launch: &TerminalRecord) -> Result<Option<String>, String> {
         TerminalControllerRuntime::daemon_reach(self, launch).await
     }
 
-    async fn read_screen(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<ScreenReading>, String> {
-        self.observe_attention(session_id, launch).await
+    async fn read_screen(&self, launch: &TerminalRecord, session_id: &str, pools: &PoolListings) -> Result<Option<ScreenReading>, String> {
+        self.observe_attention(session_id, launch, pools).await
     }
 
     async fn settle_turn(&self, session_id: &str) {

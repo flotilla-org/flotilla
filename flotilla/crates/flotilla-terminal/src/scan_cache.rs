@@ -1,4 +1,4 @@
-use crate::{TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSize, TerminalSubmission};
+use crate::{SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSize, TerminalSubmission};
 use async_trait::async_trait;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::result_set::CleatEndpoint;
@@ -30,6 +30,10 @@ impl TerminalPool for SharedTerminalPool {
 
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
         self.sessions.get_or_scan(|| self.inner.list_sessions()).await
+    }
+
+    async fn listing(&self) -> Result<SessionListing, String> {
+        self.inner.listing().await
     }
 
     async fn ensure_session(
