@@ -94,11 +94,18 @@ impl Partition {
         self.unreadable.get(&kind).into_iter().flat_map(|names| names.values())
     }
 
-    /// Refused, with why, where what changed at `home`, its home, since position `since` is not known.
-    fn reaches(&self, home: &str, since: u64) -> Result<(), String> {
-        if since > self.watermark {
-            return Err(format!("{home}'s views were reset behind position {since}"));
+    /// Refused, with why, where `home`, its home, was reset behind position `since`.
+    fn follows(&self, home: &str, since: u64) -> Result<(), String> {
+        match since > self.watermark {
+            true => Err(format!("{home}'s views were reset behind position {since}")),
+            false => Ok(()),
         }
+    }
+
+    /// Refused, with why, where the views do not know what changed at `home`, its home, since position
+    /// `since`.
+    fn reaches(&self, home: &str, since: u64) -> Result<(), String> {
+        self.follows(home, since)?;
         if since < self.loaded_at {
             return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", self.loaded_at));
         }
@@ -812,8 +819,8 @@ impl Views {
                 }
                 continue;
             };
-            if since > partition.watermark {
-                return Ok(Err(format!("{home}'s views were reset behind position {since}")));
+            if let Err(reset) = partition.follows(home, since) {
+                return Ok(Err(reset));
             }
             if since < partition.watermark {
                 self.inner.source.written(home, kinds, since, partition.watermark)?.into_iter().for_each(|entry| each(home, entry));
