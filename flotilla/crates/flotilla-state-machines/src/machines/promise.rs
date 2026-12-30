@@ -23,8 +23,9 @@
 //! log.
 //!
 //! The stored kind is `Resource<Promise>` (code `pm`), declared by
-//! [`PromiseSpec`]. No production code writes, holds or reads one yet: the
-//! convoy's own promises (`machines/convoy.rs`) are the ones in use.
+//! [`PromiseSpec`]. This build follows, copies and archives the ones another
+//! home's later build writes, and writes none: the convoy's own promises
+//! (`machines/convoy.rs`) are the ones its commands and views use.
 
 use std::collections::BTreeSet;
 

@@ -109,7 +109,8 @@ demo plus a recipe to reactivate it.
 
 `machines/promises.qnt` is a promise as a record of its own (#5904), as the
 owner agreed it. It will replace the promises described above, which are the
-ones in use: no production code writes, holds or reads the new record yet.
+ones in use: this build follows, copies and archives the new record where
+another home's later build writes it, and writes none.
 Unlike the other machines it holds its world too, so what happens at the forge
 stays apart from what flotilla has seen of it. `promise_tries` tries the pull
 request promise three times (3,435,804 states) and `promise_closing` takes both
