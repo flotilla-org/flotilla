@@ -353,6 +353,19 @@ fn credentials_are_sent_exactly_as_given() {
 }
 
 #[test]
+fn a_hosts_own_header_is_sent_with_each_request() {
+    let fake = fake().start().unwrap();
+    let transport = Blocking::new(options(&fake).header("x-asker", "a crew")).unwrap();
+    host(&transport, &mut source(), synced);
+    let request = fake.requests().pop().unwrap();
+    let sent = request
+        .headers
+        .iter()
+        .find(|(n, _)| n.as_str() == "x-asker");
+    assert_eq!(sent.map(|(_, v)| v.as_str()), Some("a crew"));
+}
+
+#[test]
 fn a_404_fails_once_and_a_500_is_retried() {
     let first = fake().start().unwrap();
     let transport = Blocking::new(options(&first)).unwrap();

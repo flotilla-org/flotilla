@@ -6,7 +6,10 @@ description: Operate Flotilla crew lifecycle, messages, stalls, PR settlement an
 # Flotilla commands
 
 Use the calling crew's identity and repository charter. Run crew and convoy
-operations from the top-level crew session. Follow the assignment's delivery
+operations from the top-level crew session, whether as commands or as the
+`flotilla_crew` MCP tools, which are the same verbs: `convoy_start` is
+`flotilla convoy start`. Sub-agents may inherit those tools and must not call
+them. Follow the assignment's delivery
 contract and use its named forge and target branch.
 
 Start orientation with:
@@ -21,6 +24,7 @@ Replace uppercase example values with the actual identity, address, message or
 path; shell-quote values containing spaces. Read only the area needed now:
 
 - To submit a ledger, complete work, resume or hand off, read [crew lifecycle](references/crew-lifecycle.md).
+- To start another agent, or to ask the crew that started you, read [child crews](references/child-crews.md).
 - To address another crew or carry evidence, read [messages](references/messages.md).
 - To report a blocker or supervise stalled work, read [stalls](references/stalls.md).
 - To settle PR checks, reviews and claims, read [PR shepherding](references/pr-shepherding.md).

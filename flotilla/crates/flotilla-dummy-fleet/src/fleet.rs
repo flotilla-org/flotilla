@@ -592,6 +592,11 @@ impl DummyVendor {
         self.each().find_map(|vendor| vendor.runner(environment))
     }
 
+    /// [`DummyEnvironmentProvider::daemon_runner`], of whichever vendor holds the backing.
+    pub(crate) fn daemon_runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
+        self.each().find_map(|vendor| vendor.daemon_runner(environment))
+    }
+
     fn counts(&self) -> DummyEnvironmentCounts {
         self.each().map(DummyEnvironmentFactory::counts).fold(DummyEnvironmentCounts::default(), |sum, counts| DummyEnvironmentCounts {
             provisioned: sum.provisioned + counts.provisioned,

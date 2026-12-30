@@ -704,6 +704,8 @@ typedef enum RD_ChromeElementKind
   RD_ChromeElementKind_WorkspacePath,
   RD_ChromeElementKind_OverviewToggle,
   RD_ChromeElementKind_RevealWorkspace,
+  RD_ChromeElementKind_Arrange,
+  RD_ChromeElementKind_NoticeCount,  // only while the sidebar, whose footer has it, is hidden
   RD_ChromeElementKind_COUNT
 }
 RD_ChromeElementKind;
@@ -804,6 +806,12 @@ struct RD_WindowState
   WheelhouseArrange *arrange;
   WheelhouseArrangeState arrange_state;
 
+  // What this frame shows of the notices (uishell_notices.c).
+  WheelhouseNoticesShown notices;
+  // The sidebar, whose footer has the count, is hidden.
+  B32 notices_in_title_bar;
+  Rng2F32 notices_popup_rect;
+
   // Its fingers, once one has touched it, and the pointer they leave behind.
   WheelhouseTouch *touch;
   B32 touch_pointing;
@@ -851,11 +859,6 @@ struct RD_WindowState
   UI_Key completion_field;
   String8 completion_sources;
   String8 completion_query;
-
-  // rjf: error state
-  U8 error_buffer[512];
-  U64 error_string_size;
-  F32 error_t;
 
   // rjf: per-frame ui events state
   UI_EventList ui_events;
@@ -975,6 +978,8 @@ struct RD_FrameReplay
   B32 suppress_input;
   void (*prepare_window)(RD_WindowState *ws);
   void (*inspect_window)(RD_WindowState *ws);
+  // The time notices are kept and shown by, in place of the clocks'.
+  WheelhouseNoticeTime notice_time;
   // A diagnostic's pointer: the frame reads `events` and `mouse` instead of
   // the window's own.
   B32 inject_input;
@@ -1103,6 +1108,8 @@ struct RD_State
 
   // rjf: log
   Log *log;
+  // The command being run, for what it logs; 0 outside one.
+  UIShell_Cmd *running_cmd;
   String8 log_path;
 
   // rjf: frame history info

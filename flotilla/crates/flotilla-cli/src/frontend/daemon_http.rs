@@ -59,11 +59,21 @@ pub async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: 
     send(daemon, request, what).await
 }
 
+/// The header saying which crew of a vessel asks, from this process's environment; none for a user.
+pub fn crew_claims_header() -> Option<(&'static str, String)> {
+    let claims = super::verbs::claims();
+    (!claims.is_empty()).then(|| (flotilla_protocol::CREW_CLAIMS_HEADER, serde_json::json!(claims).to_string()))
+}
+
 #[cfg(unix)]
 fn to(method: Method, path: &str) -> Result<Request, String> {
     let url = Url::parse(&format!("http://flotilla.local{path}")).map_err(|error| format!("request {path}: {error}"))?;
     let mut request = Request::new(method, url);
     request.headers_mut().insert(ACCEPT, HeaderValue::from_static("application/json"));
+    if let Some((name, claims)) = crew_claims_header() {
+        let claims = HeaderValue::try_from(claims).map_err(|error| format!("this crew's claims: {error}"))?;
+        request.headers_mut().insert(name, claims);
+    }
     Ok(request)
 }
 

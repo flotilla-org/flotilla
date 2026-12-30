@@ -2770,18 +2770,11 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
   }
 }
 
-// `root` as the last frame built it, read back through the renderer.
+// What `bucket` draws, read back through the renderer.
 internal B32
-uishell_diag_screenshot(Rng2F32 rect, UI_Box *root, String8 path)
+uishell_diag_write_bucket(Vec2S32 size, DR_Bucket *bucket, String8 path)
 {
   Temp scratch = scratch_begin(0, 0);
-  Vec2S32 size = v2s32((S32)dim_2f32(rect).x, (S32)dim_2f32(rect).y);
-  DR_Bucket *bucket = dr_bucket_make();
-  DR_BucketScope(bucket)
-  {
-    dr_rect(rect, ui_color_from_name(str8_lit("background")), 0, 0, 0);
-    uishell_rt_diag_draw_boxes(root);
-  }
   R_Readback rb = r_pass_list_readback(scratch.arena, size, &bucket->passes);
   B32 ok = rb.format == R_Tex2DFormat_BGRA8 && rb.data.size >= (U64)size.x*size.y*4;
   if(ok)
@@ -2798,6 +2791,23 @@ uishell_diag_screenshot(Rng2F32 rect, UI_Box *root, String8 path)
     str8_list_push(scratch.arena, &out, str8(rgb, count*3));
     ok = write_data_list_to_file_path(path, out);
   }
+  scratch_end(scratch);
+  return ok;
+}
+
+// `root` as the last frame built it, by the diagnostics' own drawing.
+internal B32
+uishell_diag_screenshot(Rng2F32 rect, UI_Box *root, String8 path)
+{
+  Temp scratch = scratch_begin(0, 0);
+  Vec2S32 size = v2s32((S32)dim_2f32(rect).x, (S32)dim_2f32(rect).y);
+  DR_Bucket *bucket = dr_bucket_make();
+  DR_BucketScope(bucket)
+  {
+    dr_rect(rect, ui_color_from_name(str8_lit("background")), 0, 0, 0);
+    uishell_rt_diag_draw_boxes(root);
+  }
+  B32 ok = uishell_diag_write_bucket(size, bucket, path);
   scratch_end(scratch);
   return ok;
 }

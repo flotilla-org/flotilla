@@ -45,6 +45,7 @@ log_msg(LogMsgKind kind, String8 string)
   {
     String8 string_copy = push_str8_copy(log_active->arena, string);
     str8_list_push(log_active->arena, &log_active->top_scope->strings[kind], string_copy);
+    if(kind == LogMsgKind_UserError && log_active->user_error && log_active->top_scope->next == 0) { log_active->user_error(string_copy); }
   }
 }
 
@@ -100,6 +101,29 @@ log_scope_end(Arena *arena)
       }
       arena_pop_to(log_active->arena, scope->pos);
     }
+  }
+  return result;
+}
+
+internal LogScopeResult
+log_scope_end_into_parent(Arena *arena)
+{
+  LogScopeResult result = {0};
+  if(log_active != 0 && log_active->top_scope != 0)
+  {
+    Temp scratch = scratch_begin(&arena, 1);
+    String8List held[LogMsgKind_COUNT] = {0};
+    for EachEnumVal(LogMsgKind, kind)
+    {
+      for(String8Node *n = log_active->top_scope->strings[kind].first; n != 0; n = n->next)
+      { str8_list_push(scratch.arena, &held[kind], push_str8_copy(scratch.arena, n->string)); }
+    }
+    result = log_scope_end(arena);
+    for EachEnumVal(LogMsgKind, kind)
+    {
+      for(String8Node *n = held[kind].first; n != 0; n = n->next) { log_msg(kind, n->string); }
+    }
+    scratch_end(scratch);
   }
   return result;
 }

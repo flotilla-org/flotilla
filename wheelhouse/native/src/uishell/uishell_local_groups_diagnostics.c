@@ -962,7 +962,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     ui_select_state(saved_ui); ui_state_release(test);
   }
 
-  //- Sections… → New section: an empty section of its own at the sidebar's
+  //- The footer's New section: an empty section of its own at the sidebar's
   //  end, selected, its name field open.
   {
     RD_PanelAddress filler = uishell_local_groups_add_panel(window);
@@ -974,7 +974,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     GroupsCheck(made_panel.id == sidebar->root->last->id && made_section &&
                 rd_view_address_match(sidebar->root->last->selected, rd_view_address_from_cfg(view)) &&
                 uishell_sidebar_local_renaming(state, uishell_sidebar_section_handle(made_section)),
-                "Sections…'s New section makes a section of its own at the sidebar's end, with its name field open");
+                "New section makes a section of its own at the sidebar's end, with its name field open");
     state->rename_node = 0;
     if(made_section) { uishell_sidebar_local_forget_section(window, push_str8_copy(arena, made_section->id)); }
     uishell_local_groups_close_panel(made_panel);

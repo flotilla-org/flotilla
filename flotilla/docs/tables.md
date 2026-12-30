@@ -14,7 +14,11 @@ Fenced blocks tagged `list <name>` below (routes, messages, column types, `where
 /tables/{table}/rows
 ```
 
-All are `GET`. The caller must be a user (socket, bearer or session); anonymous callers get `401`, environment and hook tokens get `403`, code `unauthorized`.
+All are `GET`. The caller is a user (socket, bearer or session), another host of the fleet, or a crew. Anonymous callers get `401` and hook tokens `403`, code `unauthorized`.
+
+A crew in a vessel reads every table, with the rows a user sees, other projects' included; it changes nothing (#4345). It is known by its vessel's socket and the claims it states, as for the verb routes: a caller in a vessel that names no crew there, or could be any of several, gets `403`. One function decides it (`reads_tables` in the daemon's `http/auth.rs`).
+
+No caller is served the login of a URL: `https://user:token@host/path`, as a Git remote may be stored, reads `https://host/path` in a cell, in a document's text and in any text that quotes it. Conditions, sorts, cursors and distinct values read the same text, so none of them tells what was left out. A lone user goes too, as it may be a token, but not from an `ssh` URL.
 
 - `/tables` lists the kinds, one entry each: `{"kinds":[{"kind","root","tables":[...],"subjects":[...],"facets":[...]}]}`. `tables` are every table of the kind, the names usable in the other two routes; `root` is the kind's root table, its resource table where it has one, else its engine root table. Engine kinds are listed only when the daemon has its store. `subjects` and `facets`, present only where a kind has some, name the tables a surface builds its tree and opens from ([Subjects, parents and facets](#subjects-parents-and-facets)).
 - `/tables/{table}` describes one table (below).
@@ -319,7 +323,7 @@ A table's built-in view is a binnacle Layout document (`version: 2`) under the p
 
 ## WebSocket
 
-`GET /v1/surface` upgrades to a WebSocket on every listener. It carries the messages above, in the same order and with the same fields, for any number of subscriptions on one ordered channel, so a change never overtakes the snapshot it applies to. Access is the table routes': users only (socket, bearer or session); anonymous callers get `401`, environment and hook tokens `403`, before the upgrade.
+`GET /v1/surface` upgrades to a WebSocket on every listener. It carries the messages above, in the same order and with the same fields, for any number of subscriptions on one ordered channel, so a change never overtakes the snapshot it applies to. Users and other hosts are admitted; anonymous callers get `401`, environment and hook tokens `403`, before the upgrade. A crew is refused here, where commands and waits are followed too, and watches a table with `rows?watch`.
 
 The client offers a subprotocol: `flotilla.surface.v1+cbor` (binary frames, chosen when both are offered) or `flotilla.surface.v1+json` (text frames, for debugging). A client offering neither gets `406` `unsupported_format` and no upgrade. One message travels per frame, a map with a `type` field: decoded as a request body is: CBOR through the profile's safe reader, which refuses duplicate keys, tags and trailing bytes, or JSON, which writes integers beyond ±2^53 as `{"u64":"…"}` or `{"i64":"…"}`. A client frame is at most 64 KiB; the reader refuses a larger one before reading it and closes the connection with code 1009. Readers ignore unknown keys. A frame that does not decode gets an `error`, and so does an unknown `type`, naming it; the connection stays open.
 

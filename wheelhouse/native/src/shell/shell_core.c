@@ -708,7 +708,8 @@ rd_setting_read(WheelhouseSettingQuery *query, U32 want)
   B32 good = query->levels == 0 || wheelhouse_setting_read(rd_state->settings, query, want, &value);
   // Reading a setting as a type it isn't is a bug.
   AssertAlways(good);
-  if(value.message.len != 0) { log_user_errorf("%S\n", str8((U8 *)value.message.data, value.message.len)); }
+  if(value.message.len != 0)
+  { UIShell_NoticesFrom(str8_lit("Settings"), str8_zero()) { log_user_errorf("%S\n", str8((U8 *)value.message.data, value.message.len)); } }
   return value;
 }
 
@@ -5980,6 +5981,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 
 #include "shell/shell_tab_list.c"
 // After the tab list renderer: section headers draw their lists with it.
+#include "uishell/uishell_notices.c"
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
@@ -7879,9 +7881,11 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   rd_boundary_resize_show(scratch.arena, &mount);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   ws->sidebar->rect = rect;
-  F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws));
+  F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws, dim_2f32(rect)));
+  // What takes over is said above the footer.
+  F32 failure_height = ws->notices_in_title_bar ? 0 : Min(uishell_notices_failure_height(ws, dim_2f32(rect).x), dim_2f32(rect).y - footer_height);
   Rng2F32 panels_rect = rect;
-  panels_rect.y1 -= footer_height;
+  panels_rect.y1 -= footer_height + failure_height;
   ws->sidebar->pin_before = 0;
   if(mount.arrangement->root != &rd_nil_arrangement_panel)
   {
@@ -7894,9 +7898,19 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
       }
     }
     uishell_sidebar_size_panels(split, &mount, panels_rect);
+    if(uishell_footer_arranging(ws) && mount.panel_tree.root != &rd_nil_panel_node)
+    {
+      UIShell_Look look = uishell_look();
+      for(RD_PanelNode *p = mount.panel_tree.root->first; p != &rd_nil_panel_node; p = p->next)
+      {
+        Rng2F32 section = pad_2f32(rd_target_rect_from_panel_node(panels_rect, mount.panel_tree.root, p), -look.space_xs);
+        if(dim_2f32(section).y > look.line) { uishell_dashed_edge(&look, section); }
+      }
+    }
     rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0);
   }
-  uishell_sidebar_footer_ui(r2f32p(rect.x0, panels_rect.y1, rect.x1, rect.y1), split);
+  if(failure_height > 0) { uishell_notices_failure_ui(ws, r2f32p(rect.x0, panels_rect.y1, rect.x1, panels_rect.y1 + failure_height)); }
+  uishell_sidebar_footer_ui(r2f32p(rect.x0, rect.y1 - footer_height, rect.x1, rect.y1), split);
   // These are control-surface edges, not outer workspace edges. The panel
   // resolver omits its boundary; the control host owns the top and resize seam.
   F32 border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
@@ -8141,6 +8155,25 @@ rd_chrome_build_reveal_workspace(CFG_Node *owner_cfg)
     rd_request_frame();
   }
   scratch_end(scratch);
+  return sig;
+}
+
+// Arrange mode's button. The overview has nothing to arrange.
+internal UI_Signal
+rd_chrome_build_arrange(RD_WindowState *ws)
+{
+  B32 enabled = !ws->workspace_zoom_open;
+  UI_Signal sig = {0};
+  UI_TagF(ws->arrange_state.arranging ? "" : "weak") UI_Transparency(enabled ? 0.f : 0.5f)
+  {
+    sig = rd_icon_button(uishell_app_cmd_info_from_string(str8_lit("toggle_arrange")).icon_kind, 0, str8_lit("###toolbar_arrange"));
+  }
+  if(ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  {
+    ui_state->tooltip_anchor_key = sig.box->key;
+    ui_label(!enabled ? str8_lit("The overview has nothing to arrange") : ws->arrange_state.arranging ? str8_lit("Done arranging") : rd_display_from_code_name(str8_lit("toggle_arrange")));
+  }
+  if(enabled && ui_clicked(sig)) { uishell_cmd("toggle_arrange", .window = ws->cfg_id); }
   return sig;
 }
 
@@ -8548,10 +8581,30 @@ rd_window_frame(void)
     B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
+    B32 sidebar_shown = dim_2f32(control_surface_rect).x > control_surface_border && dim_2f32(control_surface_rect).y > control_surface_border;
+    uishell_notices_frame(ws);
+    uishell_notices_list_ui(ws);
+    ws->notices_in_title_bar = !sidebar_shown || cfg_node_child_from_string(window, str8_lit("control_split_collapsed")) != &cfg_nil_node;
+    // Where they come up from: the sidebar's footer with the failure over it,
+    // or the title bar with the failure under it.
+    Rng2F32 notices_edge = control_surface_rect;
+    if(ws->notices_in_title_bar)
+    {
+      notices_edge = top_bar_rect;
+      notices_edge.y1 += uishell_notices_failure_height(ws, dim_2f32(content_rect).x);
+      uishell_notices_popup_ui(ws, window_rect, notices_edge);
+      uishell_notices_failure_ui(ws, r2f32p(content_rect.x0, content_rect.y0, content_rect.x1, notices_edge.y1));
+      content_rect.y0 = notices_edge.y1;
+      control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
+    }
+    else
+    {
+      Vec2F32 dim = dim_2f32(control_surface_rect);
+      notices_edge.y0 = Max(notices_edge.y0, notices_edge.y1 - uishell_sidebar_footer_height(ws, dim) - uishell_notices_failure_height(ws, dim.x));
+      uishell_notices_popup_ui(ws, window_rect, notices_edge);
+    }
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
-    uishell_sidebar_cards_ui(ws, (dim_2f32(control_surface_rect).x > control_surface_border &&
-                                  dim_2f32(control_surface_rect).y > control_surface_border) ||
-                                 dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
+    uishell_sidebar_cards_ui(ws, sidebar_shown || dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
 
     
     ////////////////////////////
@@ -9280,11 +9333,15 @@ rd_window_frame(void)
     // niche), or the full owner-drawn menu bar (leading niche — tabs inset past
     // it). overflow when the bar + tabs are both wide is a future concern.
     B32 compact_menu_bar = rd_setting_b32_from_name(str8_lit("compact_menu_bar"));
-    B32 tabs_in_title_bar = rd_setting_b32_from_name(str8_lit("tabs_in_title_bar"));
+    // Not while the failure is said between the title bar and the panels.
+    B32 tabs_in_title_bar = rd_setting_b32_from_name(str8_lit("tabs_in_title_bar")) && !(ws->notices.failing && ws->notices_in_title_bar);
     ProfScope("build top bar")
     {
       F32 workspace_path_w = 0;
       B32 draw_custom_title_bar_controls = wm_window_facts(ws->os)->draw_title_bar_controls;
+      // With no window controls of ours, the last button would touch the
+      // window's rounded corner.
+      F32 title_bar_corner_em = draw_custom_title_bar_controls ? 0.f : 0.75f;
       F32 native_title_bar_left_padding = wm_window_facts(ws->os)->title_bar_left_padding;
       B32 draw_self_menu_bar = !wm_application_menu_bar_is_native();
 
@@ -9346,7 +9403,7 @@ rd_window_frame(void)
 
         // available title-bar width = bar width minus the platform-reserved ends
         // (leading traffic-lights / app icon, trailing window controls) & a margin
-        F32 trailing = (draw_custom_title_bar_controls ? bar_h*3.f : 0.f);
+        F32 trailing = (draw_custom_title_bar_controls ? bar_h*3.f : font_size*title_bar_corner_em);
         F32 title_bar_budget = dim_2f32(top_bar_rect).x - leading - trailing - font_size*2.f;
 
         // elements & chains. menu/project hide when they don't fit; the action
@@ -9400,6 +9457,18 @@ rd_window_frame(void)
           RD_ChromeElementKind_RevealWorkspace, icon_button_w, 1,
           {RD_ChromeNiche_TitleBarTrailing, RD_ChromeNiche_SidebarActions},
           cfg_node_child_from_string(window, str8_lit("control_split_collapsed")) != &cfg_nil_node ? 1 : 2};
+        // Arranging is the way back for what is closed, on every page.
+        chrome_elements[chrome_element_count++] = (RD_ChromeElement){
+          RD_ChromeElementKind_Arrange, icon_button_w, 6, {RD_ChromeNiche_TitleBarTrailing}, 1};
+        F32 count_w = 0;
+        ws->chrome_niche[RD_ChromeElementKind_NoticeCount] = RD_ChromeNiche_Hidden;
+        if(ws->notices_in_title_bar && ws->notices.count)
+        {
+          UIShell_Look look = uishell_look();
+          count_w = uishell_count_width(&look, ws->notices.count, 0) + look.space_s;
+          chrome_elements[chrome_element_count++] = (RD_ChromeElement){
+            RD_ChromeElementKind_NoticeCount, count_w, 6, {RD_ChromeNiche_TitleBarTrailing}, 1};
+        }
         rd_chrome_resolve(chrome_elements, chrome_element_count, title_bar_budget, ws->chrome_niche);
 
         // pixel extent actually occupied at each end of the title bar, for the
@@ -9416,7 +9485,7 @@ rd_window_frame(void)
         ws->chrome_trailing_px = trailing +
           (ws->chrome_niche[RD_ChromeElementKind_OverviewToggle]  == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
           (ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
-          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) +
+          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) + count_w + icon_button_w +
           // the compact (kebab) menu renders as the rightmost trailing element
           (compact_menu_bar && ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu ? icon_button_w : 0) +
           gap;
@@ -9605,6 +9674,22 @@ rd_window_frame(void)
 
           //- rjf: trailing buttons ("b") niche — elements resolved here (ADR-0006)
 
+          // The first of them, so the others stay put as it comes and goes.
+          if(ws->chrome_niche[RD_ChromeElementKind_NoticeCount] == RD_ChromeNiche_TitleBarTrailing)
+          {
+            UIShell_Look look = uishell_look();
+            F32 count_w = uishell_count_width(&look, ws->notices.count, 0), bar_h = dim_2f32(top_bar_rect).y;
+            UI_Box *slot = &ui_nil_box;
+            UI_PrefWidth(ui_px(count_w + look.space_s, 1)) UI_HeightFill { slot = ui_build_box_from_key(0, ui_key_zero()); }
+            UI_Parent(slot)
+            {
+              F32 y = floor_f32((bar_h - look.control_h)/2);
+              UI_Signal sig = uishell_count(&look, r2f32p(0, y, count_w, y + look.control_h), ws->notices.count, 0, uishell_notices_list_is_open(), uishell_notices_count_key());
+              if(ui_pressed(sig)) { uishell_notices_list_toggle(ws, sig.box->key); }
+              wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
+            }
+          }
+
           if(ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing)
             UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
           {
@@ -9710,6 +9795,12 @@ rd_window_frame(void)
             // ui_spacer(ui_em(2.f, 0));
           }
 
+          UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
+          {
+            UI_Signal sig = rd_chrome_build_arrange(ws);
+            wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
+          }
+
           // rjf: compact (kebab) app menu — rightmost shell chrome element. one
           // button opening a single drop-down that stacks every app menu as a
           // section (the UI has one ctx-menu slot, so it's flat, not nested).
@@ -9766,6 +9857,8 @@ rd_window_frame(void)
               }
             }
           }
+
+          ui_spacer(ui_em(title_bar_corner_em, 1.f));
 
           // rjf: close dropdown
           UI_Key close_ctx_menu_key = ui_key_from_stringf(ui_key_zero(), "###close_ctx_menu");
@@ -9853,10 +9946,6 @@ rd_window_frame(void)
       {
         tag = str8_lit("pop");
       }
-      else if(ws->error_t >= 0.01f && ws->error_string_size != 0)
-      {
-        tag = str8_lit("bad_pop");
-      }
       //- rjf: compute fstrs for status explanation
       DR_FStrList status_fstrs = {0};
       {
@@ -9872,28 +9961,8 @@ rd_window_frame(void)
           DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), ui_color_from_name(str8_lit("text")), ui_top_font_size()};
           dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, string);
         }
-        else if(ws->error_t >= 0.01f && ws->error_string_size != 0)
-        {
-          String8 error_string = str8(ws->error_buffer, ws->error_string_size);
-          ws->error_t -= rd_state->frame_dt/8.f;
-          rd_request_frame();
-          ui_set_next_pref_width(ui_children_sum(1));
-          UI_CornerRadius(4)
-            UI_Row
-            UI_PrefWidth(ui_text_dim(10, 1))
-            UI_TextAlignment(UI_TextAlign_Center)
-          {
-            DR_FStrList error_fstrs = rd_fstrs_from_rich_string(scratch.arena, error_string);
-            DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), ui_color_from_name(str8_lit("text")), ui_top_font_size()};
-            dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, rd_icon_kind_text_table[RD_IconKind_WarningBig],
-                              .font = rd_font_from_slot(RD_FontSlot_Icons),
-                              .raster_flags = rd_raster_flags_from_slot(RD_FontSlot_Icons));
-            dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, str8_lit("  "));
-            dr_fstrs_concat_in_place(&status_fstrs, &error_fstrs);
-          }
-        }
       }
-      
+
       //- rjf: build bottom bar
       UI_Flags(UI_BoxFlag_DrawBackground) UI_CornerRadius(0)
         UI_Tag(tag)
@@ -11487,20 +11556,6 @@ rd_window_frame(void)
       p.y += 20.f;
     }
     
-    //- rjf: draw border/overlay color to signify error
-    // Only beside the status bar, which says what the error was and fades it
-    // (#536); without one there is nothing to explain the border, and the
-    // error is in the log.
-    if(!rd_setting_b32_from_name(str8_lit("show_status_bar"))) { ws->error_t = 0; }
-    if(ws->error_t > 0.01f) UI_TagF("bad")
-    {
-      Vec4F32 color = ui_color_from_name(str8_lit("text"));
-      color.w *= ws->error_t;
-      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
-      dr_rect(pad_2f32(rect, 24.f), color, 0, 16.f, 12.f);
-      dr_rect(rect, v4f32(color.x, color.y, color.z, color.w*0.025f), 0, 0, 0);
-    }
-    
     //- rjf: draw border/overlay color to signify rebinding
     if(rd_state->bind_change_active) UI_TagF("pop")
     {
@@ -12356,6 +12411,7 @@ rd_init(CmdLine *cmdln)
   UISHELL_APP_REGISTER_CMD_PACKS();
   uishell_register_shell_cmd_packs();
   rd_state->log = log_alloc();
+  rd_state->log->user_error = uishell_notice_log_error;
   log_select(rd_state->log);
   {
     Temp scratch = scratch_begin(0, 0);
@@ -13486,6 +13542,7 @@ rd_frame_build(RD_Turn *turn)
         U64 automation = cmd->regs->automation;
         if(automation != 0 && !UISHELL_APP_AUTOMATION_ADMIT(cmd->name, cmd->regs)) { continue; }
         if(automation != 0) { log_scope_begin(); }
+        rd_state->running_cmd = cmd;
         
         // rjf: process command
         for(UIShell_CmdPack *pack = rd_state->first_cmd_pack; pack != 0; pack = pack->next)
@@ -13499,11 +13556,11 @@ rd_frame_build(RD_Turn *turn)
         if(automation != 0)
         {
           Temp log_scratch = scratch_begin(0, 0);
-          LogScopeResult log = log_scope_end(log_scratch.arena);
+          LogScopeResult log = log_scope_end_into_parent(log_scratch.arena);
           UISHELL_APP_AUTOMATION_RAN(automation, log.strings[LogMsgKind_UserError]);
-          for EachEnumVal(LogMsgKind, kind) { if(log.strings[kind].size) { log_msg(kind, log.strings[kind]); } }
           scratch_end(log_scratch);
         }
+        rd_state->running_cmd = 0;
       }
     }
     
@@ -13903,14 +13960,6 @@ rd_frame_build(RD_Turn *turn)
       String8 error_log = log.strings[LogMsgKind_UserError];
       String8 error_log_file = push_str8f(scratch.arena, "user_errors:\n{\n%S}\n", error_log);
       append_data_to_file_path(rd_state->log_path, error_log_file);
-      String8List error_log_lines = str8_split(scratch.arena, error_log, (U8 *)"\n", 1, 0);
-      String8 error_log_string = str8_list_join(scratch.arena, &error_log_lines, &(StringJoin){.sep = str8_lit(" ")});
-      for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
-      {
-        ws->error_string_size = Min(sizeof(ws->error_buffer), error_log_string.size);
-        MemoryCopy(ws->error_buffer, error_log_string.str, ws->error_string_size);
-        ws->error_t = 1.f;
-      }
     }
   }
   

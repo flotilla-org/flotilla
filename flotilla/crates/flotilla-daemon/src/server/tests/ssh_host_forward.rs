@@ -601,11 +601,11 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &sibling).expect("sibling convoy");
     assert!(!convoy.is_over(), "the refused abandon did not run");
 
-    // The table routes take no crew in a vessel, and the tool answers with their refusal.
-    let refused = request("tools/call", serde_json::json!({"name": "table_read", "arguments": {"table": "message"}})).await;
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
-    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("(403 unauthorized)") && text.contains("not available to an environment"), "{text}");
+    // The tool reads a table as the crew the server states (#4345).
+    let read =
+        request("tools/call", serde_json::json!({"name": "table_read", "arguments": {"table": "convoys", "columns": ["home"]}})).await;
+    assert_eq!(read["result"]["isError"], false, "{read}");
+    assert!(read["result"]["content"][0]["text"].as_str().unwrap().contains(&sibling), "{read}");
 
     let explain =
         serde_json::json!({"name": "convoy_explain", "arguments": {"subjects": [format!("convoy:{}", launch.replace('#', "%23"))]}});
@@ -613,6 +613,106 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let explained = asking.answer(&line).await.expect("answered");
     assert_eq!(explained["result"]["isError"], false, "{explained}");
     assert_eq!(sessions(), before, "a crew has its own session, and no second");
+    fixture.stop().await;
+}
+
+/// A table path read through `socket`, as the crew `claims` names or else as the socket's own caller.
+async fn read_table(socket: &Path, claims: &[(&str, &str)], path: &str) -> Result<Vec<serde_json::Value>, String> {
+    let stream = tokio::net::UnixStream::connect(socket).await.expect("connect");
+    let claims = claims.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+    crew_verbs::read(stream, path, &claims, "the table read").await
+}
+
+/// The rows of `table` that `condition` keeps.
+async fn rows_where(socket: &Path, claims: &[(&str, &str)], table: &str, condition: &str) -> Vec<serde_json::Value> {
+    let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("where", condition).finish();
+    let messages = read_table(socket, claims, &format!("/tables/{table}/rows?{query}")).await.expect("a table read");
+    messages.iter().filter_map(|message| message["rows"].as_array()).flatten().cloned().collect()
+}
+
+// #4345: a crew in a vessel lists, describes, reads and follows every table, another project's rows
+// with it. A caller there that no one crew answers for is refused as before.
+#[tokio::test]
+async fn a_crew_reads_every_table_and_an_unknown_caller_none() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN, SECOND]).await;
+    let foreign = place_crew_in(&fixture.daemon, "elsewhere", FOREIGN, "other").await;
+    let own = launch_of(&fixture.daemon, OWN.session);
+    let claims = [("FLOTILLA_CREW_ID", own.as_str())];
+    let read = |path: &'static str| read_table(&fixture.guest, &claims, path);
+
+    assert!(read("/tables").await.expect("the list")[0]["kinds"].as_array().is_some_and(|kinds| !kinds.is_empty()));
+    assert!(read("/tables/convoys").await.expect("a description")[0]["fields"].is_array());
+    let rows = rows_where(&fixture.guest, &claims, "convoys", "spec.project_ref == \"other\"").await;
+    assert_eq!(rows.iter().map(|row| row["metadata.name"].as_str().unwrap()).collect::<Vec<_>>(), [foreign.as_str()]);
+
+    let mut watch = tokio::net::UnixStream::connect(&fixture.guest).await.expect("connect");
+    let stated = serde_json::json!({"FLOTILLA_CREW_ID": own});
+    let ask =
+        format!("GET /tables/convoys/rows?watch HTTP/1.1\r\nHost: flotilla\r\n{}: {stated}\r\n\r\n", flotilla_protocol::CREW_CLAIMS_HEADER);
+    watch.write_all(ask.as_bytes()).await.expect("ask");
+    let mut seen = String::new();
+    let mut until = async |text: &str| {
+        while !seen.contains(text) {
+            let mut bytes = [0; 4096];
+            let read = tokio::time::timeout(std::time::Duration::from_secs(30), watch.read(&mut bytes)).await;
+            let read = read.unwrap_or_else(|_| panic!("no {text} in {seen}")).expect("read");
+            assert_ne!(read, 0, "the watch ended before {text}: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&bytes[..read]));
+        }
+    };
+    until("\"synced\"").await;
+    let later = place_crew_in(&fixture.daemon, "elsewhere", PlacedCrew { convoy: "later", session: "later-session" }, "other").await;
+    until(&later).await;
+
+    for (label, claims) in [("no claims among two crews", &[][..]), ("a crew placed nowhere here", &[("FLOTILLA_CREW_ID", "nobody")][..])] {
+        for path in ["/tables", "/tables/convoys", "/tables/convoys/rows"] {
+            let refused = read_table(&fixture.guest, claims, path).await.expect_err(label);
+            assert!(refused.contains("403"), "{label} {path}: {refused}");
+        }
+    }
+    fixture.stop().await;
+
+    let empty = Fixture::new(|_| Relay::AsRequested, &[]).await;
+    let refused = read_table(&empty.guest, &[], "/tables").await.expect_err("a vessel holding no crew");
+    assert!(refused.contains("403"), "{refused}");
+    empty.stop().await;
+}
+
+// #4345: a login in a URL is served to no one, crew or operator, in a document's cell or a text that
+// quotes it, and no condition tells what was left out.
+#[tokio::test]
+async fn a_login_in_a_url_is_served_to_no_caller() {
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN]).await;
+    let spec = flotilla_resources::RepositorySpec::remote("https://crew:made-up@forge.example/team/app").expect("a repository");
+    let repositories = fixture.daemon.resource_reads().keyed::<flotilla_resources::Repository>();
+    flotilla_store::ensure_repository(&*repositories, "flotilla", &spec.key(), &spec).await.expect("the repository");
+    let failure = "unable to access 'https://crew:made-up@forge.example/team/app/': 403";
+    let terminals = flotilla_provisioning_testkit::TerminalsFixture::over_service(&fixture.daemon.decided_store());
+    let failed = terminals.request(&flotilla_provisioning_testkit::TerminalsFixture::agent("broken", "coder", "elsewhere"));
+    terminals.give_up(&failed, failure);
+    let launch = launch_of(&fixture.daemon, OWN.session);
+    let claims = [("FLOTILLA_CREW_ID", launch.as_str())];
+
+    let main = fixture._sockets.socket_path("main.sock");
+    for (label, socket, claims) in [("crew", &fixture.guest, &claims[..]), ("operator", &main, &[][..])] {
+        let read = async |path: &str| serde_json::json!(read_table(socket, claims, path).await.expect(label)).to_string();
+        let repositories = read("/tables/repository/rows").await;
+        assert!(repositories.contains("https://forge.example/team/app"), "{label}: {repositories}");
+        let failures = read("/tables/terminal_session/rows?values=cause_detail&sort=cause_detail").await;
+        assert!(failures.contains("unable to access 'https://forge.example/team/app/': 403"), "{label}: {failures}");
+        for text in [&repositories, &failures] {
+            assert!(!text.contains("made-up"), "{label}: {text}");
+        }
+        let found = async |condition: &str| rows_where(socket, claims, "terminal_session", condition).await.len();
+        assert_eq!(found(&format!("cause_detail == \"{failure}\"")).await, 0, "{label}");
+        assert_eq!(
+            found("cause_detail >= \"unable to access 'https://c\" && cause_detail < \"unable to access 'https://d\"").await,
+            0,
+            "{label}"
+        );
+        assert_eq!(found("cause_detail == \"unable to access 'https://forge.example/team/app/': 403\"").await, 1, "{label}");
+    }
     fixture.stop().await;
 }
 

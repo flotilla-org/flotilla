@@ -4,6 +4,7 @@
 //! What is written is what [`Encoding::encode`] writes of the same message, byte for byte: JSON maps
 //! are in key order and its integers beyond ±(2^53 − 1) tagged; CBOR is deterministic.
 use super::{
+    login::without_logins,
     row::{Cells, Field, Shape},
     Failure, Query,
 };
@@ -12,7 +13,7 @@ use flotilla_protocol::table::Message;
 use flotilla_schema::Timestamp;
 use rigging_http_wire::{Encoding, LIMITS};
 use serde_json::{Map, Value};
-use std::{cmp::Ordering, io::Write, ops::Range};
+use std::{borrow::Cow, cmp::Ordering, io::Write, ops::Range};
 
 /// About how many bytes of rows one message carries: a larger row is a message of its own.
 pub(super) const BATCH: usize = 512 * 1024;
@@ -424,7 +425,7 @@ impl Writer {
                 Err(_) => self.text(&(-1 - i128::from(value)).to_string()),
             },
             2 => self.base64(from.take(value)),
-            3 => self.text(from.text(value)),
+            3 => self.text(&without_logins(from.text(value))),
             4 => {
                 self.open_array(value as usize);
                 for at in 0..value {
@@ -434,16 +435,16 @@ impl Writer {
                 self.close_array();
             }
             5 => {
-                let mut entries: Vec<(&str, Document<'_>)> = (0..value)
+                let mut entries: Vec<(Cow<'_, str>, Document<'_>)> = (0..value)
                     .map(|_| {
                         let (_, _, len) = from.head();
-                        (from.text(len), from.next())
+                        (without_logins(from.text(len)), from.next())
                     })
                     .collect();
                 entries.sort_by(|(a, _), (b, _)| self.order(a, b));
                 self.open_map(entries.len());
                 for (at, (name, mut value)) in entries.into_iter().enumerate() {
-                    self.key(name, at == 0);
+                    self.key(&name, at == 0);
                     self.document(&mut value);
                 }
                 self.close_map();
@@ -597,7 +598,7 @@ mod tests {
         for encoding in [Encoding::Json, Encoding::Cbor] {
             let expected = encoding.encode(&value).expect("encoded");
             let carrier = Carrier { encoding, id: None, lines: false };
-            for field in [Field::Json(&value), Field::Document(document.as_slice().into())] {
+            for field in [Field::Json(Cow::Borrowed(&value)), Field::Document(document.as_slice().into())] {
                 let mut writer = carrier.writer();
                 writer.field(&field).expect("written");
                 assert_eq!(writer.bytes, expected, "{encoding:?} of {value}: {}", String::from_utf8_lossy(&writer.bytes));

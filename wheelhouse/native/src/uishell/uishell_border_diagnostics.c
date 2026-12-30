@@ -256,30 +256,6 @@ uishell_border_diagnostics(RD_WindowState *ws)
     rd_state->frame_replay.events = (UI_EventList){0};
     rd_state->frame_replay.suppress_input = 1;
   }
-  // A user error's border shows only beside the status bar that says what
-  // it was and fades it (#536); without the bar there is no border.
-  {
-    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    String8 old_show = str8_copy(saved.arena, rd_device_setting(user, str8_lit("show_status_bar")));
-    for(U32 shown = 0; shown < 2; shown++)
-    {
-      rd_device_setting_write(user, str8_lit("show_status_bar"), shown ? str8_lit("1") : str8_lit("0"));
-      String8 error = str8_lit("Couldn't open a new tab because no panel was available.");
-      MemoryCopy(ws->error_buffer, error.str, error.size);
-      ws->error_string_size = error.size;
-      ws->error_t = 1.f;
-      fnt_frame();
-      dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons));
-      rd_window_frame();
-      if(shown ? !(ws->error_t > 0.5f && ws->error_t < 1.f) : ws->error_t != 0)
-      {
-        fprintf(stderr, "FAIL user error border (status bar %s): error_t %.3f\n", shown ? "shown" : "hidden", ws->error_t);
-        ok = 0;
-      }
-      ws->error_t = 0;
-    }
-    rd_device_setting_write(user, str8_lit("show_status_bar"), old_show);
-  }
   // A divider drag resizes smoothly with the pointer from where the section
   // ended, never below none or above the setting's range.
   {
