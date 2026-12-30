@@ -326,14 +326,17 @@ async fn restarted_with_a_turn_waiting() -> (TestDaemon, String, String) {
     (fleet, name, launch)
 }
 
-/// The launch that received message `message`.
+/// The launch that receives message `message`, however long its turn takes to come.
 async fn receiver(fleet: &TestDaemon, message: &str) -> String {
-    let suffix = format!("/message:{message}");
-    let settled = |row: &flotilla_protocol::table::Row| {
-        crate::text(row, "resource.name").ends_with(&suffix) && !crate::text(row, "receiver_id").is_empty()
-    };
-    let row = fleet.wait_row("the message received", "message", "", settled).await;
-    crate::text(&row, "receiver_id").to_owned()
+    let ours = |row: &flotilla_protocol::table::Row| crate::text(row, "resource.name").ends_with(&format!("/message:{message}"));
+    for _ in 0..60 {
+        let row = fleet.rows("message", "").await.into_iter().find(ours).expect("the message");
+        if !crate::text(&row, "receiver_id").is_empty() {
+            return crate::text(&row, "receiver_id").to_owned();
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    panic!("{message} is not received")
 }
 
 // Behaviour (#5496): a message waiting behind a turn as the daemon stops gracefully is not received by
@@ -356,6 +359,20 @@ async fn a_message_waiting_at_a_graceful_stop_is_typed_once_and_received_as_it_i
     assert!(!received(&fleet, "waiting").await && !received(&fleet, "newer").await);
     assert_eq!(receiver(&fleet, "waiting").await, launch);
     assert!(!received(&fleet, "newer").await, "each is received as it is taken up itself");
+    assert_eq!(receiver(&fleet, "newer").await, launch);
+    assert_eq!(fleet.counts().turns_received, 2, "each is typed once");
+}
+
+// Behaviour (#5496): the turn under way as the daemon starts again may be that of an earlier message, so
+// it does not confirm the one that waits behind it.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_behind_anothers_turn_at_a_graceful_stop_is_received_by_its_own_alone() {
+    let (fleet, name, launch) = restarted_with_a_turn_waiting().await;
+    send_to_coder(&fleet, &name, "newer").await;
+    assert_eq!(receiver(&fleet, "waiting").await, launch);
+    let fleet = fleet.restart().await;
+    tokio::time::sleep(hold() + Duration::from_secs(60)).await;
+    assert!(!received(&fleet, "newer").await, "nothing shows it taken up");
     assert_eq!(receiver(&fleet, "newer").await, launch);
     assert_eq!(fleet.counts().turns_received, 2, "each is typed once");
 }

@@ -208,19 +208,38 @@ async fn a_turn_an_earlier_launch_never_ended_holds_nothing_back() {
     assert_eq!(crew.typed().await.len(), 1);
 }
 
-// The hook that said the turn was over was lost, so the crew's record has it working still.
+/// `crew` never took up its one message, typed once, and idles: it is held unconfirmed however long it is
+/// left, and typed to the next launch.
+async fn assert_held_until_the_launch_ends(crew: &Playback, name: &str, case: &str) {
+    tokio::time::sleep(3 * HOLD).await;
+    assert_eq!((received(crew, [name]).await, crew.typed().await.len()), ([false], 1), "{case}: not typed again");
+    assert!(crew.crew.session().delivery().unconfirmed_since.is_some(), "{case}: it shows as unconfirmed");
+    let launch = crew.crew.launch.clone();
+    crew.end(&launch).await;
+    crew.relaunch();
+    tokio::time::sleep(SEEN_TYPED).await;
+    assert_eq!(crew.typed().await.len(), 2, "{case}: typed to the next launch");
+}
+
+// Behaviour (#5496): Codex may have put a turn it dropped back in its composer, for a person to send. The
+// hook that said the turn before it was over was lost, so the crew's record has it working still.
 #[tokio::test(start_paused = true)]
-async fn a_message_dropped_behind_a_turn_that_ended_unheard_is_typed_again() {
-    let mut crew = codex("absorbed_mid_turn").await;
-    crew.play_through("PreToolUse").await;
-    crew.send("dropped", "Dropped.").await;
-    crew.kill_daemon().await;
-    crew.play_through("task_complete").await;
-    crew.start_daemon().await;
-    tokio::time::sleep(HOLD / 2).await;
-    assert_eq!(crew.typed().await.len(), 1);
-    tokio::time::sleep(HOLD).await;
-    assert_eq!((received(&crew, ["dropped"]).await, crew.typed().await.len()), ([false], 2));
+async fn a_message_dropped_behind_a_turn_that_ended_unheard_is_held_until_its_launch_ends() {
+    for graceful in [false, true] {
+        let mut crew = codex_showing("absorbed_mid_turn", ScreenActivity::Active).await;
+        crew.play_through("PreToolUse").await;
+        crew.send("dropped", "Dropped.").await;
+        tokio::time::sleep(SEEN_TYPED).await;
+        if graceful {
+            crew.stop_daemon().await;
+            crew.unheard = true;
+        } else {
+            crew.kill_daemon().await;
+        }
+        crew.play_through("task_complete").await;
+        crew.start_daemon().await;
+        assert_held_until_the_launch_ends(&crew, "dropped", &format!("graceful: {graceful}")).await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -244,18 +263,14 @@ async fn a_message_a_launch_read_before_it_ended_unseen_is_not_typed_to_the_next
     assert!(typed[2].contains("Waiting message 2.") && !typed[2].contains("Waiting message 1."), "{typed:?}");
 }
 
-// A turn the idle agent never got is in no line: it is typed again once its hold runs out, as before.
+// A turn the idle agent never got is in no line.
 #[tokio::test(start_paused = true)]
-async fn a_message_codex_never_took_up_is_typed_again_once_its_hold_runs_out() {
+async fn a_message_codex_never_took_up_is_held_until_its_launch_ends() {
     let mut crew = codex("idle").await;
     crew.send("dropped", "Dropped.").await;
     crew.kill_daemon().await;
     crew.start_daemon().await;
-    tokio::time::sleep(HOLD / 2).await;
-    assert_eq!(crew.typed().await.len(), 1);
-    tokio::time::sleep(HOLD).await;
-    assert_eq!(received(&crew, ["dropped"]).await, [false]);
-    assert_eq!(crew.typed().await.len(), 2);
+    assert_held_until_the_launch_ends(&crew, "dropped", "idle").await;
 }
 
 // Behaviour (#5496): a message typed behind a turn as the daemon stops gracefully is not received by the
