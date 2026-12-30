@@ -75,6 +75,8 @@ struct FP_GlyphRasterParams
   S16 *coords;
   U64 coord_count;
   B32 embolden;
+  // Thickened as fp_raster's smoothed text is (macOS's font smoothing).
+  B32 smoothed;
   // Synthetic italic, in degrees; 0 for none.
   F32 skew;
   // Smooth: antialiased. Hinted: vertically only.

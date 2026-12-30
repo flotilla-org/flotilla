@@ -1,7 +1,7 @@
 /* A C host laying out text through wh_text_layout: an arena allocator,
  * the bundled fonts from the data directory (argv[1]), and the output
  * arrays read back as C structs. Layout behaviour is tested in Rust
- * (crates/wheelhouse-text/tests); this checks what only C sees. */
+ * (rigging/crates/rigging-text/tests); this checks what only C sees. */
 /* The checks are asserts: keep them in a release build too. */
 #undef NDEBUG
 #include "wheelhouse.h"

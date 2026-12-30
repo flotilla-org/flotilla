@@ -61,7 +61,7 @@ Merged from 6 October to 2 November 2026:
 - **Web views:** a Handler launches Luchs and the View shows its page (#393;
   [design](design/web-views.md)). Pages render on macOS only.
 - **Rich Text** ([map #537](https://github.com/flotilla-org/wheelhouse/issues/537)):
-  the native text stack (`wheelhouse-text` over parley and fontique, #567, #580;
+  the native text stack (`rigging-text` over parley and fontique, #567, #580;
   the glyph cache, #587, #588), the core's model (#558), the Rich Text View for
   markdown files (#561, #598, #599), and conversation events streamed into it
   through the C ABI (#614, #625–#627, with an interim Claude Code translator, #620),

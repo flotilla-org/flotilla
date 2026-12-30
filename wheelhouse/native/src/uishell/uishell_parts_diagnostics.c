@@ -109,8 +109,9 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
     F32 tide_x = chip_x + reach_most + look.space_xs;
     uishell_chip(&look, r2f32p(tide_x, chip_y, tide_x + uishell_chip_width(&look, str8_lit("Low tide")), chip_y + look.control_h),
                  str8_lit("Low tide"), str8_lit("parts_tide"), 0);
-    F32 go = look.control_h;
-    uishell_button_primary(&look, r2f32p(w - look.space_s - go, chip_y, w - look.space_s, chip_y + go), str8_zero(), str8_lit("parts_go"), st->brief.size == 0);
+    String8 send = str8_lit("Send");
+    F32 send_w = uishell_button_width(&look, send);
+    uishell_button_primary(&look, r2f32p(w - look.space_s - send_w, chip_y, w - look.space_s, chip_y + look.control_h), send, str8_lit("parts_go"), st->brief.size == 0);
   }
 
   //- The dock: a card at the page's foot with a quiet and a primary button.
@@ -475,6 +476,9 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
     uishell_parts_diag_click(d, center_2f32(placeholder->rect));
     uishell_parts_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("Sound")});
     PartsCheck(str8_match(uishell_text_box_text(&d->sample.brief), str8_lit("Sound"), 0), "a text box takes the keys on a single click");
+    // As the Paste command sends it: addressed to the text that has the edits.
+    uishell_parts_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .flags = UI_EventFlag_Paste, .string = str8_lit("ings"), .edit_owner_key = ui_state->edit_owner_key.u64[0]});
+    PartsCheck(str8_match(uishell_text_box_text(&d->sample.brief), str8_lit("Soundings"), 0), "and what is pasted");
     uishell_parts_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit(
       " the east reach at low water, then the north reach, and mark every place the bar has moved since the last survey, "
       "with its depth then and now, so the new chart can show both; then do the same for the harbour mouth and the berths, "

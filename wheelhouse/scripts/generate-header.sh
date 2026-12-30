@@ -16,7 +16,7 @@ tmp=$(mktemp)
 trap 'rm -f "$metadata" "$tmp"' EXIT
 "${PYTHON:-python3}" "$here/cbindgen-metadata.py" "$graph" "$metadata"
 generate() {
-  # The crate, not lib.rs alone, so cbindgen can read wheelhouse-text's types.
+  # The crate, not lib.rs alone, so cbindgen can read rigging-text's types.
   "${CBINDGEN:-cbindgen}" --quiet --config "$ffi/cbindgen.toml" --crate wheelhouse-ffi \
     --metadata "$metadata" --output "$1" "$ffi"
 }

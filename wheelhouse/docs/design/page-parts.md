@@ -67,6 +67,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, and takes the keyboard through them |
 | Card | `uishell_card` | Filled, rounded and padded, with a subtle edge; no focus ring around it |
 | Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
+| Text field | `uishell_text_field_keys`, `uishell_text_field_build` | The text box to come, over `rigging-text-field`: the same to look at, and the system's text input writes in it on macOS (input methods, dictation, held accents, the emoji panel), with undo and up to 256 KB. The picker's message uses it; the other boxes move next, and then the text box goes |
 | Primary button | `uishell_button_primary` | A pill with a label, or round with an arrow |
 | Plain button | `uishell_button_plain` | A pill in the pointer's wash, for what stands beside the primary one; ringed when it is chosen |
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |

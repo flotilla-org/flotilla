@@ -26,6 +26,7 @@ WM_HookDecls
 # include "mac/window_manager/mac_window_manager.c"
 # include "mac/window_manager/mac_touch.c"
 # include "mac/window_manager/mac_wm_test.c"
+# include "mac/window_manager/mac_text_input.c"
 #else
 # error Window manager layer not implemented for this operating system.
 #endif

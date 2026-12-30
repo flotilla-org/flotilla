@@ -79,7 +79,7 @@ struct UIShell_PickerViewState
   UIShell_PageFocus focus;
   // The one menu open, if the core says one is.
   UIShell_MenuFrom menu;
-  UIShell_TextBox message;
+  UIShell_TextField message;
   // Lasts as long as the view, and holds the text rows' boxes.
   Arena *arena;
   UIShell_PickerField *first_field;
