@@ -161,6 +161,24 @@ fn convoy(name: &str) -> &str {
     name.split('#').next().expect("a launch's name")
 }
 
+// #5497: a host is cut off from the one that observes the repository's change requests, and starts a
+// convoy at once, while it still counts that one as the observer. It learns by silence alone that it
+// is the observer now, and its convoy finishes though neither link heals.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_started_just_after_its_observer_is_cut_off_finishes_without_it() {
+    let [first, second, third] = three_hosts().await;
+    TestDaemon::cut(&first, &second).await;
+    TestDaemon::cut(&second, &third).await;
+    let alone = dispatch(&second, "alone").await;
+    second.wait_row("its lookup unanswered", "checkout", "", |row| text(row, "last_failure_cause_detail").contains("is unreachable")).await;
+    worked_once(&second, &alone).await;
+    assert!(first.convoy(&alone).is_none() && third.convoy(&alone).is_none(), "it finished alone");
+
+    TestDaemon::heal(&first, &second).await;
+    TestDaemon::heal(&second, &third).await;
+    agree(&[&first, &second, &third]).await;
+}
+
 // Two of the links break in turn. With one gone the two hosts it joined still hold each other's
 // records, relayed by the third. With both of its links gone a host is alone: the others hold
 // nothing of what it starts, nor it of theirs. Once both have healed, its convoy finishes, as the

@@ -155,6 +155,10 @@ impl BranchValidation for ForgeBranchValidation {
     ) -> Result<Option<String>, BranchLookupError> {
         self.daemon.validate_new_branch(&RepositoryKey(repository.to_owned()), branch, continuing, asking).await
     }
+
+    async fn looked_up_elsewhere(&self, repository: &str, home: &str) {
+        self.daemon.change_requests_observed_elsewhere(&RepositoryKey(repository.to_owned()), home).await
+    }
 }
 
 /// A checkout's inputs from its holder convoy: whether it continues the

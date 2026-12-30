@@ -178,6 +178,10 @@ struct ScriptedValidation {
     asked: Mutex<Vec<String>>,
     /// When set, the first lookup is answered only once this is notified.
     first_held: Option<Arc<Notify>>,
+    /// Notified once another home than the one a lookup never reached looks branches up.
+    elsewhere: Notify,
+    /// Each home a wait for that was started for.
+    waited_on: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -197,6 +201,11 @@ impl BranchValidation for ScriptedValidation {
         } else {
             answers.remove(0)
         }
+    }
+
+    async fn looked_up_elsewhere(&self, _: &str, home: &str) {
+        self.waited_on.lock().expect("waited on").push(home.into());
+        self.elsewhere.notified().await;
     }
 }
 
@@ -710,7 +719,7 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_doo
     };
     assert_eq!(
         waiting_for.cause.detail,
-        "validate checkout branch waiting: waiting for feta, which observes change requests of forge.example o/widgets and is unreachable (feta's front door: its publisher is unavailable); asking again when feta's front door changes"
+        "validate checkout branch waiting: waiting for feta, which observes change requests of forge.example o/widgets and is unreachable (feta's front door: its publisher is unavailable); asking again when feta's front door changes or another host observes them"
     );
 
     let recorded = world.checkouts.lifecycles.get(&waiting).expect("the engine reads").expect("held").version();
@@ -740,6 +749,45 @@ async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_its_front_doo
     world.doors.changed("feta");
     world.until("made", |world| world.ready(&waiting)).await;
     assert_eq!(world.validation.asked.lock().expect("asked").len(), 3, "asked again each time feta's door changed");
+}
+
+// Behaviour (#5497): a lookup that never reached its owner is asked again, once and uncounted, when
+// another home becomes the one that looks branches up, though the first's front door never changes.
+// Unreached again there, it waits on that home and no longer on the first.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_that_never_reached_its_owner_is_asked_again_when_another_home_observes() {
+    let unreached = |home: &str| {
+        Err(BranchLookupError::Unreached {
+            home: home.into(),
+            host: home.into(),
+            repository: "forge.example o/widgets".into(),
+            reason: format!("{home}'s front door: no route reaches it"),
+        })
+    };
+    let validation =
+        ScriptedValidation { answers: Mutex::new(vec![unreached("feta"), unreached("brie")]), ..ScriptedValidation::default() };
+    let world = World::validated(RecordingProvider::default(), validation);
+    let asked = |world: &World| world.validation.asked.lock().expect("asked").len();
+    let waited_on = |world: &World| world.validation.waited_on.lock().expect("waited on").clone();
+    world.checkouts.open_convoy("c1");
+    let clone = world.clone(true);
+    let waiting = world.checkouts.request("waiting", &world.worktree(&clone, "waiting"), Some(&world.checkouts.holder("c1")));
+    world.until("asked", |world| asked(world) == 1).await;
+    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    assert_eq!((asked(&world), waited_on(&world)), (1, vec!["feta".to_owned()]), "not asked again on time");
+
+    world.validation.elsewhere.notify_one();
+    world.until("asked of brie", |world| asked(world) == 2).await;
+    tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    world.doors.changed("feta");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!((asked(&world), waited_on(&world)), (2, vec!["feta".to_owned(), "brie".to_owned()]), "it waits on brie alone");
+    let state = world.checkouts.lifecycles.get(&waiting).expect("the engine reads").expect("held").state().clone();
+    assert!(matches!(state, LifecycleState::Requested { failures: 0, .. }), "not counted: {state:?}");
+
+    world.validation.elsewhere.notify_one();
+    world.until("made", |world| world.ready(&waiting)).await;
+    assert_eq!(asked(&world), 3);
 }
 
 // Behaviour: a front door that changes while the lookup is still out counts for the wait its failure
