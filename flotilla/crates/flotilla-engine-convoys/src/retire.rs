@@ -7,6 +7,9 @@
 //! project and role, which it may have replaced, and a write of a ConvoyEnsure tries every held one,
 //! whose role it may have withdrawn. A rescan of the log, which passes over the entries
 //! written since the last pass, tries every ended convoy homed here, as the start does.
+//!
+//! The archive removes a retired convoy, and its delete and its expunge are each a write of that
+//! convoy (#4691): the try it wakes finds the convoy gone, which is never held.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -73,8 +76,8 @@ pub fn follow(convoys: Arc<Convoys>, clock: Arc<dyn Clock>) -> Result<tokio::tas
     let ended =
         reads::within(&caller, || Ok(ended_at(&views.read()?.in_place(), &home)?)).map_err(|error: StoreError| error.to_string())?;
     // Tried before the follower starts, so what is held at the start is known when it does.
-    let mut held = BTreeSet::new();
-    keep(&mut held, reads::within(&caller, || retire_each(&convoys, Timestamp::from_datetime(&clock.now()), ended)));
+    let mut held = Held::default();
+    held.keep(reads::within(&caller, || retire_each(&convoys, Timestamp::from_datetime(&clock.now()), ended)));
     Ok(tokio::spawn(reads::attributed(caller, async move {
         // What a pass took and could not read, read at the next.
         let mut unread = Vec::new();
@@ -83,7 +86,7 @@ pub fn follow(convoys: Arc<Convoys>, clock: Arc<dyn Clock>) -> Result<tokio::tas
             unread.extend(watch.take());
             match views.read() {
                 Ok(read) => {
-                    let names = candidates(&read, std::mem::take(&mut unread), &home, &held).names(&held);
+                    let names = candidates(&read, std::mem::take(&mut unread), &home, &held.names).names(&held.names);
                     try_retire(&convoys, &clock, names, &mut held).await
                 }
                 Err(error) => tracing::warn!(%error, "the convoys' holds could not be read from the views; retrying at the next write"),
@@ -94,6 +97,45 @@ pub fn follow(convoys: Arc<Convoys>, clock: Arc<dyn Clock>) -> Result<tokio::tas
 
 /// The caller the follower's reads count for.
 const FOLLOWER: &str = "Convoy retirement";
+
+/// The ended convoys still held here.
+#[derive(Default)]
+struct Held {
+    names: BTreeSet<String>,
+    /// Those whose last try failed, which was said then.
+    failed: BTreeSet<String>,
+}
+
+impl Held {
+    /// Keeps the convoys `tried` found still held.
+    fn keep(&mut self, tried: Vec<(Result<Retirement, String>, String)>) {
+        for (retirement, name) in tried {
+            match retirement {
+                Ok(Retirement::Held(_)) => {
+                    self.failed.remove(&name);
+                    self.names.insert(name);
+                }
+                Ok(Retirement::NotEnded | Retirement::Retired | Retirement::Gone) => self.forget([&name]),
+                // Kept: the next write of a hold kind tries it again.
+                Err(error) => {
+                    if self.failed.insert(name.clone()) {
+                        tracing::warn!(convoy = %name, %error, "a convoy could not be retired; it is tried again as what may hold it changes");
+                    } else {
+                        tracing::debug!(convoy = %name, %error, "a convoy could still not be retired");
+                    }
+                    self.names.insert(name);
+                }
+            }
+        }
+    }
+
+    fn forget<'n>(&mut self, names: impl IntoIterator<Item = &'n String>) {
+        for name in names {
+            self.names.remove(name);
+            self.failed.remove(name);
+        }
+    }
+}
 
 /// What one pass of the log found to try.
 #[derive(Default)]
@@ -115,13 +157,14 @@ impl Found {
 }
 
 /// Tries each of `names`, keeping the ones still held in `held`.
-async fn try_retire(convoys: &Arc<Convoys>, clock: &Arc<dyn Clock>, names: BTreeSet<String>, held: &mut BTreeSet<String>) {
+async fn try_retire(convoys: &Arc<Convoys>, clock: &Arc<dyn Clock>, names: BTreeSet<String>, held: &mut Held) {
     if names.is_empty() {
         return;
     }
+    tracing::debug!(convoys = ?names, "trying ended convoys");
     let (convoys, now) = (Arc::clone(convoys), Timestamp::from_datetime(&clock.now()));
     match tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || retire_each(&convoys, now, names))).await {
-        Ok(tried) => keep(held, tried),
+        Ok(tried) => held.keep(tried),
         Err(error) => tracing::warn!(%error, "retiring convoys did not finish"),
     }
 }
@@ -131,32 +174,13 @@ fn retire_each(convoys: &Convoys, now: Timestamp, names: BTreeSet<String>) -> Ve
     names.into_iter().map(|name| (convoys.retire(&name, now), name)).collect()
 }
 
-/// Keeps the convoys `tried` found still held in `held`.
-fn keep(held: &mut BTreeSet<String>, tried: Vec<(Result<Retirement, String>, String)>) {
-    for (retirement, name) in tried {
-        match retirement {
-            Ok(Retirement::Held(_)) => {
-                held.insert(name);
-            }
-            Ok(Retirement::NotEnded | Retirement::Retired) => {
-                held.remove(&name);
-            }
-            // Kept: the next write of a hold kind tries it again.
-            Err(error) => {
-                tracing::warn!(convoy = %name, %error, "a convoy could not be retired");
-                held.insert(name);
-            }
-        }
-    }
-}
-
 /// What `followed` may have retired: each convoy homed here that was written, and each held one
 /// that a written dependent names. A dependent gone without a trace tries every held one.
 /// Nothing is read for a dependent while nothing is held.
 ///
 /// A rescan restarts the follower at each home's current sequence, passing over the entries
 /// written since the last pass, this home's convoy ends among them: it tries every ended convoy
-/// homed here, as the start does, not only the held ones.
+/// homed here, as the start does, and every held one, which may have been removed.
 fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTreeSet<String>) -> Found {
     let convoy = <Resource<Convoy> as Kind>::CODE;
     let mut found = Found::default();
@@ -194,12 +218,11 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
         }
     }
     if rescanned {
-        // Every held convoy among them: a held one has ended and not retired.
+        found.every = true;
         match ended_at(&read.in_place(), home) {
             Ok(ended) => found.convoys.extend(ended),
             Err(error) => {
-                tracing::warn!(%error, "the ended convoys were not read; trying every held one");
-                found.every = true;
+                tracing::warn!(%error, "the ended convoys were not read; trying every held one")
             }
         }
     }
@@ -294,5 +317,46 @@ fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>
         None
     } else {
         Some(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use flotilla_engine_store::{follow::Followed, stream::Service, views::Views};
+    use flotilla_log_testkit::capture;
+    use flotilla_provisioning::stored::decided_registry;
+
+    use super::{candidates, Held, Retirement};
+
+    // Behaviour (#4691): a rescan names no write, so a held convoy that is no longer here is tried, and so
+    // found gone.
+    #[tokio::test]
+    async fn a_rescan_tries_a_held_convoy_removed_behind_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = Service::open(&dir.path().join("decided.sqlite"), "home-a", decided_registry().expect("registry")).expect("store");
+        let read = Views::of(&service.store()).expect("views").read().expect("read");
+        let held = BTreeSet::from(["fix-it#1".to_owned()]);
+        let found = candidates(&read, vec![Followed::Rescan("home-a".into())], "home-a", &held);
+        assert_eq!(found.names(&held), held);
+    }
+
+    // Behaviour (#4691): a convoy whose holds do not read is kept to be tried again, and that is said once
+    // however often it is tried, and again when it fails after a try that read them.
+    #[test]
+    fn a_failure_keeps_the_convoy_and_is_said_once() {
+        let (dispatch, logs) = capture(tracing::Level::WARN);
+        let mut held = Held::default();
+        let mut tried = |retirement: Result<Retirement, String>| {
+            tracing::dispatcher::with_default(&dispatch, || held.keep(vec![(retirement, "fix-it#1".into())]));
+            (held.names.len(), logs.lines().len())
+        };
+        let failed = || Err("the disk is full".to_owned());
+        assert_eq!([tried(failed()), tried(failed())], [(1, 1), (1, 1)]);
+        assert_eq!(tried(Ok(Retirement::Held(BTreeSet::from(["checkout:ck".into()])))), (1, 1));
+        assert_eq!(tried(failed()), (1, 2));
+        assert_eq!(tried(Ok(Retirement::Gone)), (0, 2));
+        assert_eq!(tried(failed()), (1, 3), "forgotten with the convoy");
     }
 }
