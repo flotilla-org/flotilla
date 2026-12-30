@@ -85,6 +85,7 @@ impl Exposition {
             }
             "flotilla_convoys_waiting_capacity" => "Convoys this home holds that wait for capacity on a host their placement chose.",
             "flotilla_convoys_unreadable" => "Convoy launches, at any home, whose records cannot be read; each is listed with why.",
+            "flotilla_forge_calls_total" => "Calls made to forges, by the job that made them, as whom and against which budget.",
             "flotilla_disk_free_bytes" => "Free bytes on the filesystem convoy admission measures.",
             "flotilla_admission_free_space_floor_bytes" => "The free space below which this host admits no convoy, in bytes.",
             "flotilla_daemon_info" => "This daemon's version, as a label; always 1.",
@@ -328,6 +329,11 @@ fn render(
     ] {
         out.number(&format!("flotilla_replication_{name}_total"), "counter", "", value);
     }
+    for (made, calls) in flotilla_provider_runtime::forge_calls() {
+        let (caller, identity, budget) = (escaped(&made.caller), escaped(&made.identity), escaped(&made.budget));
+        let labels = format!(",caller=\"{caller}\",identity=\"{identity}\",budget=\"{budget}\"");
+        out.number("flotilla_forge_calls_total", "counter", &labels, calls);
+    }
     for row in daemon.forge_budget_rows() {
         let labels = format!(",identity=\"{}\",budget=\"{}\"", escaped(&row.identity), escaped(&row.budget));
         for (name, value) in
@@ -514,6 +520,7 @@ mod tests {
             "flotilla_store_execution_seconds",
             "flotilla_controller_reconcile_seconds",
             "flotilla_replication_stream_failures_total",
+            "flotilla_forge_calls_total",
             "flotilla_forge_budget_calls_total",
             "flotilla_forge_budget_window_calls",
             "flotilla_store_queue_wait_seconds_max",

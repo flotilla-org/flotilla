@@ -1,5 +1,6 @@
 //! Outbound consumer of the webhook relay's delivery stream. Each GitHub
-//! delivery's subjects are change hints; the stream is read without bodies.
+//! delivery becomes the events of the subjects it names, which the forge
+//! observers take; the stream is read without bodies.
 //! Transport is kept behind a small session seam so the state machine can be
 //! exercised without a network socket.
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -8,9 +9,10 @@ use async_trait::async_trait;
 use flotilla_address::{resolve, Address, BuiltinForges, Error as AddressError, Kind, GITHUB_FORGE_ID};
 use flotilla_config::RelayConfig;
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_observation::forge_events::{ChangedPart, ForgeEvent, ForgeEvents};
 use futures::{SinkExt, StreamExt};
 use rigging_process::atomic_write::{write_atomic, Durability};
-use rigging_relay_protocol::{ConsumerFrame, StreamFrame};
+use rigging_relay_protocol::{ConsumerFrame, Delivery, StreamFrame};
 use serde::{Deserialize, Serialize};
 use tokio_tungstenite::{
     connect_async,
@@ -41,28 +43,41 @@ trait RelayConnector: Send + Sync {
     async fn connect(&self, cursor: u64) -> Result<Box<dyn RelaySession>, String>;
 }
 
-#[async_trait]
-trait RefreshTarget: Send + Sync {
-    async fn hint(&self, subject: &Address) -> Result<(), String>;
-    async fn resync(&self) -> Result<(), String>;
-    fn healthy(&self, healthy: bool);
+/// The field a source passes a pull request's branch on as, copied from `/pull_request/head/ref`.
+const HEAD_REF_FIELD: &str = "head_ref";
+
+/// The events of GitHub's `delivery`, one for each change request or issue it names.
+fn forge_events(delivery: &Delivery) -> Vec<ForgeEvent> {
+    let changed = match delivery.event.as_str() {
+        "check_run" | "check_suite" => ChangedPart::Checks,
+        "pull_request_review" | "pull_request_review_comment" | "pull_request_review_thread" | "issue_comment" => ChangedPart::Reviews,
+        _ => ChangedPart::Anything,
+    };
+    let head_branch = delivery.fields.get(HEAD_REF_FIELD).and_then(|branch| branch.as_str());
+    let subjects = delivery.subjects.iter().filter_map(|subject| parse_hint_subject(subject).ok());
+    subjects.map(|subject| ForgeEvent { subject, changed, head_branch: head_branch.map(str::to_owned) }).collect()
 }
 
-struct DaemonRefreshTarget {
-    daemon: Arc<InProcessDaemon>,
+/// What takes the relay's events. None of these waits for what it causes to be read.
+#[async_trait]
+trait EventTarget: Send + Sync {
+    async fn arrived(&self, event: &ForgeEvent);
+    /// The relay no longer holds events this consumer has not seen.
+    async fn missed(&self);
+    /// The connection ended, however it had been.
+    async fn disconnected(&self);
 }
 
 #[async_trait]
-impl RefreshTarget for DaemonRefreshTarget {
-    async fn hint(&self, subject: &Address) -> Result<(), String> {
-        self.daemon.refresh_change_request_hint(subject).await
+impl EventTarget for ForgeEvents {
+    async fn arrived(&self, event: &ForgeEvent) {
+        self.arrived(event).await;
     }
-
-    async fn resync(&self) -> Result<(), String> {
-        self.daemon.crew().refresh_demanded_owned_change_requests().await
+    async fn missed(&self) {
+        self.missed().await;
     }
-    fn healthy(&self, healthy: bool) {
-        self.daemon.set_change_request_relay_healthy(healthy);
+    async fn disconnected(&self) {
+        self.disconnected().await;
     }
 }
 
@@ -100,7 +115,7 @@ impl CursorFile {
 
 struct RelayClient {
     connector: Arc<dyn RelayConnector>,
-    target: Arc<dyn RefreshTarget>,
+    target: Arc<dyn EventTarget>,
     cursor_file: CursorFile,
 }
 
@@ -117,25 +132,18 @@ impl RelayClient {
         loop {
             match self.connector.connect(cursor).await {
                 Ok(mut session) => {
-                    let mut healthy = false;
+                    let mut connected = false;
                     loop {
                         match session.next().await {
                             Ok(frame) => {
-                                if !healthy {
-                                    self.target.healthy(true);
-                                    healthy = true;
-                                    delay = Duration::from_secs(1);
-                                }
-                                let gap = matches!(frame, StreamFrame::Gap { .. });
+                                connected = true;
+                                delay = Duration::from_secs(1);
                                 match self.process(frame, &mut cursor, &mut *session).await {
                                     Ok(()) => {}
                                     Err(error) => {
                                         warn!(%error, "relay frame processing failed");
                                         break;
                                     }
-                                }
-                                if gap {
-                                    healthy = false;
                                 }
                             }
                             Err(error) => {
@@ -144,11 +152,8 @@ impl RelayClient {
                             }
                         }
                     }
-                    self.target.healthy(false);
-                    if healthy {
-                        if let Err(error) = self.target.resync().await {
-                            warn!(%error, "relay disconnect resync failed");
-                        }
+                    if connected {
+                        self.target.disconnected().await;
                     }
                 }
                 Err(error) => {
@@ -166,16 +171,15 @@ impl RelayClient {
                 if delivery.cursor <= *cursor {
                     return Ok(());
                 }
-                for subject in delivery.subjects.iter().filter_map(|subject| parse_hint_subject(subject).ok()) {
-                    if let Err(error) = self.target.hint(&subject).await {
-                        warn!(%error, subject = %subject, "relay hint refresh failed; polling will retry");
-                    }
+                // Acknowledged once taken: the reads it asks for may wait, and a restart, which
+                // loses them, reads everything followed.
+                for event in forge_events(&delivery) {
+                    self.target.arrived(&event).await;
                 }
                 self.advance(delivery.cursor, cursor, session).await?;
             }
             StreamFrame::Gap { latest_cursor, .. } => {
-                self.target.healthy(false);
-                self.target.resync().await?;
+                self.target.missed().await;
                 self.advance(latest_cursor, cursor, session).await?;
             }
             StreamFrame::Ready { .. } | StreamFrame::Acked { .. } => {}
@@ -283,6 +287,10 @@ impl RelaySession for WebsocketSession {
     }
 }
 
+/// How long one long poll may take: the 20 seconds the relay holds it and time to spare, so a
+/// connection that died is noticed as soon as a websocket's is.
+const LONG_POLL_TIMEOUT: Duration = Duration::from_secs(45);
+
 struct LongPollSession {
     client: reqwest::Client,
     url: url::Url,
@@ -307,6 +315,7 @@ impl RelaySession for LongPollSession {
             .client
             .get(self.url.clone())
             .bearer_auth(&self.token)
+            .timeout(LONG_POLL_TIMEOUT)
             .send()
             .await
             .map_err(|e| e.to_string())?
@@ -337,7 +346,7 @@ impl RelaySession for LongPollSession {
 pub(crate) fn spawn(daemon: Arc<InProcessDaemon>, config: RelayConfig, state_dir: PathBuf) -> Result<tokio::task::JoinHandle<()>, String> {
     let install_id = config.install_id.clone();
     let connector = Arc::new(HttpRelayConnector::new(config)?);
-    let target = Arc::new(DaemonRefreshTarget { daemon });
+    let target = Arc::new(daemon.crew().forge_events());
     let cursor_file = CursorFile { path: state_dir.join("relay-cursor.json"), install_id };
     Ok(tokio::spawn(RelayClient { connector, target, cursor_file }.run()))
 }
@@ -350,9 +359,7 @@ mod tests {
     // scenarios below cover that protocol; there is no live replay fixture or
     // external-service stand-in for this owned boundary. HTTP transport coverage
     // remains separate from these lifecycle scenarios.
-    use std::{collections::HashSet, sync::Mutex};
-
-    use rigging_relay_protocol::Delivery;
+    use std::sync::Mutex;
 
     fn github_cr(number: u64) -> Address {
         Address::change_request(&flotilla_address::Forge::github(), "flotilla-org/flotilla", number).expect("change request")
@@ -360,33 +367,40 @@ mod tests {
 
     use super::*;
 
+    #[derive(Debug, PartialEq)]
+    enum Told {
+        Arrived(ForgeEvent),
+        Missed,
+        Disconnected,
+    }
+
     #[derive(Default)]
-    struct MemoryTarget {
-        owned: HashSet<Address>,
-        failing: HashSet<Address>,
-        refreshed: Mutex<Vec<Address>>,
-        resyncs: Mutex<usize>,
-        health: Mutex<Vec<bool>>,
+    struct MemoryTarget(Mutex<Vec<Told>>);
+
+    impl MemoryTarget {
+        fn told(&self) -> Vec<Told> {
+            std::mem::take(&mut *self.0.lock().expect("told"))
+        }
+        fn tell(&self, told: Told) {
+            self.0.lock().expect("told").push(told);
+        }
     }
 
     #[async_trait]
-    impl RefreshTarget for MemoryTarget {
-        async fn hint(&self, subject: &Address) -> Result<(), String> {
-            if self.failing.contains(subject) {
-                return Err("forge unavailable".into());
-            }
-            if self.owned.contains(subject) {
-                self.refreshed.lock().expect("refreshes").push(subject.clone());
-            }
-            Ok(())
+    impl EventTarget for MemoryTarget {
+        async fn arrived(&self, event: &ForgeEvent) {
+            self.tell(Told::Arrived(event.clone()));
         }
-        async fn resync(&self) -> Result<(), String> {
-            *self.resyncs.lock().expect("resyncs") += 1;
-            Ok(())
+        async fn missed(&self) {
+            self.tell(Told::Missed);
         }
-        fn healthy(&self, healthy: bool) {
-            self.health.lock().expect("health").push(healthy);
+        async fn disconnected(&self) {
+            self.tell(Told::Disconnected);
         }
+    }
+
+    fn anything(subject: Address) -> Told {
+        Told::Arrived(ForgeEvent { subject, changed: ChangedPart::Anything, head_branch: None })
     }
 
     struct MemoryRelay {
@@ -448,9 +462,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owned_hint_is_normalized_and_acted_on_once() {
+    async fn a_delivery_is_told_once_under_its_subjects_address() {
         let subject = github_cr(2051);
-        let target = Arc::new(MemoryTarget { owned: HashSet::from([subject.clone()]), ..Default::default() });
+        let target = Arc::new(MemoryTarget::default());
         let acks = Arc::new(Mutex::new(Vec::new()));
         let relay = Arc::new(MemoryRelay {
             horizon: 0,
@@ -468,7 +482,8 @@ mod tests {
         client.process(frame, &mut cursor, &mut *session).await.expect("duplicate");
         let frame = session.next().await.expect("unowned hint");
         client.process(frame, &mut cursor, &mut *session).await.expect("unowned hint");
-        assert_eq!(*target.refreshed.lock().expect("refreshes"), vec![subject]);
+        let other = Address::change_request(&flotilla_address::Forge::github(), "other/repo", 10).expect("change request");
+        assert_eq!(target.told(), [anything(subject), anything(other)]);
         assert_eq!(*acks.lock().expect("acks"), vec![1, 2]);
         assert_eq!(client.cursor_file.load().expect("persisted cursor"), 2);
     }
@@ -491,39 +506,45 @@ mod tests {
         let mut session = relay.connect(cursor).await.expect("reconnect");
         let frame = session.next().await.expect("gap");
         client.process(frame, &mut cursor, &mut *session).await.expect("gap");
-        assert_eq!(*target.resyncs.lock().expect("resyncs"), 1);
+        assert_eq!(target.told(), [Told::Missed]);
         assert_eq!(*acks.lock().expect("acks"), vec![12]);
         assert_eq!(client.cursor_file.load().expect("cursor"), 12);
-        assert_eq!(*target.health.lock().expect("health"), vec![false]);
     }
 
-    #[tokio::test]
-    async fn failing_refresh_does_not_block_later_hints() {
-        let failing = github_cr(1);
-        let healthy = github_cr(2);
-        let target =
-            Arc::new(MemoryTarget { owned: HashSet::from([healthy.clone()]), failing: HashSet::from([failing]), ..Default::default() });
-        let acks = Arc::new(Mutex::new(Vec::new()));
-        let relay = Arc::new(MemoryRelay {
-            horizon: 0,
-            latest: 2,
-            deliveries: vec![hint(1, "cr/github.com/flotilla-org/flotilla/1"), hint(2, "cr/github.com/flotilla-org/flotilla/2")],
-            acks: Arc::clone(&acks),
-        });
-        let dir = tempfile::tempdir().expect("tempdir");
-        let client = RelayClient {
-            connector: relay.clone(),
-            target: target.clone(),
-            cursor_file: CursorFile { path: dir.path().join("cursor"), install_id: "test".into() },
+    // What each kind of delivery can have changed, and the branch a source passes on. Another
+    // source's delivery names no change request or issue, so it is no event of the forge's.
+    #[test]
+    fn a_delivery_says_what_it_can_have_changed() {
+        let events = |event: &str, subject: &str, fields: serde_json::Value| {
+            let fields = serde_json::from_value(fields).expect("fields");
+            forge_events(&Delivery { event: event.into(), fields, ..hint(1, subject) })
         };
-        let mut session = relay.connect(0).await.expect("connect");
-        let mut cursor = 0;
-        for _ in 0..2 {
-            let frame = session.next().await.expect("hint");
-            client.process(frame, &mut cursor, &mut *session).await.expect("continue after forge failure");
+        let of = |event| events(event, "cr/github.com/flotilla-org/flotilla/1", serde_json::json!({"action": "x", "head_ref": "work"}));
+        let expected = |changed| [ForgeEvent { subject: github_cr(1), changed, head_branch: Some("work".into()) }];
+        for event in ["check_run", "check_suite"] {
+            assert_eq!(of(event), expected(ChangedPart::Checks), "{event}");
         }
-        assert_eq!(*target.refreshed.lock().expect("refreshes"), vec![healthy]);
-        assert_eq!(*acks.lock().expect("acks"), vec![1, 2]);
+        for event in ["pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "issue_comment"] {
+            assert_eq!(of(event), expected(ChangedPart::Reviews), "{event}");
+        }
+        for event in ["pull_request", "one of a later day"] {
+            assert_eq!(of(event), expected(ChangedPart::Anything), "{event}");
+        }
+        assert_eq!(events("release", "release/dev", serde_json::json!({})), []);
+    }
+
+    // A connection says nothing of events by itself; one that never answered had none to lose.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_is_told_only_by_what_it_brings_and_its_end() {
+        let target = Arc::new(MemoryTarget::default());
+        let relay = MemoryRelay { horizon: 0, latest: 0, deliveries: Vec::new(), acks: Arc::default() };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cursor_file = CursorFile { path: dir.path().join("cursor"), install_id: "test".into() };
+        let client = RelayClient { connector: Arc::new(relay), target: target.clone(), cursor_file };
+        let running = tokio::spawn(client.run());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        running.abort();
+        assert_eq!(target.told(), [Told::Disconnected], "the ready frame told nothing");
     }
 
     // GitHub owners and repositories are case-insensitive, so every casing of

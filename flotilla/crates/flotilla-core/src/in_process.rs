@@ -3127,52 +3127,8 @@ impl InProcessDaemon {
         Ok(format!("Convoy/{name} woken"))
     }
 
-    pub async fn refresh_change_request_hint(&self, hint: &flotilla_address::Address) -> Result<(), String> {
-        self.crew.refresh_change_request_hint(hint).await?;
-        let Some(hint_text) = github_change_request_text(hint) else {
-            return Ok(());
-        };
-        // Transitional (#3359): convoy subjects are still the protocol
-        // `Subject`, so the hint goes back through its wire text to match them.
-        let subject = flotilla_protocol::ReferenceContext::default().parse(&hint_text)?;
-        let Some(hint_repository) = hint.parent() else { return Ok(()) };
-        let namespace = self.provisioning_namespace().await;
-        let forges = self.namespace_forges(&namespace).await?;
-        let listed = convoy_reads::listed(self.lifecycle_reads().as_ref())?;
-        for convoy in listed.convoys.into_iter().filter(|convoy| convoy.here) {
-            let matches_repository = convoy
-                .launch
-                .repositories()
-                .iter()
-                .any(|repository| flotilla_resources::address::remote_names_repository(&repository.url, &forges, &hint_repository));
-            if !matches_repository {
-                continue;
-            }
-            if let Some(branch) = convoy.launch.branch() {
-                if let Err(error) = self.discover_convoy_branch_subjects(&namespace, convoy.name(), branch).await {
-                    tracing::warn!(convoy = %convoy.name(), %error, "relay hint branch discovery failed");
-                }
-            }
-            let refreshed = convoy_reads::held(self.lifecycle_reads().as_ref(), convoy.name())?;
-            let relationships = (refreshed.launch.declared_subjects().iter().map(|entry| (&entry.subject, entry.relationship)))
-                .chain(refreshed.launch.subjects.iter().map(|entry| (&entry.subject, entry.relationship)))
-                .filter(|(linked, _)| **linked == subject)
-                .map(|(_, relationship)| relationship)
-                .collect::<BTreeSet<_>>();
-            if !relationships.is_empty() {
-                self.link_convoy_subjects(&refreshed, [subject.clone()], flotilla_resources::SubjectDiscoverySource::Relay, "relay")
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-
     pub async fn watch_change_request_convoy_demands(&self, namespace: &str) {
         self.crew.watch_change_request_convoy_demands(namespace).await;
-    }
-
-    pub fn set_change_request_relay_healthy(&self, healthy: bool) {
-        self.crew.set_change_request_relay_healthy(healthy);
     }
 
     pub fn connect_surface(&self, surface_id: uuid::Uuid, declaration: SurfaceDeclaration) {
@@ -3975,14 +3931,6 @@ impl InProcessDaemon {
 fn message_intent(document: &serde_json::Value) -> Result<flotilla_messaging::Intent, ResourceError> {
     serde_json::from_value(document.get("spec").cloned().unwrap_or_default())
         .map_err(|error| ResourceError::decode(format!("message intent: {error}")))
-}
-
-fn github_change_request_text(address: &flotilla_address::Address) -> Option<String> {
-    use flotilla_address::Kind;
-    if address.kind() != Kind::ChangeRequest || address.get(Kind::Forge) != Some(flotilla_address::GITHUB_FORGE_ID) {
-        return None;
-    }
-    Some(format!("cr/github.com/{}/{}", address.get(Kind::Repo)?, address.number()?))
 }
 
 fn repository_identity_display(spec: &RepositorySpec) -> String {

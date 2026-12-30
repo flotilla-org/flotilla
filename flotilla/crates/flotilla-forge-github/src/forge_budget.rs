@@ -11,7 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_protocol::ForgeBudgetRow;
-use flotilla_provider_runtime::{CommandAttempt, CommandRewrite, CommandRunner, RefusableCall};
+use flotilla_provider_runtime::{count_forge_call, CommandAttempt, CommandRewrite, CommandRunner, ForgeCaller, RefusableCall};
 
 use crate::reply::{for_accounting, RateLimitOnly, ReplyFacts};
 
@@ -217,6 +217,8 @@ impl BudgetAttempt<'_> {
         reply
     }
     fn emit(&self, budget: &str, response: &ReplyFacts, outcome: &str) {
+        let caller = Arc::clone(&self.caller);
+        count_forge_call(ForgeCaller { caller, identity: self.identity.to_owned(), budget: budget.to_owned() });
         let charged_cost = match budget {
             "REST" => Some(u64::from(response.status != 304)),
             "GraphQL" => response.cost,

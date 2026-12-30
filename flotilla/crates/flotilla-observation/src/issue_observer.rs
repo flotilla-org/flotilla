@@ -8,12 +8,13 @@ use flotilla_resources::{
     InputMeta, Issue, IssueSpec, IssueStatus, ResourceProvenance,
 };
 use flotilla_store::kind_ports::KindListed;
-use tokio::{
-    sync::{Mutex, Notify},
-    task::JoinHandle,
-};
+use tokio::{sync::Mutex, task::JoinHandle};
 
-use crate::{engine_observers::EngineObservers, forge_observation::SourceOwnership};
+use crate::{
+    engine_observers::EngineObservers,
+    forge_events::{Announcing, Due, ForgeEvent, Schedule},
+    forge_observation::SourceOwnership,
+};
 
 const KIND: &str = "Issue";
 
@@ -58,6 +59,11 @@ impl IssueKey {
         &self.address
     }
 
+    /// The repository the issue belongs to.
+    fn repository(&self) -> Address {
+        self.address.parent().expect("IssueKey::new checked the repository")
+    }
+
     /// The forge id: `github` for public GitHub.
     pub fn forge_id(&self) -> &str {
         self.address.get(Kind::Forge).expect("IssueKey::new checked the forge")
@@ -86,6 +92,11 @@ impl IssueKey {
 #[async_trait]
 pub trait IssueObservationSource: Send + Sync {
     async fn observe(&self, subject: &IssueKey) -> Result<IssueStatus, String>;
+
+    /// [`Self::observe`], read from the forge now, whatever is kept of an earlier read.
+    async fn observe_afresh(&self, subject: &IssueKey) -> Result<IssueStatus, String> {
+        self.observe(subject).await
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -103,7 +114,7 @@ impl Default for IssueRefreshCadence {
 
 struct ActiveRefresh {
     demands: HashMap<uuid::Uuid, Option<DateTime<Utc>>>,
-    wake: Arc<Notify>,
+    schedule: Schedule,
     task: JoinHandle<()>,
 }
 
@@ -130,8 +141,7 @@ struct IssueRefresherInner {
     /// Set once the daemon stops: no refresh is started after.
     stopped: std::sync::atomic::AtomicBool,
     observation_errors: Mutex<HashMap<IssueKey, String>>,
-    relay_healthy: std::sync::atomic::AtomicBool,
-    relay_wake: Notify,
+    announcing: Announcing,
     engine: EngineObservers,
 }
 
@@ -151,8 +161,7 @@ impl IssueRefresher {
                 active: Mutex::new(HashMap::new()),
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 observation_errors: Mutex::new(HashMap::new()),
-                relay_healthy: std::sync::atomic::AtomicBool::new(false),
-                relay_wake: Notify::new(),
+                announcing: Announcing::default(),
                 engine: EngineObservers::default(),
             }),
         }
@@ -198,12 +207,8 @@ impl IssueRefresher {
     /// Refresh a claim-time observation even before Landing has armed its
     /// standing leaf subscriptions.
     pub async fn refresh_once(&self, subject: &IssueKey) -> Result<(), String> {
-        self.refresh_once_with_creation(subject, true).await
-    }
-
-    async fn refresh_once_with_creation(&self, subject: &IssueKey, create_missing: bool) -> Result<(), String> {
         let name = subject.record_name();
-        if !self.owns_record(subject, false, create_missing).await? {
+        if !self.owns_record(subject, false).await? {
             return Ok(());
         }
         let status = match self.inner.source.observe(subject).await {
@@ -213,7 +218,7 @@ impl IssueRefresher {
                 return Err(error);
             }
         };
-        self.publish(subject, &name, status, true, false, create_missing).await
+        self.publish(subject, &name, status, true, false).await
     }
 
     /// Ends every refresh, as the daemon's process ends: its loops write the store, and none may
@@ -232,7 +237,7 @@ impl IssueRefresher {
         if let Some(refresh) = active.get_mut(&subject) {
             refresh.demands.insert(subscription_id, freshness);
             if freshness.is_some() {
-                refresh.wake.notify_one();
+                refresh.schedule.read_now();
             }
             return Ok(());
         }
@@ -242,8 +247,7 @@ impl IssueRefresher {
         let this = self.clone();
         let task_subject = subject.clone();
         let task = tokio::spawn(async move { this.refresh_loop(task_subject).await });
-        active
-            .insert(subject, ActiveRefresh { demands: HashMap::from([(subscription_id, freshness)]), wake: Arc::new(Notify::new()), task });
+        active.insert(subject, ActiveRefresh { demands: HashMap::from([(subscription_id, freshness)]), schedule: Schedule::new(), task });
         Ok(())
     }
 
@@ -286,49 +290,96 @@ impl IssueRefresher {
         }
     }
 
-    /// The relay only acts on live demand, and the same authority check used by
-    /// refresh_once is repeated just before the forge read.
-    pub async fn demanded_owned(&self) -> Result<Vec<IssueKey>, String> {
-        let subjects = self.inner.active.lock().await.keys().cloned().collect::<Vec<_>>();
-        let mut owned = Vec::new();
-        for subject in subjects {
-            if self.owns_record(&subject, false, false).await? {
-                owned.push(subject);
-            }
+    /// An event says that an issue changed: it is read after the event where it is followed.
+    pub(crate) async fn event_arrived(&self, event: &ForgeEvent) {
+        if event.subject.kind() != Kind::Issue {
+            return;
         }
-        Ok(owned)
+        self.inner.announcing.heard(&event.subject);
+        // One daemon can follow the issue in several namespaces, which no event names.
+        for (_, refresh) in self.inner.active.lock().await.iter_mut().filter(|(subject, _)| subject.address() == &event.subject) {
+            refresh.schedule.event(event.changed);
+        }
     }
 
-    /// Match a relay address across all namespaces with live demand. The wire
-    /// subject has no namespace, while one daemon can serve several.
-    pub async fn refresh_hint(&self, hint: &Address) -> Result<(), String> {
-        if hint.kind() != Kind::Issue {
-            return Ok(());
-        }
-        let subjects = self.inner.active.lock().await.keys().filter(|subject| subject.address() == hint).cloned().collect::<Vec<_>>();
-        let mut first_error = None;
-        for subject in subjects {
-            if let Err(error) = self.refresh_once_with_creation(&subject, false).await {
-                first_error.get_or_insert(error);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+    /// Events were lost, and which is not known: every issue followed is read once.
+    pub(crate) async fn events_missed(&self) {
+        self.read_followed_afresh(|_| true).await;
     }
 
-    pub async fn refresh_demanded_owned(&self) -> Result<(), String> {
-        let mut first_error = None;
-        for subject in self.demanded_owned().await? {
-            if let Err(error) = self.refresh_once_with_creation(&subject, false).await {
-                first_error.get_or_insert(error);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
+    /// No event arrives from now on: every issue followed is read once, and then as often as
+    /// without events.
+    pub(crate) async fn events_stopped(&self) {
+        self.inner.announcing.clear();
+        self.read_followed_afresh(|_| true).await;
     }
 
-    pub fn set_relay_healthy(&self, healthy: bool) {
-        use std::sync::atomic::Ordering;
-        if self.inner.relay_healthy.swap(healthy, Ordering::SeqCst) != healthy {
-            self.inner.relay_wake.notify_waiters();
+    async fn read_followed_afresh(&self, wanted: impl Fn(&IssueKey) -> bool) {
+        for (_, refresh) in self.inner.active.lock().await.iter_mut().filter(|(subject, _)| wanted(subject)) {
+            refresh.schedule.read_afresh();
+        }
+    }
+
+    /// Waits until `subject` is to be read; None once nothing demands it.
+    async fn next_read(&self, subject: &IssueKey) -> Option<Due> {
+        loop {
+            let (next, wake) = {
+                let mut active = self.inner.active.lock().await;
+                let schedule = &mut active.get_mut(subject)?.schedule;
+                if let Some(due) = schedule.take() {
+                    return Some(due);
+                }
+                (schedule.next(), Arc::clone(&schedule.wake))
+            };
+            tokio::select! {
+                () = async { match next { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {}
+                () = wake.notified() => {}
+            }
+        }
+    }
+
+    async fn schedule_next(&self, subject: &IssueKey, outcome: Result<(), &Due>, delay: Duration) {
+        if let Some(refresh) = self.inner.active.lock().await.get_mut(subject) {
+            match outcome {
+                Ok(()) => refresh.schedule.answered(delay),
+                Err(due) => refresh.schedule.failed(due, delay),
+            }
+        }
+    }
+
+    /// How long until `subject`, now observed as `status`, is read again without an event.
+    async fn cadence_after(&self, subject: &IssueKey, status: &IssueStatus) -> Duration {
+        let demands = self.inner.active.lock().await.get(subject).map(|refresh| refresh.demands.values().flatten().copied().collect());
+        let demands: Vec<DateTime<Utc>> = demands.unwrap_or_default();
+        let cadence = if demands.is_empty() { self.inner.cadence.state } else { self.inner.cadence.freshness_demanded };
+        if demands.iter().any(|demanded| status.state.observed_at < *demanded) {
+            cadence
+        } else {
+            self.inner.announcing.slowed(&subject.repository(), cadence)
+        }
+    }
+
+    /// Takes a regular read's `status` of a repository whose events are known to arrive. A change
+    /// it shows that no event said is of an event that was lost: from here the repository is read
+    /// as often as without events, everything followed of it once now, until one arrives again.
+    async fn judge_announced(&self, subject: &IssueKey, held: Option<&IssueStatus>, status: &IssueStatus) {
+        // An event still to be answered, which may have arrived as the read ran, may have said it.
+        if self.inner.active.lock().await.get(subject).is_none_or(|refresh| refresh.schedule.awaiting()) {
+            return;
+        }
+        let repository = subject.repository();
+        // GitHub sends no event about some changes that move the update time.
+        let changed = held.is_some_and(|held| {
+            held.state.value.is_some()
+                && (held.state.value != status.state.value
+                    || held.title.value != status.title.value
+                    || held.labels.value != status.labels.value
+                    || held.assignees.value != status.assignees.value)
+        });
+        if changed && self.inner.announcing.contains(&repository) {
+            tracing::warn!(issue = %subject.address(), "an issue changed and no event said so; its repository is read as often as without events");
+            self.inner.announcing.lost(&repository);
+            self.read_followed_afresh(|other| other != subject && other.repository() == repository).await;
         }
     }
 
@@ -339,56 +390,53 @@ impl IssueRefresher {
 
     async fn refresh_loop(&self, subject: IssueKey) {
         let record_name = subject.record_name();
-        loop {
-            match self.owns_record(&subject, true, true).await {
+        let state = self.inner.cadence.state;
+        while let Some(due) = self.next_read(&subject).await {
+            match self.owns_record(&subject, true).await {
                 Ok(false) => {
-                    if !self.wait_for_next(&subject, self.inner.cadence.state).await {
-                        break;
-                    }
+                    self.schedule_next(&subject, Ok(()), state).await;
                     continue;
                 }
                 Err(error) => {
                     self.inner.observation_errors.lock().await.insert(subject.clone(), error);
-                    if !self.wait_for_next(&subject, self.inner.cadence.state).await {
-                        break;
-                    }
+                    self.schedule_next(&subject, Err(&due), state).await;
                     continue;
                 }
                 Ok(true) => {}
             }
-            match self.inner.source.observe(&subject).await {
+            let afresh = due.changed().is_some() || due.after().is_some();
+            let read = if afresh { self.inner.source.observe_afresh(&subject).await } else { self.inner.source.observe(&subject).await };
+            match read {
                 Ok(status) => {
                     let demanded =
                         self.inner.active.lock().await.get(&subject).is_some_and(|refresh| refresh.demands.values().any(Option::is_some));
-                    if let Err(error) = self.publish(&subject, &record_name, status.clone(), demanded, true, true).await {
-                        self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
+                    if !afresh {
+                        let held = self.inner.reads.issues.get(&subject.namespace, &record_name).await.ok();
+                        self.judge_announced(&subject, held.and_then(|held| held.status).as_ref(), &status).await;
+                    }
+                    let heartbeat = demanded || due.changed().is_some();
+                    let published = self.publish(&subject, &record_name, status.clone(), heartbeat, true).await;
+                    let delay = self.cadence_after(&subject, &status).await;
+                    if let Err(error) = published {
                         tracing::warn!(issue = %subject.address(), %error, "publish issue observation failed");
+                        self.inner.observation_errors.lock().await.insert(subject.clone(), error);
+                        self.schedule_next(&subject, Err(&due), delay.min(state)).await;
                     } else {
                         self.inner.observation_errors.lock().await.remove(&subject);
-                    }
-                    let delay = if demanded { self.inner.cadence.freshness_demanded } else { self.inner.cadence.state };
-                    let delay = if self.inner.relay_healthy.load(std::sync::atomic::Ordering::SeqCst) {
-                        delay.max(Duration::from_secs(15 * 60))
-                    } else {
-                        delay
-                    };
-                    if !self.wait_for_next(&subject, delay).await {
-                        break;
+                        self.schedule_next(&subject, Ok(()), delay).await;
                     }
                 }
                 Err(error) => {
                     self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
                     self.inner.engine.failed(KIND, &record_name).await;
                     tracing::warn!(issue = %subject.address(), %error, "issue observation failed");
-                    if !self.wait_for_next(&subject, self.inner.cadence.state).await {
-                        break;
-                    }
+                    self.schedule_next(&subject, Err(&due), state).await;
                 }
             }
         }
     }
 
-    async fn owns_record(&self, subject: &IssueKey, allow_takeover: bool, create_missing: bool) -> Result<bool, String> {
+    async fn owns_record(&self, subject: &IssueKey, allow_takeover: bool) -> Result<bool, String> {
         let (service, scope) = subject.stored_service_scope();
         let source = flotilla_protocol::IssueSource { service, scope };
         if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, &subject.namespace, &source).await? {
@@ -396,9 +444,6 @@ impl IssueRefresher {
                 return Ok(false);
             }
             let name = subject.record_name();
-            if !create_missing {
-                return Ok(self.inner.reads.issues.get(&subject.namespace, &name).await.is_ok());
-            }
             self.get_or_create_record(subject, &name).await?;
             return Ok(true);
         }
@@ -412,9 +457,6 @@ impl IssueRefresher {
             |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)),
         );
         let Some(record) = record else {
-            if !create_missing {
-                return Ok(false);
-            }
             let created = self.get_or_create_record(subject, &name).await?;
             return Ok(created.spec.observing_authority == self.inner.authority);
         };
@@ -454,18 +496,6 @@ impl IssueRefresher {
         }
     }
 
-    async fn wait_for_next(&self, subject: &IssueKey, delay: Duration) -> bool {
-        let Some(wake) = self.inner.active.lock().await.get(subject).map(|refresh| Arc::clone(&refresh.wake)) else {
-            return false;
-        };
-        tokio::select! {
-            () = tokio::time::sleep(delay) => {}
-            () = wake.notified() => {}
-            () = self.inner.relay_wake.notified() => {}
-        }
-        true
-    }
-
     async fn publish(
         &self,
         subject: &IssueKey,
@@ -473,9 +503,8 @@ impl IssueRefresher {
         status: IssueStatus,
         heartbeat: bool,
         allow_takeover: bool,
-        create_missing: bool,
     ) -> Result<(), String> {
-        if !self.owns_record(subject, allow_takeover, create_missing).await? {
+        if !self.owns_record(subject, allow_takeover).await? {
             return Ok(());
         }
         let records = &self.inner.reads.issues;
@@ -537,6 +566,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::ownership;
+    use flotilla_change_request::ChangedPart;
 
     /// The issue observer at `engine`'s home, writing as `authority`.
     fn refresher(engine: &EngineReads, authority: &str, source: Arc<dyn IssueObservationSource>) -> IssueRefresher {
@@ -602,7 +632,8 @@ mod tests {
         let demand = uuid::Uuid::new_v4();
         refresher.demand(demand, subject, None).await.expect("demand");
         let hint = flotilla_address::Address::issue(&flotilla_address::Forge::github(), "flotilla-org/flotilla", 2052).expect("hint");
-        refresher.refresh_hint(&hint).await.expect("foreign hint");
+        refresher.event_arrived(&ForgeEvent { subject: hint, changed: ChangedPart::Anything, head_branch: None }).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         refresher.release(demand).await;
         assert_eq!(records.get_read(NS, &name).await.expect("foreign record preserved").object.spec.observing_authority, "owner");
