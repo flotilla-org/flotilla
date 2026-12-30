@@ -1,3 +1,8 @@
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 pub mod cache_directory;
 pub mod credential_runner;
 pub mod discovery;
@@ -6,6 +11,7 @@ pub mod github;
 pub mod github_observation;
 pub mod github_poll;
 pub mod pull_revision;
+pub mod reply;
 
 /// Call `GhApi::get` with an automatically derived channel label.
 #[macro_export]

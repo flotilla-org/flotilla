@@ -36,16 +36,17 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         .create(
             name,
             ConvoyRequest {
+                wanted: None,
                 started_by: None,
                 title: None,
                 branches: Vec::new(),
                 role: String::new(),
                 launch_of: name.into(),
-                workflow_ref: "w".into(),
-                admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+                workflow_ref: Some("w".into()),
+                admission: Some(Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze")),
                 project,
                 priority: Priority(0),
-                kinds: Frozen::new(PromiseKinds::default()).unwrap(),
+                kinds: Some(Frozen::new(PromiseKinds::default()).unwrap()),
                 seats: vec![seat(&a, None), seat(&b, Some(a.clone())), seat(&child, Some(b.clone()))],
                 promises: BTreeMap::from([(
                     PromiseId(9),
@@ -108,9 +109,9 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
     let fail = FailSeat { seat: child.clone(), reason: "crashed".into(), by: by.clone(), authority: authority.clone() };
     home.apply(name, fail, &world, Timestamp(5)).unwrap();
     let change: Address = "project:change".parse().unwrap();
-    let link = || Link { subject: change.clone(), source: LinkSource::Claim, by: by.clone(), authority: authority.clone() };
+    let link = || Link { subject: change.clone(), source: LinkSource::Claim, by: Some(by.clone()), authority: authority.clone() };
     home.apply(name, link(), &world, Timestamp(5)).unwrap();
-    home.apply(name, Unlink { subject: change.clone(), by: by.clone(), authority: authority.clone() }, &world, Timestamp(5)).unwrap();
+    home.apply(name, Unlink { subject: change.clone(), by: Some(by.clone()), authority: authority.clone() }, &world, Timestamp(5)).unwrap();
     home.apply(name, link(), &world, Timestamp(5)).unwrap();
     let held = home.get(name).unwrap().unwrap();
     assert_eq!(held.spec().seats.len(), 3);

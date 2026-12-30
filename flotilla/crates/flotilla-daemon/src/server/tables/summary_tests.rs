@@ -6,6 +6,7 @@
 use super::{compare, Message, Row, DISTINCT};
 use flotilla_protocol::table::ValueCount;
 use hegel::generators as gs;
+use rigging_alloc::held::Figure;
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future};
 
@@ -167,17 +168,16 @@ pub(crate) fn check_mirror(mirror: &Mirror, fresh: &[Message]) {
 
 mod sources {
     //! The contract over the resource, engine and derived sources; named queries are checked
-    //! through a daemon in `http/surface_tests.rs`. A watch is driven by a change signal per write,
-    //! so its reconciliation, not the source's feed timing, is under test.
+    //! through a daemon in `http/surface_tests.rs`.
     use super::{
-        super::{live, page, DerivedSet, Live, Query, TableSource, PROGRESS},
+        super::{testing, DerivedSet, TableSource},
         *,
     };
     use flotilla_read_surface::ResourceReads;
     use flotilla_resources::{access_delivery::access_key, AccessDelivery, AccessDeliverySpec, InputMeta};
     use flotilla_schema::{ColumnType, Layout};
     use futures::{stream::BoxStream, FutureExt, StreamExt};
-    use std::{collections::VecDeque, sync::Arc};
+    use std::sync::Arc;
 
     const GROUPS: [&str; 3] = ["a", "b", ""];
 
@@ -271,25 +271,7 @@ mod sources {
     }
 
     async fn read(source: &TableSource, params: Vec<(String, String)>) -> Vec<Message> {
-        let description = source.describe().await.unwrap();
-        let query = Query::parse(&params, &description.table).unwrap_or_else(|failure| panic!("{failure}: {params:?}"));
-        source.clone().messages(description, query, None).await.unwrap_or_else(|failure| panic!("{failure}")).collect().await
-    }
-
-    /// A watch of `source` whose changes are signalled by hand.
-    async fn watch(
-        source: &TableSource,
-        params: Vec<(String, String)>,
-    ) -> (BoxStream<'static, Message>, futures::channel::mpsc::UnboundedSender<()>) {
-        let description = source.describe().await.unwrap();
-        let query = Query::parse(&params, &description.table).unwrap();
-        let snapshot = source.snapshot(&description.table, &query).await.unwrap();
-        let pending: VecDeque<_> = page(source.name(), description.schema.clone(), &query, &snapshot).unwrap().into();
-        let (signal, changes) = futures::channel::mpsc::unbounded();
-        let events = changes.map(Ok).boxed();
-        let quiet = tokio::time::Instant::now() + PROGRESS;
-        let state = Live { source: source.clone(), description, query, snapshot, events, pending, failures: 0, done: false, quiet };
-        (live(state), signal)
+        testing::messages(source, &params).await.collect().await
     }
 
     /// The position a message describes.
@@ -310,7 +292,6 @@ mod sources {
     /// A watch and what its client holds: the summary, and the last position it was sent.
     struct Watching {
         stream: BoxStream<'static, Message>,
-        signal: futures::channel::mpsc::UnboundedSender<()>,
         mirror: Mirror,
         seen: u64,
     }
@@ -321,23 +302,25 @@ mod sources {
             self.mirror.apply(&message);
         }
 
-        /// Applies what the watch has already sent.
-        fn drain(&mut self) {
+        /// Opens a watch and applies its first answer.
+        async fn open(source: &TableSource, params: &[(String, String)]) -> Self {
+            let mut stream = testing::messages(source, params).await;
+            let (answer, seen) = testing::synced(&mut stream).await;
+            let mut watching = Self { stream, mirror: Mirror::default(), seen };
+            answer.into_iter().for_each(|message| watching.apply(message));
+            watching
+        }
+
+        /// Applies what the watch sends until it is at `sequence`; a write that changed nothing
+        /// moves no position.
+        async fn settle(&mut self, sequence: u64) {
+            while self.seen < sequence {
+                let next = testing::next_past(&mut self.stream, self.seen).await;
+                self.apply(next);
+            }
             while let Some(Some(message)) = self.stream.next().now_or_never() {
                 self.apply(message);
             }
-        }
-
-        /// Signals a write and applies what the watch sends for it, when the write moved the
-        /// source to `sequence`; a write that changed nothing moves no position and sends nothing.
-        async fn settle(&mut self, sequence: u64) {
-            self.signal.unbounded_send(()).unwrap();
-            if sequence == self.seen {
-                return;
-            }
-            let first = tokio::time::timeout(std::time::Duration::from_secs(10), self.stream.next()).await;
-            self.apply(first.expect("a written change").expect("the watch continues"));
-            self.drain();
         }
     }
 
@@ -358,9 +341,7 @@ mod sources {
         let summary = summarised(&params(base, scope, wheres), fields);
         let mut with_watch = summary.clone();
         with_watch.push(("watch".into(), "true".into()));
-        let (stream, signal) = watch(source, with_watch).await;
-        let mut watching = Watching { stream, signal, mirror: Mirror::default(), seen: 0 };
-        watching.drain();
+        let mut watching = Watching::open(source, &with_watch).await;
         check_mirror(&watching.mirror, &read(source, summary.clone()).await);
         for op in writes {
             write(op).await;
@@ -386,7 +367,7 @@ mod sources {
         layout.column("phase", ColumnType::Text, false);
         layout.column("group", ColumnType::Text, true);
         layout.column("number", ColumnType::Integer, true);
-        let derived = DerivedSet { set: layout.finish(), rows: vec![rows] };
+        let derived = DerivedSet { set: layout.finish(), rows: vec![rows], _held: Figure::new("a test's table").claim(0, 0) };
         TableSource::Derived { derived: Arc::new(derived), name: "summary".into(), incarnation: "test".into() }
     }
 
@@ -575,13 +556,8 @@ mod sources {
 
         let mut with_watch = summary.clone();
         with_watch.push(("watch".into(), "true".into()));
-        let (mut stream, signal) = watch(&source, with_watch).await;
-        let mut mirror = Mirror::default();
-        while let Some(Some(message)) = stream.next().now_or_never() {
-            mirror.apply(&message);
-        }
+        let Watching { mut stream, mut mirror, .. } = Watching::open(&source, &with_watch).await;
         drop(reads.keyed::<AccessDelivery>().delete("test", "n000").await.unwrap());
-        signal.unbounded_send(()).unwrap();
         let mut deltas = Vec::new();
         deltas.push(stream.next().await.unwrap());
         while let Some(Some(message)) = stream.next().now_or_never() {

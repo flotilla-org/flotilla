@@ -62,6 +62,7 @@ pub mod adapt;
 pub mod __private {
     pub use serde_json::json;
 }
+mod cell;
 mod code;
 mod codec;
 mod describe;
@@ -77,6 +78,7 @@ mod history;
 mod inline;
 mod layout;
 mod query;
+pub mod read;
 mod records;
 mod reference;
 mod registry;
@@ -88,42 +90,47 @@ mod traits;
 mod value;
 mod view;
 
+pub use cell::{held_code, AsCell, Cell, RecordName};
 #[doc(hidden)]
 pub use code::{code_value, decode_code, decode_open_code};
 pub use code::{Code, CodeError, Unknown, ADDRESS_DOMAIN, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN};
 pub use codec::{DecodeError, Decoder, EncodeError, Encoder};
 pub use descriptor::{
-    ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Part, Reach,
+    ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Part, Reach, Rule,
     SchemaMode, Subject, Table, TableRole, TableSet, When, RECORD_VERSION, RESERVED_RECORD_COLUMNS, RESERVED_ROOT_COLUMNS, SHARED_NAMES,
     VIEW_SUFFIX,
 };
 pub use edge::{
     AppendTo, ColumnOf, Edge, EdgeAppend, EdgeCollection, EdgeError, EdgeHeader, EdgeParts, EdgeRow, EdgeSet, FieldOf, HistoryOf,
-    LabelCheck, RecordsOf, RowPath, StateOf,
+    LabelCheck, MapOf, RecordsOf, RowPath, StateOf,
 };
 pub use event::{
     decode_arguments, whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange, Step,
     LOG_LIMITS,
 };
 pub use filter::{condition_type, where_operators, Filterable};
-pub use flotilla_address::{Address, Kind as AddressKind};
+pub use flotilla_address::{respell, Address, Kind as AddressKind};
 pub use flotilla_schema_derive::{Describe, Stored};
 pub use frozen::{Freezable, Frozen};
 pub use history::{EdgeEvent, Labelled};
 pub use inline::{Cbor, INLINE_LIMITS};
 pub use layout::{snake_case, DatumColumns, Layout};
-pub use query::{interned_value, key_value, IndexQuery};
+#[doc(hidden)]
+pub use query::interned;
+pub use query::{Arg, EqCells, IndexQuery};
+pub use read::ReadError;
 pub use records::{Position, RecordRow, Records, RecordsFull};
 pub use reference::Ref;
 pub use registry::{AnyValue, KindRegistry, RegistryError, Typed};
+pub use rigging_address::Kind as OpenKind;
 #[doc(hidden)]
 pub use state::StateDelta;
 pub use state::{RowEdit, State};
-pub use text::{Interner, Text};
+pub use text::Text;
 pub use time::{CreatedAt, Timestamp};
 pub use token::{Token, Tokens};
 pub use traits::{
-    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, StateData, SUPPORTED_ATTRIBUTES,
+    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, MayLack, StateData, SUPPORTED_ATTRIBUTES,
 };
 pub use value::{Hash, Identity, KindCode, Row, Rows, Value};
 pub use view::{column_count, enum_columns, render_table_view, render_view, state_data, WIDE};

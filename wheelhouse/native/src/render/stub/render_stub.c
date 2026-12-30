@@ -104,13 +104,13 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
 r_hook B32
 r_window_frame_ready(WM_Window window, R_Handle window_equip)
 {
-  return 1;
+  return r_stub_frame_ready;
 }
 
 r_hook B32
 r_window_frame_pending(WM_Window window, R_Handle window_equip)
 {
-  return 0;
+  return r_stub_frame_pending;
 }
 
 r_hook void

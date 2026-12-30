@@ -28,13 +28,15 @@ use flotilla_state_machines::{
     Cause, CauseCategory, Edge, Resource,
 };
 use flotilla_store_testkit::{PausedClock, VirtualClock};
-use tokio::sync::{mpsc, Notify};
+use tokio::{
+    sync::{mpsc, Notify},
+    task::JoinHandle,
+};
 
-use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Usability};
+use super::{Actuator, Backing, BackingEvent, Controller, ControllerError, DoorChanges, Holding, Holdings, ProviderFailure, Usability};
 use crate::{
     engine::{
-        environment_actuator::latest_state_of,
-        reads::{ReadError, Reading},
+        reads::{latest, ReadError, Reading},
         LifecycleHome, Lifecycles, Step,
     },
     stored::{
@@ -89,7 +91,7 @@ fn record_request() -> ImageBuildRequest {
 }
 
 fn state_of(read: &Reading, name: &str) -> Result<Option<LifecycleState>, ReadError> {
-    latest_state_of::<ImageBuildKind>(read, name, HOME)
+    Ok(latest::<ImageBuildKind>(read, name, HOME)?.map(|view| view.state))
 }
 
 #[derive(Default)]
@@ -347,6 +349,8 @@ struct World {
     _listener: Arc<CommitListener>,
     backing: Option<mpsc::Sender<BackingEvent>>,
     rechecks: Option<mpsc::Sender<String>>,
+    /// The controller's run.
+    running: Option<JoinHandle<Result<(), ControllerError>>>,
 }
 
 impl World {
@@ -376,6 +380,7 @@ impl World {
             _listener: listener,
             backing: None,
             rechecks: None,
+            running: None,
         }
     }
 
@@ -399,7 +404,14 @@ impl World {
         let (rechecks, recheck_receiver) = mpsc::channel(8);
         self.backing = Some(sender);
         self.rechecks = Some(rechecks);
-        tokio::spawn(controller.run_with(receiver, recheck_receiver));
+        self.running = Some(tokio::spawn(controller.run_with(receiver, recheck_receiver)));
+    }
+
+    /// Ends the controller by closing its pushed facts, and waits for its end, as a daemon's ends
+    /// before the next starts: until then its flights go on, and would act beside the next one's.
+    async fn stop(&mut self) {
+        self.backing = None;
+        self.running.take().expect("started").await.expect("the controller's run").expect("the controller ends well");
     }
 
     fn now() -> Timestamp {
@@ -833,9 +845,8 @@ async fn a_release_told_before_a_restart_is_withdrawn_once_it_succeeds_after() {
     world.until("a's third try", |world| world.actuator.script().release_tries.len() == 3).await;
     world.until("a's fourth try", |world| world.actuator.script().release_tries.len() == 4).await;
     assert_eq!(world.told.raised.lock().expect("raised").len(), 1, "told at its third failure");
-    // Its pushed facts closing ends the controller, and the try it was waiting to make.
-    world.backing = None;
-    tokio::task::yield_now().await;
+    // The controller's end ends the try it was waiting to make.
+    world.stop().await;
     assert!(world.state("a").releasing());
     world.start();
     world.until("a released", |world| world.state("a").gone()).await;
@@ -894,8 +905,7 @@ async fn releases_that_end_together_withdraw_what_was_told_of_their_vessel() {
     }
     world.until("both releasing", |world| world.state("a").releasing() && world.state("b").releasing()).await;
     // A controller started again takes both to have been told of.
-    world.backing = None;
-    tokio::task::yield_now().await;
+    world.stop().await;
     let about = Subject::Vessel { convoy: "convoy".into(), vessel: "work".into() };
     world.told.open.lock().expect("open").insert(about.clone(), "could not be removed".into());
     world.start();
@@ -1174,7 +1184,7 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
     let ran = tokio::time::timeout(Duration::from_secs(3600), controller.run(receiver)).await.expect("the run ends");
     assert_eq!(
         ran,
-        Err(super::ControllerError::Unreadable {
+        Err(ControllerError::Unreadable {
             kind: <EnvironmentKind as flotilla_state_machines::machines::lifecycle::LifecycleKind>::NAME,
             error: "the store is busy".into()
         })

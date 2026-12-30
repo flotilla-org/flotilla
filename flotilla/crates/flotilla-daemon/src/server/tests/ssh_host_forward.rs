@@ -205,6 +205,29 @@ async fn non_crew_requests_refused(fixture: &Fixture, socket: &Path) -> Result<(
     Ok(())
 }
 
+/// A hook of the crew [`OWN`]'s agent, naming an attachable that is not its own.
+fn own_hook() -> Request {
+    let event = AgentHookEvent::builder()
+        .attachable_id(AttachableId::new("forged"))
+        .harness(AgentHarness::ClaudeCode)
+        .event_type(AgentEventType::Active)
+        .terminal(AgentHookTerminalRef { namespace: "flotilla".into(), session_name: OWN.session.into() })
+        .build();
+    Request::AgentHook { event }
+}
+
+// A command hook that has reached the daemon as it stops, and has only said Hello so far, is
+// answered, and the server ends after it.
+#[tokio::test]
+async fn a_command_hook_is_answered_though_the_daemon_stops() {
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN]).await;
+    let session = fixture.connect(&fixture.guest, &[]).await;
+    fixture.shutdown.send(true).expect("shutdown");
+    assert!(matches!(ok_response(request(&session, 1, own_hook()).await, 1), Response::AgentHook));
+    drop(session);
+    fixture.server_task.await.expect("server task").expect("server stops");
+}
+
 // #3618 acceptance: one crew on an SSH host. Its hook, crew command and
 // artifact put reach the controller and are attributed to it; requests that
 // are not crew-scoped are refused.
@@ -215,13 +238,7 @@ async fn single_crew_acts_through_the_forward() {
     // No claims at all: the single placed crew is the caller, even though the
     // kernel peer of the vessel socket is the controller's own agent client.
     let session = fixture.connect(&fixture.guest, &[]).await;
-    let hook = AgentHookEvent::builder()
-        .attachable_id(AttachableId::new("forged"))
-        .harness(AgentHarness::ClaudeCode)
-        .event_type(AgentEventType::Active)
-        .terminal(AgentHookTerminalRef { namespace: "flotilla".into(), session_name: OWN.session.into() })
-        .build();
-    assert!(matches!(ok_response(request(&session, 1, Request::AgentHook { event: hook }).await, 1), Response::AgentHook));
+    assert!(matches!(ok_response(request(&session, 1, own_hook()).await, 1), Response::AgentHook));
     promise(&fixture, &[], OWN.convoy, "own-promise").await.expect("the crew promises");
     assert!(promised(&fixture.daemon, OWN.convoy, "own-promise").await);
 
@@ -649,6 +666,16 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
     assert!(matches!(answer(call(&fixture.guest, &second, &get).await.unwrap()), Ok(Response::ArtifactGet { .. })));
     assert_eq!(std::fs::read(&fetched).unwrap(), body.as_bytes());
 
+    // It names the convoy as `convoy explain` takes it, and a name of no convoy is refused by
+    // that name, not answered with an empty listing (#5864).
+    let named = |seat: &Seat, convoy: &str| crew_verbs::project_artifacts(seat, None, Some(convoy), None, None).unwrap();
+    for name in ["own@flotilla", "own", &current_launch(&fixture.daemon, OWN.convoy)] {
+        let listed = answer(call(&fixture.guest, &second, &named(&second_seat, name)).await.unwrap());
+        assert!(matches!(&listed, Ok(Response::ArtifactList { items }) if items.len() == 1), "{name}: {listed:?}");
+    }
+    let missing = answer(call(&fixture.guest, &second, &named(&second_seat, "missing@flotilla")).await.unwrap());
+    assert_eq!(missing.unwrap_err(), "no convoy matches `missing@flotilla`");
+
     // Its put still lands only in its own convoy.
     let Response::ArtifactPut { address: second_address, .. } =
         answer(call(&fixture.guest, &second, &put(&second_seat).unwrap()).await.unwrap()).unwrap()
@@ -671,6 +698,9 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
         panic!("a listing")
     };
     assert!(items.is_empty(), "{items:?}");
+    let theirs = answer(call(&fixture.guest, &foreign, &named(&foreign_seat, "own@flotilla")).await.unwrap());
+    let refused = theirs.expect_err("another project's convoy is refused");
+    assert!(refused.contains("outside this crew's project"), "{refused}");
     let named = crew_verbs::project_artifacts(&foreign_seat, Some("flotilla"), None, None, None).unwrap();
     let refused = call(&fixture.guest, &foreign, &named).await.expect_err("another project's listing is refused");
     assert!(refused.contains("(403 unauthorized)") && refused.contains("not this crew's project"), "{refused}");

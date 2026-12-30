@@ -15,6 +15,7 @@ async-trait = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 futures = {workspace = true}
 flotilla-engine-store = {workspace = true}
+rigging-alloc = {workspace = true}
 
 [dev-dependencies]
 tokio = {workspace = true, features = ["full", "test-util"]}

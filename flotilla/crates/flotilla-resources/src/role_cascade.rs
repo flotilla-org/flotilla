@@ -1,6 +1,6 @@
 //! Parent-chain defaults. Contents (including charter prose and role presence)
 //! stay local; this module resolves shape without inventing standing roles.
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use flotilla_schema::{Stored, Text};
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,13 @@ pub struct RoleDefinition {
     pub principal: Option<Text>,
 }
 
+impl RoleDefinition {
+    /// The person declared to hold the role, as `principal:<name>`.
+    pub fn holder(&self) -> Option<Cow<'_, str>> {
+        self.principal.as_deref().map(crate::charter_person)
+    }
+}
+
 /// Lower priorities receive supervision first; ties use address order.
 /// Subtree subscriptions also receive topics originating in descendants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -60,8 +67,8 @@ pub fn validate_role_definitions(roles: &BTreeMap<String, RoleDefinition>) -> Re
                 }
             }
         }
-        if let Some(principal) = &definition.principal {
-            crate::validate_message_address(principal)?;
+        if let Some(principal) = definition.holder() {
+            crate::validate_message_address(&principal)?;
             if !principal.starts_with("principal:") {
                 return Err(ResourceError::invalid("principal-backed role requires a principal address"));
             }
@@ -367,5 +374,27 @@ mod image_default_tests {
         let none = ResolvedCascade::from_specs(&hierarchy, &projects, &[], "child", &projects["child"]).expect("cascade");
         assert_eq!(none.image_defaults, None);
         assert!(serde_json::to_value(&none).expect("encode").get("image_defaults").is_none());
+    }
+}
+
+#[cfg(test)]
+mod holder_tests {
+    use super::*;
+
+    // Behaviour (#5696): a charter names a role's holder `person:<name>` or `principal:<name>`, and
+    // both are the same person. What it says is kept as it says it.
+    #[test]
+    fn a_role_is_held_by_a_person_under_either_spelling() {
+        let role = |principal: &str| RoleDefinition { principal: Some(principal.into()), ..Default::default() };
+        for spelled in ["person:alice", "principal:alice"] {
+            let roles = BTreeMap::from([("owner".to_owned(), role(spelled))]);
+            validate_role_definitions(&roles).expect("valid");
+            assert_eq!(roles["owner"].holder().as_deref(), Some("principal:alice"));
+            assert_eq!(serde_json::to_value(&roles["owner"]).expect("encodes")["principal"], spelled);
+        }
+        for refused in ["person:", "person:a/b", "person:a b", "people:alice", "flotilla/owner"] {
+            let roles = BTreeMap::from([("owner".to_owned(), role(refused))]);
+            assert!(validate_role_definitions(&roles).is_err(), "{refused}");
+        }
     }
 }

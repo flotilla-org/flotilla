@@ -22,7 +22,7 @@ async fn a_listing_leaves_out_ended_work_a_read_by_name_finds() {
     let convoys = EngineConvoysHome::over(store.service(), NAMESPACE, &surface, clock, engine.reads());
     let reads = convoys.reads().as_ref();
     let listed = || {
-        let vessels = vessel_reads::listed(reads).expect("list");
+        let vessels = vessel_reads::listed(reads, []).expect("list");
         vessels.into_iter().map(|vessel| vessel.launch.name).collect::<Vec<_>>()
     };
     let admit = |name: &'static str| {

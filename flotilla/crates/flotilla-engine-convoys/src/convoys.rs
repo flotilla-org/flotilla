@@ -23,7 +23,7 @@ use flotilla_resources::{
     convoy::engine::{split_launch, Delivery, SettlementEvidence},
     convoy_records::ConvoyMemory,
 };
-use flotilla_schema::{Kind, Timestamp};
+use flotilla_schema::{read::EngineRead, Kind, Timestamp};
 use flotilla_state_machines::{
     launch_name,
     machines::convoy::{Convoy, ConvoyEdge, ConvoyLabel, ConvoyRefusal, ConvoyRequest, ConvoySpec, Deliver, MemoryConvoyWorld, Retire},
@@ -33,7 +33,8 @@ use flotilla_state_machines::{
 use super::{
     admitting::{Admitting, AdmittingLog, OpeningLog, Rules, Uniqueness},
     delivery::ConvoyLog,
-    holds::holds,
+    holds::{holds, HoldsError},
+    reads::in_place,
 };
 
 /// This home's Convoy records and the world their gates read.
@@ -119,9 +120,10 @@ impl Convoys {
     /// still resolve, and nothing else wakes it once a restart has lost what it reads. One that is
     /// unreadable is not: the entry that makes it readable wakes its controllers.
     pub fn unretired_launches(&self) -> Result<Vec<String>, String> {
-        let unretired = self.views()?.select_at::<_, Resource<Convoy>>(&ConvoySpec::unretired(), &self.home_name);
-        let unretired = unretired.map_err(|error| format!("convoys: {error}"))?;
-        Ok(unretired.found.into_iter().map(|convoy| convoy.name).collect())
+        let read = self.views()?;
+        let unretired = read.names_at(&ConvoySpec::unretired(), &self.home_name).map_err(|error| format!("convoys: {error}"))?;
+        let readable = |name: &&str| read.unreadable(<Resource<Convoy> as Kind>::CODE, name, &self.home_name).is_none();
+        Ok(unretired.into_iter().filter(readable).map(str::to_owned).collect())
     }
 
     /// The launch named `name` (`<of>#<n>`) homed here, whether or not it is the newest.
@@ -336,31 +338,37 @@ impl Convoys {
     }
 
     /// Retires launch `name` homed here once it has ended and nothing holds it: its holds are
-    /// read from the views ([`holds`]), then Retire applies with what was read, so the log
+    /// read in place ([`holds`]), then Retire applies with what was read, so the log
     /// records why it retired. A hold that appears after the read finds the
-    /// convoy retired, and its dependent takes it as gone.
+    /// convoy retired, and its dependent takes it as gone. One the archive removes meanwhile is gone.
     pub fn retire(&self, name: &str, now: Timestamp) -> Result<Retirement, String> {
-        let current = self.launch(name)?.ok_or_else(|| format!("convoy `{name}` is not on the engine at this home"))?;
+        let Some(current) = self.launch(name)? else { return Ok(Retirement::Gone) };
         match current.label() {
             ConvoyLabel::Open => return Ok(Retirement::NotEnded),
             ConvoyLabel::Retired => return Ok(Retirement::Retired),
             ConvoyLabel::Delivered | ConvoyLabel::Abandoned => {}
         }
-        let held = holds(&self.views()?, &current, &self.home_name).map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
+        let held = in_place(&self.service, |read| match read.get(name, &self.home_name)? {
+            Some(convoy) => holds(read, &convoy).map(Some),
+            None => Ok::<_, HoldsError>(None),
+        })?;
+        let Some(held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return Ok(Retirement::Gone) };
         if !held.is_empty() {
             return Ok(Retirement::Held(held));
         }
         let reference = format!("{name}/holds");
-        let (applied, ()) = self
-            .edit(name, now, |current, world| {
-                // Its ender and the home's follower may both try it: the second finds it retired.
-                if current.label() == ConvoyLabel::Retired {
-                    return Ok((Vec::new(), ()));
-                }
-                world.holds.put(&Ref::new(reference.as_str()), held.clone());
-                Ok((vec![Retire { holds: Ref::new(reference.as_str()) }.into()], ()))
-            })
-            .map_err(|error| error.to_string())?;
+        let edited = self.edit(name, now, |current, world| {
+            // Its ender and the home's follower may both try it: the second finds it retired.
+            if current.label() == ConvoyLabel::Retired {
+                return Ok((Vec::new(), ()));
+            }
+            world.holds.put(&Ref::new(reference.as_str()), held.clone());
+            Ok((vec![Retire { holds: Ref::new(reference.as_str()) }.into()], ()))
+        });
+        let (applied, ()) = match edited {
+            Err(EditError::Unknown(_)) => return Ok(Retirement::Gone),
+            edited => edited.map_err(|error| error.to_string())?,
+        };
         if applied > 0 {
             tracing::info!(convoy = name, "convoy retired: nothing holds it");
         }
@@ -377,6 +385,8 @@ pub enum Retirement {
     Held(BTreeSet<String>),
     /// It is retired.
     Retired,
+    /// It is not at this home: the archive removed it, or it was never here. Nothing retires it later.
+    Gone,
 }
 
 /// Why [`Convoys::edit`] wrote nothing more.
@@ -391,16 +401,6 @@ pub enum EditError {
     Refused { edge: String, refusal: ConvoyRefusal, applied: usize },
     /// The log or a declaration fault, after `applied` earlier edges.
     Write { error: String, applied: usize },
-}
-
-impl EditError {
-    /// How many of the plan's edges applied before this.
-    pub fn applied(&self) -> usize {
-        match self {
-            EditError::Refused { applied, .. } | EditError::Write { applied, .. } | EditError::Plan { applied, .. } => *applied,
-            EditError::Unknown(_) => 0,
-        }
-    }
 }
 
 impl std::fmt::Display for EditError {

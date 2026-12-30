@@ -10,7 +10,7 @@
 //!    engine), builds the session runtime without reading the PTY, and replies
 //!    READY — or REFUSED with a reason.
 //! 3. On READY the source commits (hosting epoch, `transferred` marker,
-//!    directory move, redirects) and sends COMMIT carrying the PTY output it
+//!    directory move) and sends COMMIT carrying the PTY output it
 //!    read after its snapshot. On REFUSED, a transport failure, or its
 //!    deadline, it unfreezes and keeps everything; nothing is destroyed.
 //! 4. The target replays that output, starts reading the PTY, publishes the
@@ -32,7 +32,6 @@ use std::{
 };
 
 use http::{Method, StatusCode};
-use serde::Deserialize;
 
 use crate::{
     fd_transfer::{self, ReceivedTransfer, Rejection},
@@ -43,8 +42,6 @@ use crate::{
 /// Default bound on everything before READY: target probe, descriptor
 /// transport, and the target's adoption.
 pub(crate) const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a released session's old host keeps answering with a redirect.
-pub(crate) const REDIRECT_GRACE: Duration = Duration::from_secs(30);
 /// How long an adopter holds a READY session for the source's commit. The
 /// source moves the session directory before committing; a copy across
 /// runtime roots scales with the recording.
@@ -63,22 +60,9 @@ const COMMITTED: u8 = 1;
 const MAX_REASON_BYTES: usize = 64 * 1024;
 const MAX_TAIL_BYTES: usize = 32 * 1024 * 1024;
 
-/// What the target advertises before anything is released.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct TargetProtocol {
-    pub version: u16,
-    pub min_supported_version: u16,
-}
-
-impl TargetProtocol {
-    pub fn accepts(&self, version: u16) -> bool {
-        (self.min_supported_version..=self.version).contains(&version)
-    }
-}
-
 /// Source worker → servicing loop.
 pub(crate) enum SourceEvent {
-    Probed(Result<TargetProtocol, String>),
+    Probed(Result<(), String>),
     /// READY (`Ok`), or why the target did not get there.
     Handshake(Result<(), HandshakeFailure>),
     /// The directory move's outcome, and whether the target confirmed.
@@ -119,14 +103,16 @@ pub(crate) struct Relocation {
 }
 
 impl Relocation {
-    /// Rename into the target's `sessions/` on the same runtime root, under
-    /// the target name's layout lock. Across roots, copy into a temporary
+    /// Rename into the target's `sessions/` on the same runtime root. Across roots, copy into a temporary
     /// directory and rename that into place, so the target never sees a
     /// partial copy. Open recording descriptors survive either way.
     fn apply(&self) -> Result<(), String> {
         let destination = self.target.session_dir(&self.session_id);
+        if destination == self.source {
+            // Two processes of one daemon share the directory.
+            return Ok(());
+        }
         let sessions = self.target.sessions_dir();
-        let _lock = self.target.lock_generations()?;
         if destination.exists() {
             return Err(format!(
                 "target session directory {} already exists; left {} in place",
@@ -202,10 +188,7 @@ fn run_source_exchange(
 ) {
     let probed = match &socket {
         Some(socket) => probe_target(socket, deadline),
-        None => Ok(TargetProtocol {
-            version: cleat_protocol::packet::PROTOCOL_VERSION,
-            min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
-        }),
+        None => Ok(()),
     };
     let failed = probed.is_err();
     if events.send(SourceEvent::Probed(probed)).is_err() || failed {
@@ -271,25 +254,14 @@ fn connect(socket: &PathBuf, deadline: Instant) -> Result<UnixStream, String> {
     Ok(stream)
 }
 
-pub(crate) fn probe_target(socket: &PathBuf, deadline: Instant) -> Result<TargetProtocol, String> {
-    #[derive(Deserialize)]
-    struct Health {
-        packet_protocol: Option<ProtocolRange>,
-    }
-    #[derive(Deserialize)]
-    struct ProtocolRange {
-        version: u16,
-        min_supported_version: u16,
-    }
+pub(crate) fn probe_target(socket: &PathBuf, deadline: Instant) -> Result<(), String> {
     let mut stream = connect(socket, deadline)?;
     http_uds::write_request(&mut stream, Method::GET, "/", &[]).map_err(|err| format!("probe target daemon: {err}"))?;
     let response = http_uds::read_response(&mut stream).map_err(|err| format!("probe target daemon: {err}"))?;
     if response.status != StatusCode::OK {
         return Err(format!("probe target daemon: HTTP {}", response.status));
     }
-    let health: Health = serde_json::from_slice(&response.body).map_err(|err| format!("parse target daemon status: {err}"))?;
-    let range = health.packet_protocol.ok_or("target daemon does not support session transfer")?;
-    Ok(TargetProtocol { version: range.version, min_supported_version: range.min_supported_version })
+    Ok(())
 }
 
 fn handshake(socket: &PathBuf, deadline: Instant, manifest: &FdTransferManifest, fds: &[OwnedFd]) -> Result<UnixStream, HandshakeFailure> {
@@ -418,7 +390,6 @@ pub(crate) struct AdoptionDescriptors {
     pub pty_master: OwnedFd,
     pub recording: Option<File>,
     pub pidfd: Option<OwnedFd>,
-    pub child_status: Option<UnixStream>,
 }
 
 /// Validate required roles and descriptor kinds (transfer-manifest entry 5).
@@ -432,7 +403,6 @@ pub(crate) fn classify_descriptors(manifest: &FdTransferManifest, fds: Vec<Owned
     let pty_master = take(FdRole::pty_master()).ok_or("transfer manifest has no pty_master descriptor")?;
     let recording = take(FdRole::recording());
     let pidfd = take(FdRole::pidfd());
-    let child_status = take(FdRole::child_status());
 
     let pty_type = std::fs::File::from(pty_master.try_clone().map_err(|err| format!("inspect pty_master: {err}"))?)
         .metadata()
@@ -456,17 +426,7 @@ pub(crate) fn classify_descriptors(manifest: &FdTransferManifest, fds: Vec<Owned
             Ok(file)
         })
         .transpose()?;
-    let child_status = child_status
-        .map(|fd| {
-            let file = File::from(fd);
-            let kind = file.metadata().map_err(|err| format!("inspect child_status: {err}"))?.file_type();
-            if !kind.is_socket() {
-                return Err("child_status descriptor is not a socket".to_string());
-            }
-            Ok(UnixStream::from(OwnedFd::from(file)))
-        })
-        .transpose()?;
-    Ok(AdoptionDescriptors { pty_master, recording, pidfd, child_status })
+    Ok(AdoptionDescriptors { pty_master, recording, pidfd })
 }
 
 pub(crate) fn write_commit(stream: &mut impl Write, tail: &[u8]) -> std::io::Result<()> {

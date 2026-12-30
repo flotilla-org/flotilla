@@ -38,8 +38,6 @@ const NAMESPACE: &str = "flotilla";
 struct Recording {
     holds: bool,
     promises: Mutex<Vec<(String, String, PromiseOperation, Actor)>>,
-    /// The engine's change feed, when the test publishes on one.
-    changes: Mutex<Option<tokio::sync::broadcast::Sender<String>>>,
     /// The disposition the engine delivered the convoy with, once it has.
     delivered: Option<String>,
     /// How many times the convoy was delivered.
@@ -103,12 +101,6 @@ impl EngineConvoys for Recording {
         self.failures.lock().expect("failures").push(reason.to_owned());
         Ok(())
     }
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
-        match self.changes.lock().expect("changes").as_ref() {
-            Some(sender) => sender.subscribe(),
-            None => tokio::sync::broadcast::channel(1).1,
-        }
-    }
     fn memory(&self) -> &flotilla_resources::convoy_records::ConvoyMemory {
         &self.memory
     }
@@ -158,7 +150,7 @@ async fn ledger_convoy(store: &EngineReads) -> ConvoyRead {
 /// no checkout its standard exit settles as a claim exit.
 async fn landing_convoy(store: &EngineReads) -> ConvoyRead {
     let mut convoy = ledger_convoy(store).await;
-    Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.exit = Some(ExitDeclaration::standard_table());
+    convoy.launch.admission_mut().expect("started").workflow_snapshot.exit = Some(ExitDeclaration::standard_table());
     let landing = running(kept(convoy.launch), ConvoyNotes::default());
     assert_eq!(landing.phase, ConvoyPhase::Landing);
     landing
@@ -438,52 +430,23 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
 }
 
 // Behaviour: a convoy whose placement chose a host that is not ready notes a capacity stall in its
-// home's memory and sets no timer: a change wakes it (a_host_change_wakes_only_the_convoys_waiting_on_it).
+// home's memory, and looks again when the host's heartbeat goes stale: any other change wakes it.
 // A sleeping host's wake is its one deadline. Once the host has room the stall is cleared.
 // Nothing is written to the convoy.
 #[tokio::test(start_paused = true)]
 async fn a_capacity_wait_is_a_note() {
-    use flotilla_protocol::{CanonicalHostId, FulfilmentAllocation, FulfilmentAllocationCandidate, PlacementDecision, PlacementTargetHost};
     use flotilla_resources::{HostStatus, StallCause};
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
     let slots = |free| host_with_slots("feta", free).status.expect("status");
     let at = |status: HostStatus| HostFacts { status: Some(status), ..host_with_slots("feta", 0) };
     hosts.put(at(HostStatus { ready: false, ..slots(1) }));
-    let mut convoy = ledger_convoy(&store).await;
-    Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(PlacementDecision {
-        provider_instance: None,
-        provider_workspace_root: None,
-        provider_storage_host: None,
-        provider_capture: None,
-        kind: "docker".into(),
-        target_host: PlacementTargetHost { reference: CanonicalHostId::resolved("feta"), display_name: "feta".into() },
-        minimal_alternatives: Vec::new(),
-        escalation_reason: None,
-        refused_candidates: Vec::new(),
-        viable_not_selected: Vec::new(),
-        allocation: Some(FulfilmentAllocation {
-            chosen_kind: "docker".into(),
-            reservation_reason: None,
-            candidates: vec![FulfilmentAllocationCandidate {
-                kind: "docker".into(),
-                host: "feta".into(),
-                cost_class: "owned_idle".into(),
-                host_ready: true,
-                sleeping_until: None,
-                free_vessel_slots: Some(0),
-                max_vessels: None,
-                single_tenant: false,
-                reserved_for_platform: false,
-                minimal: true,
-                available: false,
-            }],
-        }),
-    });
+    let mut convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
     let outcome = reconciler.pass(&convoy).await.expect("prepare unready");
-    assert_eq!(outcome.requeue_after(), None, "no timer: a change wakes it");
+    let silent = std::time::Duration::from_secs(60);
+    assert!(outcome.requeue_after().is_some_and(|after| after.abs_diff(silent) < std::time::Duration::from_secs(1)), "{outcome:?}");
     let stall = engine.memory.get(LAUNCH).stalls.about(None).cloned().expect("a capacity stall is noted");
     assert_eq!(stall.cause, Some(StallCause::Capacity));
     assert!(stall.evidence.contains("on host `feta` is unavailable"), "{}", stall.evidence);
@@ -500,8 +463,121 @@ async fn a_capacity_wait_is_a_note() {
     convoy.notes = engine.memory.get(LAUNCH);
     hosts.put(at(slots(1)));
     let prepared = reconciler.pass(&convoy).await.expect("prepare free");
-    assert_eq!(prepared.requeue_after(), None);
+    assert!(prepared.requeue_after().is_some_and(|after| after.abs_diff(silent) < std::time::Duration::from_secs(1)), "{prepared:?}");
     assert_eq!(engine.memory.get(LAUNCH).stalls.about(None), None, "the capacity stall is cleared");
+}
+
+// Behaviour: a host whose heartbeat has gone stale is what its convoy waits on, said so, and no
+// timer is set: hearing from it is told as its change. This home's own host is never silent, so a
+// convoy waiting on it sets no timer for that.
+#[tokio::test(start_paused = true)]
+async fn a_silent_host_is_a_capacity_wait() {
+    let store = store();
+    let hosts = Arc::new(HeldHosts::default());
+    let convoy = unleased_convoy(&store, "feta").await;
+    let engine = Arc::new(Recording { holds: true, ..Default::default() });
+    let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
+    hosts.put(HostFacts { here: true, ..host_with_slots("feta", 1) });
+    assert_eq!(reconciler.pass(&convoy).await.expect("pass").requeue_after(), None, "this home's own host");
+
+    let mut silent = host_with_slots("feta", 1);
+    silent.status.as_mut().expect("status").heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::seconds(61));
+    hosts.put(silent);
+    assert_eq!(reconciler.pass(&convoy).await.expect("pass").requeue_after(), None);
+    let stall = engine.memory.get(LAUNCH).stalls.about(None).cloned().expect("a capacity stall is noted");
+    assert!(stall.evidence.ends_with("on host `feta` is unavailable (it has gone silent)"), "{}", stall.evidence);
+}
+
+// Behaviour: what the placed host's home decides a lease on, as it is held here, tells why it
+// refuses the lease: its free space, or its cap filled by leases on it. A convoy with one vessel
+// running and another refused waits too, and its running crew is still observed; once the slot is
+// free it waits for nothing.
+#[tokio::test(start_paused = true)]
+async fn a_lease_its_host_refuses_is_a_capacity_wait() {
+    let home = EngineHome::open_in("home", NAMESPACE);
+    let vessel = |name: &str| VesselRequirement::builder().name(name.to_string()).crew(vec![owing_tool("coder", "test")]).build();
+    let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".to_string()).build();
+    let mut record = flotilla_engine_convoys_testkit::convoy(LAUNCH, spec, workflow(vec![vessel("work"), vessel("review")]));
+    record.admission_mut().expect("started").placement_decision = Some(placement_on("feta"));
+    let launch = home.launch(record).await;
+    let hosts = Arc::new(HeldHosts::default());
+    let messages = crate::common::detached_messages();
+    let reconciler = ConvoyReconciler::new(Arc::clone(home.lifecycle()), hosts.clone(), home.convoys.path(), messages, NAMESPACE)
+        .with_artifacts(home.keyed::<Artifact>());
+    let evidence = || home.convoy(&launch).notes.stalls.about(None).map(|stall| stall.evidence.clone());
+    let ssh = || HostFacts {
+        connection: flotilla_resources::HostConnection::SshHost { owning_daemon: "kiwi".into(), destination: "crew@feta".into() },
+        max_vessels: Some(2),
+        ..host_with_slots("feta", 0)
+    };
+
+    let mut full_disk = ssh();
+    full_disk.status.as_mut().expect("status").below_free_space_floor = Some(true);
+    hosts.put(full_disk);
+    let pass = reconciler.pass(&home.convoy(&launch)).await.expect("pass");
+    assert!(evidence().is_some_and(|why| why.starts_with("placement refused on host `feta`: free space is below")), "{:?}", evidence());
+    assert!(pass.requeue_after().is_some(), "it may still go silent");
+
+    hosts.put(ssh());
+    reconciler.pass(&home.convoy(&launch)).await.expect("pass");
+    assert_eq!(evidence(), None, "there is room for one");
+
+    let vessels = &home.engine.engine.vessels;
+    let other = vessels.request("other", "work", "feta");
+    vessels.request(&launch, "work", "feta");
+    publish_ledger(&*home.keyed::<Artifact>(), &launch).await;
+    reconciler.pass(&home.convoy(&launch)).await.expect("pass");
+    assert_eq!(evidence().as_deref(), Some("placement refused on host `feta`: all 2 of its vessel slots are leased"));
+    assert_eq!(home.convoy(&launch).launch.promises["work"]["coder"][0].state, PromiseState::Submitted, "the running crew is observed");
+    assert_eq!(home.convoys.path().memory().reading("Host", "feta"), std::slice::from_ref(&launch));
+
+    let moved = || HostFacts { home: "elsewhere".into(), ..ssh() };
+    hosts.put(moved());
+    reconciler.pass(&home.convoy(&launch)).await.expect("pass");
+    assert_eq!(evidence(), None, "its home counts only the leases it wrote");
+
+    hosts.put(ssh());
+    vessels.ready(&other, "env-other");
+    vessels.step(&other, flotilla_resources::vessel_records::VesselStep::Lost { reason: "gone".into() });
+    reconciler.pass(&home.convoy(&launch)).await.expect("pass");
+    assert_eq!(evidence(), None, "the slot is free");
+}
+
+// Behaviour: a convoy whose works wait on two hosts says why of each, a line each: one host's wait
+// does not hide that the other has gone silent.
+#[tokio::test(start_paused = true)]
+async fn each_host_a_convoy_waits_on_gives_its_reason() {
+    let vessel = |name: &str| VesselRequirement::builder().name(name.to_string()).crew(vec![owing_tool("coder", "test")]).build();
+    let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".to_string()).build();
+    let mut launch = flotilla_engine_convoys_testkit::convoy(LAUNCH, spec, workflow(vec![vessel("review"), vessel("work")]));
+    let admission = launch.admission_mut().expect("started");
+    admission.placement_decision = Some(placement_on("feta"));
+    let pin = flotilla_resources::VesselPlacementPin { kind_ref: "docker".into(), decision: placement_on("brie") };
+    admission.vessel_placements.insert("work".into(), pin);
+    let convoy = ConvoyRead::derived(launch, &BTreeMap::new(), &Default::default(), None, true);
+    let hosts = Arc::new(HeldHosts::default());
+    let changed = |name: &str, change: fn(&mut flotilla_resources::HostStatus)| {
+        let mut host = host_with_slots(name, 0);
+        change(host.status.as_mut().expect("status"));
+        hosts.put(host);
+    };
+    changed("feta", |status| status.below_free_space_floor = Some(true));
+    changed("brie", |status| status.heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::seconds(61)));
+    let engine = Arc::new(Recording { holds: true, ..Default::default() });
+    reconciler_on(&store(), Arc::clone(&engine), hosts.clone()).pass(&convoy).await.expect("pass");
+    let stall = engine.memory.get(LAUNCH).stalls.about(None).cloned().expect("a capacity stall is noted");
+    let [full, silent] = stall.evidence.lines().collect::<Vec<_>>()[..] else { panic!("two reasons: {}", stall.evidence) };
+    assert!(
+        full.contains("`feta`: free space is below") && silent.ends_with("`brie` is unavailable (it has gone silent)"),
+        "{full} {silent}"
+    );
+}
+
+/// [`ledger_convoy`] placed on `host`, before its vessel is leased.
+async fn unleased_convoy(store: &EngineReads, host: &str) -> ConvoyRead {
+    let mut launch = ledger_convoy(store).await.launch;
+    launch.admission_mut().expect("started").placement_decision = Some(placement_on(host));
+    ConvoyRead::derived(launch, &BTreeMap::new(), &Default::default(), None, true)
 }
 
 /// A docker placement on `host`, as admission records it.
@@ -544,25 +620,33 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
     let status = HostStatus {
         ready: true,
         heartbeat_at: Some(flotilla_resources::clock::now()),
+        below_free_space_floor: Some(false),
         fulfilment_facts: BTreeMap::from([(
             "docker".to_string(),
             FulfilmentFacts { free_vessel_slots: Some(free), observed_at: flotilla_resources::clock::now(), ..Default::default() },
         )]),
         ..Default::default()
     };
-    HostFacts { name: name.into(), connection: HostConnection::Daemon, max_vessels: None, status: Some(status) }
+    HostFacts {
+        name: name.into(),
+        connection: HostConnection::Daemon,
+        max_vessels: None,
+        units: BTreeMap::new(),
+        home: "home".into(),
+        here: false,
+        status: Some(status),
+    }
 }
 
-// Behaviour: a capacity wait notes in its home's memory the host it waits on, so that host's
-// changes wake it, and a pass that no longer waits notes none.
+// Behaviour: a convoy with no vessel yet notes in its home's memory the host it was placed on, so
+// that host's changes wake it, ready or not: a host with room may yet fill before it leases one.
 #[tokio::test(start_paused = true)]
 async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let store = store();
     let hosts = Arc::new(HeldHosts::default());
     let unready = host_with_slots("feta", 1);
     hosts.put(HostFacts { status: unready.status.map(|status| flotilla_resources::HostStatus { ready: false, ..status }), ..unready });
-    let mut convoy = ledger_convoy(&store).await;
-    Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placement_on("feta"));
+    let mut convoy = unleased_convoy(&store, "feta").await;
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
 
@@ -575,7 +659,7 @@ async fn a_capacity_wait_notes_the_host_it_waits_on() {
     hosts.put(host_with_slots("feta", 1));
     reconciler.pass(&convoy).await.expect("prepare ready");
     assert!(!engine.memory.get(LAUNCH).waits_for_capacity());
-    assert!(engine.memory.readers("Host").is_empty(), "a convoy with room waits on no host");
+    assert_eq!(engine.memory.reading("Host", "feta"), [LAUNCH], "its vessel is not leased yet");
 }
 
 fn change_request_name(number: u64) -> String {
@@ -1006,7 +1090,7 @@ async fn a_closed_change_request_this_home_observes_settles_landing() {
 
     let store = store();
     let mut convoy = landing_convoy(&store).await;
-    Arc::make_mut(&mut convoy.launch.admission).subjects = vec![flotilla_resources::DeclaredSubject {
+    convoy.launch.admission_mut().expect("started").subjects = vec![flotilla_resources::DeclaredSubject {
         subject: flotilla_protocol::Subject {
             kind: flotilla_protocol::SubjectKind::ChangeRequest,
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },

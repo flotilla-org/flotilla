@@ -3,9 +3,10 @@
 //! test here runs its one case for a crew run each way.
 use std::{path::PathBuf, time::Duration};
 
+use flotilla_agent::adapter::LOST_VESSELS_HEADING;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{
-    catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND, FLEET_PROJECT},
+    catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND, FLEET_PROJECT},
     SCRIPT_LINE_PREFIX,
 };
 use flotilla_protocol::{
@@ -343,19 +344,26 @@ async fn times_given(daemon: &TestDaemon, way: &str, thread: &str, server: Optio
     crate::given_once::prompts(server, thread).await.iter().map(|given| given.matches(prompt).count()).sum()
 }
 
-// Behaviour (#5559): a resume sent after a daemon restart, before the daemon has taken its crew's
-// vessel up again, is accepted and kept. The crew is given it once the vessel is taken up, once.
-#[tokio::test(start_paused = true)]
-async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_given_once() {
-    const PROMPT: &str = "Carry on after the restart.";
-    for way in WAYS {
+/// A crew run some way that a resume is given to at once, and where to look for what it was given.
+struct Resumable {
+    way: &'static str,
+    seat: Seat,
+    thread: String,
+    server: Option<PathBuf>,
+    /// Its vessel's environment.
+    environment: String,
+}
+
+impl Resumable {
+    /// Starts the crew on a daemon whose crews are granted a credential, which a resume delivers.
+    async fn start(way: &'static str) -> (TestDaemon, Self) {
         // A resume is given at once to a crew that is not at work: a terminal's has stalled, and a
         // feeder's idles at a turn's end.
         let daemon = TestDaemon::builder().tender(true).session_log_store(true).agent("stall_rate = 1.0").start().await;
         grant_a_credential(&daemon).await;
         let seat = if way == "tui" {
             let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-            daemon.wait_convoy("a stalled crew", |read| read.launch.name == convoy && read.stalled().is_some()).await;
+            daemon.wait_convoy_named(&convoy, "a stalled crew", |read| read.stalled().is_some()).await;
             let ours = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
             let session = daemon.wait_row("the coder's session", "agent_session", "", ours).await;
             Seat { convoy, vessel: text(&session, "vessel").to_owned(), session: text(&session, "resource.name").to_owned() }
@@ -369,35 +377,59 @@ async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_giv
         let thread = daemon.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == seat.session);
         let thread = text(&thread.expect("the worker's session"), "thread_id").to_owned();
         let environment = format!("env-{}", seat.vessel.replace([':', '/', '#'], "-"));
+        (daemon, Self { way, seat, thread, server, environment })
+    }
 
-        // The vessel's agent is silent as the daemon starts, so it is taken up only once it answers.
-        let stopped = daemon.stop().await;
-        assert!(stopped.vendor().silence_agent(&environment, true), "{way}: {environment} is the vendor's");
-        let daemon = stopped.start().await;
-        let resume = |prompt: &str| CommandAction::ConvoyResume {
+    async fn resume(&self, daemon: &TestDaemon, prompt: &str) -> CommandValue {
+        let resume = CommandAction::ConvoyResume {
             namespace: Some(NAMESPACE.into()),
-            name: seat.convoy.clone(),
+            name: self.seat.convoy.clone(),
             prompt: prompt.into(),
             vessel: None,
             role: None,
             reopen: false,
             invocation: Some(uuid::Uuid::new_v4().to_string()),
         };
-        let resumed = daemon.execute(resume(PROMPT)).await;
-        assert!(!matches!(resumed, CommandValue::Error { .. }), "{way}: {resumed:?}");
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert!(daemon.vendor().silence_agent(&environment, false));
+        daemon.execute(resume).await
+    }
 
-        let given = async || times_given(&daemon, way, &thread, server.as_ref(), PROMPT).await;
+    async fn given(&self, daemon: &TestDaemon, prompt: &str) -> usize {
+        times_given(daemon, self.way, &self.thread, self.server.as_ref(), prompt).await
+    }
+
+    /// Asserts that the crew comes to be given `prompt`, once.
+    async fn is_given_once(&self, daemon: &TestDaemon, prompt: &str) {
         for _ in 0..600 {
-            if given().await > 0 {
+            if self.given(daemon, prompt).await > 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         // Long enough for one given twice to be seen twice.
         tokio::time::sleep(3 * DELIVERY_HOLD_FOR.to_std().expect("a hold")).await;
-        assert_eq!(given().await, 1, "{way}: the crew is given the resume once");
+        assert_eq!(self.given(daemon, prompt).await, 1, "{}: the crew is given the resume once", self.way);
+    }
+}
+
+// Behaviour (#5559): a resume sent after a daemon restart, before the daemon has taken its crew's
+// vessel up again, is accepted and kept. The crew is given it once the vessel is taken up, once.
+#[tokio::test(start_paused = true)]
+async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_given_once() {
+    const PROMPT: &str = "Carry on after the restart.";
+    for way in WAYS {
+        let (daemon, crew) = Resumable::start(way).await;
+        let environment = crew.environment.clone();
+
+        // The vessel's agent is silent as the daemon starts, so it is taken up only once it answers.
+        let stopped = daemon.stop().await;
+        assert!(stopped.vendor().silence_agent(&environment, true), "{way}: {environment} is the vendor's");
+        let daemon = stopped.start().await;
+        let resumed = crew.resume(&daemon, PROMPT).await;
+        assert!(!matches!(resumed, CommandValue::Error { .. }), "{way}: {resumed:?}");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(daemon.vendor().silence_agent(&environment, false));
+
+        crew.is_given_once(&daemon, PROMPT).await;
 
         // A vessel that is gone is not one still to be taken up: a resume there is refused. The
         // terminal's crew finished once resumed, and its vessel went with its convoy.
@@ -406,7 +438,101 @@ async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_giv
             text(row, "resource.name") == environment && ["Lost", "Gone"].contains(&text(row, "state"))
         };
         daemon.wait_row("the vessel's environment gone", "environment", "", gone).await;
-        let refused = daemon.execute(resume("Carry on without a vessel.")).await;
+        let refused = crew.resume(&daemon, "Carry on without a vessel.").await;
         assert!(matches!(refused, CommandValue::Error { .. }), "{way}: {refused:?}");
     }
+}
+
+// Behaviour (#5667): a resume sent while the daemon's link to its crew's vessel is down, as just after
+// the vessel's drydockd restarted, is accepted and kept. The crew is given it once the vessel answers,
+// once, whether the link is back as the resume waits for it or only later.
+#[tokio::test(start_paused = true)]
+async fn a_resume_sent_while_its_crews_vessel_does_not_answer_is_kept_and_given_once() {
+    const PROMPT: &str = "Carry on after the drydock's restart.";
+    for (way, down) in WAYS.into_iter().flat_map(|way| [(way, 1), (way, 120)]) {
+        let (daemon, crew) = Resumable::start(way).await;
+        assert!(daemon.vendor().drop_link(&crew.environment, true), "{way}: {} is the vendor's", crew.environment);
+        let restored = async {
+            tokio::time::sleep(Duration::from_secs(down)).await;
+            assert_eq!(crew.given(&daemon, PROMPT).await, 0, "{way}: nothing reaches the crew over a link that is down");
+            assert!(daemon.vendor().drop_link(&crew.environment, false));
+        };
+        let (resumed, ()) = tokio::join!(crew.resume(&daemon, PROMPT), restored);
+        assert!(!matches!(resumed, CommandValue::Error { .. }), "{way}, down {down} s: {resumed:?}");
+        crew.is_given_once(&daemon, PROMPT).await;
+    }
+}
+
+// Behaviour (#5638): a vessel killed for memory as its crew's checkout is made drops the daemon's
+// connections before its vendor says it stopped. What was being started waits for the vendor's word:
+// the convoy goes on in a new vessel and says the first was killed for memory, or, where the vessel
+// answers again, goes on in the one it had.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_that_stops_answering_as_its_checkout_is_made_is_waited_for() {
+    for (way, killed) in WAYS.into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        let case = format!("{way}, killed: {killed}");
+        let daemon = TestDaemon::builder().tender(true).start().await;
+        let kind = if way == "tui" { DUMMY_CLOUD_FULFILMENT_KIND } else { DUMMY_FEEDER_FULFILMENT_KIND };
+        let mut start = flotilla_dummy_fleet::catalog::dispatch("killed", TASK_WORKFLOW, kind);
+        let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+        intent.agent_overrides = vec![format!("code=dummy:{way}").parse().expect("the dummy harness declares it")];
+        intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} {WAITING}"));
+        let started = daemon.execute(start).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{case}: {started:?}");
+        let vessel = |row: &flotilla_protocol::table::Row| {
+            text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-")
+        };
+        let first = text(&daemon.wait_row("the first vessel", "environment", "", vessel).await, "resource.name").to_owned();
+        assert!(daemon.vendor().drop_link(&first, true));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let convoy = daemon.every_convoy().await.into_iter().find(|convoy| convoy.role() == "killed").expect("the convoy");
+        assert_eq!(convoy.phase, ConvoyPhase::Active, "{case}: {:?}", convoy.message());
+        assert_eq!(daemon.counts().sessions_launched, 0, "{case}");
+        if killed {
+            assert!(daemon.vendor().kill_for_memory(&first));
+        } else {
+            assert!(daemon.vendor().drop_link(&first, false));
+        }
+
+        let idle = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy.launch.name && text(row, "activity") == "Idle";
+        daemon.wait_row("the crew started", "agent_session", "", idle).await;
+        assert_eq!(daemon.counts().environments_provisioned, if killed { 2 } else { 1 }, "{case}");
+        let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.launch.name.clone() };
+        let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("{case}: no explanation") };
+        let reasons: Vec<_> = explanation.vessel_losses.iter().map(|loss| loss.reason.as_deref().unwrap_or_default()).collect();
+        assert_eq!(reasons.len(), usize::from(killed), "{case}: {reasons:?}");
+        assert!(reasons.iter().all(|reason| reason.contains(&first) && reason.contains("memory")), "{case}: {reasons:?}");
+    }
+}
+
+// Behaviour (#5638): a crew launched again after its vessel was killed for memory is told so in its
+// brief, with the reason its host recorded. A crew in its first vessel is told of none.
+#[tokio::test(start_paused = true)]
+async fn a_crew_launched_again_is_told_why_its_last_vessel_stopped() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let seat = Seat::start(&daemon, "told", "feeder").await;
+    let briefed = async |session: &str| {
+        let row = daemon.wait_row("the session", "agent_session", "", |row| text(row, "resource.name") == session).await;
+        let listed = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+        let mut found = Vec::new();
+        for server in &listed {
+            found.extend(crate::given_once::prompts(&server.endpoint.clone().expect("a socket"), text(&row, "thread_id")).await);
+        }
+        found
+    };
+    let first = briefed(&seat.session).await;
+    assert!(!first.is_empty() && first.iter().all(|prompt| !prompt.contains(LOST_VESSELS_HEADING)), "{first:?}");
+
+    let vessel =
+        |row: &flotilla_protocol::table::Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
+    let environment = text(&daemon.wait_row("its vessel", "environment", "", vessel).await, "resource.name").to_owned();
+    assert!(daemon.vendor().kill_for_memory(&environment));
+    let next = |row: &flotilla_protocol::table::Row| {
+        text(row, "convoy") == seat.convoy && text(row, "activity") == "Idle" && text(row, "resource.name") != seat.session
+    };
+    let next = text(&daemon.wait_row("its next launch", "agent_session", "", next).await, "resource.name").to_owned();
+    let again = briefed(&next).await;
+    let brief = again.iter().find(|prompt| prompt.contains(LOST_VESSELS_HEADING)).unwrap_or_else(|| panic!("told why: {again:?}"));
+    let (_, why) = brief.split_once(LOST_VESSELS_HEADING).expect("its heading");
+    assert!(why.contains("memory") && why.contains("exit code 137"), "{why}");
 }

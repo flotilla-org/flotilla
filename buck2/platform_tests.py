@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What CI checks on macOS and Windows, and which of it a change selects (#5004).
 
-    buck2/platform_tests.py OS [--base REV]        # OS: macos, windows, windows-prism or linux-prism
+    buck2/platform_tests.py OS [--base REV]        # OS: a key of PLATFORMS
     buck2/platform_tests.py OS --run [--base REV]  # and run it
 
 Linux checks every crate (buck2.yml's Format, Clippy and Test jobs). macOS
@@ -17,11 +17,13 @@ every target and variant); a
 test entry may carry test-name filters, which run in an invocation of their
 own (libtest runs the tests whose names contain any filter).
 
+`scripts` names the patterns whose script_tests run there.
+
 With --base, only the targets a change since REV can affect (as
 buck2/affected_tests.py selects tests; every one if this script or
-buck2/lint.py changed) are kept; without it, everything is. Without --run it prints the selection, one line per
-command it would run, and exits 0; with --run it runs them and fails if any
-fails.
+buck2/lint.py changed) are kept; without it, everything is. Without --run it
+prints the selection, one line per command it would run, and exits 0; with
+--run it runs them and fails if any fails.
 
 Run it from the tree's root with buck2 on PATH.
 """
@@ -43,11 +45,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLATFORMS = {
     "macos": {
         "clippy": [
-            "cleat--no-vt", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
+            "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
-        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
+        "build": ["//cleat:client-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -70,9 +72,11 @@ PLATFORMS = {
             ("//wheelhouse:wheelhouse-tables-http-unittest", []),
             ("//wheelhouse:wheelhouse-tables-http-test-binding", []),
             ("//wheelhouse:wheelhouse-tables-http-test-provider", []),
-            ("//wheelhouse:wheelhouse-text-test-parity", []),
+            ("//rigging:rigging-text-test-parity", []),
             # Wheelhouse.app's setup: ditto and quarantine, and starting from a bundle.
             "wheelhouse-suite", ("//wheelhouse:wheelhouse-ffi-test-suite", []),
+            # The client, and the shared memory it lends images in.
+            ("//cleat:cleat-client-unittest", []),
             # cleat's transfer primitives without ghostty-vt; the lab's Darwin
             # runner tests cleat with it (.forgejo/workflows/cleat-ci.yml).
             ("//cleat:cleat--no-vt-test-fd_transfer", []),
@@ -83,13 +87,19 @@ PLATFORMS = {
             # Reading another process's identity, which the daemon's caller rules
             # use; Linux tests the rules (flotilla-daemon's server::caller).
             ("//rigging:rigging-process-test-running", []),
+            # What becomes of an ending thread's counters.
+            "rigging-alloc",
+            # SQLite's files, locks and permissions.
+            ("//rigging:rigging-sqlite-test-suite", []),
+            ("//rigging:rigging-sqlite-test-file", []),
+            ("//rigging:rigging-sqlite-test-shared", []),
             # Connecting to this host's daemon, whose service on macOS is launchd's.
             ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
         ],
     },
     "windows": {
         "clippy": [
-            "cleat", "cleat--no-vt", "cleat-protocol", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
+            "cleat", "cleat--no-vt", "cleat-client", "cleat-protocol", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
             "flotilla-client", "flotilla-manifest", "flotilla-transport",
             "jackstay", "//jackstay:d3d11-source", "jackstay-producer", "luchs",
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
@@ -99,7 +109,7 @@ PLATFORMS = {
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
         ],
         "test": [
-            "cleat", "cleat-protocol",
+            "cleat", "cleat-client", "cleat-protocol",
             ("//cleat:cleat--no-vt-unittest", []),
             ("//cleat:cleat--no-vt-test-windows_daemon_launch", []),
             ("//cleat:cleat--no-vt-test-attach_existing", []),
@@ -107,10 +117,16 @@ PLATFORMS = {
             ("//drydock:drydock-host-test-transport", []),
             # Tender's Local Endpoints on named pipes, and pairing over the sshd
             # rigging/ci/tender/windows.ps1 provisions (TENDER_TEST_SSH).
-            "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types",
+            "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types", "rigging-alloc",
+            # SQLite's files, locks and permissions.
+            ("//rigging:rigging-sqlite-test-suite", []),
+            ("//rigging:rigging-sqlite-test-file", []),
+            ("//rigging:rigging-sqlite-test-shared", []),
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
+            # Tender names no callers there, so refuses a service that needs them.
+            ("//rigging:tender-test-library", ["a_service_that_needs_its_callers_named"]),
             "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
             # wheelhouse: UI Automation, quoting for cmd, named pipes, file
@@ -124,11 +140,34 @@ PLATFORMS = {
             ("//wheelhouse:wheelhouse-tables-test-subjects", []),
             ("//wheelhouse:wheelhouse-tables-http-unittest", []),
             ("//wheelhouse:wheelhouse-tables-http-test-binding", []),
-            ("//wheelhouse:wheelhouse-text-test-parity", []),
+            ("//rigging:rigging-text-test-parity", []),
             ("//flotilla:flotilla-client-unittest", ["windows_tests::", "endpoint::", "reconnect::tests::"]),
             ("//flotilla:flotilla-cli-unittest", ["terminal::tests::"]),
             ("//flotilla:flotilla-manifest-unittest", ["sink::tests::"]),
         ],
+    },
+    # The projects' own checks (script_tests) of what only that system has: the
+    # Wheelhouse app and its harnesses, jackstay's viewers, luchs's and
+    # porthole's helpers. One test at a time: they drive the one desktop, and
+    # the UI diagnostics count frames against the clock.
+    "macos-apps": {
+        "host": "macos",
+        "serial": True,
+        "clippy": [],
+        # None has a test of its own. The app with Prism is also built with its optional parts:
+        # nothing else compiles their C.
+        "build": ["//porthole:PortholeHelper", "//wheelhouse:wheelhouse-prism", "//wheelhouse:wheelhouse-prism-pages-controls"],
+        "test": [],
+        "scripts": ["//wheelhouse:", "//jackstay:", "//luchs:"],
+    },
+    # script_test's own smoke tests too: test_slots failed here alone (#5441).
+    "windows-apps": {
+        "host": "windows",
+        "serial": True,
+        "clippy": [],
+        "build": [],
+        "test": [],
+        "scripts": ["//wheelhouse:", "//jackstay:", "//porthole:", "//buck2/script_test/smoke:"],
     },
     # Prism's visual check on DX12, drawn by WARP (prism/targets.bzl, #5404):
     # naga's HLSL and wgpu's DX12 code, which Linux and macOS never run. A job
@@ -154,10 +193,12 @@ PLATFORMS = {
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
-# What a `build` list names: those, and a crate configured for another platform.
-BUILD = 'kind("rust_library|rust_binary|rust_test|configured_alias", {})'
+# What a `build` list names: those, a C program, a crate configured for another
+# platform and a program another compiler builds.
+BUILD = 'kind("rust_library|rust_binary|rust_test|cxx_binary|configured_alias|genrule", {})'
+SCRIPTS = 'kind("script_test", {})'
 # What a change can affect: those, and the script_tests a table names.
-AFFECTED = 'kind("rust_library|rust_binary|rust_test|configured_alias|script_test", {})'
+AFFECTED = 'kind("rust_library|rust_binary|rust_test|cxx_binary|configured_alias|genrule|script_test", {})'
 
 # Variables a provisioning step sets for the tests: Buck's test runner passes
 # them neither from the caller's environment nor from its daemon's.
@@ -222,6 +263,8 @@ def select(os_name, base):
     build = keep(compatible(BUILD.format(" + ".join(pattern(e, members) for e in table["build"])))) if table["build"] else []
     tests_query = " + ".join(pattern(e, members) for e in plain(table["test"]))
     tests = keep(compatible(affected_tests.RUST_TESTS.format(tests_query))) if tests_query else []
+    if table.get("scripts"):
+        tests += keep(compatible(SCRIPTS.format(" + ".join(table["scripts"]))))
     filtered = []
     for entry in table["test"]:
         if isinstance(entry, tuple):
@@ -279,7 +322,12 @@ def main():
             if os.environ.get(name):
                 executor += ["--env", f"{name}={os.environ[name]}"]
         if tests:
-            status |= run(["buck2", "test", "--keep-going", argfile("tests", tests), *executor])
+            one = []
+            if PLATFORMS[args.os].get("serial"):
+                # Everything built first, in parallel.
+                status |= run(["buck2", "build", "--keep-going", argfile("tests", tests)])
+                one = ["-j", "1"]
+            status |= run(["buck2", "test", *one, "--keep-going", argfile("tests", tests), *executor])
         for target, filters in filtered:
             # One --test-arg takes every filter: it reads values up to the end,
             # so a second --test-arg would reach libtest as one of them.

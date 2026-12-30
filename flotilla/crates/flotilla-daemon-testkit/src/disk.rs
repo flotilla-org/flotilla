@@ -3,12 +3,14 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use flotilla_core::in_process::{
-    decided::{self, ENGINE_STORE},
+    decided::{self, EARLIER_ENGINE_STORE, ENGINE_STORE},
     EngineIdentity, InProcessDaemon,
 };
 use flotilla_dummy_fleet::STATE_FILE;
@@ -16,9 +18,11 @@ use flotilla_engine_store::store::{Store, StoreError};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::Views;
 use flotilla_resources::SystemClock;
+use flotilla_schema::{read::HeldRecord, CreatedAt, RecordName};
 use flotilla_test_support::TestDir;
 
-/// A copy of a daemon's configuration and state directory as it was at one moment.
+/// A copy of a daemon's files as they were at one moment: its whole configuration and state
+/// directory, or its store alone.
 ///
 /// It is taken between two commits of the store's log, whose one writer waits meanwhile. So the
 /// database and its write-ahead log are copied at one moment of the store: each commit is in the
@@ -27,47 +31,70 @@ use flotilla_test_support::TestDir;
 pub(crate) struct Disk(TestDir);
 
 /// The dummy fleet's own file, which no daemon writes: the fleet runs on when a daemon dies.
-fn is_the_fleets(name: &std::ffi::OsStr) -> bool {
+fn is_the_fleets(name: &OsStr) -> bool {
     name == STATE_FILE
 }
 
 /// SQLite's shared-memory index, which a process's end leaves meaningless: the next to open the
 /// store builds it from the write-ahead log.
-fn is_shared_memory(name: &std::ffi::OsStr) -> bool {
+fn is_shared_memory(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| name.strip_prefix(ENGINE_STORE) == Some("-shm"))
 }
 
+/// The store's own files: its database and write-ahead log, and the marker beside them that a
+/// starting daemon looks for. Only the store's writer changes them once a daemon has started.
+fn is_the_stores(name: &OsStr) -> bool {
+    !is_shared_memory(name)
+        && name.to_str().is_some_and(|name| [ENGINE_STORE, EARLIER_ENGINE_STORE].iter().any(|store| name.starts_with(store)))
+}
+
+/// `result`, whose error names the file it is about.
+fn at<T>(path: &Path, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
 /// Copies `from`'s files into `to`, directories and links too; sockets end with their process.
-fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&std::ffi::OsStr) -> bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let (name, kind) = (entry.file_name(), entry.file_type()?);
+fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> io::Result<()> {
+    at(to, std::fs::create_dir_all(to))?;
+    for entry in at(from, std::fs::read_dir(from))? {
+        let entry = at(from, entry)?;
+        let (name, source) = (entry.file_name(), entry.path());
         if leaving(&name) {
             continue;
         }
-        let (source, target) = (entry.path(), to.join(&name));
+        let (kind, target) = (at(&source, entry.file_type())?, to.join(&name));
         if kind.is_dir() {
             copy_tree(&source, &target, leaving)?;
         } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+            let link = at(&source, std::fs::read_link(&source))?;
+            at(&target, std::os::unix::fs::symlink(link, &target))?;
         } else if kind.is_file() {
             // Keeps the file's mode, as a private key file's reader checks it.
-            std::fs::copy(&source, &target)?;
+            at(&source, std::fs::copy(&source, &target))?;
         }
     }
-    let mode = std::fs::metadata(from)?.permissions();
-    std::fs::set_permissions(to, mode)
+    let mode = at(from, std::fs::metadata(from))?.permissions();
+    at(to, std::fs::set_permissions(to, mode))
 }
 
 impl Disk {
     /// The files under `config` now, `service`'s store among them. Called on the runtime's
     /// thread, it is one moment for the daemon's async work too, none of which runs meanwhile.
+    /// A command the daemon runs is not held off, and one that removes a file it lists fails it.
     pub(crate) fn copy(service: &Service, config: &Path) -> Self {
+        Self::copy_but(service, config, &|name| is_the_fleets(name) || is_shared_memory(name))
+    }
+
+    /// `service`'s store under `config` now, and nothing else there: a daemon may be running Git in
+    /// its charter cache, whose lock files come and go meanwhile (#5790).
+    fn copy_store(service: &Service, config: &Path) -> Self {
+        Self::copy_but(service, config, &|name| !is_the_stores(name))
+    }
+
+    fn copy_but(service: &Service, config: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> Self {
         let copy = TestDir::new().expect("a directory for the copy");
-        let leaving = |name: &std::ffi::OsStr| is_the_fleets(name) || is_shared_memory(name);
         service
-            .with_reader(|store| Ok(store.between_commits(|| copy_tree(config, copy.path(), &leaving))))
+            .with_reader(|store| Ok(store.between_commits(|| copy_tree(config, copy.path(), leaving))))
             .expect("the store")
             .unwrap_or_else(|error| panic!("copy {}: {error}", config.display()));
         Self(copy)
@@ -76,16 +103,17 @@ impl Disk {
     /// Makes `config` hold this copy and nothing written there since, but the fleet's own file.
     /// Whatever wrote there must have ended.
     pub(crate) fn put_back(self, config: &Path) {
-        let replace = || -> std::io::Result<()> {
-            for entry in std::fs::read_dir(config)? {
-                let entry = entry?;
+        let replace = || -> io::Result<()> {
+            for entry in at(config, std::fs::read_dir(config))? {
+                let entry = at(config, entry)?;
+                let path = entry.path();
                 if is_the_fleets(&entry.file_name()) {
                     continue;
                 }
-                if entry.file_type()?.is_dir() {
-                    std::fs::remove_dir_all(entry.path())?;
+                if at(&path, entry.file_type())?.is_dir() {
+                    at(&path, std::fs::remove_dir_all(&path))?;
                 } else {
-                    std::fs::remove_file(entry.path())?;
+                    at(&path, std::fs::remove_file(&path))?;
                 }
             }
             copy_tree(self.0.path(), config, &|_| false)
@@ -118,9 +146,14 @@ impl Held {
             let read = views.read()?;
             let mut records = BTreeMap::new();
             for set in views.kinds().iter() {
-                for (home, name, held) in read.every_held(set.code) {
-                    let rows = read.rows(set.code, held)?;
-                    let record = format!("version {} created {:?}: {rows:?}", held.version, held.created_at);
+                let state = read.in_place();
+                for held in state.every(set.code, None).filter(|held| !state.unread(held)) {
+                    let RecordName { name, home, .. } = held.named();
+                    if read.unreadable(set.code, name, home).is_some() {
+                        continue;
+                    }
+                    let (created, rows) = (held.created()?.unwrap_or(CreatedAt(0)), state.rows_of(&held)?);
+                    let record = format!("version {} created {created:?}: {rows:?}", held.position());
                     records.insert((home.to_owned(), set.kind.clone(), name.to_owned()), record);
                 }
                 for unreadable in read.every_unreadable(set.code) {
@@ -192,7 +225,7 @@ impl Ending {
         // Only the writes already on blocking threads can still commit, so this ends.
         for _ in 0..100 {
             let held = Held::of(&service);
-            let disk = Disk::copy(&service, &self.config);
+            let disk = Disk::copy_store(&service, &self.config);
             let identity = || EngineIdentity {
                 node_id: daemon.node_id().clone(),
                 host_id: daemon.local_host_id().expect("the daemon's host"),
@@ -245,5 +278,42 @@ impl Drop for Ending {
         if let Some(daemon) = self.daemon.take().filter(|_| !std::thread::panicking()) {
             self.check(&daemon);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour (#5790): a daemon's store is copied without the files beside it, which a command
+    // the daemon runs may be removing; a copy of everything that meets one names it.
+    #[test]
+    fn a_store_is_copied_without_the_files_a_command_is_removing() {
+        let (from, store, all) = (TestDir::new().expect("tempdir"), TestDir::new().expect("tempdir"), TestDir::new().expect("tempdir"));
+        let wal = format!("{ENGINE_STORE}-wal");
+        for name in [ENGINE_STORE, &wal, &format!("{ENGINE_STORE}-shm"), EARLIER_ENGINE_STORE] {
+            std::fs::write(from.path().join(name), name).expect("write");
+        }
+        let lock = from.path().join("charter-stores/config.lock");
+        std::fs::create_dir(lock.parent().expect("a directory")).expect("directory");
+        std::fs::write(&lock, "").expect("write");
+        // Goes once listed, as Git's lock does when it is renamed into place.
+        let going = |name: &OsStr| {
+            if name == "config.lock" {
+                std::fs::remove_file(&lock).expect("remove");
+            }
+            false
+        };
+
+        copy_tree(from.path(), store.path(), &|name| going(name) || !is_the_stores(name)).expect("the store's files");
+        let mut copied: Vec<_> = std::fs::read_dir(store.path())
+            .expect("list")
+            .map(|entry| entry.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        copied.sort();
+        assert_eq!(copied, [EARLIER_ENGINE_STORE, ENGINE_STORE, &wal]);
+
+        let error = copy_tree(from.path(), all.path(), &going).expect_err("a listed file went");
+        assert!(error.to_string().starts_with(&format!("{}: ", lock.display())), "{error}");
     }
 }

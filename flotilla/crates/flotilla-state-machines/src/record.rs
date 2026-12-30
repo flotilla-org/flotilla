@@ -6,6 +6,7 @@
 //! write's sequence; nothing removes or rewrites one short of an expunge.
 
 use flotilla_schema::Stored;
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{EdgeKind, InputRead, Label, Machine};
@@ -29,7 +30,7 @@ pub type EdgeEventOf<M> = flotilla_schema::EdgeEvent<Label<M>, EdgeKind<M>, Edge
 /// How a turn reached its consumer: an argument of a session's `Receive`
 /// edge and of a message's `Deliver`. Filtering chooses how, never whether:
 /// a muted delivery still counts as delivered (ADR 0064).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum Transport {
     #[store(code = "tu")]
     Turn,

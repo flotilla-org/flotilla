@@ -11,7 +11,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-use crate::settings::{self, Kind, Query, Setting, Value, Want};
+use crate::settings::{self, Kind, Level, Part, Query, Setting, Value, Want};
 pub use search::{find, matches};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,6 +23,8 @@ pub enum RowKind {
     View,
     Folder,
     File,
+    /// Something to say about the rows after it.
+    Notice,
 }
 
 /// How a row's value is shown and changed.
@@ -41,6 +43,17 @@ pub enum Control {
     HostAction(&'static str),
 }
 
+/// What a row can do about this device differing from the person's others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Here {
+    #[default]
+    Nothing,
+    /// It has the same value everywhere, and can have its own here.
+    CanDiffer,
+    /// It has its own here, and can have the same as everywhere.
+    Differs,
+}
+
 /// One row. Its texts are read through List::text.
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -56,6 +69,9 @@ pub struct Row {
     /// What an editor of the value starts with.
     pub typed: Range<usize>,
     pub control: Control,
+    /// Where a setting's value comes from: "This device", "You", "Default".
+    pub from: &'static str,
+    pub here: Here,
     /// Its owner has a value saved, which can go back to the default.
     pub reverts: bool,
     /// A default its C call site declares.
@@ -140,6 +156,8 @@ impl List {
             value: 0..0,
             typed: 0..0,
             control: Control::None,
+            from: "",
+            here: Here::Nothing,
             reverts: false,
             declared: false,
             code: false,
@@ -275,6 +293,21 @@ impl List {
         let Some(row) = self.rows.last_mut() else { return };
         (row.value, row.typed) = (value_text, typed);
         row.reverts = reverts && own.is_some();
+        row.from = settings::level_of(query).map_or("Default", Level::label);
+        let on_device = query.levels[Level::Device as usize].map(|own| !own.is_empty());
+        let is_users = query.levels.iter().position(Option::is_some) == Some(Level::Device as usize);
+        row.here = match on_device {
+            Some(differs) if is_users && settings::part_of(query.name) == Part::You => {
+                if differs {
+                    Here::Differs
+                } else {
+                    Here::CanDiffer
+                }
+            }
+            _ => Here::Nothing,
+        };
+        // It goes back to what it is everywhere before it can go further.
+        row.reverts &= row.here != Here::Differs;
         let along = |value: f32| row.range.map_or(Control::Text, |(min, max)| Control::Slider((value - min) / (max - min)));
         row.control = match value {
             Value::Switch(on) => Control::Switch(on),

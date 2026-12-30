@@ -53,7 +53,6 @@ impl TerminalPool for DeliveryProbePool {
         Ok(vec![ProviderTerminalSession {
             session_name: "agent".to_string(),
             status: TerminalStatus::Running,
-            command: Some("claude".to_string()),
             working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
             screen_activity: Some(screen_activity),
         }])
@@ -176,6 +175,10 @@ impl TerminalPool for KeyedPool {
         Ok(flotilla_terminal::TerminalSubmission::Submitted { keyed: true })
     }
 
+    async fn accepted(&self, _: &str, key: &str) -> Result<bool, String> {
+        Ok(self.accepted.lock().expect("keys").contains_key(key))
+    }
+
     async fn ensure_session(
         &self,
         _: &str,
@@ -198,7 +201,8 @@ pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerR
     let reads = runtime.state.daemon.lifecycle_reads();
     let terminals = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("terminal sessions");
     let launch = terminals.get(name, None).expect("read launch").expect("attention holder");
-    let mut observation = runtime.observe_attention(name, &launch).await.expect("terminal observation").expect("observed attention");
+    let mut observation =
+        runtime.observe_attention(name, &launch, &Default::default()).await.expect("terminal observation").expect("observed attention");
     if let Some(attention) = &mut observation.attention {
         attention.as_of = flotilla_resources::clock::now();
     }
@@ -347,6 +351,15 @@ impl CommandRunner for ControllerCleatRunner {
     }
 }
 
+/// What `request`'s launch starts with.
+pub(super) fn starting(request: &TerminalLaunchRequest) -> TerminalStart {
+    let brief = match &request.source {
+        TerminalLaunchSource::Tool { .. } => None,
+        TerminalLaunchSource::Agent { brief, .. } => Some(brief.clone()),
+    };
+    TerminalStart { env: request.env.clone(), brief }
+}
+
 /// `request`'s launch as its controller is handed it to start: its session's first.
 pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
     let name = first_launch(&request.session);
@@ -359,9 +372,13 @@ pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
         role: request.role.clone(),
         pool: request.pool.clone(),
         cwd: request.cwd.clone(),
-        env: request.env.clone(),
         agent_session: matches!(request.source, TerminalLaunchSource::Agent { .. }).then(|| name.clone()),
-        source: request.source.clone(),
+        program: match &request.source {
+            TerminalLaunchSource::Tool { command } => TerminalProgram::Tool { command: command.clone() },
+            TerminalLaunchSource::Agent { capability, adapter, model, .. } => {
+                TerminalProgram::Agent { capability: capability.clone(), adapter: adapter.clone(), model: model.clone() }
+            }
+        },
         requested_at: now,
         since: now,
         reading: flotilla_protocol::LifecycleReading::InProgress,

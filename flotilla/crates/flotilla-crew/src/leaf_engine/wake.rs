@@ -31,7 +31,9 @@ use tokio::sync::{broadcast, OnceCell};
 
 use super::schedule::StallSchedule;
 use super::sources::{change_request_sources, freshest_change_requests};
-use super::stalls::{declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway};
+use super::stalls::{
+    declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway, submitted_change_requests,
+};
 use super::{EpisodeKeyFields, LeafSubscriptionRow, LeafSubscriptionTable, LeafWatcher, UnableEvidenceKey};
 use flotilla_resources::{queued_message_evidence, queued_session_evidence, queued_turn_session};
 
@@ -283,6 +285,9 @@ impl ReconcilerWake {
                         Some(convoy) => self.read_again(&namespace, convoy, &mut convoys, &mut schedule).await,
                         None => false,
                     };
+                    if changed {
+                        schedule.charter_changed(change.convoy());
+                    }
                     match change {
                         // An ended convoy that reads as it did has no rows, and was judged when it ended.
                         CrewChange::Convoy(convoy) if !changed && convoys.get(&convoy).is_some_and(|convoy| convoy.is_over()) => {}
@@ -291,16 +296,22 @@ impl ReconcilerWake {
                         }
                         CrewChange::Vessel { vessel, convoy } => {
                             let mut selected = views.row_dependencies.lock().await.by_record.get(&vessel).cloned().unwrap_or_default();
-                            selected.extend(convoy);
+                            if let Some(convoy) = convoy {
+                                schedule.charter_changed(Some(&convoy));
+                                selected.insert(convoy);
+                            }
                             self.rows_changed(&namespace, &convoys, Some(&selected), &mut schedule).await?;
                         }
                         CrewChange::Session { convoy, .. } => {
+                            // One held for no convoy's vessel has nobody to tell.
+                            if let Some(convoy) = &convoy {
+                                schedule.charter_changed(Some(convoy));
+                            }
                             let selected = convoy.into_iter().collect();
                             if changed {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
                             self.seats_changed(&mut schedule, &convoys, Some(selected)).await;
-                            schedule.charter_changed();
                         }
                         CrewChange::Every => {
                             let held = std::mem::replace(&mut convoys, self.local_convoys()?);
@@ -308,13 +319,12 @@ impl ReconcilerWake {
                                 self.heard_gone(&namespace, name, clock.now(), &mut schedule).await;
                             }
                             self.rows_changed(&namespace, &convoys, None, &mut schedule).await?;
-                            schedule.charter_changed();
+                            schedule.charter_changed(None);
                         }
                     }
                     if changed {
                         // Any launch, another home's included, may be a stalled seat's supervisor.
                         schedule.changed(Some(&stalled(&convoys)));
-                        schedule.charter_changed();
                     }
                 },
                 change = async {
@@ -326,7 +336,7 @@ impl ReconcilerWake {
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Changed { name, origin }) => {
                         schedule.session_changed(&(name.clone(), origin.clone()));
                         // An agent's session is named by its launch.
-                        let selected = match crew_sessions::named(self.subscriptions.inner.lifecycle_reads.as_ref(), launched(&name)) {
+                        let selected: Option<HashSet<String>> = match crew_sessions::named(self.subscriptions.inner.lifecycle_reads.as_ref(), launched(&name)) {
                             Ok(launches) => {
                                 let running = launches.into_iter().filter(|launch| launch.agent_session() == Some((name.clone(), origin.clone())));
                                 Some(running.filter_map(|launch| launch.holder().map(|holder| holder.convoy.clone())).collect())
@@ -337,6 +347,9 @@ impl ReconcilerWake {
                                 None
                             }
                         };
+                        // A session no crew runs in may be the one a waiting crew asked: its end
+                        // ends the wait.
+                        let selected = selected.map(|selected| if selected.is_empty() { waiting(&convoys) } else { selected });
                         self.seats_changed(&mut schedule, &convoys, selected).await;
                     }
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Heard { origin }) => schedule.heard(&origin),
@@ -359,18 +372,18 @@ impl ReconcilerWake {
                     changed.map_err(|_| "project view stopped".to_string())?;
                     // A project declares its convoys' supervision and its charter.
                     schedule.changed(Some(&stalled(&convoys)));
-                    schedule.charter_changed();
+                    schedule.charter_changed(None);
                 }
                 changed = defaults_watch.changed() => {
                     changed.map_err(|_| "crew defaults view stopped".to_string())?;
                     schedule.changed(Some(&stalled(&convoys)));
-                    schedule.charter_changed();
+                    schedule.charter_changed(None);
                 }
                 changed = fleet_watch.changed() => {
                     // The designation decides whether messages are delivered at all.
                     changed.map_err(|_| "fleet designation view stopped".to_string())?;
                     schedule.changed(None);
-                    schedule.charter_changed();
+                    schedule.charter_changed(None);
                 }
                 change = async {
                     match checkout_changes.as_mut() {
@@ -544,11 +557,14 @@ impl ReconcilerWake {
             Some(names) => names.iter().filter_map(|name| convoys.get(name)).collect::<Vec<_>>(),
             None => convoys.values().collect(),
         };
-        // Every convoy's rows need every vessel: one read, where a read of each convoy's would decode
-        // each admission.
         let lifecycle_reads = self.subscriptions.inner.lifecycle_reads.as_ref();
-        let every_vessel = if selected.is_none() { Some(vessel_reads::listed(lifecycle_reads)?) } else { None };
-        for convoy in selected_convoys.into_iter().filter(|convoy| launch_underway(convoy.phase) || convoy.phase == ConvoyPhase::Landing) {
+        let judged = |convoy: &&Arc<ConvoyRead>| launch_underway(convoy.phase) || convoy.phase == ConvoyPhase::Landing;
+        let selected_convoys = selected_convoys.into_iter().filter(judged).collect::<Vec<_>>();
+        // Their vessels wake them, by name; one that does not read is left out, and wakes its convoy
+        // once it does.
+        let named = selected_convoys.iter().map(|convoy| convoy.name().to_owned()).collect();
+        let vessels = vessel_reads::listed_launches_of(lifecycle_reads, &named, selected_convoys.iter().map(|convoy| convoy.as_ref()))?;
+        for convoy in selected_convoys {
             #[cfg(test)]
             views.row_evaluations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let inputs = dependencies.entry(convoy.name().to_owned()).or_default();
@@ -680,18 +696,7 @@ impl ReconcilerWake {
                     episode_key: EpisodeKeyFields::default(),
                 });
             }
-            let convoy_vessels = match &every_vessel {
-                Some(vessels) => vessel_reads::crewed(convoy, vessels),
-                // Only what wakes the convoy is read of them; one that does not read wakes every convoy.
-                None => match vessel_reads::of_convoy(lifecycle_reads, convoy.name()) {
-                    Ok(vessels) => vessel_reads::crewed(convoy, &vessels),
-                    Err(error) => {
-                        tracing::warn!(convoy = %convoy.name(), %error, "a convoy's vessels do not read");
-                        BTreeMap::new()
-                    }
-                },
-            };
-            inputs.extend(convoy_vessels.keys().cloned());
+            inputs.extend(vessels.iter().filter(|vessel| vessel.convoy == convoy.name()).map(|vessel| vessel.name.clone()));
             if launch_underway(convoy.phase) {
                 for stalled in convoy.notes.stalls.iter().filter(|stalled| stalled.supervisor.is_some()) {
                     if let Some(maker @ LeafMaker::Supervisor { .. }) = &stalled.maker {
@@ -908,7 +913,9 @@ impl ReconcilerWake {
                         Some(LeafMaker::Observed { refresher: "branch_subject_scan".into(), external_party: "forge".into() })
                     }
                     Unmet::MissingCheckout { checkout } => {
-                        convoy_vessels.values().find(|vessel| vessel.checkouts.values().any(|name| name == checkout)).map(|vessel| {
+                        let vessels = vessel_reads::of_convoy(lifecycle_reads, convoy.name(), [convoy.as_ref()])?;
+                        let vessels = vessel_reads::crewed(convoy, &vessels);
+                        vessels.values().find(|vessel| vessel.checkouts.values().any(|name| name == checkout)).map(|vessel| {
                             let now = self.subscriptions.inner.clock.now();
                             LeafMaker::Controller {
                                 resource_kind: "Vessel".into(),
@@ -1032,7 +1039,13 @@ impl ReconcilerWake {
                 None => index.by_convoy.keys().chain(convoys.keys()).cloned().collect(),
             };
             for name in names {
-                index.replace(&name, dependencies.remove(&name).unwrap_or_default());
+                let mut records = dependencies.remove(&name).unwrap_or_default();
+                // Whether a submitted change request's checks run decides whether its seat waits,
+                // though no row reads them.
+                if let Some(convoy) = convoys.get(&name).filter(|convoy| !convoy.is_over()) {
+                    records.extend(submitted_change_requests(convoy, &forges).filter_map(|(_, _, request)| record_name(&request)));
+                }
+                index.replace(&name, records);
             }
         }
         let existing = if let Some(names) = selected {
@@ -1417,6 +1430,11 @@ fn watcher_convoy(watcher: &LeafWatcher) -> Option<&str> {
 /// supervision.
 fn stalled(convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
     convoys.values().filter(|convoy| !convoy.notes.stalls.is_empty()).map(|convoy| convoy.name().to_owned()).collect()
+}
+
+/// The convoys with a crew that waits for something outside them.
+fn waiting(convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
+    convoys.values().filter(|convoy| !convoy.notes.waiting.is_empty()).map(|convoy| convoy.name().to_owned()).collect()
 }
 
 async fn affected_rows<T: flotilla_resources::Resource>(

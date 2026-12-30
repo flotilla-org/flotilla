@@ -1,5 +1,5 @@
 use super::*;
-use crate::testkits::engine::request_session;
+use crate::testkits::engine::{engine, request_session};
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_orchestration_testkit::InProcessDiscoveryExt;
@@ -56,8 +56,8 @@ async fn agent_launch_reads_grants_from_its_own_vessel_pin() {
         ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".to_string()).build(),
         single_agent("coder"),
     );
-    Arc::make_mut(&mut convoy.admission).placement_decision = Some(decision("broad"));
-    Arc::make_mut(&mut convoy.admission).vessel_placements = pins;
+    convoy.admission_mut().expect("started").placement_decision = Some(decision("broad"));
+    convoy.admission_mut().expect("started").vessel_placements = pins;
     let launch = home.convoys.launch(convoy).await;
     let vessel = home.engine.engine.vessels.request(&launch, "ops", "host");
     let context = flotilla_resources::TerminalCrewContext { namespace: NAMESPACE.to_string(), convoy: launch.clone(), vessel_ref: vessel };
@@ -110,7 +110,7 @@ async fn contained_terminal_session_never_falls_back_from_the_requested_interior
     };
 
     let error = runtime
-        .ensure_session(&requested(&spec), &[])
+        .ensure_session(&requested(&spec), &starting(&spec), &[])
         .await
         .expect_err("a missing interior cleat must fail instead of launching through passthrough");
 
@@ -161,7 +161,6 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
     pool.add_sessions(vec![flotilla_terminal::TerminalSession {
         session_name: session_name.to_string(),
         status: flotilla_protocol::TerminalStatus::Running,
-        command: Some("old codex process with stale crew identity".to_string()),
         working_directory: Some(ExecutionEnvironmentPath::new("/repo")),
         screen_activity: None,
     }])
@@ -201,7 +200,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         },
     };
 
-    let launched = runtime.ensure_session(&requested(&spec), &[]).await.expect("replace stale session");
+    let launched = runtime.ensure_session(&requested(&spec), &starting(&spec), &[]).await.expect("replace stale session");
 
     assert_eq!(pool.killed.lock().await.as_slice(), &[session_name.to_string()]);
     assert_eq!(pool.ensured.lock().await.len(), 1, "the fresh agent command must actually be launched");
@@ -223,7 +222,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         "Implement the issue."
     );
 
-    runtime.cleanup_session_artifacts(&requested(&spec)).await.expect("cleanup generated briefs");
+    runtime.cleanup_session_artifacts(&requested(&spec), &starting(&spec)).await.expect("cleanup generated briefs");
     assert!(!session_cwd.join(".flotilla/briefs/coder.md").exists(), "session brief should be removed");
     assert!(!durable_checkout.join(".flotilla/briefs/coder.md").exists(), "durable brief copy should be removed");
     assert!(!durable_checkout.join(".flotilla/briefs").exists(), "empty durable brief directory should be removed");
@@ -264,7 +263,6 @@ async fn terminal_teardown_kills_a_persisted_session_after_runtime_restart() {
     pool.add_sessions(vec![flotilla_terminal::TerminalSession::builder()
         .session_name(session_name.to_string())
         .status(TerminalStatus::Running)
-        .command("codex".to_string())
         .working_directory(ExecutionEnvironmentPath::new("/repo"))
         .build()])
         .await;
@@ -321,7 +319,6 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     pool.add_sessions(vec![flotilla_terminal::TerminalSession {
         session_name: session_name.to_string(),
         status: TerminalStatus::Running,
-        command: Some("codex".to_string()),
         working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
         screen_activity: Some(ScreenActivity::Stable),
     }])
@@ -386,35 +383,52 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
         session.attention(reads.read(record, None).expect("read AgentSession").as_ref())
     };
 
-    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe prompt").expect("attention observation");
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe prompt")
+        .expect("attention observation");
     assert_eq!(agent_activity(), Some(Activity::NeedsInput));
     assert_eq!(crew_attention(&observation), Some(flotilla_protocol::CrewAttention::NeedsInput));
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::NeedsInput);
 
     // #3724: a hook review is a prompt too, and Codex's hooks never report it.
     pool.set_captured_screen(session_name, include_str!("../../../../flotilla-agent/src/fixtures/codex-3724/review-events.txt")).await;
-    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe hook review").expect("observation");
+    let observation =
+        runtime.observe_attention(session_name, &launch, &Default::default()).await.expect("observe hook review").expect("observation");
     assert_eq!(observation.obstruction, Some(flotilla_resources::ScreenObstruction::HookReview));
     assert_eq!(crew_attention(&observation), Some(flotilla_protocol::CrewAttention::NeedsInput));
 
     pool.set_captured_screen(session_name, "› Ask Codex to do anything\n\ngpt-5.6-sol high · /workspace").await;
-    let observation =
-        runtime.observe_attention(session_name, &launch).await.expect("observe normal composer").expect("attention observation");
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe normal composer")
+        .expect("attention observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Idle);
     assert_eq!(agent_activity(), Some(Activity::Idle));
 
     // #2560: stable pixels alone do not end a Codex turn. An interrupt
     // returning to the composer is a boundary even without a notify hook.
     pool.set_captured_screen(session_name, "• Working (2h 12m • esc to interrupt)\n\n› Ask Codex to do anything").await;
-    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe quiet working turn").expect("observation");
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe quiet working turn")
+        .expect("observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Working);
     assert_eq!(agent_activity(), Some(Activity::Working));
     pool.set_captured_screen(session_name, "■ Conversation interrupted\n\n› Ask Codex to do anything").await;
-    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe interrupted prompt").expect("observation");
+    let observation = runtime
+        .observe_attention(session_name, &launch, &Default::default())
+        .await
+        .expect("observe interrupted prompt")
+        .expect("observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Idle);
     assert_eq!(agent_activity(), Some(Activity::Idle));
     pool.set_captured_screen(session_name, "Loading unknown screen").await;
-    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe unknown screen").expect("observation");
+    let observation =
+        runtime.observe_attention(session_name, &launch, &Default::default()).await.expect("observe unknown screen").expect("observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Unobservable);
     assert_eq!(agent_activity(), Some(Activity::Idle), "an unreadable screen shows no activity, so the last reading stands");
 
@@ -423,7 +437,11 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
         "codex_apps failed: HTTP 401 token_expired\nYour access token could not be refreshed. Please log out and sign in again.",
     )
     .await;
-    let failure = runtime.observe_failure(session_name, &launch).await.expect("observe auth failure").expect("fatal auth failure");
+    let failure = runtime
+        .observe_failure(session_name, &launch, &Default::default())
+        .await
+        .expect("observe auth failure")
+        .expect("fatal auth failure");
     assert!(failure.contains("token_expired"));
     assert!(failure.contains("selected credential"), "the refusal must not guess which account supplied the credential: {failure}");
     material
@@ -560,7 +578,6 @@ async fn terminal_teardown_lets_a_typed_engine_turn_settle_for_its_receipt() {
         pool.add_sessions(vec![flotilla_terminal::TerminalSession::builder()
             .session_name(session_name.to_string())
             .status(TerminalStatus::Running)
-            .command("codex".to_string())
             .working_directory(ExecutionEnvironmentPath::new("/repo"))
             .build()])
             .await;
@@ -709,7 +726,10 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
             },
         };
         request_session(&daemon, &spec);
-        TerminalControllerRuntime { state }.ensure_session(&requested(&spec), &[]).await.expect("launch host-direct Claude Code");
+        TerminalControllerRuntime { state }
+            .ensure_session(&requested(&spec), &starting(&spec), &[])
+            .await
+            .expect("launch host-direct Claude Code");
 
         let ensured = pool.ensured.lock().await;
         let [launch] = ensured.as_slice() else { panic!("expected one launch") };
@@ -785,4 +805,66 @@ async fn claude_shell_is_declared_from_the_session_path() {
     let mut missing = vec![("PATH".to_string(), without_bash.path().display().to_string())];
     super::terminal::declare_claude_shell(&runner, &mut missing, "session").await;
     assert!(shell(&missing).is_empty(), "no bash leaves the shell to Claude Code");
+}
+
+// A pass of the terminal check asks each pool for its sessions once, however many it looks at, and
+// the next pass asks again: an earlier pass's listing does not serve it.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_check_lists_each_pool_once_a_pass() {
+    use flotilla_provisioning::engine::terminal_actuator::TerminalProbe;
+
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
+    let registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
+    let profile = build_local_profile(&daemon, &registry).await.expect("local profile");
+    let environment = profile.host_direct_environment_name();
+    let engine = engine(&daemon);
+    let runtime = TerminalControllerRuntime {
+        state: Arc::new(ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            registry,
+            None,
+            profile.host_id.clone(),
+            environment.clone(),
+        )),
+    };
+    let names = ["first", "second", "third"];
+    let mut launches = Vec::new();
+    for name in names {
+        let launch = engine.terminals.request(&TerminalLaunchRequest {
+            session: name.into(),
+            environment: environment.clone(),
+            vessel: None,
+            role: "shell".into(),
+            pool: "fake-terminals".into(),
+            cwd: "/repo".into(),
+            env: Default::default(),
+            source: TerminalLaunchSource::Tool { command: "sh".into() },
+        });
+        engine.terminals.ready(&launch, name, &Default::default());
+        launches.push(launch);
+    }
+    pool.add_sessions(
+        names
+            .map(|name| flotilla_terminal::TerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).build())
+            .into(),
+    )
+    .await;
+    let (backings, mut ended) = tokio::sync::mpsc::channel(8);
+    let probe = TerminalProbe::new(Arc::new(runtime), Arc::clone(&engine.terminals.terminals) as _, backings);
+    let listed = || pool.listings.load(std::sync::atomic::Ordering::Relaxed);
+
+    let before = listed();
+    assert!(probe.pass().await);
+    assert_eq!(listed() - before, 1, "one listing serves every session of the pool");
+    assert!(ended.try_recv().is_err(), "every session runs");
+
+    pool.remove_session("second").await;
+    assert!(probe.pass().await);
+    assert_eq!(listed() - before, 2, "the next pass lists it again");
+    assert_eq!(ended.try_recv().expect("the session that ended").name, launches[1]);
+    assert!(ended.try_recv().is_err(), "the others run");
 }

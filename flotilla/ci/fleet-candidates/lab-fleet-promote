@@ -361,10 +361,16 @@ def fetch_candidates(api_root, run_id, sources, token):
     if not isinstance(artifacts, list):
         raise PromotionError(f"run {run_id} artifacts response must be a JSON array")
     expected_names = {f"fleet-candidate-{platform}" for platform in PLATFORMS}
-    observed_names = [artifact.get("name") for artifact in artifacts if isinstance(artifact, dict)]
-    if len(artifacts) != len(expected_names) or set(observed_names) != expected_names:
-        raise PromotionError(f"run {run_id} does not contain exactly the expected candidate artifacts")
-    artifacts_by_name = {artifact["name"]: artifact for artifact in artifacts}
+    # A run uploads other artifacts too, such as flotillad's symbols: only candidates are promoted.
+    named = [
+        (artifact["name"], artifact)
+        for artifact in artifacts
+        if isinstance(artifact, dict) and str(artifact.get("name")).startswith("fleet-candidate-")
+    ]
+    artifacts_by_name = dict(named)
+    if len(named) != len(expected_names) or set(artifacts_by_name) != expected_names:
+        names = ", ".join(sorted(name for name, _ in named)) or "none"
+        raise PromotionError(f"run {run_id} does not contain exactly the expected candidate artifacts: found {names}")
     candidates = []
     for platform in PLATFORMS:
         artifact = artifacts_by_name[f"fleet-candidate-{platform}"]

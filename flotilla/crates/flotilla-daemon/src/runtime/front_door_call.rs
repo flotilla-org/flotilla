@@ -18,13 +18,14 @@ use flotilla_protocol::{
     result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
-use flotilla_schema::Token;
+use flotilla_schema::{reads::operation, Token};
 use futures::StreamExt;
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, http::request::Builder, Response};
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 use tokio_util::task::AbortOnDropHandle;
+use tracing::Instrument;
 
 use super::tender_link::TenderControl;
 
@@ -99,7 +100,7 @@ async fn send(
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-    let connection = AbortOnDropHandle::new(tokio::spawn(connection));
+    let connection = AbortOnDropHandle::new(tokio::spawn(connection.instrument(operation("front door call"))));
     // The caller's trace continues at the home.
     for (name, value) in flotilla_tracing::inject() {
         request = request.header(name, value);
@@ -228,9 +229,12 @@ impl FrontDoors for TenderDoors {
             .into_iter()
             .filter(|binding: &BindingEntry| front_door_home(&self.fleet, &binding.publication.name) == Some(home))
             .min_by_key(|binding| !matches!(binding.state, BindingState::Available { .. }));
-        match binding.map(|binding| (binding.state, binding.local_endpoint)) {
-            Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),
-            Some((BindingState::Unavailable { reason, .. }, _)) => Err(format!(
+        match binding.map(|binding| (binding.state, binding.local_endpoint, binding.unnamed)) {
+            Some((BindingState::Available { .. }, endpoint, _)) => Ok(endpoint),
+            Some((BindingState::Unavailable { .. }, _, Some(cause))) => {
+                Err(format!("{door}: its Tender refuses every connection, as it can't name their callers: {cause}"))
+            }
+            Some((BindingState::Unavailable { reason, .. }, _, None)) => Err(format!(
                 "{door}: {}",
                 match reason {
                     UnavailableReason::PublisherUnavailable => "its publisher is unavailable",
@@ -238,7 +242,7 @@ impl FrontDoors for TenderDoors {
                     UnavailableReason::Withdrawn => "it is withdrawn",
                 }
             )),
-            Some((BindingState::Revoked, _)) => Err(format!("{door}: its audience no longer admits this machine")),
+            Some((BindingState::Revoked, ..)) => Err(format!("{door}: its audience no longer admits this machine")),
             None => Err(format!("{door}: this host holds no Binding of it")),
         }
     }

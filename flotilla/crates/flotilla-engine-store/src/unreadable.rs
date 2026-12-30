@@ -7,34 +7,30 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_schema::{ChangeHeader, CreatedAt, DecodeError, Identity, Kind, Row, Rows, TableSet, Value};
+use flotilla_schema::{CreatedAt, DecodeError, Identity, Kind, Row, Rows, TableSet, Value};
 use flotilla_schema_sqlite::{Loaded, ResourceId, StoreError, Write};
+use rigging_alloc::held::HeapBytes;
 
 use crate::views::Found;
 
-/// A record held as rows because this build cannot decode them. The next entry is applied to the
-/// rows and decoded again, so it reads as soon as it can.
-#[derive(Clone, Debug)]
+/// A record held as rows because this build cannot decode them. It is decoded again at its next
+/// entry, so it reads as soon as it can.
+#[derive(Clone, Debug, HeapBytes)]
 pub struct Unreadable {
     pub identity: Identity,
     /// Its kind's name, as a person reads it.
     pub kind: String,
     pub version: u64,
+    #[heap(skip)]
     pub created_at: CreatedAt,
-    pub cause: Option<Arc<ChangeHeader>>,
     /// The first part that did not decode.
+    #[heap(skip)]
     pub reason: DecodeError,
     /// Its text columns that do read, by name.
     pub texts: BTreeMap<String, String>,
     /// Each set of texts it holds in a child table, by field.
     pub sets: BTreeMap<String, BTreeSet<String>>,
     pub(crate) rows: Rows,
-    pub(crate) arrival: u64,
-    /// Its keys in its kind's declared indexes, which read the rows: a query that would have
-    /// selected the record finds it.
-    pub(crate) keys: Arc<[(usize, Vec<Value>)]>,
-    /// Whether its home wrote a part this build does not declare, which outlasts its decoding.
-    pub(crate) unread: bool,
 }
 
 impl Unreadable {
@@ -125,14 +121,10 @@ pub fn kept<K: Kind>(write: &mut Write<'_>, id: ResourceId) -> Result<Option<Kep
         kind,
         version: snapshot.version,
         created_at: snapshot.created_at.unwrap_or(CreatedAt(0)),
-        cause: snapshot.cause.map(Arc::new),
         texts: texts(&K::table_set(), &snapshot.rows, &reason),
         sets: sets(&K::table_set(), &snapshot.rows),
         reason,
         rows: snapshot.rows,
-        arrival: 0,
-        keys: Arc::from(Vec::new()),
-        unread: snapshot.unread,
     }))))
 }
 

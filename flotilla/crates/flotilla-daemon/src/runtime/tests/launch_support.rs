@@ -230,6 +230,8 @@ interactions:
         },
         cache: Arc::default(),
         forwards: Arc::clone(&forwards),
+        mounts: Vec::new(),
+        sent: Arc::default(),
     });
     daemon
         .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag.clone(), Some(Arc::clone(&contained_registry)))
@@ -312,7 +314,7 @@ interactions:
     };
 
     let launched = TerminalControllerRuntime { state }
-        .ensure_session(&TerminalRecord { name: launch_name.clone(), ..requested(&spec) }, &tags)
+        .ensure_session(&TerminalRecord { name: launch_name.clone(), ..requested(&spec) }, &starting(&spec), &tags)
         .await
         .expect("launch contained Claude with its granted credential");
 

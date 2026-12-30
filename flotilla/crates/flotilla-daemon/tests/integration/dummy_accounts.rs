@@ -128,8 +128,8 @@ pub(crate) async fn account(fleet: &TestDaemon, convoy: &str) -> String {
 }
 
 async fn landed(fleet: &TestDaemon, convoy: &str) {
-    let done = |found: &ConvoyRead| found.launch.name == convoy && found.phase == ConvoyPhase::Landed;
-    fleet.wait_convoy("the convoy landed", done).await;
+    let done = |found: &ConvoyRead| found.phase == ConvoyPhase::Landed;
+    fleet.wait_convoy_named(convoy, "the convoy landed", done).await;
 }
 
 /// Whether `body` tells a person that the coder stopped at `account`'s limit.
@@ -461,7 +461,7 @@ async fn a_launch_without_a_login_is_refused_and_the_crew_says_why() {
 
     std::fs::write(fleet.config_dir().join("claude-a.token"), "").expect("the login is emptied");
     assert!(fleet.end_crew(&convoy, "coder"));
-    let refused = fleet.wait_convoy("the refused launch", |found| found.launch.name == convoy && found.phase == ConvoyPhase::Failed);
+    let refused = fleet.wait_convoy_named(&convoy, "the refused launch", |found| found.phase == ConvoyPhase::Failed);
     refused.await;
     let context = CrewCommandContext {
         namespace: Some(NAMESPACE.into()),

@@ -14,15 +14,19 @@ use flotilla_forge_github::github_observation::ParsedObservationResponse;
 use flotilla_forge_github::github_observation::QueryShape;
 use flotilla_forge_github::github_poll::PollCache;
 use flotilla_forge_github::pull_revision::{PullHead, PullRevision, Reply};
+use flotilla_forge_github::reply::{GraphqlData, RateLimit};
 use flotilla_protocol::{ChangeRequest, ChangeRequestStatus};
 use flotilla_provider_runtime::gh_api_channel_label;
+use flotilla_provider_runtime::reply_field::{Field, Text};
 use flotilla_provider_runtime::run;
 use flotilla_provider_runtime::run_output;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
 
-use flotilla_change_request::observation::parse_gh_observation_value_with_crew_identity;
-use flotilla_change_request::observation::DEFAULT_REVIEW_BOT_LOGIN;
+use flotilla_change_request::observation::{
+    observe_github_pull_request, GithubCommit, GithubPage, GithubPageInfo, GithubPullRequest, GithubReviewThread, DEFAULT_REVIEW_BOT_LOGIN,
+};
+use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::check_pages::CheckPages;
 
@@ -51,21 +55,39 @@ enum HistoryPage {
 }
 
 impl HistoryPage {
-    fn connection<'a>(&self, request: &'a serde_json::Value) -> &'a serde_json::Value {
+    fn page_info<'a>(&self, request: &'a GithubPullRequest) -> Option<&'a GithubPageInfo> {
         match self {
-            Self::Comments => &request["comments"],
-            Self::Reviews => &request["reviews"],
-            Self::Threads => &request["reviewThreads"],
-            Self::ThreadComments(index) => &request["reviewThreads"]["nodes"][*index]["comments"],
+            Self::Comments => request.comments.get()?.page_info.get(),
+            Self::Reviews => request.reviews.get()?.page_info.get(),
+            Self::Threads => request.review_threads.get()?.page_info.get(),
+            Self::ThreadComments(index) => thread(request, *index)?.comments.get()?.page_info.get(),
         }
     }
 
-    fn connection_mut<'a>(&self, request: &'a mut serde_json::Value) -> &'a mut serde_json::Value {
+    /// Whether GitHub has older entries than those read.
+    fn is_truncated(&self, request: &GithubPullRequest) -> bool {
+        self.page_info(request).is_some_and(|page| page.has_previous_page == Field::Value(true))
+    }
+
+    /// Puts the older page in `fetched` before what `request` holds, and says how many entries it
+    /// had. None where it has no list of them.
+    fn prepend(&self, fetched: ObservedData<GithubPullRequest>, request: &mut GithubPullRequest) -> Option<usize> {
+        if let Self::ThreadComments(index) = self {
+            let Field::Value(threads) = &mut request.review_threads else { return None };
+            let Field::Value(nodes) = &mut threads.nodes else { return None };
+            let Field::Value(thread) = nodes.get_mut(*index)? else { return None };
+            return older(fetched.node.into_value()?.comments, &mut thread.comments);
+        }
+        let fetched = fetched.repository.into_value()?.remove("pr")?.into_value()?;
         match self {
-            Self::Comments => &mut request["comments"],
-            Self::Reviews => &mut request["reviews"],
-            Self::Threads => &mut request["reviewThreads"],
-            Self::ThreadComments(index) => &mut request["reviewThreads"]["nodes"][*index]["comments"],
+            Self::Reviews => older(fetched.reviews, &mut request.reviews),
+            Self::Threads => {
+                let threads = fetched.review_threads;
+                let comments = threads.get().into_iter().flat_map(|page| page.nodes.values());
+                let comments = comments.filter_map(|thread| Some(thread.comments.get()?.nodes.get()?.len())).sum::<usize>();
+                Some(comments + older(threads, &mut request.review_threads)?)
+            }
+            _ => older(fetched.comments, &mut request.comments),
         }
     }
 
@@ -76,28 +98,47 @@ impl HistoryPage {
         }
     }
 
-    fn field(&self) -> &'static str {
-        match self {
-            Self::Comments => "comments",
-            Self::Reviews => "reviews",
-            Self::Threads => "reviewThreads",
-            Self::ThreadComments(_) => "comments",
-        }
-    }
-
-    fn selection(&self, request: &serde_json::Value, number: u64, cursor: &str) -> Result<String, String> {
+    fn selection(&self, request: &GithubPullRequest, number: u64, cursor: &str) -> Result<String, String> {
         Ok(match self {
             Self::Comments => format!("comments(last:{HISTORY_PAGE_SIZE},before:{cursor}) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ databaseId createdAt author {{ login __typename }} body }} }}"),
             Self::Reviews => format!("reviews(last:{HISTORY_PAGE_SIZE},before:{cursor}) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ fullDatabaseId submittedAt author {{ login __typename }} state body }} }}"),
             Self::Threads => format!("reviewThreads(last:{THREAD_PAGE_SIZE},before:{cursor}) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ id isResolved comments(last:{THREAD_COMMENT_PREVIEW_SIZE}) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ fullDatabaseId createdAt author {{ login __typename }} body }} }} }} }}"),
             Self::ThreadComments(index) => {
-                let id = request["reviewThreads"]["nodes"][*index]["id"]
-                    .as_str()
+                let id = thread(request, *index)
+                    .and_then(|thread| thread.id.as_deref())
                     .ok_or_else(|| format!("change request {number} truncated thread has no id"))?;
                 let id = serde_json::to_string(id).map_err(|error| error.to_string())?;
                 format!("node(id:{id}) {{ ... on PullRequestReviewThread {{ comments(last:{HISTORY_PAGE_SIZE},before:{cursor}) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ fullDatabaseId createdAt author {{ login __typename }} body }} }} }} }}")
             }
         })
+    }
+}
+
+fn thread(request: &GithubPullRequest, index: usize) -> Option<&GithubReviewThread> {
+    request.review_threads.get()?.nodes.get()?.get(index)?.get()
+}
+
+fn older<T>(fetched: Field<GithubPage<T>>, held: &mut Field<GithubPage<T>>) -> Option<usize> {
+    let GithubPage { nodes, page_info } = fetched.into_value()?;
+    let mut nodes = nodes.into_value()?;
+    let count = nodes.len();
+    nodes.extend(held.take().into_value().and_then(|page| page.nodes.into_value()).unwrap_or_default());
+    *held = Field::Value(GithubPage { nodes: Field::Value(nodes), page_info });
+    Some(count)
+}
+
+/// What the observation queries ask for: `R` under each of a repository's aliases, or one thread.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", bound = "R: Default + DeserializeOwned")]
+struct ObservedData<R> {
+    rate_limit: Field<RateLimit>,
+    repository: Field<HashMap<String, Field<R>>>,
+    node: Field<GithubReviewThread>,
+}
+
+impl<R: Default + DeserializeOwned + Send + 'static> GraphqlData for ObservedData<R> {
+    fn rate_limit(&self) -> &Field<RateLimit> {
+        &self.rate_limit
     }
 }
 
@@ -113,16 +154,47 @@ pub struct GitHubChangeRequest {
     poll: Option<PollCache>,
 }
 
-#[derive(Debug, bon::Builder)]
-struct GhPr {
-    number: i64,
-    title: String,
-    head_ref_name: String,
-    base_ref_name: Option<String>,
-    state: String,
-    body: Option<String>,
-    is_draft: bool,
-    merged_at: Option<String>,
+/// What is read of a pull request in GitHub's REST replies.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RestPull<'a> {
+    number: Field<i64>,
+    #[serde(borrow)]
+    title: Field<Text<'a>>,
+    #[serde(borrow)]
+    head: Field<RestRef<'a>>,
+    #[serde(borrow)]
+    base: Field<RestRef<'a>>,
+    #[serde(borrow)]
+    state: Field<Text<'a>>,
+    #[serde(borrow)]
+    body: Field<Text<'a>>,
+    draft: Field<bool>,
+    #[serde(borrow)]
+    merged_at: Field<Text<'a>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RestRef<'a> {
+    #[serde(borrow, rename = "ref")]
+    name: Field<Text<'a>>,
+}
+
+impl RestRef<'_> {
+    fn into_name(field: Field<Self>) -> Option<String> {
+        field.into_value()?.name.into_value().map(String::from)
+    }
+}
+
+/// What is read of a pull request for its branch's name alone.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RestMerge<'a> {
+    #[serde(borrow)]
+    head: Field<RestRef<'a>>,
+    #[serde(borrow)]
+    merged_at: Field<Text<'a>>,
 }
 
 impl GitHubChangeRequest {
@@ -251,11 +323,11 @@ impl GitHubChangeRequest {
         }
         query.push_str(" } }");
         let mut telemetry = ObservationTelemetry::new(&self.repo_slug, numbers.len());
-        let output = self.observation_call(&query, QueryShape::BoundBatch, numbers.len(), &mut telemetry).await?;
+        let output = self.observation_call::<GithubPullRequest>(&query, QueryShape::BoundBatch, numbers.len(), &mut telemetry).await?;
         let success = output.success;
         let stderr = output.stderr.clone();
-        let document = output.into_document()?;
-        if let Some(errors) = document["errors"].as_array() {
+        let body = output.into_body()?;
+        if let Some(errors) = body.errors.get() {
             let unexpected = errors.iter().filter(|error| error["type"] != "NOT_FOUND").collect::<Vec<_>>();
             if !unexpected.is_empty() {
                 return Err(format!("GitHub GraphQL observation: {unexpected:?}").into());
@@ -263,10 +335,12 @@ impl GitHubChangeRequest {
         } else if !success {
             return Err(format!("GitHub GraphQL observation failed: {stderr}").into());
         }
-        let repository = &document["data"]["repository"];
-        if !repository.is_object() {
-            return Err(format!("GitHub GraphQL repository {} unavailable", self.repo_slug).into());
-        }
+        let errors = body.errors.into_value().unwrap_or_default();
+        let mut repository = body
+            .data
+            .into_value()
+            .and_then(|data| data.repository.into_value())
+            .ok_or_else(|| format!("GitHub GraphQL repository {} unavailable", self.repo_slug))?;
         let observed_at = flotilla_resources::clock::now();
         let mut statuses = HashMap::new();
         let mut requests = Vec::new();
@@ -275,27 +349,23 @@ impl GitHubChangeRequest {
         // The caller's order determines which PR receives history pagination
         // priority when the shared follow-up budget is exhausted.
         for number in numbers {
-            let request = &repository[format!("pr{number}")];
-            if request.is_null() {
-                let explicitly_missing = document["errors"].as_array().is_some_and(|errors| {
-                    errors.iter().any(|error| {
-                        error["type"] == "NOT_FOUND" && error["path"] == serde_json::json!(["repository", format!("pr{number}")])
-                    })
-                });
+            let Some(mut request) = repository.remove(&format!("pr{number}")).and_then(Field::into_value) else {
+                let explicitly_missing = errors
+                    .iter()
+                    .any(|error| error["type"] == "NOT_FOUND" && error["path"] == serde_json::json!(["repository", format!("pr{number}")]));
                 let detail = format!("GitHub pull request {number} not found");
                 statuses.insert(
                     *number,
                     Err(if explicitly_missing { ObservationError::NotFound(detail) } else { ObservationError::Failed(detail) }),
                 );
                 continue;
-            }
+            };
             if let Some(error) = &cooldown {
-                if Self::next_history_page(request).is_some() {
+                if Self::next_history_page(&request).is_some() {
                     statuses.insert(*number, Err(error.clone()));
                     continue;
                 }
             }
-            let mut request = request.clone();
             if let Err(error) = self.complete_history(*number, &mut request, &mut pages, &mut nodes, &mut telemetry).await {
                 // Classification without a deadline remains an error, but does
                 // not invent a timed cooldown; the bounded batch may continue.
@@ -308,7 +378,7 @@ impl GitHubChangeRequest {
             requests.push((*number, request));
         }
         // Checks are read last, and only for what is otherwise complete.
-        let commits = requests.iter().map(|(number, request)| (format!("pr{number}"), &request["commits"]["nodes"][0]["commit"]));
+        let commits = requests.iter_mut().filter_map(|(number, request)| Some((format!("pr{number}"), request.commit_mut()?)));
         let mut check_pages = CheckPages::new(commits);
         if let Some(error) = cooldown {
             check_pages.accept(Err(error));
@@ -319,9 +389,9 @@ impl GitHubChangeRequest {
         let mut checks = check_pages.into_outcomes();
         let mut incomplete = HashSet::new();
         for (number, mut request) in requests {
-            request["statusCheckRollup"] = match checks.remove(&format!("pr{number}")).transpose() {
+            request.status_check_rollup = match checks.remove(&format!("pr{number}")).transpose() {
                 // Without any, no check has reported on this commit.
-                Ok(checks) => checks.into(),
+                Ok(checks) => checks.map_or(Field::Null, Field::Value),
                 // As an error, this carries when to read again.
                 Err(error @ ObservationError::RateLimited { .. }) => {
                     statuses.insert(number, Err(error));
@@ -332,12 +402,12 @@ impl GitHubChangeRequest {
                 Err(error) => {
                     tracing::warn!(repository = %self.repo_slug, number, %error, "change request checks are incomplete");
                     incomplete.insert(number);
-                    serde_json::Value::Null
+                    Field::Null
                 }
             };
             statuses.insert(
                 number,
-                Ok(parse_gh_observation_value_with_crew_identity(
+                Ok(observe_github_pull_request(
                     &request,
                     observed_at,
                     &self.review_bot_login,
@@ -355,28 +425,28 @@ impl GitHubChangeRequest {
         query: &str,
         subjects: usize,
         telemetry: &mut ObservationTelemetry<'_>,
-    ) -> Result<serde_json::Value, ObservationError> {
-        let output = self.observation_call(query, QueryShape::HistoryChecks, subjects, telemetry).await?;
-        if output.response.status != 200 {
-            return Err(format!("GitHub check page HTTP {}: {}", output.response.status, output.stderr).into());
+    ) -> Result<HashMap<String, Field<GithubCommit>>, ObservationError> {
+        let output = self.observation_call::<GithubCommit>(query, QueryShape::HistoryChecks, subjects, telemetry).await?;
+        if output.facts.status != 200 {
+            return Err(format!("GitHub check page HTTP {}: {}", output.facts.status, output.stderr).into());
         }
-        output.into_document()
+        Ok(output.into_body()?.data.into_value().and_then(|data| data.repository.into_value()).unwrap_or_default())
     }
 
-    async fn observation_call(
+    async fn observation_call<R: Default + DeserializeOwned + Send + 'static>(
         &self,
         query: &str,
         shape: QueryShape,
         subjects: usize,
         telemetry: &mut ObservationTelemetry<'_>,
-    ) -> Result<ParsedObservationResponse, ObservationError> {
+    ) -> Result<ParsedObservationResponse<ObservedData<R>>, ObservationError> {
         let argument = format!("query={query}");
         let call = telemetry.call(shape, subjects);
-        let output = run_output!(self.runner, "gh", &["api", "graphql", "--include", "-f", &argument], execution_root());
-        let parsed = output.map(ParsedObservationResponse::from_output);
+        let reply = async { run_output!(self.runner, "gh", &["api", "graphql", "--include", "-f", &argument], execution_root()) };
+        let parsed = ParsedObservationResponse::read(reply).await;
         call.finish(parsed.as_ref().ok());
         let parsed = parsed?;
-        if let Some(limit) = &parsed.limit {
+        if let Some(limit) = &parsed.facts.limit {
             return Err(limit.observation_error("GraphQL".into(), &self.identity));
         }
         Ok(parsed)
@@ -392,61 +462,40 @@ impl GitHubChangeRequest {
         }
     }
 
-    fn parse_pull_request(value: &serde_json::Value) -> Option<GhPr> {
-        Some(
-            GhPr::builder()
-                .number(value["number"].as_i64()?)
-                .title(value["title"].as_str()?.to_string())
-                .head_ref_name(value["head"]["ref"].as_str()?.to_string())
-                .maybe_base_ref_name(value["base"]["ref"].as_str().map(str::to_string))
-                .state(value["state"].as_str().unwrap_or("open").to_string())
-                .maybe_body(value["body"].as_str().map(str::to_string))
-                .is_draft(value["draft"].as_bool().unwrap_or(false))
-                .maybe_merged_at(value["merged_at"].as_str().map(str::to_string))
-                .build(),
-        )
-    }
-
-    fn gh_pr_to_change_request(&self, pr: &GhPr) -> (String, ChangeRequest) {
-        let id = pr.number.to_string();
-        let status = if pr.merged_at.is_some() {
+    /// None for one without the number, title and branch every pull request has.
+    fn change_request(&self, pull: RestPull) -> Option<(String, ChangeRequest)> {
+        let id = pull.number.get()?.to_string();
+        let state = pull.state.as_deref().unwrap_or("open");
+        let status = if pull.merged_at.get().is_some() {
             ChangeRequestStatus::Merged
-        } else if pr.state.to_uppercase() == "OPEN" && pr.is_draft {
+        } else if state.eq_ignore_ascii_case("open") && pull.draft == Field::Value(true) {
             ChangeRequestStatus::Draft
         } else {
-            Self::parse_state(&pr.state)
+            Self::parse_state(state)
         };
-
-        (
-            id,
-            ChangeRequest {
-                title: pr.title.clone(),
-                branch: pr.head_ref_name.clone(),
-                status,
-                body: pr.body.clone(),
-                provider_name: self.provider_name.clone(),
-                provider_display_name: "GitHub".into(),
-            },
-        )
+        let request = ChangeRequest {
+            title: pull.title.into_value()?.into(),
+            branch: RestRef::into_name(pull.head)?,
+            status,
+            body: pull.body.into_value().map(String::from),
+            provider_name: self.provider_name.clone(),
+            provider_display_name: "GitHub".into(),
+        };
+        Some((id, request))
     }
 
-    fn next_history_page(request: &serde_json::Value) -> Option<HistoryPage> {
-        for (field, page) in
-            [("comments", HistoryPage::Comments), ("reviews", HistoryPage::Reviews), ("reviewThreads", HistoryPage::Threads)]
-        {
-            if request[field]["pageInfo"]["hasPreviousPage"] == true {
-                return Some(page);
-            }
-        }
-        request["reviewThreads"]["nodes"].as_array()?.iter().enumerate().find_map(|(index, thread)| {
-            (thread["comments"]["pageInfo"]["hasPreviousPage"] == true).then_some(HistoryPage::ThreadComments(index))
-        })
+    fn next_history_page(request: &GithubPullRequest) -> Option<HistoryPage> {
+        let threads = request.review_threads.get().and_then(|threads| threads.nodes.get()).map_or(0, Vec::len);
+        [HistoryPage::Comments, HistoryPage::Reviews, HistoryPage::Threads]
+            .into_iter()
+            .chain((0..threads).map(HistoryPage::ThreadComments))
+            .find(|page| page.is_truncated(request))
     }
 
     async fn complete_history(
         &self,
         number: u64,
-        request: &mut serde_json::Value,
+        request: &mut GithubPullRequest,
         pages: &mut usize,
         nodes: &mut usize,
         telemetry: &mut ObservationTelemetry<'_>,
@@ -455,8 +504,9 @@ impl GitHubChangeRequest {
             if *pages >= MAX_HISTORY_PAGE_QUERIES || *nodes + page.max_nodes() > MAX_HISTORY_PAGE_NODES {
                 return Err(format!("change request {number} review history exceeds per-cycle pagination budget").into());
             }
-            let cursor = page.connection(request)["pageInfo"]["startCursor"]
-                .as_str()
+            let cursor = page
+                .page_info(request)
+                .and_then(|page| page.start_cursor.as_deref())
                 .ok_or_else(|| format!("change request {number} truncated review history has no cursor"))?;
             let cursor = serde_json::to_string(cursor).map_err(|error| error.to_string())?;
             let selection = page.selection(request, number, &cursor)?;
@@ -474,32 +524,19 @@ impl GitHubChangeRequest {
                 HistoryPage::Threads => QueryShape::HistoryThreads,
                 HistoryPage::ThreadComments(_) => QueryShape::HistoryThreadComments,
             };
-            let output = self.observation_call(&query, shape, 1, telemetry).await?;
-            let status = output.response.status;
+            let output = self.observation_call::<GithubPullRequest>(&query, shape, 1, telemetry).await?;
+            let status = output.facts.status;
             let success = output.success;
-            let document = output.into_document()?;
-            if !success || document["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
-                let messages =
-                    document["errors"].as_array().into_iter().flatten().filter_map(|error| error["message"].as_str()).collect::<Vec<_>>();
+            let body = output.into_body()?;
+            if !success || !body.errors().is_empty() {
+                let messages = body.errors().iter().filter_map(|error| error["message"].as_str()).collect::<Vec<_>>();
                 return Err(format!("change request {number} review history page failed (HTTP {status}): {messages:?}").into());
             }
-            let fetched = match page {
-                HistoryPage::ThreadComments(_) => &document["data"]["node"][page.field()],
-                _ => &document["data"]["repository"]["pr"][page.field()],
-            };
-            let older =
-                fetched["nodes"].as_array().ok_or_else(|| format!("change request {number} review history page is missing nodes"))?;
-            let count = older.len()
-                + if matches!(page, HistoryPage::Threads) {
-                    older.iter().map(|thread| thread["comments"]["nodes"].as_array().map_or(0, Vec::len)).sum::<usize>()
-                } else {
-                    0
-                };
-            let target = page.connection_mut(request);
-            let mut combined = older.clone();
-            combined.extend(target["nodes"].as_array().into_iter().flatten().cloned());
-            target["nodes"] = serde_json::Value::Array(combined);
-            target["pageInfo"] = fetched["pageInfo"].clone();
+            let count = body
+                .data
+                .into_value()
+                .and_then(|data| page.prepend(data, request))
+                .ok_or_else(|| format!("change request {number} review history page is missing nodes"))?;
             *pages += 1;
             *nodes += count;
         }
@@ -521,7 +558,7 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         };
         let mut state = poll
             .open(&format!("{}/bound", self.repo_slug), |state| {
-                state.pulls.upgrade(PullRevision::upgraded, str::to_owned, |item| Ok(item.clone()), |_| ());
+                state.pulls.upgrade(PullRevision::upgraded);
             })
             .await?;
         state.pulls.forget_unasked(numbers.iter().map(u64::to_string));
@@ -589,15 +626,8 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         let per_page = clamp_per_page(limit);
         let endpoint = format!("repos/{}/pulls?state=open&per_page={}", self.repo_slug, per_page);
         let body = gh_api_get!(self.api, &endpoint, execution_root())?;
-        let items: Vec<serde_json::Value> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-
-        Ok(items
-            .iter()
-            .filter_map(|value| {
-                let pr = Self::parse_pull_request(value)?;
-                Some(self.gh_pr_to_change_request(&pr))
-            })
-            .collect())
+        let pulls: Vec<Field<RestPull>> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        Ok(pulls.into_iter().filter_map(|pull| self.change_request(pull.into_value()?)).collect())
     }
 
     async fn find_change_request_by_branch(&self, branch: &str) -> Result<Option<(String, ChangeRequest)>, ObservationError> {
@@ -612,17 +642,15 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         };
         let endpoint = format!("repos/{}/pulls?head={}&state=all&per_page=100", self.repo_slug, urlencoding::encode(&head));
         let response = self.api.get_classified_with_headers(&endpoint, execution_root(), &gh_api_channel_label("GET", &endpoint)).await?;
-        let items: Vec<serde_json::Value> = serde_json::from_str(&response.body).map_err(|error| error.to_string())?;
-        Ok(items.iter().filter_map(Self::parse_pull_request).next().map(|request| self.gh_pr_to_change_request(&request)))
+        let pulls: Vec<Field<RestPull>> = serde_json::from_str(&response.body).map_err(|error| error.to_string())?;
+        Ok(pulls.into_iter().find_map(|pull| self.change_request(pull.into_value()?)))
     }
 
     async fn get_change_request(&self, id: &str) -> Result<(String, ChangeRequest), String> {
         let endpoint = format!("repos/{}/pulls/{}", self.repo_slug, id);
         let body = gh_api_get!(self.api, &endpoint, execution_root())?;
-        let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-
-        let pr = Self::parse_pull_request(&v).ok_or("malformed pull request")?;
-        Ok(self.gh_pr_to_change_request(&pr))
+        let pull: Field<RestPull> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        Ok(pull.into_value().and_then(|pull| self.change_request(pull)).ok_or("malformed pull request")?)
     }
 
     async fn get_change_request_for_admission(
@@ -631,11 +659,11 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
     ) -> Result<flotilla_change_request::ChangeRequestAdmission, ObservationError> {
         let endpoint = format!("repos/{}/pulls/{}", self.repo_slug, id);
         let response = self.api.get_classified_with_headers(&endpoint, execution_root(), &gh_api_channel_label("GET", &endpoint)).await?;
-        let body = response.body;
-        let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| error.to_string())?;
-        let pull_request = Self::parse_pull_request(&value).ok_or("malformed pull request")?;
-        let (id, change_request) = self.gh_pr_to_change_request(&pull_request);
-        Ok(flotilla_change_request::ChangeRequestAdmission { id, change_request, base_ref: pull_request.base_ref_name })
+        let pull: Field<RestPull> = serde_json::from_str(&response.body).map_err(|error| error.to_string())?;
+        let mut pull = pull.into_value().ok_or("malformed pull request")?;
+        let base_ref = RestRef::into_name(pull.base.take());
+        let (id, change_request) = self.change_request(pull).ok_or("malformed pull request")?;
+        Ok(flotilla_change_request::ChangeRequestAdmission { id, change_request, base_ref })
     }
 
     async fn update_body(&self, id: &str, body: &str) -> Result<(), String> {
@@ -662,13 +690,9 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         let per_page = clamp_per_page(limit);
         let endpoint = format!("repos/{}/pulls?state=closed&sort=updated&direction=desc&per_page={}", self.repo_slug, per_page);
         let body = gh_api_get!(self.api, &endpoint, execution_root())?;
-        let items: Vec<serde_json::Value> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-
-        Ok(items
-            .iter()
-            .filter(|v| v["merged_at"].as_str().is_some())
-            .filter_map(|v| v["head"]["ref"].as_str().map(|s| s.to_string()))
-            .collect())
+        let pulls: Vec<Field<RestMerge>> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        let merged = pulls.into_iter().filter_map(Field::into_value).filter(|pull| pull.merged_at.get().is_some());
+        Ok(merged.filter_map(|pull| RestRef::into_name(pull.head)).collect())
     }
 }
 

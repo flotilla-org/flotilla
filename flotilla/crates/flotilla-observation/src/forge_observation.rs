@@ -1,5 +1,6 @@
 //! Source-scoped forge ownership and per-host forge reads.
 use std::{
+    any::{Any, TypeId},
     collections::{btree_map::Entry, BTreeMap},
     future::Future,
     sync::Arc,
@@ -15,13 +16,15 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
+    host_records::{ObserverHost, ObserverHosts},
     normalize_issue_source,
     ownership::{placed_home, OwnerRule, Owners, Ownership, Subject},
-    resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, Host, HostStatus, IssueSourceResolution, Project, ProjectSpec,
-    Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, IssueSourceResolution, Project, ProjectSpec, Repository,
+    ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
-use serde::{de::DeserializeOwned, Serialize};
+use futures::{stream::BoxStream, StreamExt};
+use rigging_alloc::held::{nodes, Claim, Figure, HeapBytes};
 use tokio::sync::Mutex;
 
 pub const OWNER_LOCAL_INCREMENTAL_READ_ERROR: &str = "incremental forge reads are owner-local";
@@ -31,33 +34,49 @@ pub const NO_READY_FORGE_OBSERVER: &str = "no ready forge observer";
 
 const HEARTBEAT_MAX_AGE: Duration = Duration::seconds(180);
 const READ_FRESHNESS: Duration = Duration::seconds(60);
-pub const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// One forge read, keyed with its source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub enum ForgeReadRequest {
-    Board,
     Query { params: IssueQuery, page: u32, count: usize },
     Issue { id: String },
     Changes { since: String, count: usize },
-    Mission { id: String },
-    DispatchFacts { id: String },
     Branch { branch: String },
     ChangeRequests { limit: usize },
     ChangeRequest { id: String },
     MergedBranches { limit: usize },
 }
 
-type ReadLock = Arc<Mutex<Option<LastRead>>>;
+/// What one held answer is the answer to.
+#[derive(PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
+struct ReadKey {
+    credential: Option<String>,
+    source: IssueSource,
+    request: ForgeReadRequest,
+    /// The type the caller asked for, which the held answer has.
+    #[heap(skip)]
+    answer: TypeId,
+}
+
+/// One request's answer while it can be used. A read locks it for as long as it asks the forge, so
+/// others of the same request wait for its answer.
+type ReadSlot = Arc<Mutex<Option<HeldRead>>>;
+
+fn answer_bytes<T: HeapBytes>(answer: &Result<Arc<T>, ObservationError>) -> usize {
+    match answer {
+        Ok(answer) => answer.heap_bytes(),
+        Err(ObservationError::Failed(detail) | ObservationError::NotFound(detail)) => detail.heap_bytes(),
+        Err(ObservationError::RateLimited { budget, detail, .. }) => budget.heap_bytes() + detail.heap_bytes(),
+    }
+}
 
 /// This host's latest completed read of one request.
-struct LastRead {
-    started_at: DateTime<Utc>,
-    attempted_at: DateTime<Utc>,
-    /// The last successful result, kept through later failures.
-    value: Option<serde_json::Value>,
-    error: Option<ObservationError>,
+struct HeldRead {
+    usable_until: DateTime<Utc>,
+    result: Result<Arc<dyn Any + Send + Sync>, ObservationError>,
+    /// What the answer and its key hold.
+    _held: Claim,
 }
 
 fn canonical_source(source: &IssueSource) -> IssueSource {
@@ -69,15 +88,31 @@ fn canonical_source(source: &IssueSource) -> IssueSource {
 }
 
 /// What judges a forge source's observer: this home, the declarations naming the source, and the
-/// daemon Hosts that may observe it.
+/// daemon Hosts that may observe it. Its clones share the elections made: a daemon composes one.
 #[derive(Clone)]
 pub struct SourceOwnership {
     pub home: NodeId,
     pub forges: Arc<dyn KindListed<Forge>>,
     pub projects: Arc<dyn KindListed<Project>>,
     pub repositories: Arc<dyn KindKeyed<Repository>>,
-    pub hosts: Arc<dyn KindListed<Host>>,
+    pub hosts: Arc<dyn ObserverHosts>,
+    pub elections: Arc<Elections>,
 }
+
+/// The election of each source, by namespace, while the records and heartbeats it was made from
+/// stand.
+#[derive(Default)]
+pub struct Elections(Mutex<HeldElections>);
+
+#[derive(Default)]
+struct HeldElections {
+    /// [`ObserverHosts::told`] as it stood before the first of these elections was made.
+    told: u64,
+    of: BTreeMap<String, BTreeMap<IssueSource, Elected>>,
+}
+
+/// An election's outcome; the error says that no home is ready.
+type Elected = Result<Election, &'static str>;
 
 impl std::fmt::Debug for SourceOwnership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -86,6 +121,17 @@ impl std::fmt::Debug for SourceOwnership {
 }
 
 impl SourceOwnership {
+    /// The changes of every record an election reads.
+    async fn changes(&self) -> Result<BoxStream<'static, ()>, ResourceError> {
+        Ok(futures::stream::select_all([
+            self.forges.changes().await?,
+            self.projects.changes().await?,
+            self.repositories.changes().await?,
+            self.hosts.changes().await.map_err(ResourceError::other)?,
+        ])
+        .boxed())
+    }
+
     fn origin(&self, provenance: &ResourceProvenance) -> NodeId {
         match provenance {
             ResourceProvenance::Local => self.home.clone(),
@@ -98,12 +144,6 @@ impl SourceOwnership {
 enum ObserverHealth {
     Ready,
     Unready,
-}
-
-// Admission readiness is independent of observation. Liveness is checked by
-// the election heartbeat limit; only explicit forge-affecting faults withdraw it.
-fn observer_ready(status: &HostStatus) -> bool {
-    !status.conditions.iter().any(|condition| condition.blocks_forge_observation())
 }
 
 /// What declares a source's observer: the forges, each Project with its declaration (its earliest
@@ -192,6 +232,7 @@ pub async fn source_owner(ownership: &SourceOwnership, namespace: &str, source: 
 }
 
 /// A source's observer as [`source_owner`] elects it.
+#[derive(Clone)]
 pub(crate) struct Election {
     pub(crate) owner: Option<NodeId>,
     /// When the heartbeat that elected another home goes stale. Silence writes nothing, so no
@@ -207,31 +248,50 @@ impl Election {
     }
 }
 
+/// `source`'s election: the one held, until a record an election reads changes, a silent home is
+/// heard from again, or the elected heartbeat lapses. It is made under the lock, so those who ask
+/// together share one.
 pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Election, String> {
+    let mut held = ownership.elections.0.lock().await;
+    // Read before the records, so a change during the election makes the next one anew.
+    let told = ownership.hosts.told()?.get();
+    if held.told != told {
+        *held = HeldElections { told, of: BTreeMap::new() };
+    }
+    if let Some(elected) = held.of.get(namespace).and_then(|of| of.get(source)) {
+        let lapsed = |election: &Election| election.until.is_some_and(|until| until <= flotilla_resources::clock::now());
+        if !elected.as_ref().is_ok_and(lapsed) {
+            return elected.clone().map_err(str::to_owned);
+        }
+    }
+    let elected = elect_anew(ownership, namespace, source).await?;
+    held.of.entry(namespace.to_owned()).or_default().insert(source.clone(), elected.clone());
+    elected.map_err(str::to_owned)
+}
+
+async fn elect_anew(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Elected, String> {
     let now = flotilla_resources::clock::now();
     let preferred = declarations(ownership, namespace).await?.preferred_observer(source).map(|(_, home)| home);
     let local = ownership.home.clone();
     let mut candidates = BTreeMap::new();
     let mut hosts = false;
-    for host in ownership.hosts.sources(namespace).await.map_err(|e| e.to_string())? {
-        if !matches!(host.object.spec.connection, flotilla_resources::HostConnection::Daemon) {
-            continue;
-        }
+    for ObserverHost { home, heard, withdrawn } in ownership.hosts.observers()? {
         hosts = true;
-        let root = ownership.origin(&host.provenance);
-        let status = host.object.status.as_ref();
-        let health = match status.and_then(|status| status.heartbeat_at) {
-            Some(at) if status.is_some_and(observer_ready) && now.signed_duration_since(at) < HEARTBEAT_MAX_AGE => ObserverHealth::Ready,
+        let root = NodeId::new(home);
+        // Admission readiness does not bear on observing: only a stale heartbeat or a fault that
+        // affects forges does.
+        let health = match heard {
+            Some(at) if !withdrawn && now.signed_duration_since(at) < HEARTBEAT_MAX_AGE => ObserverHealth::Ready,
             Some(_) => ObserverHealth::Unready,
             // No first heartbeat: not a candidate, unless it is this daemon's own Host.
-            None if root == local && status.is_none_or(observer_ready) => ObserverHealth::Ready,
+            None if root == local && !withdrawn => ObserverHealth::Ready,
             None if root == local => ObserverHealth::Unready,
             None => continue,
         };
         // Newer heartbeat evidence wins. For equal timestamps, positive
         // Unready evidence wins conservatively; a duplicate Ready row must
         // not resurrect an explicitly unready origin (ADR 0057).
-        let candidate = (status.and_then(|status| status.heartbeat_at), health);
+        let candidate = (heard, health);
         let entry = candidates.entry(root).or_insert(candidate);
         if candidate > *entry {
             *entry = candidate;
@@ -249,12 +309,50 @@ pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: 
             .map(|at| at + HEARTBEAT_MAX_AGE),
     };
     if let Some(preferred) = preferred.as_ref().filter(|home| ready(home)) {
-        return Ok(elected(preferred));
+        return Ok(Ok(elected(preferred)));
     }
     if preferred.is_none() && !hosts {
-        return Ok(Election { owner: None, until: None });
+        return Ok(Ok(Election { owner: None, until: None }));
     }
-    candidates.keys().find(|home| ready(home)).map(elected).ok_or_else(|| NO_READY_FORGE_OBSERVER.into())
+    Ok(candidates.keys().find(|home| ready(home)).map(elected).ok_or(NO_READY_FORGE_OBSERVER))
+}
+
+/// Waits until `at` on the daemon's clock; forever without one.
+pub(crate) async fn until(at: Option<DateTime<Utc>>) {
+    match at {
+        Some(at) => tokio::time::sleep((at - flotilla_resources::clock::now()).to_std().unwrap_or_default()).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Returns once `source`'s elected observer is another home than `home` (#5497). It elects again when
+/// a record the election reads changes, and when the heartbeat that elected `home` goes stale,
+/// which no record says. While `home` is heard from, each election only moves that time on. An
+/// election that chooses none is held again at the next change. Never, once those changes cannot be
+/// followed: the caller's other wakes remain.
+pub async fn elected_elsewhere(ownership: &SourceOwnership, namespace: &str, source: &IssueSource, home: &str) {
+    // Subscribed before the election, so a change during it is not missed.
+    let mut changes = match ownership.changes().await {
+        Ok(changes) => changes,
+        Err(error) => {
+            tracing::warn!(%error, "the records that elect a forge observer could not be followed");
+            return std::future::pending().await;
+        }
+    };
+    loop {
+        let lapses = match elect(ownership, namespace, source).await {
+            Ok(Election { owner: Some(owner), .. }) if owner.as_str() != home => return,
+            Ok(election) => election.until,
+            Err(error) => {
+                tracing::debug!(%error, %home, "no forge observer elected; elected again at the next change");
+                None
+            }
+        };
+        tokio::select! {
+            () = until(lapses) => {}
+            Some(()) = changes.next() => {}
+        }
+    }
 }
 
 pub(crate) async fn owns_source(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<bool, String> {
@@ -305,44 +403,36 @@ pub struct ForgeReads {
     /// The credential these reads are made with, where it is not the host's login: one credential's
     /// answers, refusals and limits are never another's.
     pub credential: Option<String>,
-    pub allow_stale: bool,
-    reads: Arc<Mutex<BTreeMap<String, ReadLock>>>,
-    /// When each source last changed: reads started before it are out of date.
-    changed: Arc<std::sync::Mutex<BTreeMap<IssueSource, DateTime<Utc>>>>,
+    reads: Arc<Mutex<BTreeMap<ReadKey, ReadSlot>>>,
+    /// What the answers hold, and the map of them.
+    held: [Arc<Figure>; 2],
     clock: Arc<dyn Clock>,
 }
 impl ForgeReads {
     pub fn new(ownership: SourceOwnership, namespace: String) -> Self {
-        Self {
-            ownership,
-            namespace,
-            credential: None,
-            allow_stale: false,
-            reads: Default::default(),
-            changed: Default::default(),
-            clock: Arc::new(SystemClock),
-        }
+        let held = [Figure::new("forge answers"), Figure::new("forge answers")];
+        Self { ownership, namespace, credential: None, reads: Default::default(), held, clock: Arc::new(SystemClock) }
     }
-    /// The source changed: the next read of each request re-observes it, even within freshness.
-    pub fn source_changed(&self, source: &IssueSource) {
-        let now = self.clock.now();
-        self.changed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(canonical_source(source), now);
+    /// The bytes it says it holds.
+    pub fn held_bytes(&self) -> i64 {
+        self.held.iter().map(|figure| figure.bytes()).sum()
     }
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
     }
-    pub async fn read<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<T, String>
+    pub async fn read<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, String>
     where
-        T: Serialize + DeserializeOwned,
+        T: HeapBytes + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, String>> + Send,
     {
         self.read_typed(source, request, || async { load().await.map_err(ObservationError::from) }).await.map_err(|error| error.to_string())
     }
-    pub async fn read_typed<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<T, ObservationError>
+    /// The answer to `request`, shared with every other read it is given to.
+    pub async fn read_typed<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, ObservationError>
     where
-        T: Serialize + DeserializeOwned,
+        T: HeapBytes + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, ObservationError>> + Send,
     {
@@ -357,48 +447,41 @@ impl ForgeReads {
             if !owns_source(&self.ownership, &self.namespace, &source).await? {
                 return Err("forge observer changed during read".into());
             }
-            return result;
+            return result.map(Arc::new);
         }
-        let lock = self.lock(&source, &request).await;
-        let mut last = lock.lock().await;
-        let now = self.clock.now();
-        let changed = self.changed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&source).copied();
-        // #4851: a failed read is no answer to hold: the next read asks the forge again, unless
-        // the forge said when to retry, or a stale value stands in for it (a board).
-        let fresh = last.as_ref().is_some_and(|last| {
-            (now.signed_duration_since(last.attempted_at) < READ_FRESHNESS
-                && changed.is_none_or(|changed| last.started_at >= changed)
-                && (last.error.is_none() || self.allow_stale))
-                || last.error.as_ref().and_then(ObservationError::retry_at).is_some_and(|at| at > now)
+        let key = ReadKey { credential: self.credential.clone(), source, request, answer: TypeId::of::<T>() };
+        let key_bytes = key.heap_bytes();
+        let slot = self.slot(key).await;
+        let mut held = slot.lock().await;
+        if let Some(read) = held.as_ref().filter(|read| read.usable_until > self.clock.now()) {
+            return read.result.clone().map(|answer| answer.downcast().expect("a slot holds the type its key names"));
+        }
+        *held = None;
+        let result =
+            tokio::time::timeout(LOAD_TIMEOUT, load()).await.unwrap_or_else(|_| Err("forge observation timed out".into())).map(Arc::new);
+        // A failed read is no answer to hold: the next read asks the forge again, unless the forge
+        // said when to retry.
+        let usable_until = match &result {
+            Ok(_) => Some(self.clock.now() + READ_FRESHNESS),
+            Err(error) => error.retry_at(),
+        };
+        *held = usable_until.map(|usable_until| {
+            let _held = self.held[0].claim(key_bytes + answer_bytes(&result), 1);
+            HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>), _held }
         });
-        if !fresh {
-            let result = tokio::time::timeout(LOAD_TIMEOUT, load())
-                .await
-                .unwrap_or_else(|_| Err("forge observation timed out".into()))
-                .and_then(|value| serde_json::to_value(value).map_err(|error| ObservationError::from(error.to_string())));
-            let previous = last.take().and_then(|last| last.value);
-            let attempted_at = self.clock.now();
-            *last = Some(match result {
-                Ok(value) => LastRead { started_at: now, attempted_at, value: Some(value), error: None },
-                Err(error) => LastRead { started_at: now, attempted_at, value: previous, error: Some(error) },
-            });
-        }
-        let last = last.as_ref().expect("a read completed under this lock");
-        if let Some(error) = last.error.as_ref().filter(|_| !self.allow_stale || last.value.is_none()) {
-            return Err(error.clone());
-        }
-        let value = last.value.clone().expect("a read without an error holds a value");
-        serde_json::from_value(value).map_err(|error| ObservationError::from(error.to_string()))
+        result
     }
-    /// The error of this host's latest read of `request`, if it failed.
-    pub async fn last_error(&self, source: &IssueSource, request: &ForgeReadRequest) -> Option<String> {
-        let lock = self.lock(&canonical_source(source), request).await;
-        let last = lock.lock().await;
-        last.as_ref().and_then(|last| last.error.as_ref()).map(ToString::to_string)
-    }
-    async fn lock(&self, source: &IssueSource, request: &ForgeReadRequest) -> ReadLock {
-        let key = serde_json::json!([self.credential, source, request]).to_string();
-        self.reads.lock().await.entry(key).or_default().clone()
+    /// The slot of `key`, once every slot whose answer can no longer be used is dropped.
+    async fn slot(&self, key: ReadKey) -> ReadSlot {
+        let mut reads = self.reads.lock().await;
+        let now = self.clock.now();
+        // A slot is shared only under this lock, so one held here alone has no read in flight.
+        reads.retain(|_, slot| Arc::get_mut(slot).is_none_or(|slot| slot.get_mut().as_ref().is_some_and(|read| read.usable_until > now)));
+        let slot = reads.entry(key).or_default().clone();
+        // The two counts of references, and the slot.
+        let slots = reads.len() * size_of::<(usize, usize, Mutex<Option<HeldRead>>)>();
+        self.held[1].set(nodes::<ReadKey, ReadSlot>(reads.len()) + slots, 0);
+        slot
     }
 }
 
@@ -415,35 +498,19 @@ impl IssueProvider for ObservedIssueProvider {
         self.reads
             .read(source, ForgeReadRequest::Query { params: params.clone(), page, count }, || self.inner.query(source, params, page, count))
             .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn fetch_by_id(&self, reference: &IssueRef) -> Result<Issue, String> {
-        self.reads.read(&reference.source, ForgeReadRequest::Issue { id: reference.id.clone() }, || self.inner.fetch_by_id(reference)).await
-    }
-    async fn dispatch_board(&self, source: &IssueSource) -> Result<flotilla_protocol::DispatchBoardRepository, String> {
-        let mut reads = self.reads.clone();
-        reads.allow_stale = true;
-        let mut board: flotilla_protocol::DispatchBoardRepository =
-            reads.read(source, ForgeReadRequest::Board, || self.inner.dispatch_board(source)).await?;
-        board.refresh_error = reads.last_error(source, &ForgeReadRequest::Board).await;
-        Ok(board)
-    }
-    fn board_includes_mission_fields(&self) -> bool {
-        self.inner.board_includes_mission_fields()
-    }
-    async fn mission_fields(&self, reference: &IssueRef) -> Result<flotilla_protocol::MissionFields, String> {
         self.reads
-            .read(&reference.source, ForgeReadRequest::Mission { id: reference.id.clone() }, || self.inner.mission_fields(reference))
+            .read(&reference.source, ForgeReadRequest::Issue { id: reference.id.clone() }, || self.inner.fetch_by_id(reference))
             .await
-    }
-    async fn dispatch_facts(&self, reference: &IssueRef) -> Result<flotilla_protocol::DispatchIssueFacts, String> {
-        self.reads
-            .read(&reference.source, ForgeReadRequest::DispatchFacts { id: reference.id.clone() }, || self.inner.dispatch_facts(reference))
-            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn list_changed_since(&self, source: &IssueSource, since: &str, count: usize) -> Result<IssueChangeset, String> {
         self.reads
             .read(source, ForgeReadRequest::Changes { since: since.into(), count }, || self.inner.list_changed_since(source, since, count))
             .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn open_in_browser(&self, reference: &IssueRef) -> Result<(), String> {
         self.inner.open_in_browser(reference).await
@@ -469,7 +536,10 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
         self.inner.observe_bound(numbers, logins, merge_check).await
     }
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
-        self.reads.read(&self.source, ForgeReadRequest::ChangeRequests { limit }, || self.inner.list_change_requests(limit)).await
+        self.reads
+            .read(&self.source, ForgeReadRequest::ChangeRequests { limit }, || self.inner.list_change_requests(limit))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn find_change_request_by_branch(&self, branch: &str) -> Result<Option<(String, ChangeRequest)>, ObservationError> {
         self.reads
@@ -477,18 +547,25 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
                 self.inner.find_change_request_by_branch(branch)
             })
             .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn find_change_request_by_branch_for_admission(&self, branch: &str) -> Result<Option<(String, ChangeRequest)>, ObservationError> {
         self.inner.find_change_request_by_branch_for_admission(branch).await
     }
     async fn get_change_request(&self, id: &str) -> Result<(String, ChangeRequest), String> {
-        self.reads.read(&self.source, ForgeReadRequest::ChangeRequest { id: id.into() }, || self.inner.get_change_request(id)).await
+        self.reads
+            .read(&self.source, ForgeReadRequest::ChangeRequest { id: id.into() }, || self.inner.get_change_request(id))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn get_change_request_for_admission(&self, id: &str) -> Result<ChangeRequestAdmission, ObservationError> {
         self.inner.get_change_request_for_admission(id).await
     }
     async fn list_merged_branch_names(&self, limit: usize) -> Result<Vec<String>, String> {
-        self.reads.read(&self.source, ForgeReadRequest::MergedBranches { limit }, || self.inner.list_merged_branch_names(limit)).await
+        self.reads
+            .read(&self.source, ForgeReadRequest::MergedBranches { limit }, || self.inner.list_merged_branch_names(limit))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn update_body(&self, id: &str, body: &str) -> Result<(), String> {
         self.inner.update_body(id, body).await
@@ -509,7 +586,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flotilla_provisioning_testkit::{replicate_home, EngineReads};
-    use flotilla_resources::{InputMeta, IssueSourceBindingSpec, ProjectSpec};
+    use flotilla_resources::{Host, InputMeta, IssueSourceBindingSpec, ProjectSpec};
     use flotilla_store_testkit::VirtualClock;
 
     use super::*;
@@ -530,7 +607,7 @@ mod tests {
     /// `home`'s forge reads; the engine keeps its store open.
     fn reads_at(home: &str) -> (ForgeReads, EngineReads) {
         let engine = EngineReads::open(home);
-        (ForgeReads::new(ownership(&engine, home), NS.into()), engine)
+        (ForgeReads::new(ownership(&engine), NS.into()), engine)
     }
     fn clocked_reads(home: &str) -> (ForgeReads, Arc<VirtualClock>, EngineReads) {
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
@@ -547,7 +624,24 @@ mod tests {
     }
     /// The forge source's owner as `home` judges it.
     async fn owner_at(home: &EngineReads, source: &IssueSource) -> Option<NodeId> {
-        source_owner(&ownership(home, home.home()), NS, source).await.unwrap()
+        source_owner(&ownership(home), NS, source).await.unwrap()
+    }
+
+    /// Writes on `home`'s own Host whether a fault keeps it from observing forges.
+    async fn set_forge_fault(home: &EngineReads, name: &str, fault: bool) {
+        let hosts = home.keyed::<Host>();
+        let host = hosts.get_read(NS, name).await.expect("its host").object;
+        let mut status = host.status.expect("its status");
+        status.conditions = vec![flotilla_resources::HostCondition::builder()
+            .condition_type("Forge")
+            .reason("Refused")
+            .message("the forge refuses this host")
+            .observed_at(flotilla_resources::clock::now())
+            .value(if fault { flotilla_resources::ConditionValue::False } else { flotilla_resources::ConditionValue::True })
+            .blocks_readiness(false)
+            .blocks_forge_observation(true)
+            .build()];
+        hosts.set_status(NS, name, &host.metadata.resource_version, &status).await.expect("the fault written");
     }
 
     /// A forge that answers each call with its current response and counts the calls.
@@ -565,14 +659,15 @@ mod tests {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
         }
-        async fn board(&self, reads: &ForgeReads) -> Result<u64, ObservationError> {
+        async fn issue(&self, reads: &ForgeReads) -> Result<u64, ObservationError> {
             reads
-                .read_typed(&source(), ForgeReadRequest::Board, || async {
+                .read_typed(&source(), ForgeReadRequest::Issue { id: "1".into() }, || async {
                     self.calls.fetch_add(1, Ordering::SeqCst);
                     tokio::task::yield_now().await;
                     self.response.lock().unwrap().clone()
                 })
                 .await
+                .map(|answer| *answer)
         }
     }
 
@@ -580,7 +675,7 @@ mod tests {
     async fn concurrent_reads_of_one_request_make_one_forge_call() {
         let (reads, _, _engine) = clocked_reads("host");
         let forge = CountingForge::new(Ok(7));
-        let (first, second) = tokio::join!(forge.board(&reads), forge.board(&reads));
+        let (first, second) = tokio::join!(forge.issue(&reads), forge.issue(&reads));
         assert_eq!((first.unwrap(), second.unwrap()), (7, 7));
         assert_eq!(forge.calls(), 1);
     }
@@ -591,72 +686,29 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let (reads, clock, _engine) = clocked_reads("host");
             let forge = CountingForge::new(Ok(1));
-            assert_eq!(forge.board(&reads).await.unwrap(), 1);
+            assert_eq!(forge.issue(&reads).await.unwrap(), 1);
             forge.respond(Ok(2));
             clock.advance(Duration::seconds(elapsed));
             let stale = Duration::seconds(elapsed) >= READ_FRESHNESS;
-            assert_eq!(forge.board(&reads).await.unwrap(), if stale { 2 } else { 1 });
+            assert_eq!(forge.issue(&reads).await.unwrap(), if stale { 2 } else { 1 });
             assert_eq!(forge.calls(), 1 + usize::from(stale));
         });
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_source_change_makes_the_next_read_call_the_forge() {
-        let (reads, clock, _engine) = clocked_reads("host");
-        let forge = CountingForge::new(Ok(1));
-        assert_eq!(forge.board(&reads).await.unwrap(), 1);
-        forge.respond(Ok(2));
-        clock.advance(Duration::seconds(1));
-        reads.source_changed(&source());
-        assert_eq!(forge.board(&reads).await.unwrap(), 2);
-        forge.respond(Ok(3));
-        assert_eq!(forge.board(&reads).await.unwrap(), 2);
-        assert_eq!(forge.calls(), 2);
-    }
-
-    #[hegel::test]
-    fn a_failed_read_returns_the_last_good_value_only_when_stale_is_allowed(tc: hegel::TestCase) {
-        let allow_stale = tc.draw(hegel::generators::booleans());
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let (mut reads, clock, _engine) = clocked_reads("host");
-            reads.allow_stale = allow_stale;
-            let forge = CountingForge::new(Ok(1));
-            forge.board(&reads).await.unwrap();
-            forge.respond(Err("outage".into()));
-            clock.advance(READ_FRESHNESS);
-            let result = forge.board(&reads).await;
-            assert_eq!(forge.calls(), 2);
-            if allow_stale {
-                assert_eq!(result.unwrap(), 1);
-            } else {
-                assert_eq!(result.unwrap_err().to_string(), "outage");
-            }
-            assert_eq!(reads.last_error(&source(), &ForgeReadRequest::Board).await.as_deref(), Some("outage"));
-        });
-    }
-
     // #4851: a read that failed with no retry time is not held as an answer: however soon the next
-    // read comes, it calls the forge again and takes its answer. Where a stale value is allowed
-    // (a board), the failure is held for the freshness window as a success is.
+    // read comes, it calls the forge again and takes its answer.
     #[hegel::test]
     fn a_failed_read_is_asked_again_at_the_next_read(tc: hegel::TestCase) {
         let elapsed = tc.draw(hegel::generators::integers::<i64>().min_value(0).max_value(READ_FRESHNESS.num_seconds() - 1));
-        let allow_stale = tc.draw(hegel::generators::booleans());
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let (mut reads, clock, _engine) = clocked_reads("host");
-            reads.allow_stale = allow_stale;
+            let (reads, clock, _engine) = clocked_reads("host");
             let forge = CountingForge::new(Err("issue not served yet".into()));
-            assert!(forge.board(&reads).await.is_err());
+            assert!(forge.issue(&reads).await.is_err());
             forge.respond(Ok(1));
             clock.advance(Duration::seconds(elapsed));
-            let result = forge.board(&reads).await;
-            if allow_stale {
-                assert_eq!(forge.calls(), 1, "a board holds its failure as it holds a value");
-                assert!(result.is_err());
-            } else {
-                assert_eq!(forge.calls(), 2, "the failure is not replayed");
-                assert_eq!(result.unwrap(), 1);
-            }
+            let result = forge.issue(&reads).await;
+            assert_eq!(forge.calls(), 2, "the failure is not replayed");
+            assert_eq!(result.unwrap(), 1);
         });
     }
 
@@ -669,11 +721,11 @@ mod tests {
             let retry_at = clock.now() + Duration::seconds(wait);
             let limited = ObservationError::RateLimited { budget: "forge".into(), retry_at: Some(retry_at), detail: "quota".into() };
             let forge = CountingForge::new(Err(limited.clone()));
-            assert_eq!(forge.board(&reads).await.unwrap_err(), limited);
+            assert_eq!(forge.issue(&reads).await.unwrap_err(), limited);
             forge.respond(Ok(1));
             clock.advance(Duration::seconds(elapsed));
             let suppressed = clock.now() < retry_at;
-            let result = forge.board(&reads).await;
+            let result = forge.issue(&reads).await;
             assert_eq!(forge.calls(), 1 + usize::from(!suppressed));
             if suppressed {
                 assert_eq!(result.unwrap_err(), limited);
@@ -681,6 +733,62 @@ mod tests {
                 assert_eq!(result.unwrap(), 1);
             }
         });
+    }
+
+    async fn read_issue(reads: &ForgeReads, id: usize) -> Arc<usize> {
+        reads.read(&source(), ForgeReadRequest::Issue { id: id.to_string() }, || async { Ok(id) }).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_answers_still_usable_stay_held() {
+        let (reads, clock, _engine) = clocked_reads("host");
+        let mut past = Vec::new();
+        for id in 0..100 {
+            past.push(Arc::downgrade(&read_issue(&reads, id).await));
+        }
+        let retry_at = clock.now() + READ_FRESHNESS * 2;
+        let limited = ObservationError::RateLimited { budget: "forge".into(), retry_at: Some(retry_at), detail: "quota".into() };
+        let refused = ForgeReadRequest::Branch { branch: "refused".into() };
+        let refusal = reads.read_typed::<u64, _, _>(&source(), refused.clone(), || async { Err(limited.clone()) }).await;
+        assert_eq!(refusal.unwrap_err(), limited);
+
+        // This read is with the forge while the others go stale and are dropped.
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        let slow = ForgeReadRequest::Branch { branch: "slow".into() };
+        let source = source();
+        let mut first = Box::pin(reads.read(&source, slow.clone(), || async { Ok::<u64, String>(wait.await.expect("answer")) }));
+        assert!(futures::poll!(&mut first).is_pending());
+
+        clock.advance(READ_FRESHNESS / 2);
+        let fresh = Arc::downgrade(&read_issue(&reads, 100).await);
+        clock.advance(READ_FRESHNESS / 2);
+        assert!(past.iter().all(|answer| answer.upgrade().is_some()), "nothing is dropped until the cache is touched");
+        drop(read_issue(&reads, 101).await);
+
+        assert!(past.iter().all(|answer| answer.upgrade().is_none()), "answers past use are dropped");
+        assert!(Arc::ptr_eq(&fresh.upgrade().expect("a fresh answer stays held"), &read_issue(&reads, 100).await));
+        let refusal = reads.read_typed::<u64, _, _>(&source, refused, || async { panic!("the refusal is held") }).await;
+        assert_eq!(refusal.unwrap_err(), limited);
+        let second = reads.read::<u64, _, _>(&source, slow, || async { panic!("the read in flight is shared") });
+        answer.send(7).unwrap();
+        let (first, second) = tokio::join!(first, second);
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_are_separate_for_each_credential() {
+        let (host, _, _engine) = clocked_reads("host");
+        let mut other = host.clone();
+        other.credential = Some("reader".into());
+        let source = source();
+        let request = ForgeReadRequest::Issue { id: "1".into() };
+        for (reads, answer) in [(&host, 1_u64), (&other, 2)] {
+            assert_eq!(*reads.read(&source, request.clone(), || async { Ok(answer) }).await.unwrap(), answer);
+        }
+        for (reads, answer) in [(&host, 1_u64), (&other, 2)] {
+            let held = reads.read::<u64, _, _>(&source, request.clone(), || async { panic!("the answer is held") });
+            assert_eq!(*held.await.unwrap(), answer);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -692,9 +800,9 @@ mod tests {
         own_host(&owner, NS, "owner", true).await;
         replicate(&owner, &peer);
         assert_eq!(owner_at(&peer, &source()).await, Some(NodeId::new("owner")));
-        let reads = ForgeReads::new(ownership(&peer, "peer"), NS.into());
+        let reads = ForgeReads::new(ownership(&peer), NS.into());
         let forge = CountingForge::new(Ok(42));
-        assert_eq!(forge.board(&reads).await.unwrap(), 42);
+        assert_eq!(forge.issue(&reads).await.unwrap(), 42);
         assert_eq!(forge.calls(), 1);
     }
 
@@ -703,7 +811,7 @@ mod tests {
         let (reads, _engine) = reads_at("host");
         let source = source();
         let (entered, mut started) = tokio::sync::oneshot::channel();
-        let mut first = Box::pin(reads.read(&source, ForgeReadRequest::Board, || async {
+        let mut first = Box::pin(reads.read(&source, ForgeReadRequest::Issue { id: "1".into() }, || async {
             entered.send(()).unwrap();
             std::future::pending::<Result<u64, String>>().await
         }));
@@ -712,7 +820,7 @@ mod tests {
             _ = &mut started => {}
         }
         drop(first);
-        assert_eq!(reads.read(&source, ForgeReadRequest::Board, || async { Ok(42_u64) }).await.unwrap(), 42);
+        assert_eq!(reads.read(&source, ForgeReadRequest::Issue { id: "1".into() }, || async { Ok(42_u64) }).await.unwrap().as_ref(), &42);
     }
 
     #[hegel::test]
@@ -741,7 +849,7 @@ mod tests {
         // Only a host that has sent a heartbeat is a candidate (Q3): the owner has.
         own_host(&owner, NS, "owner", true).await;
         replicate(&owner, &peer);
-        let reads = ForgeReads::new(ownership(&peer, "peer"), NS.into());
+        let reads = ForgeReads::new(ownership(&peer), NS.into());
         assert_eq!(
             reads
                 .read::<u32, _, _>(&source(), ForgeReadRequest::Changes { since: "cursor".into(), count: 50 }, || async {
@@ -791,6 +899,94 @@ mod tests {
         assert_eq!(owner_at(&other, &source).await, Some(NodeId::new("preferred")));
     }
 
+    // Behaviour (#5497): a wait for another observer than `home` ends as `home`'s last heartbeat goes
+    // stale, which writes nothing. While `home` is heard from it goes on: time alone never ends it.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_another_observer_ends_when_the_elected_one_goes_stale() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        let ownership = ownership(&other);
+        let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
+        for _ in 0..10 {
+            assert!(tokio::time::timeout(std::time::Duration::from_secs(120), &mut elsewhere).await.is_err(), "it is heard from");
+            // Heard again with nothing new written, as a home that only heartbeats is.
+            flotilla_provisioning_testkit::replicate_home_tail(&preferred.service, "preferred", &other.service);
+        }
+        let silent = tokio::time::Instant::now();
+        elsewhere.await;
+        assert_eq!(silent.elapsed().as_secs(), HEARTBEAT_MAX_AGE.num_seconds() as u64);
+        assert_eq!(owner_at(&other, &source).await, Some(NodeId::new("other")));
+    }
+
+    // Behaviour (#5497): the elected observer goes silent while no other home is ready. The wait
+    // goes on, on no timer, until a home's record says it is ready.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_another_observer_outlasts_an_election_that_chooses_none() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        set_forge_fault(&other, "other", true).await;
+        let ownership = ownership(&other);
+        let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(3600), &mut elsewhere).await.is_err(), "none is ready");
+        assert_eq!(source_owner(&ownership, NS, &source).await.expect_err("none is ready"), NO_READY_FORGE_OBSERVER);
+        set_forge_fault(&other, "other", false).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), elsewhere).await.expect("told by the record");
+    }
+
+    // Behaviour (#5497): the elected observer may also stand down by what it writes, long before it
+    // would go stale.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_another_observer_ends_when_the_elected_one_withdraws() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        let ownership = ownership(&other);
+        let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
+        let second = std::time::Duration::from_secs(1);
+        assert!(tokio::time::timeout(second, &mut elsewhere).await.is_err());
+        set_forge_fault(&preferred, "preferred", true).await;
+        replicate(&preferred, &other);
+        tokio::time::timeout(second, elsewhere).await.expect("told by the record");
+    }
+
+    // Behaviour: a held election stands until a record an election reads is written, and not
+    // a moment longer: the next to ask after the write is answered from it.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_election_ends_with_a_write_of_what_it_was_made_from() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        let ownership = ownership(&other);
+        let owner = || async { source_owner(&ownership, NS, &source).await.expect("an owner").expect("one is ready") };
+        assert_eq!(owner().await, NodeId::new("other"), "the lowest home, with none preferred");
+        declare_at(&preferred, &source).await;
+        replicate(&preferred, &other);
+        assert_eq!(owner().await, NodeId::new("preferred"), "a declaration");
+        set_forge_fault(&preferred, "preferred", true).await;
+        replicate(&preferred, &other);
+        assert_eq!(owner().await, NodeId::new("other"), "a Host's fault");
+        set_forge_fault(&preferred, "preferred", false).await;
+        replicate(&preferred, &other);
+        assert_eq!(owner().await, NodeId::new("preferred"), "its recovery");
+    }
+
     // Behaviour (owner ruling, Q3): two ready candidates with no preference between them go to the
     // lowest home, whichever of them asks.
     #[tokio::test(start_paused = true)]
@@ -804,44 +1000,6 @@ mod tests {
         replicate(&beta, &alpha);
         for asker in [&alpha, &beta] {
             assert_eq!(owner_at(asker, &source).await, Some(NodeId::new("alpha")));
-        }
-    }
-
-    // Admission readiness and condition names never affect observer eligibility.
-    // A false observation-blocking condition withdraws even an admission-ready host.
-    #[hegel::test]
-    fn observer_readiness_is_independent_of_admission(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        let ready = tc.draw(gs::booleans());
-        // Empty, duplicate, arbitrary names, both classification bits and
-        // healthy/failed values; check after each appended condition.
-        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
-        let mut status = HostStatus { ready, ..Default::default() };
-        let mut withdrawn = false;
-        assert!(observer_ready(&status));
-        for _ in 0..count {
-            let admission = tc.draw(gs::booleans());
-            let observation = tc.draw(gs::booleans());
-            let value = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let value = [
-                flotilla_resources::ConditionValue::False,
-                flotilla_resources::ConditionValue::True,
-                flotilla_resources::ConditionValue::Unknown,
-            ][value];
-            let name = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            withdrawn |= observation && value == flotilla_resources::ConditionValue::False;
-            status.conditions.push(
-                flotilla_resources::HostCondition::builder()
-                    .condition_type(["Archive", "CapabilityRegression", "Unknown"][name])
-                    .reason("arbitrary")
-                    .message("test fault")
-                    .observed_at(fixed_time())
-                    .value(value)
-                    .blocks_readiness(admission)
-                    .blocks_forge_observation(observation)
-                    .build(),
-            );
-            assert_eq!(observer_ready(&status), !withdrawn);
         }
     }
 
@@ -903,13 +1061,11 @@ mod forgejo_tests {
             source.scope.clone(),
         );
         let engine = flotilla_provisioning_testkit::EngineReads::open("owner");
-        let reads =
-            ForgeReads::new(crate::test_support::ownership(&engine, "owner"), flotilla_provisioning_testkit::ENGINE_NAMESPACE.into());
+        let reads = ForgeReads::new(crate::test_support::ownership(&engine), flotilla_provisioning_testkit::ENGINE_NAMESPACE.into());
         let request = ForgeReadRequest::Branch { branch: "work".into() };
         let error = reads.read_typed(&source, request.clone(), || provider.find_change_request_by_branch("work")).await.expect_err("quota");
         let expected = DateTime::from_timestamp(1893456000, 0).expect("deadline");
         assert_eq!(error.retry_at(), Some(expected));
-        assert_eq!(reads.last_error(&source, &request).await, Some(error.to_string()));
         let cached = reads
             .read_typed::<Option<(String, ChangeRequest)>, _, _>(&source, request, || async { panic!("quota must suppress HTTP") })
             .await

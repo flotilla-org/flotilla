@@ -374,15 +374,16 @@ impl Launches {
             launch_of: launch_of.into(),
             launch,
             project: "another-project".into(),
-            workflow_ref: "test".into(),
-            admission: Arc::new(AdmissionDocument {
+            workflow_ref: Some("test".into()),
+            stored_role: None,
+            admission: Some(Arc::new(AdmissionDocument {
                 workflow_snapshot: snapshot,
                 placement_decision: None,
                 placement_policy: None,
                 role: String::new(),
                 ensure_admission: None,
                 naming: None,
-                dispatching_principal_ref: flotilla_protocol::PrincipalRef { namespace: NAMESPACE.into(), name: "robert".into() },
+                dispatching_principal_ref: Some(flotilla_protocol::PrincipalRef { namespace: NAMESPACE.into(), name: "robert".into() }),
                 continuation: None,
                 inputs: Default::default(),
                 repositories: Vec::new(),
@@ -396,7 +397,7 @@ impl Launches {
                 brief_artifacts: false,
                 adopted_checkout: None,
                 provenance: Default::default(),
-            }),
+            })),
             admitted_at: flotilla_resources::clock::now(),
             ended: None,
             retired: false,
@@ -427,6 +428,12 @@ impl flotilla_resources::convoy_records::ConvoyRecords for Launches {
         unreachable!("the sweep lists every launch")
     }
     fn newest_holding(&self, _: &str, _: Option<&str>) -> Result<Option<flotilla_resources::convoy_records::ConvoyRecord>, String> {
+        unreachable!("the sweep lists every launch")
+    }
+    fn over(&self, _: &str) -> Result<Option<(String, flotilla_resources::convoy_records::Over)>, String> {
+        unreachable!("the sweep lists every launch")
+    }
+    fn holds_vessel(&self, _: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
         unreachable!("the sweep lists every launch")
     }
     fn at(&self, _: &str) -> Result<flotilla_resources::convoy_records::ConvoyListing, String> {

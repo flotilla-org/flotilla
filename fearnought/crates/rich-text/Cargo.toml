@@ -19,3 +19,4 @@ regex = {workspace = true, features = ["std", "unicode"]}
 [dev-dependencies]
 hegeltest = {workspace = true}
 insta = {workspace = true}
+rigging-alloc = {workspace = true}

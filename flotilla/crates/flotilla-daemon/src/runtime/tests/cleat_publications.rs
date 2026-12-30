@@ -4,7 +4,7 @@
 //! see, so the tests run in real time and their bounds are real seconds.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     lifecycle_reads::RecordChange,
-    terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
+    terminal_records::{TerminalLaunchFacts, TerminalProgram, TerminalRecord},
     ConditionValue,
 };
 use flotilla_schema::KindCode;
@@ -172,8 +172,7 @@ pub(super) fn launch(number: u64, environment: &str, root: &Path, daemon: &str) 
         role: "coder".into(),
         pool: "cleat".into(),
         cwd: "/workspace".into(),
-        env: BTreeMap::new(),
-        source: TerminalLaunchSource::Tool { command: "bash".into() },
+        program: TerminalProgram::Tool { command: "bash".into() },
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: LifecycleReading::Ready { identity: format!("terminal-work-coder-{number}") },
@@ -470,10 +469,11 @@ async fn an_environment_registered_after_the_first_pass_has_its_vessel_published
     }
 }
 
-/// Stands in for a Tender older than changing an audience in place (#5546), at a runtime directory
+/// Stands in for a Tender older than changing an audience in place (#5546), and so than naming what
+/// a publication needs (#5692), at a runtime directory
 /// of its own: it carries the control API of `newer` without that call and without the audience
 /// each publication asked for.
-fn older_tender(newer: &TestTender, runtime: &Path) -> JoinHandle<()> {
+pub(super) fn older_tender(newer: &TestTender, runtime: &Path) -> JoinHandle<()> {
     use axum::{extract::State, routing, Json, Router};
     use tender_types::api::{self, Instance, PublicationList, PublishEndpoint};
     let control = || Arc::new(TenderControl::open(&newer.paths.runtime).expect("control"));
@@ -484,7 +484,10 @@ fn older_tender(newer: &TestTender, runtime: &Path) -> JoinHandle<()> {
             api::PUBLICATIONS,
             routing::get(async |State(newer): Newer| {
                 let mut listing = newer.publications().await.expect("listing");
-                listing.publications.iter_mut().for_each(|entry| entry.requested_audience = None);
+                listing.publications.iter_mut().for_each(|entry| {
+                    entry.requested_audience = None;
+                    entry.needs_caller = false;
+                });
                 Json::<PublicationList>(listing)
             }),
         )
@@ -585,6 +588,7 @@ async fn a_publication_to_the_whole_trusted_group_is_narrowed_in_place() {
         display: String::new(),
         endpoint: socket,
         audience: None,
+        needs_caller: false,
     };
     let earlier = TenderControl::open(&tender.paths.runtime).expect("control").publish(&request).await.expect("published");
     let daemon = designated(&dir).await;

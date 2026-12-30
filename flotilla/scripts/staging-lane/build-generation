@@ -4,7 +4,7 @@
 #
 # The candidate is built as the fleet-candidates workflow's Linux job builds one, in the same
 # container: the Debian 12 image the lab runner's `debian-12` label pins (--image), with the
-# packages that commit's workflow installs, its setup-linux-toolchain.sh (pinned Rust, Zig and
+# packages that commit's workflow installs, its setup-linux-toolchain.sh (pinned Rust and
 # node, cached in the work directory) and its ci/fleet-candidates/build-candidate.sh. So a
 # generation links against the glibc its platform names (gnu2.36), and the same commit built here
 # and in the lab gives the same binaries (staging lane S4). `stage-generation` then writes its
@@ -13,15 +13,21 @@
 #
 # Usage:
 #   build-generation --commit SHA --work DIR [--run N] [--image IMAGE] [--event-logs DIR]
-#     [--mattpocock-skills SHA] [--rjw-skills SHA]
+#     [--min-free GIB] [--keep-packages N] [--mattpocock-skills SHA] [--rjw-skills SHA]
 #
 # --work holds a bare clone (repo.git), the orchestration tree (orch/), the build (cand/, with its
-# toolchains in cand/.fleet-cache), a Cargo target directory kept between builds (target/), Buck's
+# toolchains in cand/.fleet-cache), Buck's
 # action cache kept between builds (buck2-cache/) and the staged packages (packages/<generation>/).
+# One build uses a work directory at a time: a second waits for the first.
+# --min-free (default 40): with less than this free on the work directory's disk, the build first
+# removes buck-out, which grows with every build. The action cache stays, so the build takes from it
+# what it holds. --keep-packages (default 5): after the build, only this many of the newest packages
+# stay, and those that packages/published names, which `publish` writes. Until it has, all stay.
+# Each removal is a line of the output, with what it freed.
 # --event-logs is where the build's Buck event logs are copied, beside the driver's build log.
 # --run is the generation's run number (default: minutes since the epoch, so later builds sort
 # later). The skill pins default to the fleet's current
-# ones. Zig packages come from upstream (FLEET_ZIG_PACKAGE_MIRROR=), so no mirror token is needed.
+# ones.
 # FLEET_TOOLS_IMAGE names the drydock tools image to use for a commit that is not on main
 # (ci/fleet-candidates/README.md, "The agent and the tools image").
 # Needs Docker. Prints the staged generation's name on its last line.
@@ -30,7 +36,7 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "build-generation: $*" >&2; exit 1; }
 
-commit="" work="" run="" event_logs=""
+commit="" work="" run="" event_logs="" min_free=40 keep_packages=5
 # The lab runner's `debian-12` label (cheddar's runner configuration).
 image="docker.io/library/debian@sha256:9344f8b8992482f80cba753f323adeaf17690076c095ccff6cc9536be98185dc"
 mattpocock=823f27d38d82c6a1da91c6c8936d6edf6b6116f7
@@ -40,6 +46,8 @@ while (($#)); do
     --commit) commit=${2:?}; shift 2 ;;
     --work) work=${2:?}; shift 2 ;;
     --run) run=${2:?}; shift 2 ;;
+    --min-free) min_free=${2:?}; shift 2 ;;
+    --keep-packages) keep_packages=${2:?}; shift 2 ;;
     --mattpocock-skills) mattpocock=${2:?}; shift 2 ;;
     --rjw-skills) rjw=${2:?}; shift 2 ;;
     --image) image=${2:?}; shift 2 ;;
@@ -53,11 +61,49 @@ done
 [[ -z $run ]] && run=$(($(date +%s) / 60))
 [[ -z $event_logs || $event_logs == /* ]] || die "--event-logs must be an absolute path"
 [[ $run =~ ^[1-9][0-9]*$ ]] || die "--run takes a positive number"
+[[ $min_free =~ ^(0|[1-9][0-9]*)$ ]] || die "--min-free takes a whole number of GiB"
+[[ $keep_packages =~ ^[1-9][0-9]*$ ]] || die "--keep-packages takes a positive number"
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 command -v docker >/dev/null || die "docker is required: the build runs in the lab runner's image"
 
+# The lock covers this script and what it starts. A build's container outlives the script when the
+# script is killed, so wait for one that still has the work directory too.
+exec 9>"$work/lock"
+if ! flock -n 9; then
+  echo "build-generation: waiting for another build in $work"
+  flock 9
+fi
+containers=$(docker ps -q --filter "volume=$work") || die "cannot ask Docker for builds in $work"
+if [[ -n $containers ]]; then
+  echo "build-generation: waiting for a build container left running in $work"
+  # shellcheck disable=SC2086
+  docker wait $containers >/dev/null || [[ -z $(docker ps -q --filter "volume=$work") ]] \
+    || die "cannot wait for the build container in $work: $containers"
+fi
+
 started=$(date +%s)
+# What is removed moves to removed/ first, so a removal cut short leaves no half of it where a build
+# or `publish` would read it; the next build finishes the removal.
+gib() { awk -v bytes="$1" 'BEGIN { printf "%.1f GiB", bytes / 1024 ^ 3 }'; }
+size_of() { du -s --block-size=1 -- "$1" 2>/dev/null | cut -f1 || true; }
+free_bytes() { df --output=avail --block-size=1 -- "$work" | tail -n 1; }
+empty_removed() { rm -rf -- "$work/removed" || echo "build-generation: could not remove all of $work/removed; the next build tries again"; }
+remove() { mkdir -p "$work/removed" && mv -T -- "$1" "$work/removed/$(basename "$1").$(date +%s%N)"; }
+empty_removed
+buck_out="$work/cand/sources/tree/buck-out"
+free=$(free_bytes)
+if ((free < min_free * 1024 ** 3)); then
+  if [[ -d $buck_out ]]; then
+    size=$(size_of "$buck_out")
+    remove "$buck_out" || die "cannot remove $buck_out"
+    empty_removed
+    echo "build-generation: removed buck-out, $(gib "${size:-0}"): $(gib "$free") was free, under --min-free $min_free GiB; now $(gib "$(free_bytes)")"
+  else
+    echo "build-generation: $(gib "$free") is free, under --min-free $min_free GiB, and there is no buck-out to remove"
+  fi
+fi
+
 repo="$work/repo.git"
 [[ -d $repo ]] || git init -q --bare "$repo"
 git -C "$repo" fetch -q https://github.com/flotilla-org/flotilla.git "$commit"
@@ -84,7 +130,7 @@ if ! docker image inspect "$tag" >/dev/null 2>&1; then
     "$image" "$packages" | docker build -q -t "$tag" - >/dev/null
 fi
 
-mkdir -p "$work/cand" "$work/target" "$work/home" "$work/buck2-cache"
+mkdir -p "$work/cand" "$work/home" "$work/buck2-cache"
 # A build that ended without stopping its cache leaves the config naming it; no other commit reads it.
 rm -f "$work/home/.buckconfig.d/flotilla-action-cache"
 mounts=(-v "$work:$work")
@@ -93,9 +139,9 @@ if [[ -n $event_logs ]]; then
   mounts+=(-v "$event_logs:$event_logs")
 fi
 # The workflow's steps, in its order: fetch the commit, set up its toolchains, build the candidate;
-# then the lane's catalog, with the candidate's toolchain, target directory and flags.
+# then the lane's catalog, with the candidate's toolchain and settings.
 #
-# A commit with buck2/cache.sh builds its Buck targets against an action cache kept in
+# The build runs against an action cache kept in
 # $work/buck2-cache (#5028): the container, and the Buck daemon in it, end with each build, so
 # without one every build is cold. The cache's server runs inside the container and ends with it.
 # Each Buck build's event log is kept in --event-logs, and afterwards buck2/timing.py prints
@@ -107,36 +153,55 @@ source "$scripts/build-candidate.sh"
 fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/tree"
 source "$scripts/setup-linux-toolchain.sh"
 since=$(date +%s)
-if [[ -x "$ORCH/buck2/cache.sh" ]]; then
-  BUCK2_CACHE_TOOLS="$BUCK2_CACHE/tools" "$ORCH/buck2/cache.sh" start --dir "$BUCK2_CACHE" --max-size 40 \
-    --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml" --salt "$PWD/sources/tree"
-fi
-# Buck keeps only its last dozen event logs, fewer than the candidate's Buck commands, so
-# build-candidate.sh writes each command's log here as well (FLEET_BUCK2_EVENT_LOGS).
+BUCK2_CACHE_TOOLS="$BUCK2_CACHE/tools" "$ORCH/buck2/cache.sh" start --dir "$BUCK2_CACHE" --max-size 40 \
+  --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml" --salt "$PWD/sources/tree"
+# build-candidate.sh writes each Buck command's event log here as well (FLEET_BUCK2_EVENT_LOGS):
+# the driver keeps them beside its own log.
 export FLEET_BUCK2_EVENT_LOGS="${EVENT_LOGS:-$PWD/buck2-event-logs}"
 mkdir -p "$FLEET_BUCK2_EVENT_LOGS"
 buck_timing() {
-  if [[ -f "$ORCH/buck2/timing.py" && -d "$PWD/sources/tree/buck-out" ]]; then
+  if [[ -d "$PWD/sources/tree/buck-out" ]]; then
     (cd "$PWD/sources/tree" && python3 "$ORCH/buck2/timing.py" --since "$since" --log-dir "$FLEET_BUCK2_EVENT_LOGS") || true
   fi
-  if [[ -x "$ORCH/buck2/cache.sh" ]]; then "$ORCH/buck2/cache.sh" stop --dir "$BUCK2_CACHE" || true; fi
+  "$ORCH/buck2/cache.sh" stop --dir "$BUCK2_CACHE" || true
 }
 trap buck_timing EXIT
 "$scripts/build-candidate.sh"
-source "$scripts/reproducible-paths.sh"
-RUSTFLAGS="$(fleet_remap_rustflags "$PWD/sources" "$CARGO_TARGET_DIR")"
-export RUSTFLAGS
-(cd sources/tree/flotilla && cargo build -q --release --locked -p flotilla-dummy-fleet --bin dummy-fleet-catalog)
+cd sources/tree
+.tools/bin/buck2 build --materializations all -c flotilla.release=true -c "flotilla.tree_commit=$FLEET_FLOTILLA_SHA" -c flotilla.tree_dirty=false \
+  -c flotilla.incremental=false //flotilla:flotilla-dummy-fleet-bin-dummy-fleet-catalog --out "$CATALOG"
+.tools/bin/buck2 kill
 SH
 )
 docker run --rm --user "$(id -u):$(id -g)" "${mounts[@]}" -w "$work/cand" -e HOME="$work/home" \
   -e BUCK2_CACHE="$work/buck2-cache" -e BUILDER_IMAGE="$tag" -e EVENT_LOGS="$event_logs" -e ORCH="$work/orch" -e FLEET_FLOTILLA_SHA="$commit" -e FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock" \
-  -e FLEET_RJW_SKILLS_SHA="$rjw" -e FLEET_ZIG_PACKAGE_MIRROR= -e FORGEJO_RUN_ID="$run" -e CARGO_TARGET_DIR="$work/target" \
-  -e CARGO_INCREMENTAL=0 -e FLEET_TOOLS_IMAGE="${FLEET_TOOLS_IMAGE:-}" "$tag" bash -c "$build"
+  -e FLEET_RJW_SKILLS_SHA="$rjw" -e FORGEJO_RUN_ID="$run" -e CATALOG="$work/dummy-fleet-catalog" \
+  -e FLEET_TOOLS_IMAGE="${FLEET_TOOLS_IMAGE:-}" "$tag" bash -c "$build"
 built=$(date +%s)
 
 generation=$(python3 "$work/orch/flotilla/scripts/staging-lane/stage-generation" \
   --dist "$work/cand/dist" --run "$run" --packages "$work/packages" \
-  --extra "$work/target/release/dummy-fleet-catalog")
+  --extra "$work/dummy-fleet-catalog")
+
+# Removes all but the newest packages (their names start with the time) and the published ones. The
+# generation is made by now: nothing here fails it.
+prune_packages() {
+  local packages="$work/packages" names=() name size freed=0 removed=()
+  if [[ ! -s $packages/published ]]; then
+    echo "build-generation: kept every package: $packages/published does not name the published one yet"
+    return
+  fi
+  mapfile -t names < <(cd "$packages" && LC_ALL=C ls -r | grep -E '^[0-9]{8}T[0-9]{6}Z-r')
+  for name in "${names[@]:keep_packages}"; do
+    if [[ $name == "$generation" ]] || grep -Fxq -- "$name" "$packages/published"; then continue; fi
+    size=$(size_of "$packages/$name")
+    remove "$packages/$name" || continue
+    removed+=("$name") freed=$((freed + ${size:-0}))
+  done
+  ((${#removed[@]})) || return 0
+  empty_removed
+  echo "build-generation: removed ${#removed[@]} packages, $(gib "$freed"): ${removed[*]}"
+}
+prune_packages || echo "build-generation: removing old packages failed"
 echo "build-generation: candidate $((built - started))s, total $(($(date +%s) - started))s"
 echo "$generation"

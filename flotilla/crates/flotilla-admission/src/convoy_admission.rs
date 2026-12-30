@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, CrewBriefTemplateResolver};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
-use flotilla_agent_connector::{valid_token, ChosenSegments};
+use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
 use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
 use flotilla_change_request::ChangeRequestTracker;
@@ -43,6 +43,7 @@ use flotilla_resources::clone_records;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
+use flotilla_resources::default_branch_lookups::DefaultBranchLookups;
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::unreadable;
 use flotilla_resources::{
@@ -63,7 +64,8 @@ use flotilla_resources::{
 use flotilla_resources::{HoldAct, InputMeta, RepositorySpec};
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
-    resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
+    resolve_project_issue_sources, PlacementImageSourceStoreExt, PreparedSnapshotGarbageCollector, PreparedSnapshots, RequestSnapshot,
+    StoreQuery, ViewSnapshot,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
@@ -72,7 +74,7 @@ use tracing::{debug, info, warn};
 use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::preview::{Machine, MachineClashes, PreviewLog};
-use crate::project_ops;
+use crate::project_ops::{self, RepositoriesNotReady};
 use crate::support::{
     authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
     host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name,
@@ -154,6 +156,9 @@ pub struct ConvoyAdmission {
     home: NodeId,
     /// The checkouts this host's refresh discovered.
     discovered_checkouts: DiscoveredCheckouts,
+    /// What this home's lookups of default branches came to where they read none.
+    #[builder(default)]
+    default_branch_lookups: DefaultBranchLookups,
     lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     /// The account kinds' records.
     accounts: Arc<dyn flotilla_resources::account_access::AccountRecords>,
@@ -243,6 +248,7 @@ impl AdmissionReadContext<'_> {
 /// External observations and actions available during planning. No admission
 /// owner, mutation store, identity guard or pending-start registry is exposed.
 struct AdmissionRuntime<'a> {
+    default_branch_lookups: &'a DefaultBranchLookups,
     lifecycle_reads: &'a Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     config: &'a ConfigStore,
     discovery: &'a DiscoveryRuntime,
@@ -316,6 +322,7 @@ impl ConvoyAdmission {
             notes: Default::default(),
             preview: None,
             runtime: AdmissionRuntime {
+                default_branch_lookups: &self.default_branch_lookups,
                 lifecycle_reads: &self.lifecycle_reads,
                 config: &self.config,
                 discovery: &self.discovery,
@@ -351,6 +358,58 @@ impl ConvoyAdmission {
 
     async fn provisioning_namespace(&self) -> String {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
+    }
+
+    /// The repositories a convoy of project `project_ref` is admitted with, as they stand now.
+    pub async fn snapshot_project_repositories(
+        &self,
+        namespace: &str,
+        project_ref: &str,
+        selected: Option<&[RepositoryKey]>,
+    ) -> Result<Vec<ConvoyRepositorySpec>, RepositoriesNotReady> {
+        project_ops::snapshot_named_project_repositories(
+            &*self.kinds.projects,
+            &*self.kinds.repositories,
+            &*self.kinds.forges,
+            &self.default_branch_lookups,
+            namespace,
+            project_ref,
+            selected,
+        )
+        .await
+    }
+
+    /// Whether all that keeps project `project_ref` from admitting a convoy is default branches
+    /// this home is still looking up.
+    pub async fn awaits_default_branches(&self, namespace: &str, project_ref: &str, selected: Option<&[RepositoryKey]>) -> bool {
+        self.snapshot_project_repositories(namespace, project_ref, selected)
+            .await
+            .is_err_and(|refusal| refusal.lacks == project_ops::Lack::Lookups)
+    }
+
+    /// Waits while [`Self::awaits_default_branches`]: woken by the repositories' records, which the
+    /// branches are written on, and by the lookups that fail. No deadline ends it, as each lookup
+    /// ends in one or the other.
+    pub async fn default_branches_looked_up(&self, namespace: &str, project_ref: &str, selected: Option<&[RepositoryKey]>) {
+        use futures::StreamExt;
+
+        if !self.awaits_default_branches(namespace, project_ref, selected).await {
+            return;
+        }
+        // Followed before the look that decides to wait, so nothing is missed between them.
+        let mut failures = self.default_branch_lookups.changes();
+        let Ok(mut records) = self.kinds.repositories.record_changes(namespace).await else { return };
+        while self.awaits_default_branches(namespace, project_ref, selected).await {
+            tracing::debug!(%project_ref, "a convoy waits for its repositories' default branches to be looked up");
+            // An expired watch missed changes, which the next look reads.
+            let followed = tokio::select! {
+                change = records.next() => change.is_some(),
+                failure = failures.next() => failure.is_some(),
+            };
+            if !followed {
+                return;
+            }
+        }
     }
 }
 
@@ -482,14 +541,13 @@ impl ConvoyAdmission {
     /// of `repository_keys`, in their order; with none, the first read that failed.
     async fn branch_change_request(&self, repository_keys: &[RepositoryKey], branch: &str) -> Result<Option<ConvoyChangeRequest>, String> {
         let namespace = self.provisioning_namespace().await;
-        let reads = self.change_request_read_inventory(&namespace, repository_keys, "").await?;
         let mut failures = Vec::new();
         let mut seen = BTreeSet::new();
         for key in repository_keys {
             if !seen.insert(key.clone()) {
                 continue;
             }
-            match self.recorded_branch_change_request(&reads, &namespace, key, branch).await {
+            match self.recorded_branch_change_request(&namespace, key, branch).await {
                 Ok(Some(request)) => return Ok(Some(request)),
                 Ok(None) => {}
                 Err(error) => failures.push(error),
@@ -511,19 +569,19 @@ impl ConvoyAdmission {
     /// reads only their records, from every home.
     async fn recorded_branch_change_request(
         &self,
-        reads: &AdmissionKinds,
         namespace: &str,
         key: &RepositoryKey,
         branch: &str,
     ) -> Result<Option<ConvoyChangeRequest>, String> {
         let branches = self.change_request_branches.get().ok_or("the change request branch records are not installed")?;
-        let repository = reads.repositories.get_read(namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
-        let forges = reads.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+        let repository = self.kinds.repositories.get_read(namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
+        // A remote's host resolves through the Forge it names.
+        let remotes = repository.object.spec.remotes();
+        let forges = flotilla_store::forge_definitions_named(&*self.kinds.forges, namespace, remotes.iter().map(|remote| remote.as_str()))
+            .await
+            .map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        let address = repository
-            .object
-            .spec
-            .remotes()
+        let address = remotes
             .iter()
             .find_map(|remote| flotilla_resources::address::repository_address(remote, &forges).ok())
             .ok_or_else(|| format!("repository {key} has no remote a Forge names"))?;
@@ -1003,6 +1061,44 @@ impl ConvoyAdmission {
         self.snapshot_name("placement", convoy, spec)
     }
 
+    /// The names of the snapshots convoy `name` admitted so is written with.
+    fn snapshots_of(
+        &self,
+        name: &str,
+        workflow: &WorkflowTemplateSpec,
+        placement: Option<&FulfilmentKindSpec>,
+        vessel_placements: Option<&BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>>,
+    ) -> Result<PreparedSnapshots, String> {
+        let placements = placement.into_iter().chain(vessel_placements.into_iter().flat_map(BTreeMap::values).map(|(kind, _)| kind));
+        Ok(PreparedSnapshots {
+            workflows: BTreeSet::from([self.snapshot_name("workflow", name, workflow)?]),
+            placements: placements.map(|kind| self.placement_snapshot_name(name, kind)).collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// The snapshots this home's convoy `name` runs by; none where it holds no such convoy.
+    fn held_snapshots(&self, name: &str) -> Result<PreparedSnapshots, String> {
+        let convoy = self.kinds.crews.convoys()?.get(name, None)?;
+        Ok(convoy.and_then(|convoy| convoy.admission.as_ref().map(|admission| PreparedSnapshots::of(admission))).unwrap_or_default())
+    }
+
+    /// Releases those of `snapshots`, `convoy`'s own, that it does not run by now. One it could not
+    /// release is left behind, and said.
+    async fn release_unheld(&self, namespace: &str, convoy: &str, snapshots: PreparedSnapshots, replaced: PreparedSnapshots) {
+        let collector = PreparedSnapshotGarbageCollector::new(
+            Arc::clone(&self.kinds.workflow_templates) as Arc<dyn KindKeyed<WorkflowTemplate>>,
+            Arc::clone(&self.kinds.fulfilment_kinds) as Arc<dyn KindKeyed<FulfilmentKind>>,
+            namespace,
+        );
+        let released = match self.held_snapshots(convoy) {
+            Ok(held) => collector.release(convoy, &snapshots.with(replaced, &held)).await.map(drop).map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = released {
+            warn!(%convoy, %error, "could not release the prepared snapshots a convoy does not run by");
+        }
+    }
+
     async fn write_placement_snapshot(&self, namespace: &str, convoy: &str, spec: &FulfilmentKindSpec) -> Result<String, String> {
         let name = self.placement_snapshot_name(convoy, spec)?;
         ensure_prepared_placement_snapshot(&*self.kinds.fulfilment_kinds, namespace, &name, convoy, spec).await?;
@@ -1027,7 +1123,8 @@ impl ConvoyAdmission {
     /// the crew launches it started. Either way the account `bindings` admission chose commit in
     /// that same write (#5052): the home's binding pass, woken by the launch, never finds its
     /// requesters unbound and draws over them. The snapshots of a launch never admitted are
-    /// released; a refused relaunch leaves its convoy's as they were.
+    /// released, as are those a relaunch replaces, or a refused one wrote: its convoy's teardown
+    /// knows only those it runs by.
     async fn write_launch(
         &self,
         namespace: &str,
@@ -1064,18 +1161,28 @@ impl ConvoyAdmission {
         };
         let mut convoy =
             ConvoyRecord::admitting(name, &self.home.to_string(), ConvoySpec { generation, ..spec.clone() }, document, self.clock.now())?;
-        Arc::make_mut(&mut convoy.admission).brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
+        let brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
+        let written = self.snapshots_of(name, workflow, placement, vessel_placements)?;
+        let replaced = match commit {
+            LaunchCommit::Admit => PreparedSnapshots::default(),
+            LaunchCommit::Relaunch { .. } => self.held_snapshots(name)?,
+        };
         let result = async {
             let workflow_name = self.snapshot_name("workflow", name, workflow)?;
             ensure_prepared_workflow_snapshot(&*self.kinds.workflow_templates, namespace, &workflow_name, name, workflow).await?;
-            Arc::make_mut(&mut convoy.admission).workflow_template = Some(workflow_name);
-            if let Some(placement) = placement {
-                Arc::make_mut(&mut convoy.admission).placement_snapshot =
-                    Some(self.write_placement_snapshot(namespace, name, placement).await?);
-            }
-            if let Some(vessel_placements) = vessel_placements {
-                Arc::make_mut(&mut convoy.admission).vessel_placements =
-                    self.write_vessel_placements(namespace, name, vessel_placements).await?;
+            let placement_snapshot = match placement {
+                Some(placement) => Some(self.write_placement_snapshot(namespace, name, placement).await?),
+                None => None,
+            };
+            let vessel_placements = match vessel_placements {
+                Some(vessel_placements) => self.write_vessel_placements(namespace, name, vessel_placements).await?,
+                None => BTreeMap::new(),
+            };
+            if let Some(admission) = convoy.admission_mut() {
+                admission.brief_artifacts = brief_artifacts;
+                admission.workflow_template = Some(workflow_name);
+                admission.placement_snapshot = placement_snapshot;
+                admission.vessel_placements = vessel_placements;
             }
             let created = crate::image_build::demand_planned_builds(Arc::clone(&self.lifecycle_reads), image_builds).await?;
             let result = match commit {
@@ -1092,18 +1199,8 @@ impl ConvoyAdmission {
             result
         }
         .await;
-        // The snapshots written for a launch never admitted are its to release: no convoy's
-        // teardown will. A relaunched convoy's teardown releases its own.
-        if let (Err(error), LaunchCommit::Admit) = (&result, commit) {
-            let collector = flotilla_store::PreparedSnapshotGarbageCollector::new(
-                Arc::clone(&self.kinds.crews),
-                Arc::clone(&self.kinds.workflow_templates),
-                Arc::clone(&self.kinds.fulfilment_kinds),
-                namespace,
-            );
-            if let Err(release) = collector.collect(name).await {
-                warn!(convoy = %name, %error, %release, "could not release a refused launch's prepared snapshots");
-            }
+        if result.is_err() || matches!(commit, LaunchCommit::Relaunch { .. }) {
+            self.release_unheld(namespace, name, written, replaced).await;
         }
         result
     }
@@ -1189,7 +1286,7 @@ impl ConvoyAdmission {
         definitions: Option<&AdmissionKinds>,
     ) -> Result<bool, String> {
         let (name, project) = (convoy.name.as_str(), convoy.project.as_str());
-        let admission = &convoy.admission;
+        let Some(admission) = convoy.admission.as_deref() else { return Ok(false) };
         let Some(writer) = self.brief_artifact_writer.read().await.clone() else { return Ok(false) };
         // Admission brief addresses use (convoy, role, "brief", convoy). Role
         // reuse across vessels would replace a different vessel's body.
@@ -2089,8 +2186,8 @@ impl AdmissionReadContext<'_> {
     }
 
     /// What this home holds `branch` with in any of `repositories`, as a refusal names it: a
-    /// checkout of it that has not ended, unless the convoy it was held for has; and, when
-    /// `open_convoys`, an open convoy of the project working on it.
+    /// checkout of it that has not ended, unless the convoy it was held for has; one that this build
+    /// cannot read; and, when `open_convoys`, an open convoy of the project working on it.
     async fn local_branch_holder(
         &self,
         project_ref: &str,
@@ -2103,11 +2200,18 @@ impl AdmissionReadContext<'_> {
         let checkouts = self.runtime.lifecycle_reads.checkouts()?;
         let mut live = Vec::new();
         for key in &keys {
-            let launches = checkouts.of_repository(key)?;
+            let launches = checkouts.live_of(key, Some(branch))?;
+            // One that does not read may hold it, whoever it is held for.
+            if let Some(held) = launches.unreadable.first() {
+                return Ok(Some(format!(
+                    "Checkout {} of repository {key} at home {} (this build cannot read it: {})",
+                    held.name, held.home, held.reason
+                )));
+            }
             live.extend(
-                flotilla_resources::checkout_records::latest_launches(launches)
+                flotilla_resources::checkout_records::latest_launches(launches.found)
                     .into_values()
-                    .filter(|checkout| !checkout.reading.ended() && checkout.branch() == branch)
+                    .filter(|checkout| !checkout.reading.ended())
                     .map(|checkout| (*key, checkout)),
             );
         }
@@ -2126,8 +2230,8 @@ impl AdmissionReadContext<'_> {
         if open_convoys {
             if let Some(convoy) = convoys.iter().find(|convoy| {
                 !convoy.is_over()
-                    && convoy.launch.admission.r#ref.as_deref() == Some(branch)
-                    && convoy.launch.admission.repositories.iter().any(|repository| keys.contains(&repository.repo_ref))
+                    && convoy.launch.branch() == Some(branch)
+                    && convoy.launch.repositories().iter().any(|repository| keys.contains(&repository.repo_ref))
             }) {
                 return Ok(Some(format!("live convoy {}", convoy_address(convoy.role(), &convoy.launch.project))));
             }
@@ -2217,14 +2321,7 @@ impl AdmissionReadContext<'_> {
         let remote_hosts = repository_sources
             .iter()
             .filter_map(|source| source.object.spec.forge())
-            .filter_map(|identity| {
-                flotilla_resources::canonicalize_repo_url(&format!(
-                    "{}/{}",
-                    identity.service_url.trim_end_matches('/'),
-                    identity.repository
-                ))
-                .ok()
-            })
+            .filter_map(|identity| flotilla_resources::canonicalize_repo_url(&identity.url()).ok())
             .filter_map(|remote| remote.split_once("://").and_then(|(_, rest)| rest.split('/').next()).map(str::to_ascii_lowercase))
             .chain(project.spec.issue_source_bindings.iter().filter_map(|binding| {
                 binding.source.service.split_once("://").and_then(|(_, rest)| rest.split('/').next()).map(str::to_ascii_lowercase)
@@ -2932,7 +3029,7 @@ impl AdmissionReadContext<'_> {
         }
         let namespace = context.namespace;
         // Following begins before the decision, so a publication during it is not missed.
-        let Ok(mut changes) = self.kinds.hosts.changed_names(namespace).await else {
+        let Ok(mut changes) = self.kinds.hosts.record_changes(namespace).await else {
             return self.decide_capability_placement_once(context, workflow, needs).await;
         };
         loop {
@@ -3705,6 +3802,7 @@ impl AdmissionReadContext<'_> {
         let snapshot = project_ops::snapshot_project_repositories_from_project(
             &*self.kinds.repositories,
             &*self.kinds.forges,
+            self.runtime.default_branch_lookups,
             namespace,
             &project,
             repositories,
@@ -3714,7 +3812,7 @@ impl AdmissionReadContext<'_> {
             Ok(snapshot) => snapshot,
             // What the repositories lack is read from their forges: a credential that cannot read
             // them is why.
-            Err(error) => {
+            Err(RepositoriesNotReady { message: error, .. }) => {
                 let named = project.spec.repositories.iter().map(|repository| repository.repo.to_string()).collect();
                 return Err(match self.require_forge_credentials(namespace, &project, named).await {
                     Ok(()) => error,
@@ -5008,8 +5106,8 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
             return Err(format!("agent adapter `{adapter}` may only contain alphanumerics, `.`, `_`, and `-`"));
         }
         if let Some(model) = &choice.model {
-            if !valid_token(model) {
-                return Err(format!("agent model `{model}` may only contain alphanumerics, `.`, `_`, and `-`"));
+            if !valid_model(model) {
+                return Err(format!("agent model `{model}` may only contain alphanumerics, `.`, `_`, `-`, and `/` between them"));
             }
         }
         if choice.adapter.is_none() && choice.model.is_none() {
@@ -6050,8 +6148,7 @@ mod tests {
             let listings = fixture.engine.convoys.convoy_listings();
             let ((), counts) = flotilla_store::load_metrics::measure(async {
                 if reuse {
-                    let snapshot =
-                        fixture.owner.load_brief_definitions("flotilla", &convoy.admission.repositories, &workflow).await.unwrap();
+                    let snapshot = fixture.owner.load_brief_definitions("flotilla", convoy.repositories(), &workflow).await.unwrap();
                     // Incomplete prepared evidence must refuse, never fall back to native reads.
                     let missing =
                         AdmissionKinds::of_snapshot(&flotilla_store::ViewSnapshot::default(), Arc::clone(fixture.engine.convoys.reads()));
@@ -6078,8 +6175,11 @@ mod tests {
             for (kind, count) in &reads {
                 assert!(*count <= 1, "{kind}: {count} reads");
             }
-            let decoded: BTreeMap<String, u64> =
+            let mut decoded: BTreeMap<String, u64> =
                 counts.iter().map(|(kind, c)| (kind.clone(), c.decoded)).filter(|(kind, n)| *n > 0 && !kind.ends_with(" port")).collect();
+            // Its address book is made from the project's open convoys, each read whole: once, however
+            // many vessels are briefed.
+            assert_eq!(decoded.remove("Convoy"), Some(n), "each open convoy is decoded once");
             outcomes.push((reads, decoded));
         }
         assert_eq!(outcomes[0], outcomes[1]);

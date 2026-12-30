@@ -10,19 +10,20 @@
 //! snapshot to measure one phase (`since`); peaks are high-water marks over
 //! the whole run. Read-retry snapshots also expose explicitly current gauges.
 
+use rigging_alloc::held::{Claim, Figure, HeapBytes};
 use std::{
     collections::BTreeMap,
     marker::PhantomData,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
     },
     time::Duration,
 };
 
 pub use flotilla_schema::reads::{
-    attributed, caller, callers, carry, counts_since, inherit, inherit_or, measure, measure_now, within, Attributed, CallerReads,
-    KindReadCounts, ReadCounts,
+    attributed, caller, callers, carry, counts_since, inherit, inherit_or, measure, measure_now, operation, within, Attributed,
+    CallerReads, KindReadCounts, ReadCounts,
 };
 use serde::Serialize;
 
@@ -134,28 +135,6 @@ impl ExportBounds for ViewsLag {
         &[50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000];
 }
 
-/// An issue's wait from ready to its convoy: seconds to a day.
-#[derive(Debug)]
-pub enum DispatchWait {}
-impl ExportBounds for DispatchWait {
-    const MICROS: &'static [u64] = &[
-        1_000_000,
-        5_000_000,
-        15_000_000,
-        30_000_000,
-        60_000_000,
-        120_000_000,
-        300_000_000,
-        600_000_000,
-        1_800_000_000,
-        3_600_000_000,
-        7_200_000_000,
-        14_400_000_000,
-        43_200_000_000,
-        86_400_000_000,
-    ];
-}
-
 /// A latency distribution recorded in microseconds: quantile buckets for in-process
 /// summaries, and `B`'s exported buckets.
 pub struct LatencyHistogram<B: ExportBounds = NotExported> {
@@ -167,13 +146,18 @@ pub struct LatencyHistogram<B: ExportBounds = NotExported> {
     sum_micros: AtomicU64,
     max_micros: AtomicU64,
     bounds: PhantomData<fn() -> B>,
+    _held: Claim,
 }
 
 impl<B: ExportBounds> Default for LatencyHistogram<B> {
     fn default() -> Self {
+        static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("latency histograms"));
+        let counts = |count| (0..count).map(|_| AtomicU64::new(0)).collect::<Box<[AtomicU64]>>();
+        let (buckets, exported) = (counts(BUCKETS), counts(B::MICROS.len() + 1));
         Self {
-            buckets: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect(),
-            exported: (0..=B::MICROS.len()).map(|_| AtomicU64::new(0)).collect(),
+            _held: FIGURE.claim(buckets.heap_bytes() + exported.heap_bytes(), 1),
+            buckets,
+            exported,
             sum_micros: AtomicU64::new(0),
             max_micros: AtomicU64::new(0),
             bounds: PhantomData,

@@ -24,7 +24,7 @@
 //! person) runs in the requester's task under that environment's lock, never queued behind other
 //! environments or a pass; different environments deliver concurrently, the loop's too. Delivering
 //! one environment reads only what it needs: its vessels by key and index, the repositories its
-//! crews' scopes name by key, and the credential grants held from their watch.
+//! crews' scopes name by key, and the credential grants held since their last change.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +40,7 @@ use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_resources::{
     account_access::AccountChange,
     crew_sessions::{self, CrewSession, CrewState},
+    engine_records::Change,
     is_prepared_snapshot,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
@@ -105,9 +106,10 @@ pub(super) struct CredentialEvents {
     deliveries: StdMutex<Weak<Deliveries>>,
     /// Whether a controller over this state has made its start pass: from then it holds the grants.
     started: tokio::sync::watch::Sender<bool>,
-    /// The environments a request was answered for before this daemon had taken them up again
-    /// (#5559). What the request went on to send waits for that delivery.
-    owed: StdMutex<BTreeSet<String>>,
+    /// The environments a request was answered for while this daemon could not reach them: not taken
+    /// up again yet (#5559), their agent not answering, or a delivery over a link that had dropped.
+    /// What the request went on to send waits for that delivery. Each with why it is not made.
+    owed: StdMutex<BTreeMap<String, String>>,
 }
 
 impl CredentialEvents {
@@ -135,14 +137,16 @@ impl CredentialEvents {
     /// Delivers `environment` now, whatever its backoff, and answers how that went. It runs here,
     /// in the caller's task, waiting only for an earlier delivery to the same environment. Fails
     /// when no controller is built to deliver.
-    pub(super) async fn deliver(&self, environment: &str) -> Result<(), String> {
+    pub(super) async fn deliver(&self, environment: &str) -> Result<Delivery, String> {
         let deliveries = self.deliveries().ok_or_else(|| "the credential delivery controller is not running".to_string())?;
-        deliveries.request(environment).instrument(info_span!("credential_delivery.request_wait", environment)).await
+        let requested = deliveries.request(environment, Occasion::Request);
+        requested.instrument(info_span!("credential_delivery.request_wait", environment)).await?;
+        Ok(locked(&self.owed).get(environment).cloned().map_or(Delivery::Made, Delivery::Owed))
     }
 
     /// [`Self::deliver`], on a host with a credential store: a request that comes after a restart
     /// before the controller has made its start pass waits for it (#5559).
-    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<(), String> {
+    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<Delivery, String> {
         // The sender is held here, so the wait ends only once one has started.
         let _ = self.started.subscribe().wait_for(|started| *started).await;
         self.deliver(environment).await
@@ -152,23 +156,35 @@ impl CredentialEvents {
         self.deliveries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).upgrade()
     }
 
-    /// Delivers `environment` what a request answered before it was taken up again left owed
+    /// Delivers `environment` what a request answered while it could not be reached left owed
     /// (#5559), before a turn is given there: nothing where none is owed. Fails while it is still
-    /// to be taken up, and once where its delivery fails.
+    /// to be taken up or its agent does not answer, and once where its delivery fails.
     pub(super) async fn deliver_owed(&self, environment: &str) -> Result<(), String> {
         let Some(deliveries) = self.deliveries() else { return Ok(()) };
+        // Not tried while its agent is known not to answer: the next that finds it answering says so.
+        if locked(&self.owed).contains_key(environment) {
+            if let Some(silent) = deliveries.state.waits_for_agent(environment) {
+                return Err(format!("{silent}; its credentials are delivered before its turn"));
+            }
+        }
         // Owed until it is tried: one that fails is the controller's to retry, and holds no turn back for it.
-        if !locked(&self.owed).remove(environment) {
+        if locked(&self.owed).remove(environment).is_none() {
             return Ok(());
         }
-        deliveries.request(environment).instrument(info_span!("credential_delivery.owed", environment)).await?;
-        match locked(&self.owed).contains(environment) {
-            true => {
-                Err(format!("environment {environment} is not taken up on this host yet; its credentials are delivered before its turn"))
-            }
-            false => Ok(()),
+        deliveries.request(environment, Occasion::Owed).instrument(info_span!("credential_delivery.owed", environment)).await?;
+        match locked(&self.owed).get(environment) {
+            Some(why) => Err(format!("{why}; its credentials are delivered before its turn")),
+            None => Ok(()),
         }
     }
+}
+
+/// How a request to deliver an environment was answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Made,
+    /// Not made yet, for this reason: retried on its own, and tried before the next turn there.
+    Owed(String),
 }
 
 /// An environment's failing delivery: how many attempts in a row, and when the next timed one
@@ -200,6 +216,34 @@ enum Occasion {
     Event,
     /// Crew operations or a person asked, and are told how it went.
     Request,
+    /// A turn is due where an earlier request was answered with its delivery owed.
+    Owed,
+}
+
+impl Occasion {
+    /// Whether someone waits for the answer.
+    fn asked(self) -> bool {
+        matches!(self, Self::Request | Self::Owed)
+    }
+}
+
+/// Why an environment's delivery failed.
+enum Fault {
+    /// Its crews' requirements contradict each other: no retry fixes it.
+    Conflict,
+    /// Something outside the environment.
+    Elsewhere,
+    /// Delivering into the environment.
+    Inside,
+}
+
+/// Whether an environment whose delivery failed answers.
+enum Answers {
+    Yes,
+    /// It runs, as far as its provider knows, and its agent does not answer.
+    No(String),
+    /// No provider made it, or its backing is gone: there is nothing to wait for.
+    Moot,
 }
 
 /// One environment's wanted delivery, from the crews standing on it.
@@ -235,9 +279,19 @@ pub(super) struct Deliveries {
     delivered: StdMutex<BTreeMap<String, u64>>,
     sequence: AtomicU64,
     every_in_flight: std::sync::atomic::AtomicUsize,
-    /// The credential grants by name, as the start's reading or their watch last left them; none
-    /// while neither holds them current, as when the watch is closed.
-    grants: AsyncMutex<Option<BTreeMap<String, CredentialGrantSpec>>>,
+    /// The credential grants, which no index finds by what they select: read whole once after each
+    /// change to one, so a delivery reads no whole kind.
+    grants: StdMutex<HeldGrants>,
+}
+
+/// The credential grants a delivery read, for the ones after it until a grant changes.
+#[derive(Default)]
+struct HeldGrants {
+    read: Option<Arc<Vec<CredentialGrantSpec>>>,
+    /// Whether changes to them are watched: none are held otherwise.
+    watched: bool,
+    /// How often they have changed: a reading one overtook is not held.
+    changes: u64,
 }
 
 fn locked<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -256,7 +310,11 @@ pub(super) struct CredentialDelivery {
     login_retry_at: Option<tokio::time::Instant>,
     /// The refresh failures last told to the attention reconciler.
     told: Vec<(String, Option<String>, bool)>,
+    /// What records its events, until it is dropped.
+    sources: tokio::task::JoinSet<()>,
 }
+
+type RecordChanges = stream::BoxStream<'static, Result<Change, ResourceError>>;
 
 impl CredentialDelivery {
     /// The controller over `state`'s credential store; none without one. Requests reach its
@@ -275,7 +333,7 @@ impl CredentialDelivery {
             delivered: StdMutex::default(),
             sequence: AtomicU64::new(0),
             every_in_flight: std::sync::atomic::AtomicUsize::new(0),
-            grants: AsyncMutex::new(None),
+            grants: StdMutex::default(),
         });
         *locked(&events.deliveries) = Arc::downgrade(&deliveries);
         Some(Self {
@@ -287,49 +345,47 @@ impl CredentialDelivery {
             codex_failure: None,
             login_retry_at: None,
             told: Vec::new(),
+            sources: tokio::task::JoinSet::new(),
         })
     }
 
     /// The start pass: delivers every environment some vessel stands on or this daemon delivered
     /// to, adopting running crews' GitHub App tokens again, and tells refresh failures.
     pub(super) async fn start(&mut self) -> Result<(), String> {
-        // The start's one reading of the grants; their watch keeps them current from `run`.
-        match self.deliveries.list_grants().await {
-            Ok(listed) => *self.deliveries.grants.lock().await = Some(listed),
-            Err(error) => warn!(%error, "credential delivery could not read the credential grants; their watch reads them when it opens"),
-        }
+        // Opened before the pass reads what they watch, so a change after it is delivered. Which
+        // changes were missed is not known: every environment is delivered for them.
+        self.watch::<Project>(|pending, name| match name {
+            Some(name) => drop(pending.projects.insert(name.to_owned())),
+            None => pending.all = true,
+        })
+        .await;
+        self.watch::<CredentialSpec>(|pending, _| pending.definitions = true).await;
+        let grants = self.state.daemon.resource_reads().listed::<CredentialGrant>();
+        let opened = grants.record_changes(&self.namespace).await;
+        self.deliveries.grants_changed(opened.is_ok());
+        self.sources.spawn(inherit(watch_grants(grants, opened, Arc::clone(&self.deliveries))));
         let result = self.deliveries.deliver_every(Occasion::TakenUp).instrument(info_span!("credential_delivery.start")).await;
         self.tell_refresh_failures().await;
         self.events.started.send_replace(true);
         result
     }
 
+    /// Records each change to an `R` from now, for as long as the controller lasts.
+    async fn watch<R: flotilla_resources::Resource>(&mut self, record: Record) {
+        let records = self.state.daemon.resource_reads().listed::<R>();
+        let opened = records.record_changes(&self.namespace).await;
+        self.sources.spawn(inherit(watch_named(records, opened, self.namespace.clone(), Arc::clone(&self.events), record)));
+    }
+
     /// Runs on events and the next deadline, after [`CredentialDelivery::start`]. Requests do not
     /// come through here: they deliver in their own tasks and record their cards for the next
     /// pass, which coalesces everything recorded since the last.
     pub(super) async fn run(mut self, metrics: Arc<flotilla_store::load_metrics::ControllerLoadMetrics>) {
-        let mut sources = tokio::task::JoinSet::new();
+        let mut sources = std::mem::take(&mut self.sources);
         let reads = self.state.daemon.resource_reads();
         // Each source's reads count for delivery.
         sources.spawn(inherit(watch_sessions(self.state.daemon.lifecycle_reads(), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_environments(Arc::clone(&self.state), Arc::clone(&self.events))));
-        sources.spawn(inherit(watch_named::<Project>(
-            reads.listed(),
-            self.namespace.clone(),
-            Arc::clone(&self.events),
-            |pending, name| {
-                pending.projects.insert(name.to_owned());
-            },
-        )));
-        sources.spawn(inherit(watch_named::<CredentialSpec>(
-            reads.listed(),
-            self.namespace.clone(),
-            Arc::clone(&self.events),
-            |pending, _| {
-                pending.definitions = true;
-            },
-        )));
-        sources.spawn(inherit(watch_grants(reads.listed(), Arc::clone(&self.deliveries))));
         sources.spawn(inherit(watch_bindings(Arc::clone(&self.state), self.namespace.clone(), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_fulfilment_kinds(reads.listed(), self.namespace.clone(), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_image_builds(Arc::clone(&self.state), Arc::clone(&self.events))));
@@ -489,12 +545,12 @@ impl CredentialDelivery {
 impl Deliveries {
     /// A request to deliver `environment` now, whatever its backoff, run in the requester's task.
     /// Its cards follow what was delivered at the loop's next pass.
-    async fn request(&self, environment: &str) -> Result<(), String> {
+    async fn request(&self, environment: &str, occasion: Occasion) -> Result<(), String> {
         let started = tokio::time::Instant::now();
         self.metrics.wakes.increment();
         self.metrics.woke(environment);
         locked(&self.failures).remove(environment);
-        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, Occasion::Request)).await;
+        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, occasion)).await;
         self.metrics.reconcile.record(started.elapsed());
         if result.is_err() {
             self.metrics.failures.increment();
@@ -570,6 +626,21 @@ impl Deliveries {
                 }
             };
             let delivered = self.deliver_environment(environment, wanted, occasion).await;
+            // A person or a crew waits on a request: one that finds the link down is answered, and owed.
+            let mut owed = None;
+            if let Err((error, Fault::Inside)) = &delivered {
+                if occasion.asked() {
+                    owed = match self.answers(environment).await {
+                        Answers::No(reason) => {
+                            self.state.agent_silent(&flotilla_protocol::EnvironmentId::new(environment), &reason);
+                            Some(reason)
+                        }
+                        // The link is back. What was owed and fails over it is the controller's to retry.
+                        Answers::Yes if occasion == Occasion::Request => Some(error.clone()),
+                        Answers::Yes | Answers::Moot => None,
+                    };
+                }
+            }
             let number = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
             let mut numbers = locked(&self.delivered);
             if self.every_in_flight.load(Ordering::SeqCst) > 0 {
@@ -583,9 +654,12 @@ impl Deliveries {
                     }
                     Ok(())
                 }
-                Err((error, retryable)) => {
-                    self.fail(environment, &error, retryable);
-                    Err(error)
+                Err((error, fault)) => {
+                    self.fail(environment, &error, !matches!(fault, Fault::Conflict));
+                    let Some(reason) = owed else { return Err(error) };
+                    info!(%environment, %reason, "a request's credentials are owed, and delivered before the next turn there");
+                    locked(&self.events.owed).insert(environment.to_owned(), reason);
+                    Ok(())
                 }
             }
         }
@@ -599,6 +673,27 @@ impl Deliveries {
         result
     }
 
+    /// Whether `environment`, into which a delivery failed, answers now: its agent's link is
+    /// restored where it dropped.
+    async fn answers(&self, environment: &str) -> Answers {
+        let made = match self.state.environment(environment).await {
+            Ok(found) => found.is_some_and(|found| found.spec.docker.is_some() || found.spec.cloud_sandbox.is_some()),
+            Err(_) => false,
+        };
+        if !made {
+            return Answers::Moot;
+        }
+        let ready = match self.state.vessel_agent(environment, None).await {
+            Ok(agent) => agent.ready().await.map_err(String::from),
+            Err(error) => Err(error),
+        };
+        let Err(reason) = ready else { return Answers::Yes };
+        match super::environments::backing_gone_now(&self.state, environment).await {
+            Some(_) => Answers::Moot,
+            None => Answers::No(reason),
+        }
+    }
+
     fn fail(&self, environment: &str, error: &str, retryable: bool) {
         let mut failures = locked(&self.failures);
         let attempts = failures.get(environment).map_or(0, |failure| failure.attempts).saturating_add(1);
@@ -607,9 +702,9 @@ impl Deliveries {
         failures.insert(environment.to_owned(), failure);
     }
 
-    async fn deliver_environment(&self, environment: &str, wanted: Wanted, occasion: Occasion) -> Result<(), (String, bool)> {
+    async fn deliver_environment(&self, environment: &str, wanted: Wanted, occasion: Occasion) -> Result<(), (String, Fault)> {
         if let Some(conflict) = wanted.conflict {
-            return Err((conflict, false));
+            return Err((conflict, Fault::Conflict));
         }
         let Wanted { granted, running, scopes, live_scopes, permissions, .. } = wanted;
         let permissions = permissions.into_iter().filter_map(|(name, value)| value.map(|value| (name, value))).collect();
@@ -621,11 +716,11 @@ impl Deliveries {
             Some(runner) => runner,
             None => {
                 let found = self.state.environment(environment).await;
-                let found = found.map_err(|error| (format!("read environment {environment}: {error}"), true))?;
+                let found = found.map_err(|error| (format!("read environment {environment}: {error}"), Fault::Elsewhere))?;
                 // A live record not registered here has yet to be made or taken up, which names it again.
                 let live = found.filter(|found| !found.reading.ended());
                 return match live {
-                    Some(_) if occasion != Occasion::Request => {
+                    Some(_) if !occasion.asked() => {
                         debug!(%environment, "an environment not registered here yet has its credentials delivered once it is");
                         Ok(())
                     }
@@ -634,18 +729,19 @@ impl Deliveries {
                     // ([`CredentialEvents::deliver_owed`]).
                     Some(found) if found.spec.docker.is_some() || found.spec.cloud_sandbox.is_some() => {
                         info!(%environment, "a request's credentials are delivered once its environment is taken up again");
-                        locked(&self.events.owed).insert(environment.to_owned());
+                        let why = format!("environment {environment} is not taken up again yet");
+                        locked(&self.events.owed).insert(environment.to_owned(), why);
                         Ok(())
                     }
                     // The environment and its filesystem are gone: forget its registrations and material.
                     // Nothing is left to deliver there, so nothing is owed.
                     _ if running.is_empty() => {
                         locked(&self.events.owed).remove(environment);
-                        self.store.forget_environment(environment).await.map_err(|error| (error, true))
+                        self.store.forget_environment(environment).await.map_err(|error| (error, Fault::Elsewhere))
                     }
                     _ => {
                         locked(&self.events.owed).remove(environment);
-                        Err((format!("command runner unavailable for credential delivery to environment {environment}"), true))
+                        Err((format!("command runner unavailable for credential delivery to environment {environment}"), Fault::Elsewhere))
                     }
                 };
             }
@@ -655,19 +751,21 @@ impl Deliveries {
                 self.store
                     .adopt_github_app_deliveries_with_permissions(environment, &running, &scopes, &permissions, runner.clone())
                     .await
-                    .map_err(|error| (format!("mint work credentials for environment {environment}: {}", error.message), true))?;
+                    .map_err(|error| {
+                        (format!("mint work credentials for environment {environment}: {}", error.message), Fault::Elsewhere)
+                    })?;
             }
             self.store.set_github_app_scopes(environment, &live_scopes).await;
         }
         self.store
             .reconcile_work_delivery_with_permissions(environment, &granted, &running, &scopes, &permissions, runner)
             .await
-            .map_err(|error| (format!("reconcile work credentials for environment {environment}: {error}"), true))?;
+            .map_err(|error| (format!("reconcile work credentials for environment {environment}: {error}"), Fault::Inside))?;
         // Beside the code tokens just delivered, the issues-only tokens of their crews' trackers.
         self.store
             .set_github_app_issue_trackers(environment, &live_scopes)
             .await
-            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), true))?;
+            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), Fault::Elsewhere))?;
         locked(&self.events.owed).remove(environment);
         Ok(())
     }
@@ -689,11 +787,11 @@ impl Deliveries {
             warn!(%vessel, %convoy, %convoy_home, "credential delivery: the vessel's convoy record is missing; its credentials are left out");
             self.metrics.skipped.increment();
         }
-        // The repositories the crews' scopes name, each read by its key, and the grants as held.
+        // The repositories the crews' scopes name, each read by its key, and the grants.
         let scoped =
             vessels.iter().flat_map(|vessel| vessel.requirement.credential_scopes.values().flatten()).collect::<BTreeSet<&RepositoryKey>>();
         let (grants, unread, repository_trust) = if vessels.iter().all(|vessel| vessel.requirement.credential_scopes.is_empty()) {
-            (Vec::new(), Vec::new(), BTreeMap::new())
+            (Arc::default(), Vec::new(), BTreeMap::new())
         } else {
             let grants = self.grants().await?;
             let unread = self.state.daemon.resource_reads().keyed::<CredentialGrant>().unreadable().await;
@@ -790,28 +888,30 @@ impl Deliveries {
         Ok(wanted)
     }
 
-    /// The credential grants as held. None held (the watch not open, and no start reading) fails
-    /// the delivery, which its environment's backoff retries: no stale grants, no scan.
-    async fn grants(&self) -> Result<Vec<CredentialGrantSpec>, String> {
-        let held = self.grants.lock().await;
-        let held = held
-            .as_ref()
-            .ok_or_else(|| "credential grants are not held: the credential grant watch is not open; delivery retries".to_string())?;
-        Ok(held.values().cloned().collect())
+    /// The credential grants, as every home's records read since the last change to one. A failure
+    /// fails the delivery, which its environment's backoff retries.
+    async fn grants(&self) -> Result<Arc<Vec<CredentialGrantSpec>>, String> {
+        let changes = {
+            let held = locked(&self.grants);
+            if let Some(read) = &held.read {
+                return Ok(Arc::clone(read));
+            }
+            held.changes
+        };
+        let listed = self.state.daemon.resource_reads().listed::<CredentialGrant>().listed(&self.namespace).await;
+        let listed = listed.map_err(|error| format!("list credential grants: {error}"))?;
+        let read = Arc::new(listed.into_iter().map(|grant| grant.object.spec).collect::<Vec<_>>());
+        let mut held = locked(&self.grants);
+        if held.watched && held.changes == changes {
+            held.read = Some(Arc::clone(&read));
+        }
+        Ok(read)
     }
 
-    async fn list_grants(&self) -> Result<BTreeMap<String, CredentialGrantSpec>, String> {
-        Ok(self
-            .state
-            .daemon
-            .resource_reads()
-            .listed::<CredentialGrant>()
-            .listed(&self.namespace)
-            .await
-            .map_err(|error| format!("list credential grants: {error}"))?
-            .into_iter()
-            .map(|grant| (grant.object.metadata.name, grant.object.spec))
-            .collect())
+    /// Lets go of the grants held: one may have changed.
+    fn grants_changed(&self, watched: bool) {
+        let mut held = locked(&self.grants);
+        *held = HeldGrants { read: None, watched, changes: held.changes + 1 };
     }
 }
 
@@ -825,67 +925,42 @@ fn joined(results: Vec<Result<(), String>>) -> Result<(), String> {
     }
 }
 
-/// Keeps the held credential grants in step with their changes, local or replicated, and wakes a
-/// redelivery of every environment for each. The grants are read whole once each time the watch
-/// opens, as it may have missed changes; each change after is applied by its name. While the
-/// watch is closed none are held, and it is reopened at a capped backoff for as long as it runs.
-async fn watch_grants(grants: Arc<dyn KindListed<CredentialGrant>>, deliveries: Arc<Deliveries>) {
+/// Lets go of the held credential grants at each change to one, local or replicated, and wakes a
+/// redelivery of every environment: from the watch `opened`, then from one of its own each time that
+/// ends, at a capped backoff for as long as it runs.
+async fn watch_grants(
+    grants: Arc<dyn KindListed<CredentialGrant>>,
+    opened: Result<RecordChanges, ResourceError>,
+    deliveries: Arc<Deliveries>,
+) {
+    let changed = || {
+        deliveries.grants_changed(true);
+        deliveries.events.record(|pending| pending.definitions = true);
+    };
+    let mut opened = Some(opened);
     let mut failures = 0_u32;
-    // The grants as the watch last saw them, so reopening wakes deliveries only for a change.
-    let mut seen = deliveries.grants.lock().await.clone();
     loop {
-        match grants.watch(&deliveries.namespace).await {
+        let changes = match opened.take() {
+            Some(opened) => opened,
+            None => grants.record_changes(&deliveries.namespace).await.inspect(|_| changed()),
+        };
+        match changes {
+            // One that could not say what changed may have missed a grant's.
             Ok(mut changes) => {
-                // Opened after the reading below could miss nothing: the watch holds what follows.
-                match deliveries.list_grants().await {
-                    Ok(listed) => {
-                        let changed = seen.as_ref() != Some(&listed);
-                        seen = Some(listed.clone());
-                        *deliveries.grants.lock().await = Some(listed);
-                        if changed {
-                            deliveries.events.record(|pending| pending.definitions = true);
-                        }
-                    }
-                    Err(error) => {
-                        // Without a reading the watch cannot keep grants current: reopen it.
-                        warn!(%error, "credential delivery could not read the credential grants; reopening their watch");
-                        failures = failures.saturating_add(1);
-                        tokio::time::sleep(RETRY_INITIAL.min(Duration::from_secs(u64::from(failures)))).await;
-                        continue;
-                    }
-                }
                 while let Some(change) = changes.next().await {
-                    let change = match change {
-                        Ok(change) => change,
-                        Err(error) => {
-                            debug!(%error, "credential delivery grant watch failed");
-                            break;
-                        }
-                    };
-                    failures = 0;
-                    let held = seen.get_or_insert_default();
-                    match change {
-                        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
-                            held.insert(read.object.metadata.name, read.object.spec);
-                        }
-                        ReadWatchEvent::Deleted(read) => {
-                            held.remove(&read.object.metadata.name);
-                        }
-                        ReadWatchEvent::DeletedByName { tombstone, .. } => {
-                            held.remove(&tombstone.name);
-                        }
+                    if let Err(error) = change {
+                        debug!(%error, "credential delivery grant watch could not say what changed");
                     }
-                    *deliveries.grants.lock().await = Some(held.clone());
-                    deliveries.events.record(|pending| pending.definitions = true);
+                    failures = 0;
+                    changed();
                 }
             }
             Err(error) => debug!(%error, "credential delivery grant watch did not open"),
         }
-        // Closed, changes go unseen: hold no grants until the watch reopens and reads them.
-        *deliveries.grants.lock().await = None;
+        deliveries.grants_changed(false);
         failures = failures.saturating_add(1);
         if failures == WATCH_RETRY_LIMIT {
-            warn!(failures, "credential delivery keeps failing to watch credential grants; deliveries needing them fail until it opens");
+            warn!(failures, "credential delivery keeps failing to watch credential grants; each delivery reads them until it opens");
         }
         tokio::time::sleep(RETRY_INITIAL.min(Duration::from_secs(u64::from(failures)))).await;
     }
@@ -1052,7 +1127,7 @@ async fn watch_fulfilment_kinds(kinds: Arc<dyn KindListed<FulfilmentKind>>, name
                 while let Some(change) = changes.next().await {
                     let changed = match change {
                         // A snapshot is never a card's kind.
-                        Ok(ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read))
+                        Ok(ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read))
                             if is_prepared_snapshot(&read.object.metadata.labels, PLACEMENT_SNAPSHOT_KIND) =>
                         {
                             None
@@ -1062,12 +1137,8 @@ async fn watch_fulfilment_kinds(kinds: Arc<dyn KindListed<FulfilmentKind>>, name
                             let name = read.object.metadata.name;
                             held.insert(name.clone(), now.clone()).is_none_or(|before| before != now).then_some(name)
                         }
-                        Ok(ReadWatchEvent::Deleted(read)) => {
-                            let name = read.object.metadata.name;
-                            held.remove(&name).map(|_| name)
-                        }
                         // Only a kind held is a live kind: an unheld name is a snapshot's.
-                        Ok(ReadWatchEvent::DeletedByName { tombstone, .. }) => held.remove(&tombstone.name).map(|_| tombstone.name),
+                        Ok(ReadWatchEvent::Deleted { tombstone, .. }) => held.remove(&tombstone.name).map(|_| tombstone.name),
                         Err(error) => {
                             debug!(%error, "credential delivery fulfilment kind watch failed");
                             break;
@@ -1117,34 +1188,41 @@ async fn watch_image_builds(state: Arc<ControllerRuntimeState>, events: Arc<Cred
     }
 }
 
-/// Records each change to an `R`, local or replicated, by its name.
+/// What a change to the named record leaves for the next pass; to no name, that changes were missed.
+type Record = fn(&mut Pending, Option<&str>);
+
+/// Records each change to an `R`, local or replicated, by its name: from the watch `opened`, then
+/// from one of its own each time that ends.
 async fn watch_named<R: flotilla_resources::Resource>(
     records: Arc<dyn KindListed<R>>,
+    opened: Result<RecordChanges, ResourceError>,
     namespace: String,
     events: Arc<CredentialEvents>,
-    record: fn(&mut Pending, &str),
+    record: Record,
 ) {
+    let mut opened = Some(opened);
     let mut failures = 0_u32;
     loop {
-        match records.watch(&namespace).await {
+        let changes = match opened.take() {
+            Some(opened) => opened,
+            None => records.record_changes(&namespace).await,
+        };
+        match changes {
             Ok(mut changes) => {
+                if failures > 0 {
+                    events.record(|pending| record(pending, None));
+                }
                 while let Some(change) = changes.next().await {
                     match change {
-                        Ok(change) => {
-                            failures = 0;
-                            let name = match &change {
-                                ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read) => {
-                                    read.object.metadata.name.as_str()
-                                }
-                                ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name.as_str(),
-                            };
-                            events.record(|pending| record(pending, name));
-                        }
+                        Ok(change) => events.record(|pending| record(pending, Some(&change.name))),
+                        Err(ResourceError::WatchExpired { .. }) => events.record(|pending| record(pending, None)),
+                        // The watch keeps its place, and reads on at the store's next commit.
                         Err(error) => {
-                            debug!(kind = R::API_PATHS.kind, %error, "credential delivery watch failed");
-                            break;
+                            debug!(kind = R::API_PATHS.kind, %error, "credential delivery watch could not read what changed");
+                            continue;
                         }
                     }
+                    failures = 0;
                 }
             }
             Err(error) => debug!(kind = R::API_PATHS.kind, %error, "credential delivery watch did not open"),

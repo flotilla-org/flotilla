@@ -185,8 +185,13 @@ impl<'a> ConvoyName<'a> {
             return Ok(reads.convoys()?.newest_holding(self.name, None)?.map(|launch| launch.project));
         }
         // A launch's name is placed by its record, read by name: no launch is read by its role.
-        let copies = self.named_copies(reads)?;
-        self.placed_among(&copies.iter().map(ConvoyIdentity::of).collect::<Vec<_>>())
+        // One that does not read places it nowhere: reading it says why.
+        let copies = reads.convoys()?.copies(self.name)?;
+        let identities = copies.iter().filter_map(|copy| {
+            let read = copy.read.as_ref()?;
+            Some(ConvoyIdentity { record: &copy.name, role: None, project: Some(&read.project), terminal: !read.open })
+        });
+        self.placed_among(&identities.collect::<Vec<_>>())
     }
 
     /// [`Self::placed`] over rows already read: the project this name names its role in, from the
@@ -308,24 +313,24 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     use flotilla_schema::Described;
     const PROJECTS: &str = flotilla_resources::Project::API_PATHS.plural;
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Project,
+        kind: flotilla_address::Kind::Project.token(),
         table: PROJECTS,
-        address: |document| flotilla_address::Address::project(document["metadata"]["name"].as_str()?).ok(),
+        address: |document| flotilla_address::Address::project(&document("metadata.name")?).ok(),
         described: &[Described::Role { column: "spec.display_name", role: "caption" }],
         parent: None,
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Convoy,
+        kind: flotilla_address::Kind::Convoy.token(),
         table: CONVOYS,
-        address: |row| row["address"].as_str()?.parse().ok(),
+        address: |row| row("address")?.parse().ok(),
         // The table's own description marks its columns.
         described: &[],
         parent: None,
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Vessel,
+        kind: flotilla_address::Kind::Vessel.token(),
         table: VESSELS,
-        address: |row| row["address"].as_str()?.parse().ok(),
+        address: |row| row("address")?.parse().ok(),
         // The table's own description marks its columns.
         described: &[],
         parent: Some("convoy"),
@@ -333,13 +338,13 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     // The fleet's dispatch weights (#4783): its `fleet` record is the fleet's, edited by the
     // `fleet.*` verbs. Another record of the kind is no fleet's and has no address.
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Fleet,
+        kind: flotilla_address::Kind::Fleet.token(),
         table: flotilla_resources::DispatchWeights::API_PATHS.plural,
         address: |document| {
-            if document["metadata"]["name"].as_str()? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {
+            if document("metadata.name")? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {
                 return None;
             }
-            flotilla_address::Address::fleet(document["metadata"]["namespace"].as_str()?).ok()
+            flotilla_address::Address::fleet(&document("metadata.namespace")?).ok()
         },
         described: &[],
         parent: None,

@@ -32,7 +32,7 @@ use crate::{
     line::now,
     shared::log_predates_changes,
     table_store::{Read, Store},
-    LogOptions, SqliteLog, StoreError, MAX_PAGE,
+    SharedOptions, SqliteLog, StoreError, MAX_PAGE,
 };
 
 /// Entries one write of the new log takes, and one read of either.
@@ -261,7 +261,7 @@ pub fn settle<'a>(
         if !old.exists() {
             // A host that never kept the old store: no older build may begin an empty one here. The
             // log is begun first, so that a marker always names one that is there.
-            SqliteLog::open(new, LogOptions::default())?.close()?;
+            SqliteLog::open(new, SharedOptions::default())?.close()?;
             mark(old, new)?;
         }
         return Ok(None);
@@ -323,7 +323,7 @@ pub fn settle<'a>(
 /// Whether the log at `new` holds more of any home than the store at `old`.
 fn ahead(new: &Path, old: &Path, kinds: &KindRegistry) -> Result<bool, MoveError> {
     let held = Store::inspect(old, kinds.clone())?.positions()?;
-    let log = SqliteLog::open(new, LogOptions::default())?;
+    let log = SqliteLog::open(new, SharedOptions::default())?;
     Ok(log.logs()?.iter().any(|info| info.next > held.get(&info.name).copied().unwrap_or(0) + 1))
 }
 
@@ -349,7 +349,7 @@ fn copy_timed(old: &Path, new: &Path, kinds: &KindRegistry, steps: &mut Steps<'_
     let codec = Codec::new(kinds);
     {
         let mut read = store.read()?;
-        let log = SqliteLog::open(new, LogOptions::default())?;
+        let log = SqliteLog::open(new, SharedOptions::default())?;
         for home in &homes {
             let position = positions.get(home).copied().unwrap_or(0);
             moved.logs.push(write_log(&mut read, &log, &codec, home, position, heard.get(home).copied())?);
@@ -360,7 +360,7 @@ fn copy_timed(old: &Path, new: &Path, kinds: &KindRegistry, steps: &mut Steps<'_
     {
         let mut read = store.read()?;
         let mut found = Found { named: Vec::new(), count: 0 };
-        let log = SqliteLog::open(new, LogOptions::default())?;
+        let log = SqliteLog::open(new, SharedOptions::default())?;
         let mut state = MemoryState::new(kinds);
         start_logs(&log, &mut state, PageLimit::default()).map_err(StoreError::from)?;
         for home in &homes {
@@ -481,7 +481,7 @@ fn write_log(
         for (kind, (mut records, deleted)) in kinds {
             records.sort_by(|left, right| left.record.name.cmp(&right.record.name));
             let deleted = deleted.iter().map(|(name, position)| (name.as_str(), *position));
-            parts.push(codec.write(kind, &records, deleted).map_err(StoreError::from)?);
+            parts.push(codec.write(kind, records, deleted).map_err(StoreError::from)?);
         }
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));
         write(vec![LogStep::Replace(FullCopy { log: home.to_owned(), position, saved_at: now(), parts, documents, carried: Vec::new() })])?;
@@ -543,7 +543,7 @@ fn compare_log(
                     None => Some("the record is missing"),
                     Some(new) if new.record.rows != held.record.rows => Some("the record's rows"),
                     Some(new) if new.record != held.record => Some("the record's position, creation or cause"),
-                    Some(new) if *new != *held => Some("whether the record is unread, or what of it this build does not know"),
+                    Some(new) if new != *held => Some("whether the record is unread, or what of it this build does not know"),
                     Some(_) => None,
                 };
                 if let Some(what) = what {

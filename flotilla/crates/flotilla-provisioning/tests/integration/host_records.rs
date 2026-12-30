@@ -501,6 +501,48 @@ async fn the_planners_read_a_host_by_name_and_hear_its_changes() {
     assert_eq!(cap(), None);
 }
 
+// Behaviour (#5506): a home that had gone silent and is heard from again tells the port's followers
+// of its hosts, though it wrote nothing: they are ready again. Hearing from one that was not silent
+// tells of nothing.
+#[tokio::test(start_paused = true)]
+async fn a_silent_homes_hosts_are_told_when_it_is_heard_from_again() {
+    use flotilla_provisioning_testkit::replicate_home_at;
+    use flotilla_resources::{host_records::HostRecords, lifecycle_reads::RecordChange};
+    let open = |directory: &tempfile::TempDir, home: &str| {
+        let mut kinds = flotilla_schema::KindRegistry::new();
+        flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
+        Arc::new(Service::open(&directory.path().join("decided.sqlite"), home, kinds).expect("store"))
+    };
+    let (here_dir, there_dir) = (tempfile::tempdir().expect("temp dir"), tempfile::tempdir().expect("temp dir"));
+    let (here, there) = (open(&here_dir, "alpha"), open(&there_dir, "beta"));
+    let start = flotilla_resources::clock::now();
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start));
+    let at = |seconds: i64| start + chrono::Duration::seconds(seconds);
+    let written = EngineHosts::open(Arc::clone(&there), "b1".into(), Arc::clone(&clock) as Arc<dyn Clock>).expect("open");
+    let spec = HostSpec { display_name: "feta".into(), ..HostSpec::default() };
+    let host = written.apply("b1", None, &BTreeMap::new(), &BTreeMap::new(), &spec).await.expect("apply");
+    written.set_status("b1", host.version, &HostStatus::default()).await.expect("observe");
+    replicate_home_at(&there, "beta", &here, at(0));
+
+    let records = Arc::new(EngineHosts::open(Arc::clone(&here), "kiwi".into(), Arc::clone(&clock) as Arc<dyn Clock>).expect("open"));
+    let _following = records.follow().expect("follow");
+    let mut changes = HostRecords::changes(records.as_ref());
+    let host = || HostRecords::get(records.as_ref(), "b1").expect("read").expect("held");
+    assert!(!host().here && host().status.is_some_and(|status| status.ready));
+    assert!(host().silent_at().is_some_and(|silent| silent > at(60) && silent < at(61)), "{:?}", host().silent_at());
+
+    clock.set(at(30));
+    replicate_home_at(&there, "beta", &here, at(30));
+    let quiet = tokio::time::timeout(std::time::Duration::from_secs(5), changes.recv()).await;
+    assert!(quiet.is_err(), "it was not silent: {quiet:?}");
+
+    clock.set(at(200));
+    assert!(host().status.is_some_and(|status| !status.ready), "silent");
+    replicate_home_at(&there, "beta", &here, at(200));
+    assert_eq!(heard(&mut changes).await, RecordChange::Changed { name: "b1".into(), home: "beta".into() });
+    assert!(host().status.is_some_and(|status| status.ready), "ready again");
+}
+
 /// The next Host change the port tells, within a virtual minute: one that never comes fails the
 /// test rather than hanging it.
 async fn heard(

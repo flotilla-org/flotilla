@@ -1,9 +1,10 @@
 //! Lenient input: short forms, URLs, hosts and mixed case, resolved to the
 //! canonical form (ADR 0066 §4). Only the result is ever stored or printed.
 
+use rigging_address::{decode_lenient, Qualifier};
+
 use crate::{
-    address::{normalise_usage, OF},
-    encoding::decode_lenient,
+    address::normalise_usage,
     forge::{forge_by_host, forge_by_id},
     Address, Error, Forge, ForgeLookup, Kind,
 };
@@ -51,12 +52,12 @@ fn resolve_segments(input: &str, forges: &dyn ForgeLookup) -> Result<Address, Er
     let mut segments = Vec::new();
     let mut of = None;
     for raw in input.split('/') {
-        let (token, encoded) = raw.split_once(':').ok_or_else(|| Error::MalformedSegment(raw.to_string()))?;
+        let (token, encoded) = raw.split_once(':').ok_or_else(|| rigging_address::Error::MalformedSegment(raw.to_string()))?;
         let value = decode_lenient(encoded)?;
         if of.is_some() {
             return Err(Error::OfNotLast);
         }
-        if token == OF {
+        if Qualifier::read(token).is_some() {
             of = Some(value);
         } else {
             segments.push((token.to_ascii_lowercase().parse::<Kind>()?, value));

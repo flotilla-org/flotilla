@@ -482,7 +482,7 @@ impl std::fmt::Display for EnvironmentTermination {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let cause = match self.cause {
             EnvironmentExitCause::CgroupOom => "killed: out of memory (container cgroup)",
-            EnvironmentExitCause::HostOomd => "killed: out of memory (host oomd)",
+            EnvironmentExitCause::HostOomd => "killed: out of memory (systemd-oomd on its host)",
             EnvironmentExitCause::KernelOom => "killed: out of memory (host kernel OOM)",
             EnvironmentExitCause::Signal => "killed by signal (cause unknown)",
             EnvironmentExitCause::NonzeroExit => "container exited unsuccessfully",

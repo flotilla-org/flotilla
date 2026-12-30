@@ -64,6 +64,11 @@ enum Seen {
 }
 
 impl TypedText {
+    /// Whether a prompt came with its text.
+    pub fn taken_up(&self) -> bool {
+        self.seen() == Seen::TakenUp
+    }
+
     fn seen(&self) -> Seen {
         *self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -92,25 +97,32 @@ pub fn lines(text: &str) -> Vec<String> {
     plain.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
 }
 
-/// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds: whole
-/// lines of it, the longest turn that fits, and of equal ones the first. Codex may have joined them
-/// in any order, and with a person's.
-fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
-    let mut awaited: Vec<_> = typed.iter().filter(|turn| turn.seen() != Seen::TakenUp).collect();
-    awaited.iter().for_each(|turn| turn.see(Seen::Awaited));
+/// Which of `turns`, each its [`lines`] in each framing it may have been typed in, the prompt `text`
+/// holds, by their indexes: whole lines of it, the longest turn that fits, and of equal ones the first.
+/// Codex may have joined them in any order, and with a person's.
+pub fn held_in(text: &str, turns: &[&[Vec<String>]]) -> Vec<usize> {
     let prompt = lines(text);
     let mut rest = prompt.as_slice();
+    let mut held = Vec::new();
     while !rest.is_empty() {
-        let fits = |turn: &std::sync::Arc<TypedText>| {
-            turn.spellings.iter().filter(|lines| !lines.is_empty() && rest.starts_with(lines)).map(Vec::len).max()
-        };
-        let held = (0..awaited.len()).rev().filter_map(|index| Some((index, fits(awaited[index])?))).max_by_key(|(_, lines)| *lines);
-        let read = held.map_or(1, |(index, lines)| {
-            awaited.remove(index).see(Seen::TakenUp);
+        let fits = |turn: usize| turns[turn].iter().filter(|lines| !lines.is_empty() && rest.starts_with(lines)).map(Vec::len).max();
+        let untaken = (0..turns.len()).rev().filter(|turn| !held.contains(turn));
+        let longest = untaken.filter_map(|turn| Some((turn, fits(turn)?))).max_by_key(|(_, lines)| *lines);
+        let read = longest.map_or(1, |(turn, lines)| {
+            held.push(turn);
             lines
         });
         rest = &rest[read..];
     }
+    held
+}
+
+/// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds.
+fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
+    let awaited: Vec<_> = typed.iter().filter(|turn| turn.seen() != Seen::TakenUp).collect();
+    awaited.iter().for_each(|turn| turn.see(Seen::Awaited));
+    let spellings: Vec<_> = awaited.iter().map(|turn| turn.spellings.as_slice()).collect();
+    held_in(text, &spellings).into_iter().for_each(|turn| awaited[turn].see(Seen::TakenUp));
 }
 
 /// What an agent had yet to finish as a turn was submitted to it.
@@ -182,8 +194,10 @@ impl CrewProgress {
         waiting: Option<u64>,
         typed: std::sync::Arc<TypedText>,
     ) -> Submission {
-        // Those of a launch from before this daemon were not heard here.
-        let brief_unheard = self.unheard(agent) && briefed.is_some_and(|requested| requested >= self.watched_from);
+        // Those of a launch from before this daemon were not heard here. A launch's request is recorded
+        // to the microsecond, so one made just as this daemon began is not from before it.
+        let watched = self.watched_from.timestamp_micros();
+        let brief_unheard = self.unheard(agent) && briefed.is_some_and(|requested| requested.timestamp_micros() >= watched);
         let ahead = self.prompts.max(u64::from(brief_unheard)).max(waiting.unwrap_or(0));
         // A prompt is heard before the activity it begins is recorded.
         let recorded = agent.and_then(|agent| agent.reading.activity_since).map(|since| since.timestamp_micros());
@@ -438,6 +452,17 @@ impl AgentActivityView {
         }
     }
 
+    /// Whether a prompt this daemon heard is `submission`'s own, told by its text, or by its place where
+    /// the harness's prompts come without. Nothing else the agent did tells of one an earlier daemon typed:
+    /// it may be of another turn, and a harness may have dropped this one since.
+    pub fn prompted(&self, submission: &Submission) -> bool {
+        match submission.typed.seen() {
+            Seen::TakenUp => true,
+            Seen::Awaited => false,
+            Seen::Untold => self.progress.is_some_and(|progress| progress.prompts >= submission.prompt),
+        }
+    }
+
     /// Whether the agent took up `submission`: its prompt was submitted, told by its text, or by its
     /// place where the harness's prompts come without. By its place, for one behind no other, so
     /// does anything the agent began or its hooks recorded since, as a tool called or a turn already
@@ -530,7 +555,7 @@ mod tests {
 
     use hegel::generators as gs;
 
-    use super::{home_current, AgentActivityView, ProgressFacts, Submission, HOME_HEARD_WITHIN};
+    use super::{home_current, AgentActivityView, Behind, ProgressFacts, Submission, HOME_HEARD_WITHIN};
     use crate::{
         crew_sessions::{sample, CrewSession},
         ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
@@ -711,6 +736,20 @@ mod tests {
                 assert_eq!(view.took_up(turn), *taken, "after {step:?}: {turn:?}");
             }
         }
+    }
+
+    // Behaviour (#5551): the brief of a launch requested as this daemon began is ahead of a turn typed to
+    // it, whatever its record of that instant leaves out, and one requested before is not: it went unheard.
+    #[test]
+    fn a_launch_requested_as_the_daemon_began_has_its_brief_ahead_of_a_turn() {
+        let recorded = crate::clock::fixed();
+        let behind = |began: chrono::DateTime<chrono::Utc>| {
+            let facts = ProgressFacts::new(began);
+            facts.get("launch").submission(None, began, Some(recorded), None, facts.typed("launch", &["wake"])).behind
+        };
+        assert_eq!(behind(recorded), Behind::Brief);
+        assert_eq!(behind(recorded + chrono::Duration::nanoseconds(999)), Behind::Brief);
+        assert_eq!(behind(recorded + chrono::Duration::microseconds(1)), Behind::Nothing);
     }
 
     // Behaviour (#5489): a briefed launch takes input once a prompt, a tool, an activity its hooks

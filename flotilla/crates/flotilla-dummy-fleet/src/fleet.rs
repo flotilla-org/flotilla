@@ -130,7 +130,7 @@ impl DummyFleet {
                 forge: DummyForge::new(&config),
                 shared_forge,
                 sessions: DummySessions::default(),
-                vendor: DummyVendor { factories },
+                vendor: DummyVendor { factories, holding_launches: Default::default() },
                 checkouts: DummyCheckouts::default(),
                 journal: Journal::default(),
                 config,
@@ -478,6 +478,7 @@ pub struct DummyFleetSnapshot {
 /// vendor changes only what its provider reports.
 pub struct DummyVendor {
     pub(crate) factories: [DummyEnvironmentFactory; 2],
+    holding_launches: tokio::sync::watch::Sender<bool>,
 }
 
 impl DummyVendor {
@@ -534,9 +535,31 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.silence_agent(environment, silent))
     }
 
+    /// The daemon's process ends, and with it the sockets it forwarded from the vessels.
+    #[cfg(unix)]
+    pub fn end_forwards(&self) {
+        self.each().for_each(|vendor| vendor.end_forwards());
+    }
+
+    /// [`DummyEnvironmentProvider::drop_link`], of whichever vendor holds the backing.
+    pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
+        self.each().any(|vendor| vendor.drop_link(environment, dropped))
+    }
+
     /// See [`DummyEnvironmentFactory::hold_directories`].
     pub fn hold_directories(&self, hold: bool) {
         self.each().for_each(|vendor| vendor.hold_directories(hold));
+    }
+
+    /// While set, no session a pool is asked for starts, in any environment: its launch waits for the
+    /// hold's end. A daemon that stops meanwhile leaves its launch unstarted.
+    pub fn hold_launches(&self, hold: bool) {
+        self.holding_launches.send_replace(hold);
+    }
+
+    pub(crate) async fn launches_released(&self) {
+        // Its sender is this vendor's own, so the wait ends only with the hold.
+        let _ = self.holding_launches.subscribe().wait_for(|held| !held).await;
     }
 
     /// While set, refuse every new backing.

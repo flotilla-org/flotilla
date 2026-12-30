@@ -109,8 +109,9 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
     F32 tide_x = chip_x + reach_most + look.space_xs;
     uishell_chip(&look, r2f32p(tide_x, chip_y, tide_x + uishell_chip_width(&look, str8_lit("Low tide")), chip_y + look.control_h),
                  str8_lit("Low tide"), str8_lit("parts_tide"), 0);
-    F32 go = look.control_h;
-    uishell_button_primary(&look, r2f32p(w - look.space_s - go, chip_y, w - look.space_s, chip_y + go), str8_zero(), str8_lit("parts_go"), st->brief.size == 0);
+    String8 send = str8_lit("Send");
+    F32 send_w = uishell_button_width(&look, send);
+    uishell_button_primary(&look, r2f32p(w - look.space_s - send_w, chip_y, w - look.space_s, chip_y + look.control_h), send, str8_lit("parts_go"), st->brief.size == 0);
   }
 
   //- The dock: a card at the page's foot with a quiet and a primary button.
@@ -322,14 +323,11 @@ uishell_diag_places_moved(UIShell_DiagPlaces before, UI_Box *root, UI_Box *asked
 #define PartsCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL page parts: %s (line %d)\n", label, __LINE__); failures++; } \
                                           else { fprintf(stderr, "PASS page parts: %s\n", label); } } while(0)
 
-// Sets the user's own `name`; an empty value takes it away.
+// Sets this device's own `name`; an empty value takes it away.
 internal void
 uishell_look_diag_set(String8 name, String8 value)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *setting = cfg_node_child_from_string(user, name);
-  if(value.size) { cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, user, name), value); }
-  else if(setting != &cfg_nil_node) { cfg_node_release(rd_state->cfg, setting); }
+  rd_device_setting_write(rd_user_cfg(), name, value);
 }
 
 typedef struct UIShell_LookDiagPanel UIShell_LookDiagPanel;
@@ -381,10 +379,9 @@ uishell_look_diagnostics(RD_WindowState *ws)
   ui_select_state(test_ui);
   String8 names[] = {str8_lit("look"), str8_lit("panel_gap")};
   String8 saved[ArrayCount(names)];
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
   for EachElement(i, names)
   {
-    saved[i] = push_str8_copy(scratch.arena, cfg_node_child_from_string(user, names[i])->first->string);
+    saved[i] = push_str8_copy(scratch.arena, rd_device_setting(rd_user_cfg(), names[i]));
     uishell_look_diag_set(names[i], str8_zero());
   }
   CFG_Node *owner = cfg_node_new(rd_state->cfg, cfg_node_from_id(ws->cfg_id), str8_lit("workspace"));
@@ -420,16 +417,13 @@ uishell_look_diagnostics(RD_WindowState *ws)
   //- The ground, from the theme or made from its background.
   {
     Access *access = access_open();
-    CFG_Node *colors = cfg_node_new(rd_state->cfg, cfg_node_root(), str8_lit("theme_color"));
-    cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, colors, str8_lit("tags")), str8_lit("ground background"));
-    cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, colors, str8_lit("value")), str8_lit("0x00ff00ff"));
-    CFG_NodePtrList own = {0};
-    cfg_node_ptr_list_push(scratch.arena, &own, colors);
+    RD_ThemeColor color = {str8_lit("ground background"), 0x00ff00ff};
+    RD_ThemeColorArray own = {&color, 1};
     String8 themes[] = {str8_lit("Default (Dark)"), str8_lit("Default (Light)")};
     B32 made = 1, kept = 1;
     for EachElement(i, themes) for(U32 given = 0; given < 2; given += 1)
     {
-      UI_Theme *theme = rd_theme_from_name_and_colors(scratch.arena, access, themes[i], given ? own : (CFG_NodePtrList){0}, 1);
+      UI_Theme *theme = rd_theme_from_name_and_colors(scratch.arena, access, themes[i], given ? own : (RD_ThemeColorArray){0}, 1);
       UI_IconInfo icons = ws->ui->icon_info;
       UI_AnimationInfo animation = {0};
       UI_EventList events = {0};
@@ -444,7 +438,6 @@ uishell_look_diagnostics(RD_WindowState *ws)
       if(given) { kept &= uishell_parts_diag_same_color(title_bar, ground) && uishell_parts_diag_same_color(ground, v4f32(0, 1, 0, 1)); }
       else { made &= uishell_parts_diag_same_color(title_bar, ground) && uishell_look_contrast(ground, background) >= 1.05f && uishell_look_contrast(ground, background) < 1.3f; }
     }
-    cfg_node_release(rd_state->cfg, colors);
     access_close(access);
     PartsCheck(made, "a theme with no ground gets one a step from its background");
     PartsCheck(kept, "a theme's own ground is used, under the title bar too");
@@ -483,6 +476,9 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
     uishell_parts_diag_click(d, center_2f32(placeholder->rect));
     uishell_parts_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("Sound")});
     PartsCheck(str8_match(uishell_text_box_text(&d->sample.brief), str8_lit("Sound"), 0), "a text box takes the keys on a single click");
+    // As the Paste command sends it: addressed to the text that has the edits.
+    uishell_parts_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .flags = UI_EventFlag_Paste, .string = str8_lit("ings"), .edit_owner_key = ui_state->edit_owner_key.u64[0]});
+    PartsCheck(str8_match(uishell_text_box_text(&d->sample.brief), str8_lit("Soundings"), 0), "and what is pasted");
     uishell_parts_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit(
       " the east reach at low water, then the north reach, and mark every place the bar has moved since the last survey, "
       "with its depth then and now, so the new chart can show both; then do the same for the harbour mouth and the berths, "
@@ -546,7 +542,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
     for EachElement(t, themes) for EachElement(wi, widths)
     {
       Temp scratch = scratch_begin(&arena, 1);
-      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (CFG_NodePtrList){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->rect = r2f32p(0, 0, widths[wi], 720);
       d->sample.menu_open = 1;
       d->sample.reach = 0;

@@ -2,16 +2,24 @@
 //! the later one with a column, a list and a state the earlier one lacks, and a kind only the
 //! later build registers.
 
-use flotilla_schema::{Kind, KindRegistry, State, Timestamp, Unknown};
+use flotilla_schema::{Kind, KindRegistry, MayLack, State, Timestamp, Unknown};
 use flotilla_schema_sqlite::{
     moving::{copy, MoveError},
     stream::{self, Follower, Service},
     Applied, Store, StoreError, StoreOptions,
 };
 
+use flotilla_state_machines::machines::{
+    awaiting_reply::{Awaited, AwaitingReplySpec, AwaitingReplyState},
+    convoy::{SeatName, Submission},
+    message::MessageReference,
+};
 use rusqlite::Connection;
 
-use crate::fixtures::{carry, origin, write_kind_tables};
+use crate::fixtures::{
+    carry, convoy, engine::resource, later_build::spelled, message, origin, registry, write_kind_tables, AwaitingReply, Convoy, Message,
+    Resource,
+};
 
 mod earlier {
     use flotilla_schema::{State, Stored, Unknown};
@@ -142,6 +150,40 @@ mod pass_later {
     pub struct Pass {
         pub holder: String,
         pub gate: Option<String>,
+    }
+}
+
+/// A slip whose required `by` a later build no longer has: as the build before this one declares
+/// it, as this one does, and as the later one does.
+mod slip_required {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Slip", code = "k5")]
+    pub struct Slip {
+        pub title: String,
+        pub by: String,
+    }
+}
+
+mod slip {
+    use flotilla_schema::{MayLack, Stored};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Slip", code = "k5")]
+    pub struct Slip {
+        pub title: String,
+        pub by: MayLack<String>,
+    }
+}
+
+mod slip_later {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Slip", code = "k5")]
+    pub struct Slip {
+        pub title: String,
     }
 }
 
@@ -434,6 +476,95 @@ fn an_earlier_build_seeds_from_a_later_homes_snapshot() {
     assert_eq!(tail.expect("the tail applies").applied, 1);
 }
 
+fn kinds_of<K: Kind + Send + Sync + 'static>() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<K>().expect("kind");
+    kinds
+}
+
+fn insert<K: Kind>(store: &mut Store, name: &str, record: &K) {
+    let mut write = store.write().expect("write");
+    write.insert(name, record, &origin()).expect("insert");
+    write.commit().expect("commit");
+}
+
+fn update<K: Kind>(store: &mut Store, name: &str, home: &str, record: &K) {
+    let current = {
+        let mut read = store.read().expect("read");
+        let id = read.resolve(K::CODE, name, home).expect("resolve").expect("stored");
+        read.load::<K>(id).expect("load").expect("present")
+    };
+    let mut write = store.write().expect("write");
+    write.update(&current, record, &origin()).expect("update");
+    write.commit().expect("commit");
+}
+
+// Behaviour (#5696): a later build no longer has a required column this one declares `MayLack`. Its
+// home's records read here with the value absent, from its full copy, from its entries, and after
+// this build restarts, on its own snapshot or not, asking for no other copy. A build that requires
+// the column still reads what this one writes.
+#[test]
+fn a_column_a_later_build_dropped_reads_as_absent() {
+    let slip = |title: &str, by: Option<&str>| slip::Slip { title: title.into(), by: MayLack(by.map(str::to_owned)) };
+    for snapshot in [false, true] {
+        let mut far = Store::in_memory("far", kinds_of::<slip_later::Slip>()).expect("later home");
+        insert(&mut far, "copied", &slip_later::Slip { title: "copied".into() });
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("near.sqlite");
+        let near = Service::open(&path, "near", kinds_of::<slip::Slip>()).expect("this build");
+        near.with_store(|near| {
+            insert(near, "own", &slip("own", Some("robin")));
+            Ok(())
+        })
+        .expect("own slip");
+        round(&near, &mut far);
+        insert(&mut far, "followed", &slip_later::Slip { title: "followed".into() });
+        update(&mut far, "copied", "far", &slip_later::Slip { title: "edited".into() });
+        round(&near, &mut far);
+        let reads = |near: &Service| {
+            near.with_store(|near| {
+                assert_eq!(load::<slip::Slip>(near, "copied", "far"), slip("edited", None));
+                assert_eq!(load::<slip::Slip>(near, "followed", "far"), slip("followed", None));
+                assert_eq!(load::<slip::Slip>(near, "own", "near"), slip("own", Some("robin")));
+                Ok(())
+            })
+            .expect("reads");
+        };
+        reads(&near);
+        if snapshot {
+            near.with_store(|near| near.snapshot_now()).expect("snapshot");
+        }
+        drop(near);
+        let near = Service::open(&path, "near", kinds_of::<slip::Slip>()).expect("this build again");
+        assert!(near.has_watermark("far"), "snapshot {snapshot}: no other copy is asked for");
+        reads(&near);
+
+        let mut older = Store::in_memory("older", kinds_of::<slip_required::Slip>()).expect("older build");
+        near.with_store(|near| Follower::new(&mut older).receive("near", |sink| stream::serve(near, None, Timestamp(3), sink).map(|_| ())))
+            .expect("the older build follows");
+        let own = load::<slip_required::Slip>(&mut older, "own", "near");
+        assert_eq!(own, slip_required::Slip { title: "own".into(), by: "robin".into() });
+    }
+}
+
+// Behaviour (#5696): this build starts on a store a later build left, the later build's snapshot
+// without the column among it, as a host put back to this build does. It reads the records with the
+// value absent, edits one, and keeps it so.
+#[test]
+fn a_store_a_later_build_left_opens_without_the_column_it_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("home.sqlite");
+    let mut later = Store::open(&path, "home", kinds_of::<slip_later::Slip>()).expect("later build");
+    insert(&mut later, "slip", &slip_later::Slip { title: "first".into() });
+    later.snapshot_now().expect("the later build's snapshot");
+    drop(later);
+    let slip = |title: &str| slip::Slip { title: title.into(), by: MayLack(None) };
+    let mut home = Store::open(&path, "home", kinds_of::<slip::Slip>()).expect("put back");
+    assert_eq!(load::<slip::Slip>(&mut home, "slip", "home"), slip("first"));
+    update(&mut home, "slip", "home", &slip("second"));
+    assert_eq!(load::<slip::Slip>(&mut home, "slip", "home"), slip("second"));
+}
+
 // Behaviour: a snapshot names each table and column once, so a store restores another build's
 // rows of a kind both register by name. An earlier build seeds from a later home's tickets, which
 // hold an owner and labels it does not declare: they install, holding what it declares. A later
@@ -483,4 +614,161 @@ fn a_closed_kinds_snapshot_holding_an_undeclared_field_installs_unread() {
     let id = read.resolve(pass_closed::Pass::CODE, "gated", "far").expect("resolve").expect("stored");
     let refused = read.load::<pass_closed::Pass>(id).map(|loaded| loaded.map(|loaded| loaded.value));
     assert!(matches!(&refused, Err(StoreError::Unread { name, .. }) if name == "gated"), "{refused:?}");
+}
+
+// Behaviour (rigging#93; shim `address-about-qualifier`): a submission, a turn about an artifact
+// with a delivery condition on it, and the record of its awaited reply, which this build writes
+// ending `of:`, arrive from a later build ending `about:`. Each reads as what this build writes,
+// the index finds the one about the artifact by its `of:`, and it is so again from the log and
+// from a snapshot. The log keeps the entries as they were sent.
+#[test]
+fn an_about_from_a_later_build_is_the_of_this_one_writes() {
+    let report = "convoy:c/role:coder/artifact:report/of:project%3Ap";
+    let address: flotilla_schema::Address = report.parse().expect("the report");
+    let sample = convoy::sample();
+    let mut spec = sample.spec().clone();
+    let mut promise = spec.promises.iter().next().expect("a promise").record.clone();
+    let submission = Submission { address: address.clone(), revision: "abc".into(), by: SeatName::new("coder", "") };
+    promise.submissions.append(0, submission).expect("room");
+    spec.promises = Default::default();
+    spec.promises.append(0, promise).expect("room");
+    let submitted = sample.with_spec(spec);
+    let mut spec = message::sample_spec();
+    spec.references = vec![MessageReference { address: address.clone(), revision: "abc".into(), subject: true }];
+    spec.delivery_condition = Some(format!("{report} .phase == Done").parse().expect("a condition"));
+    let turn = message::sample().with_spec(spec);
+    let awaited = AwaitingReplySpec {
+        message: flotilla_schema::Ref::new("turn", "far"),
+        sender: "project:p".parse().expect("address"),
+        recipient: "project:q".parse().expect("address"),
+        subject: Some(address.clone()),
+        kind: "stall".into(),
+        awaited: Awaited::Reply,
+        deadline: None,
+        report: None,
+        stall_reason: None,
+        proposed_disposition: None,
+    };
+    let awaited: Resource<AwaitingReply> = resource(awaited, State::new(AwaitingReplyState::Open, Timestamp(1)));
+
+    let mut far = Store::in_memory("far", registry()).expect("the later home");
+    let mut write = far.write().expect("write");
+    write.insert("submitted", &submitted, &origin()).expect("convoy");
+    write.insert("turn", &turn, &origin()).expect("message");
+    write.insert("awaited", &awaited, &origin()).expect("awaiting reply");
+    write.commit().expect("commit");
+    let written = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+    assert!(!format!("{written:?}").contains("/about:"), "this build writes `of:`");
+    let sent: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/of:", "/about:"))).collect();
+    assert!(!format!("{sent:?}").contains("/of:"));
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("near");
+    let mut near = Store::open(&path, "near", registry()).expect("this build's store");
+    let mut write = near.write().expect("write");
+    for event in &sent {
+        assert!(matches!(carry(&mut far, &mut write, event), Ok(Applied::Applied(_))), "{event:?}");
+    }
+    write.commit().expect("commit");
+    let mut check = |near: &mut Store| {
+        assert_eq!(load::<Resource<Convoy>>(near, "submitted", "far"), load(&mut far, "submitted", "far"));
+        assert_eq!(load::<Resource<Message>>(near, "turn", "far"), load(&mut far, "turn", "far"));
+        assert_eq!(load::<Resource<AwaitingReply>>(near, "awaited", "far"), load(&mut far, "awaited", "far"));
+        let mut read = near.read().expect("read");
+        assert_eq!(read.page(&AwaitingReplySpec::open_by_subject(&address), None, 10).expect("page").ids.len(), 1);
+        assert_eq!(read.changes_since("far", 0, 10).expect("log"), sent);
+    };
+    check(&mut near);
+    drop(near);
+    let mut near = Store::open(&path, "near", registry()).expect("from the log");
+    check(&mut near);
+    near.snapshot_now().expect("a snapshot");
+    drop(near);
+    check(&mut Store::open(&path, "near", registry()).expect("from a snapshot"));
+}
+
+/// A gate whose later build keeps a datum on a state the earlier build knows without it.
+mod gate_earlier {
+    use flotilla_schema::{Stored, Unknown};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    pub enum Standing {
+        #[store(code = "c1")]
+        Held { why: String },
+        #[store(code = "c2")]
+        Closed,
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Gate", code = "k5")]
+    pub struct Gate {
+        pub standing: Standing,
+    }
+}
+
+mod gate_later {
+    use flotilla_schema::{Stored, Unknown};
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    pub enum Standing {
+        #[store(code = "c1")]
+        Held { why: String },
+        #[store(code = "c2")]
+        Closed { why: Option<String> },
+        #[store(unknown)]
+        Unknown(Unknown),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Stored)]
+    #[store(kind = "Gate", code = "k5")]
+    pub struct Gate {
+        pub standing: Standing,
+    }
+}
+
+// Behaviour: where a later build keeps a datum on a state an earlier build knows without it, the
+// earlier build refuses the record whole, from its own store and from another home's log, and one
+// that has no datum reads. What it left behind reads whole to the later build, and a record it
+// wrote reads there with the datum absent. So every host reads the datum before one writes it.
+#[test]
+fn an_earlier_build_refuses_a_known_state_with_a_datum_a_later_build_keeps_on_it() {
+    let kinds = |later: bool| {
+        let mut kinds = KindRegistry::new();
+        match later {
+            true => kinds.register::<gate_later::Gate>().expect("later gate"),
+            false => kinds.register::<gate_earlier::Gate>().expect("earlier gate"),
+        }
+        kinds
+    };
+    let refused = |store: &mut Store, home: &str| {
+        let mut read = store.read().expect("read");
+        let id = read.resolve(gate_earlier::Gate::CODE, "shut", home).expect("resolve").expect("stored");
+        let loaded = read.load::<gate_earlier::Gate>(id).map(|loaded| loaded.map(|loaded| loaded.value));
+        assert!(matches!(&loaded, Err(StoreError::Unreadable { identity, .. }) if identity.name == "shut"), "{loaded:?}");
+    };
+    let closed = |why: Option<&str>| gate_later::Gate { standing: gate_later::Standing::Closed { why: why.map(String::from) } };
+    let mut far = Store::in_memory("far", kinds(true)).expect("later home");
+    let mut write = far.write().expect("write");
+    write.insert("shut", &closed(Some("flood")), &origin()).expect("gate");
+    write.insert("plain", &closed(None), &origin()).expect("gate");
+    write.commit().expect("commit");
+    let entries = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+
+    let mut near = Store::in_memory("near", kinds(false)).expect("earlier home");
+    let mut write = near.write().expect("write");
+    for entry in &entries {
+        assert!(matches!(carry(&mut far, &mut write, entry), Ok(Applied::Applied(_))), "{entry:?}");
+    }
+    write.insert("own", &gate_earlier::Gate { standing: gate_earlier::Standing::Closed }, &origin()).expect("own gate");
+    write.commit().expect("commit");
+    refused(&mut near, "far");
+    assert_eq!(load::<gate_earlier::Gate>(&mut near, "plain", "far").standing, gate_earlier::Standing::Closed);
+    let mut near = near.restarted("near", kinds(true), StoreOptions::default()).expect("the later build opens the replica");
+    assert_eq!(load::<gate_later::Gate>(&mut near, "shut", "far"), closed(Some("flood")));
+    assert_eq!(load::<gate_later::Gate>(&mut near, "own", "near"), closed(None));
+
+    let mut far = far.restarted("far", kinds(false), StoreOptions::default()).expect("the earlier build opens the later store");
+    refused(&mut far, "far");
 }

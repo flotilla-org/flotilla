@@ -22,6 +22,9 @@ use flotilla_resources::{
     definition_provenance::SUPERSEDED_BY_ANNOTATION, Forge, ForgeKind, ForgeSpec, Project, Repository, RepositoryKey, RepositorySpec,
     Resource, ResourceObject,
 };
+use flotilla_schema::Value;
+
+use crate::{later_build::stored, unreadable_checkouts::broken_in};
 
 const OPS: &str = "https://github.com/robert/ops";
 const FEARNOUGHT: &str = "https://github.com/flotilla-org/fearnought";
@@ -292,6 +295,30 @@ async fn registering_each_project_at_its_home_moves_shared_members_without_writi
     // feta retires its own old records once it registers again and no Project names them.
     registered(&register(&fleet.feta, &fleet.feta_ops, "flotilla").await, "flotilla");
     converged(&fleet).await;
+}
+
+// Behaviour (flotilla-org/flotilla#5825): a checkout that does not read may still be live, so the old
+// record of its repository is kept and marked, as for one that reads, and the registration goes on.
+#[tokio::test(start_paused = true)]
+async fn an_old_record_whose_one_checkout_does_not_read_is_kept() {
+    let Fleet { feta, kiwi, feta_ops, kiwi_ops, _dir } = fleet().await;
+    let dir = feta.config_dir();
+    let stopped = feta.stop().await;
+    let drydock = Value::Str(remote_key(DRYDOCK).to_string());
+    let mut held = stored(&dir);
+    let checkouts = held.records("checkout");
+    let of_drydock: Vec<_> = checkouts.iter().filter(|checkout| held.column("checkout", checkout, "repository") == drydock).collect();
+    let [checkout] = of_drydock[..] else { panic!("one checkout of drydock: {of_drydock:?}") };
+    drop(held);
+    broken_in(&dir, &checkout.name);
+    let fleet = Fleet { feta: stopped.start().await, kiwi, feta_ops, kiwi_ops, _dir };
+
+    registered(&register(&fleet.kiwi, &fleet.kiwi_ops, "wheelhouse").await, "wheelhouse");
+    settle(&fleet.feta, &fleet.kiwi).await;
+    registered(&register(&fleet.feta, &fleet.feta_ops, "flotilla").await, "flotilla");
+    settle(&fleet.feta, &fleet.kiwi).await;
+    let old = repository(&fleet.feta, &remote_key(DRYDOCK)).await.expect("drydock's old record is kept");
+    assert_eq!(superseded_by(&old), Some(forge_key(DRYDOCK).to_string().as_str()));
 }
 
 // Behaviour (#4809): the fleet as the failed registration left it. flotilla, at feta, already names

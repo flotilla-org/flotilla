@@ -101,7 +101,7 @@ the admission reservation. Build the viewer into `build/viewer/` first, as above
 
 ```sh
 JACKSTAY_VIEWER_TEST_BINARY="$PWD/build/viewer/capture-viewer-sdl" \
-  cargo test -p jackstay --locked --features backend-macos --test native_arena_xpc_process \
+  buck2 run //jackstay:jackstay-test-native_arena_xpc_process \
   -- --ignored --exact reference_viewer_completes_bgra_and_rgba_frames_and_returns_admission --nocapture
 ```
 
@@ -115,7 +115,7 @@ The viewer selects tracks through the [track handshake](../../docs/design/track-
 example and connect to its user endpoint:
 
 ```sh
-cargo run -p jackstay-producer --example minimal &
+buck2 run //jackstay:jackstay-producer-example-minimal -- &
 # After the source starts (the example runs for ten seconds):
 ./build/viewer/capture-viewer-sdl --source-endpoint minimal-producer --log-affordances
 ```
@@ -187,6 +187,8 @@ to the target). Cooperative mode sends physical keys, committed text and source
 repeat. Unsupported typing modes can be refused by the producer. The low-level
 input socket retains cooperative behavior. Focus
 loss clears held state but retains the controller; reconnecting starts empty.
+Closing the viewer first lets the source finish the input already sent. If it cannot
+within the 3 seconds allowed for closing, the viewer says so and exits with a failure.
 The input connection has its own heartbeat worker, independent of rendering.
 
 The viewer's Buck tests include separate-process
@@ -283,7 +285,7 @@ the click. Each verb is gated by the corresponding published capability. Drag
 updates coalesce to one command per presented frame. Scrollbar pointer gestures
 stay in the host; wheel/trackpad input still travels through the input channel.
 
-Run `cargo run -p jackstay-producer --example scroll`, then attach using
+Run `buck2 run //jackstay:jackstay-producer-example-scroll`, then attach using
 `capture-viewer-sdl --source-endpoint scroll-producer --affordances required` to
 try both axes. Pass `-- --read-only` to the example to disable both scroll verbs. The example applies
 scroll verbs and input wheel deltas and republishes state. CTest's
@@ -309,7 +311,7 @@ frame rectangle; presentation size hints exclude the strip. The original
 embedded 5x7 ASCII bitmap font needs no SDL_ttf or other new dependency; non-ASCII
 bytes display as `?`, while typed UTF-8 is preserved for the producer to interpret.
 
-Try `cargo run -p jackstay-producer --example navigation`, then attach with
+Try `buck2 run //jackstay:jackstay-producer-example-navigation`, then attach with
 `--source-endpoint navigation-producer --affordances required`. The example
 publishes synthetic history/loading state and prints each received verb; it does
 not access the network. `navigation_toolkit_processes` drives all five verbs

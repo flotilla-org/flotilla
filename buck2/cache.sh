@@ -9,7 +9,7 @@
 # `remote`, the same config for a cache server that runs elsewhere (#5290).
 #
 # Usage:
-#   buck2/cache.sh salt [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh salt [--host] [--salt TEXT]... [--salt-file FILE]...
 #       print the salt `start` would give every action's key: a digest of this
 #       host (OS, C compiler, C library), this script's checkout's path and the TEXT and
 #       FILE contents (the Rust toolchain pin, the image, the installed
@@ -18,14 +18,18 @@
 #       path is in it because outputs name it: the prelude compiles
 #       CARGO_MANIFEST_DIR and OUT_DIR as absolute paths, so a test built in
 #       another checkout would read that checkout's fixtures. A caller building
-#       another checkout than this script's passes that one's path as a --salt
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
+#       another checkout than this script's passes that one's path as a --salt.
+#       With --host it also names the Linux release, the toolchain pin and the
+#       versions of the installed compilers and -dev packages: what a crew
+#       vessel and CI's crew cache job (buck2/crew_image.py) both pass. On macOS
+#       it names the system's and Xcode's versions, the pin and Homebrew's packages
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
 #       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache,
 #       salted as above; with --upload-limit, an action whose outputs pass MIB
 #       is not written (CI's cache has no room for its test binaries; see
 #       buck2/README.md)
-#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
 #       write that config for the Remote Execution API cache at HOST:PORT, over
 #       TLS (grpc:// without). It is asked one lookup first, for up to 30
 #       seconds (BUCK2_CACHE_WAIT), and nothing is written, with status 1 and
@@ -36,19 +40,33 @@
 #       Buck2's daemon reads it from its own environment, so the first buck2
 #       command must have it too. A build that uses the server runs under
 #       buck2/cache_guard.py, which goes on without it when it fails
+#   buck2/cache.sh crew [--address ...] [--authorization-env NAME]
+#       `remote --host` with the lab's server: what a crew vessel runs. It only
+#       uses the server when a job of main's has filled it for this host's salt
+#       (`mark`); when none has, or it gives no answer, it says so and leaves the
+#       build as it was, with status 0
+#   buck2/cache.sh mark --address ... --authorization-env NAME
+#       tell the vessels of the config's salt that the server is filled
+#   buck2/cache.sh editing CRATE...
+#       compile these crates of the tree with rustc's incremental cache, in place
+#       of any named before. The others come from the action cache, which an
+#       incremental compile never reaches. Without a cache every crate is
+#       incremental, and this does nothing
 #   buck2/cache.sh fetch
 #       fetch the pinned server and print its path
 #   buck2/cache.sh stop [--dir DIR]
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
 # Start it before the first buck2 command, or `buck2 kill` after: a Buck2
-# daemon reads the cache's address when it starts. Linux x86_64 only. The
-# server's binary is fetched, checked against its SHA-256, into .tools/bin
-# (or $BUCK2_CACHE_TOOLS).
+# daemon reads the cache's address when it starts. The server (`start`, `fetch`)
+# runs on Linux x86_64 only; the rest works on macOS too. The server's binary
+# is fetched, checked against its SHA-256, into .tools/bin (or $BUCK2_CACHE_TOOLS).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 die() { echo "buck2/cache.sh: $*" >&2; exit 1; }
+# shellcheck source=buck2/fetch.sh
+source "$root/buck2/fetch.sh"
 
 BAZEL_REMOTE_RELEASE=2.6.4
 BAZEL_REMOTE_SHA256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
@@ -57,7 +75,14 @@ tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
 command=${1:-}
 shift || true
-dir="" max_size=10 upload_limit="" port=9092 salts=() address="" authorization_env=""
+dir="" max_size=10 upload_limit="" port=9092 host=false salts=() address="" authorization_env="" crates=()
+if [[ $command == crew ]]; then
+  host=true address=grpcs://b0.boxes.lab.flotilla.work:443
+fi
+if [[ $command == editing ]]; then
+  crates=("$@")
+  set --
+fi
 while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
@@ -65,6 +90,7 @@ while (($#)); do
     --authorization-env) authorization_env=${2:?}; shift 2 ;;
     --max-size) max_size=${2:?}; shift 2 ;;
     --upload-limit) upload_limit=${2:?}; shift 2 ;;
+    --host) host=true; shift ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
     --salt-file) salts+=("file:${2:?}"); shift 2 ;;
     *) die "unknown argument $1" ;;
@@ -78,13 +104,26 @@ salt() {
     if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | sed -n 1p; fi
     if command -v ldd >/dev/null; then ldd --version 2>&1 | sed -n 1p; fi
     echo "$root"
+    if [[ $host == true && "$(uname -s)" == Darwin ]]; then
+      sw_vers
+      xcodebuild -version
+      cat "$root/rust-toolchain.toml"
+      if command -v brew >/dev/null; then brew list --versions; fi
+    elif [[ $host == true ]]; then
+      # shellcheck disable=SC1091
+      (. /etc/os-release && echo "$ID $VERSION_ID")
+      cat "$root/rust-toolchain.toml"
+      # shellcheck disable=SC2016
+      dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' | sed -n 's/^ii *//p' | LC_ALL=C sort \
+        | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? '
+    fi
     for item in ${salts[@]+"${salts[@]}"}; do
       case "$item" in
         text:*) printf '%s\n' "${item#text:}" ;;
         file:*) [[ -r ${item#file:} ]] || die "cannot read ${item#file:}"; cat "${item#file:}" ;;
       esac
     done
-  } | sha256sum | cut -c1-16
+  } | sha256 | cut -c1-16
 }
 
 bazel_remote() {
@@ -95,9 +134,9 @@ bazel_remote() {
     mkdir -p "$tools"
     local tmp
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --output "$tmp/bazel-remote" \
-      "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64"
-    echo "$BAZEL_REMOTE_SHA256  $tmp/bazel-remote" | sha256sum --check --quiet -
+    # `start` calls this in a command substitution, where `set -e` is off.
+    fetch_checked "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64" \
+      "$BAZEL_REMOTE_SHA256" "$tmp/bazel-remote" || return 1
     chmod +x "$tmp/bazel-remote"
     mv "$tmp/bazel-remote" "$bin"
     echo "$BAZEL_REMOTE_SHA256" > "$stamp"
@@ -164,6 +203,16 @@ probe_digest='\x0a\x4003c71b9d5c64fb1b7407d616220c4dad0dcd6d1304d6f00ab5f48a695b
 probe_lookup="\\0\\0\\0\\0\\x46\\x12\\x44$probe_digest"
 probe_write="\\0\\0\\0\\0\\x52\\x12\\x50\\x0a\\x44$probe_digest\\x12\\x08flotilla"
 
+# A salt's mark: an action no build has, named by the salt, with a result once a
+# whole build is stored. `digest TEXT` prints TEXT's digest message.
+digest() {
+  local text="flotilla crew cache $1"
+  printf '\\x0a\\x40%s\\x10\\x%02x' "$(printf %s "$text" | sha256 | cut -c1-64)" "${#text}"
+}
+mark_lookup() { printf '\\0\\0\\0\\0\\x46\\x12\\x44%s' "$(digest "$1")"; }
+# The result's one field is `stdout_raw`, since a server may refuse an empty one.
+mark_write() { printf '\\0\\0\\0\\0\\x4e\\x12\\x44%s\\x1a\\x06\\x2a\\x04done' "$(digest "$1")"; }
+
 # How many milliseconds longer than a lookup a write may take. The server
 # answers a build's writes, a thousand at once, no faster than its cores or its
 # disk do one: at a second each Buck2 waits for minutes with none answered,
@@ -217,12 +266,43 @@ case "$command" in
       ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
     echo "buck2/cache.sh: action cache over $dir ($(du -sh "$dir/cas" 2>/dev/null | cut -f1), at most ${max_size} GiB), salt $key"
     ;;
-  remote)
+  editing)
+    if [[ ! -f $config ]]; then
+      echo "buck2/cache.sh: no action cache here, so every crate of the tree compiles incrementally already"
+      exit 0
+    fi
+    sed -i '/^# Crates being edited/,$d' "$config"
+    printf '%s\n' "# Crates being edited (buck2/cache.sh editing)" "[flotilla]" "incremental_crates = ${crates[*]}" >>"$config"
+    echo "buck2/cache.sh: compiled incrementally: ${crates[*]:-none}"
+    ;;
+  mark)
+    [[ -f $config && $address =~ ^grpcs?://[^/]+:[0-9]+$ && -n $authorization_env ]] || die "mark needs a running cache, --address and --authorization-env"
+    key="$(sed -n 's/^cache_salt = //p' "$config")"
+    ask ActionCache/UpdateActionResult "$(mark_write "$key")" "${!authorization_env}" || die "$address: $why"
+    [[ $answer == 0 ]] || die "$address refused the mark (gRPC status $answer)"
+    echo "buck2/cache.sh: $address is filled for salt $key"
+    ;;
+  remote | crew)
     [[ $address =~ ^grpcs?://[^/]+:[0-9]+$ ]] || die "remote needs --address grpcs://HOST:PORT"
     [[ -z $upload_limit || $upload_limit =~ ^[1-9][0-9]*$ ]] || die "--upload-limit takes whole MiB"
     [[ -z $authorization_env || $authorization_env =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]] || die "--authorization-env takes a variable's name"
     key="$(salt)"
-    ask ActionCache/GetActionResult "$probe_lookup" || { echo "buck2/cache.sh: $address: $why" >&2; exit 1; }
+    vessel=false
+    [[ $command == remote || -n $authorization_env ]] || vessel=true
+    if [[ $vessel == true ]]; then BUCK2_CACHE_WAIT="${BUCK2_CACHE_WAIT:-5}"; fi
+    if ! ask ActionCache/GetActionResult "$probe_lookup"; then
+      echo "buck2/cache.sh: $address: $why" >&2
+      if [[ $vessel == true ]]; then echo "buck2/cache.sh: builds go on without it"; exit 0; fi
+      exit 1
+    fi
+    if [[ $vessel == true ]]; then
+      call ActionCache/GetActionResult "$(mark_lookup "$key")"
+      if [[ $answer != 0 ]]; then
+        echo "buck2/cache.sh: $address holds no build for this host (salt $key), so builds go on without it"
+        exit 0
+      fi
+      answer=0
+    fi
     # Found (0) or not found (5).
     [[ $answer == 0 || $answer == 5 ]] || { echo "buck2/cache.sh: $address refused a lookup (gRPC status $answer)" >&2; exit 1; }
     access="reads only"
@@ -248,8 +328,11 @@ case "$command" in
     host="grpc://${address#*://}"
     mkdir -p "$(dirname "$config")"
     # `capabilities`: the server says whether it sends blobs compressed.
-    # `materializations`: a build fetches what a local action or a test reads,
-    # and leaves the rest of its targets' outputs on the server.
+    # `materializations`: a CI build fetches what a local action or a test reads,
+    # and leaves the rest of its targets' outputs on the server. A vessel's gets
+    # what it asked for, as one without a cache does.
+    materializations=deferred_skip_final_artifacts
+    [[ $vessel == false ]] || materializations=deferred
     printf '%s\n' \
       "# Written by buck2/cache.sh remote; removed by buck2/cache.sh stop." \
       "[buck2_re_client]" \
@@ -260,7 +343,7 @@ case "$command" in
       "capabilities = true" \
       "[buck2]" \
       "default_allow_cache_upload = $writes" \
-      "materializations = deferred_skip_final_artifacts" \
+      "materializations = $materializations" \
       "[flotilla]" \
       "action_cache = true" \
       "cache_uploads = $writes" \

@@ -96,25 +96,38 @@ impl flotilla_projections::read_projections::MessageReceiverLoader for MessageRe
         } else {
             Some(primitives.seat_messages(namespace, receivers, named).await.map_err(|e| e.to_string())?)
         };
-        Ok(Box::new(MessageReceiverEvidence(flotilla_messaging::MessageReceiverSnapshot::from_observations(convoys, sessions), messages)))
+        Ok(Box::new(MessageReceiverEvidence::of(convoys, sessions, messages)))
     }
 }
-pub(super) struct MessageReceiverEvidence(
-    pub flotilla_messaging::MessageReceiverSnapshot,
-    pub Option<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Message>>>,
-);
+pub(super) struct MessageReceiverEvidence {
+    receivers: flotilla_messaging::MessageReceiverSnapshot,
+    sessions: Arc<Vec<CrewSession>>,
+    messages: Option<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Message>>>,
+}
+impl MessageReceiverEvidence {
+    pub(super) fn of(
+        convoys: Vec<flotilla_resources::convoy_reads::ConvoyRead>,
+        sessions: Vec<CrewSession>,
+        messages: Option<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Message>>>,
+    ) -> Self {
+        let sessions = Arc::new(sessions);
+        let convoys = Arc::new(convoys.into_iter().map(Arc::new).collect());
+        let receivers = flotilla_messaging::MessageReceiverSnapshot::from_shared_observations(convoys, Arc::clone(&sessions));
+        Self { receivers, sessions, messages }
+    }
+}
 impl flotilla_projections::read_projections::MessageReceiverRead for MessageReceiverEvidence {
     fn sessions(&self) -> &[CrewSession] {
-        self.0.sessions()
+        &self.sessions
     }
     fn may_address_convoy(&self, address: &str, project: &str, convoy: &str) -> bool {
-        self.0.may_address_convoy(address, project, convoy)
+        self.receivers.may_address_convoy(address, project, convoy)
     }
     fn resolve(&self, address: &str) -> Result<Option<CrewSession>, String> {
-        self.0.resolve(address).map_err(|e| e.to_string())
+        self.receivers.resolve(address).map_err(|e| e.to_string())
     }
     fn messages(&self) -> Option<&[flotilla_resources::ReadResourceObject<flotilla_resources::Message>]> {
-        self.1.as_deref()
+        self.messages.as_deref()
     }
 }
 
@@ -243,6 +256,7 @@ pub(super) mod agent_sessions {
     use flotilla_resources::agent_activity::{
         home_current, home_stale_at, AgentActivityView, AgentSessionChange, AgentSessionReads, ProgressFacts,
     };
+    use flotilla_schema::Kind;
     use flotilla_schema::Kind as StoredKind;
     use flotilla_state_machines::{
         machines::agent_session::{Activity, AgentSession, EndReason},
@@ -413,8 +427,10 @@ pub(super) mod agent_sessions {
         Ok(read.get::<Resource<AgentSession>>(name, home)?.map(|session| reading(&session)))
     }
 
+    /// Every session at `home` that reads, each decoded for its reading and let go.
     fn scan(read: &ViewRead, home: &str) -> Vec<(String, AgentSessionReading)> {
-        read.every::<Resource<AgentSession>>(home).found.into_iter().map(|session| (session.name, reading(&session.value))).collect()
+        let names = read.names(<Resource<AgentSession> as Kind>::CODE, "", home);
+        names.filter_map(|name| Some((name.to_owned(), load(read, name, home).ok().flatten()?))).collect()
     }
 
     fn reading(session: &Resource<AgentSession>) -> AgentSessionReading {

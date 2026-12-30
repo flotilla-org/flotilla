@@ -540,7 +540,7 @@ mod tests {
 
     /// The issue observer at `engine`'s home, writing as `authority`.
     fn refresher(engine: &EngineReads, authority: &str, source: Arc<dyn IssueObservationSource>) -> IssueRefresher {
-        let reads = IssueObserverReads { namespace: NS.into(), issues: engine.listed(), ownership: ownership(engine, engine.home()) };
+        let reads = IssueObserverReads { namespace: NS.into(), issues: engine.listed(), ownership: ownership(engine) };
         IssueRefresher::new(reads, authority.into(), source, IssueRefreshCadence::default())
     }
 

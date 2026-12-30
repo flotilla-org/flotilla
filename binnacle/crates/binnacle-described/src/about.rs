@@ -77,10 +77,7 @@ impl About {
 impl Fill {
     /// Its value in `address`, for a row about `about`.
     pub(crate) fn read(&self, address: &str, about: &str) -> Option<String> {
-        let within = address.strip_prefix(about)?.strip_prefix('/')?;
-        within
-            .split('/')
-            .filter_map(|segment| segment.split_once(':'))
+        rigging_address::parts(rigging_address::below(address, about)?)
             .find(|(kind, _)| *kind == self.segment)
             .and_then(|(_, value)| decoded(value))
     }

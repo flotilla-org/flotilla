@@ -38,7 +38,7 @@ use flotilla_resources::{
 use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
 use futures::stream::BoxStream;
 
-use super::reads::{logged_since, StoreReads};
+use super::reads::{by_name, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::forge_observation::{ChangeRequestRecord, IssueRecord};
 
@@ -408,13 +408,9 @@ impl EngineObservations {
     fn positioned_copies<K: Observed>(&self, name: Option<&str>) -> Result<PositionedCopies<K::Resource>, String> {
         let read = self.reads.viewed()?;
         let found = match name {
-            Some(name) => read.named::<K>(name).resolving(&self.home).map_err(|error| error.to_string())?,
+            Some(name) => read.named::<K>(name).and_then(|held| held.resolving(&self.home)).map_err(|error| error.to_string())?,
             // By name, then home.
-            None => {
-                let mut every: Vec<Found<K>> = read.homes().flat_map(|home| read.every::<K>(home).found).collect();
-                every.sort_by(|a, b| (&a.name, &a.home).cmp(&(&b.name, &b.home)));
-                every
-            }
+            None => by_name::<K>(&read).map_err(|error| error.to_string())?.into_values().collect(),
         };
         let mut copies = Vec::with_capacity(found.len());
         for found in found {
@@ -573,7 +569,7 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(logged_since(&self.reads.viewed()?, &[R::Record::CODE], position))
+        self.reads.logged_since(R::Record::CODE, position).await
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String> {
@@ -666,7 +662,7 @@ impl ChangeRequestBranches for EngineObservations {
     }
 
     async fn on_branch(&self, service: &str, scope: &str, branch: &str) -> Result<Vec<BranchChangeRequest>, String> {
-        let query = ChangeRequestRecord::by_branch(&service.into(), &scope.into(), &branch.into());
+        let query = ChangeRequestRecord::by_branch(service, scope, branch);
         let found = self
             .reads
             .viewed()?

@@ -37,6 +37,7 @@ use crate::{
     attrs::{self, refuse, refuse_at, TypeAttrs},
     fields::{columns_element, schema, Field, Generics},
     shape::{self, Collection, FieldShape},
+    structs::taken,
 };
 
 struct Variant<'a> {
@@ -176,6 +177,20 @@ fn code_arms(variants: &[Variant<'_>], unknown: Option<(&Ident, TokenStream)>) -
     arms
 }
 
+/// The name of the constant holding a variant's code as its tag, in a function that reads tags.
+fn tag_name(variant: &Ident) -> Ident {
+    format_ident!("__TAG_{}", variant.unraw().to_string().to_uppercase())
+}
+
+/// Each variant's code as the integer a packed record holds, for matching against.
+fn tag_consts(variants: &[Variant<'_>]) -> TokenStream {
+    let consts = variants.iter().map(|variant| {
+        let (name, code) = (tag_name(variant.ident), code_expr(&variant.code));
+        quote!(const #name: u64 = #code.tag();)
+    });
+    quote!(#(#consts)*)
+}
+
 /// The code an `Unknown` field holds.
 fn unknown_code(unknown: Option<&Ident>) -> Option<(&Ident, TokenStream)> {
     let schema = schema();
@@ -198,10 +213,39 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
         quote!(#code => Self::#ident)
     });
     let fallthrough = unknown_arm(unknown, quote!(#schema::Unknown::new(code)));
+    let tag_consts = tag_consts(variants);
+    let tag_arms = variants.iter().map(|variant| {
+        let (ident, tag) = (variant.ident, tag_name(variant.ident));
+        quote!(#tag => ::core::option::Option::Some(Self::#ident))
+    });
+    let tag_fallthrough = match unknown {
+        Some(ident) => quote!(#schema::Code::from_tag(tag).map(|code| Self::#ident(#schema::Unknown::new(code)))),
+        None => quote!(::core::option::Option::None),
+    };
     quote! {
+        #[automatically_derived]
+        impl #impl_generics #schema::read::InPlace for #ident #ty_generics #where_clause {
+            type Read<'__read> = Self;
+
+            fn read(cell: #schema::Cell<'_>) -> ::core::option::Option<Self> {
+                match cell {
+                    #schema::Cell::Code(tag) => <Self as #schema::CodeEnum>::from_tag(tag),
+                    _ => ::core::option::Option::None,
+                }
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics #schema::AsCell for #ident #ty_generics #where_clause {
+            fn as_cell(&self) -> ::core::result::Result<#schema::Cell<'_>, #schema::EncodeError> {
+                ::core::result::Result::Ok(#schema::Cell::Code(<Self as #schema::CodeEnum>::code(self).tag()))
+            }
+        }
+
         #[automatically_derived]
         impl #impl_generics #schema::Columns for #ident #ty_generics #where_clause {
             const TABLES: usize = 0;
+            const COLUMNS: usize = 1;
 
             fn layout(layout: &mut #schema::Layout, name: &str, required: bool) {
                 layout.code(name, <Self as #schema::CodeEnum>::CODES, <Self as #schema::CodeEnum>::NAMES, required);
@@ -248,6 +292,14 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
                     #(#arms,)*
                 }
             }
+
+            fn from_tag(tag: u64) -> ::core::option::Option<Self> {
+                #tag_consts
+                match tag {
+                    #(#tag_arms,)*
+                    _ => #tag_fallthrough,
+                }
+            }
         }
 
         // A code enum is its own label: a state that carries no data.
@@ -263,6 +315,7 @@ fn code_enum(input: &DeriveInput, variants: &[Variant<'_>], codes: &[(String, St
         #[automatically_derived]
         impl #impl_generics #schema::StateData for #ident #ty_generics #where_clause {
             const TABLES: usize = 0;
+            const COLUMNS: usize = 0;
             const CODES: &'static [#schema::Code] = #all;
             const NAMES: &'static [&'static str] = #names;
             const DATA: &'static [&'static str] = &[];
@@ -545,6 +598,23 @@ fn construct_arms(variants: &[Variant<'_>], datums: &[Datum<'_, '_>]) -> Vec<Tok
         .collect()
 }
 
+/// The handles of `datums`, each an associated const named by the datum in upper case; `columns` is
+/// what each datum of the enum takes, in order.
+fn datum_handles<'d>(datums: impl Iterator<Item = &'d Datum<'d, 'd>>, columns: &[TokenStream], vis: &syn::Visibility) -> Vec<TokenStream> {
+    let schema = schema();
+    let handle = |datum: &Datum<'_, '_>| {
+        let (field, before) = (datum.field(), &columns[..datum.index]);
+        let handle = format_ident!("{}", field.handle_name(), span = field.ident.span());
+        let (name, ty) = (&field.name, shape::option_inner(field.ty).unwrap_or(field.ty));
+        let doc = format!("Handle of the datum `{}`.", field.name.value());
+        quote! {
+            #[doc = #doc]
+            #vis const #handle: #schema::read::DatumOf<Self, #ty> = #schema::read::DatumOf::new(#name, 0 #(+ #before)*);
+        }
+    };
+    datums.map(handle).collect()
+}
+
 fn data_enum(
     input: &DeriveInput,
     variants: &[Variant<'_>],
@@ -572,11 +642,53 @@ fn data_enum(
     let read = read_code(&quote!(CODES), unknown);
     let fallthrough = unknown_arm(unknown, quote!(#schema::Unknown::new(code)));
     let decode_absent: Vec<TokenStream> = datums.iter().map(|datum| datum.field().decode_absent()).collect();
+    let columns: Vec<TokenStream> = datums.iter().map(|datum| datum.field().columns()).collect();
+    let vis = &input.vis;
+    // A datum named as a variant is, or as a stored trait's item, has no handle.
+    let named: Vec<String> = variants.iter().map(|variant| variant.ident.unraw().to_string().to_uppercase()).collect();
+    let handled = |datum: &&Datum<'_, '_>| {
+        let name = datum.field().handle_name();
+        !datum.is_table() && !named.contains(&name) && !taken(&name, false)
+    };
+    let datum_handles = datum_handles(datums.iter().filter(handled), &columns, vis);
+    let variant_tags = variants.iter().map(|variant| {
+        let name = format_ident!("{}", variant.ident.unraw().to_string().to_uppercase(), span = variant.ident.span());
+        let (doc, code) = (format!("Variant `{}`, as a field read in place says it.", variant.ident.unraw()), code_expr(&variant.code));
+        quote! {
+            #[doc = #doc]
+            #vis const #name: #schema::read::VariantOf<Self> = #schema::read::VariantOf::new(#code);
+        }
+    });
+    let tag_consts = tag_consts(variants);
+    let tag_names = variants.iter().map(|variant| tag_name(variant.ident));
+    let open = unknown.is_some();
 
     Ok(quote! {
         #[automatically_derived]
+        #[allow(dead_code)]
+        impl #impl_generics #ident #ty_generics #where_clause {
+            #(#variant_tags)*
+            #(#datum_handles)*
+        }
+
+        // Read in place, a value with data is the variant it is.
+        #[automatically_derived]
+        impl #impl_generics #schema::read::InPlace for #ident #ty_generics #where_clause {
+            type Read<'__read> = #schema::read::VariantOf<Self>;
+
+            fn read(cell: #schema::Cell<'_>) -> ::core::option::Option<Self::Read<'_>> {
+                #tag_consts
+                match cell {
+                    #schema::Cell::Code(tag) if #open #(|| tag == #tag_names)* => #schema::read::VariantOf::held(tag),
+                    _ => ::core::option::Option::None,
+                }
+            }
+        }
+
+        #[automatically_derived]
         impl #impl_generics #schema::Columns for #ident #ty_generics #where_clause {
             const TABLES: usize = 0 #(+ #tables)*;
+            const COLUMNS: usize = 1 #(+ #columns)*;
 
             fn layout(layout: &mut #schema::Layout, name: &str, required: bool) {
                 let tag = if name.is_empty() { "tag" } else { name };
@@ -718,7 +830,16 @@ fn labels_enum(
         }
     });
 
+    let columns: Vec<TokenStream> = datums.iter().map(|datum| datum.field().columns()).collect();
+    let vis = &input.vis;
+    let datum_handles = datum_handles(datums.iter().filter(|datum| !datum.is_table()), &columns, vis);
     Ok(quote! {
+        #[automatically_derived]
+        #[allow(dead_code)]
+        impl #impl_generics #ident #ty_generics #where_clause {
+            #(#datum_handles)*
+        }
+
         #[automatically_derived]
         impl #impl_generics #schema::Labelled for #ident #ty_generics #where_clause {
             type Label = #labels;
@@ -733,6 +854,7 @@ fn labels_enum(
         #[automatically_derived]
         impl #impl_generics #schema::StateData for #ident #ty_generics #where_clause {
             const TABLES: usize = 0 #(+ #tables)*;
+            const COLUMNS: usize = 0 #(+ #columns)*;
             const CODES: &'static [#schema::Code] = #all;
             const NAMES: &'static [&'static str] = #label_names;
             const DATA: &'static [&'static str] = &[#(#names),*];

@@ -2,18 +2,18 @@
 
 ## Rust tests
 
-CI builds and tests with Buck2 (`buck2.yml`, #5004; see "CI gates" in
-`../buck2/README.md`). Run the same locally from the tree's root:
+The tree is built and tested with Buck2 (`buck2.yml`, #5004; see "CI gates" in
+`buck2/README.md`), in CI and locally. From the tree's root:
 
 ```bash
 buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"
 buck2 test //flotilla:flotilla-core-unittest     # one target; //flotilla: for every one
+buck2 run //flotilla:flotilla-core-unittest -- a_test --nocapture   # one test
+flotilla/scripts/build-binaries.sh                # the programs, beside each other in flotilla/target/debug
 buck2/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD   # what CI tests on this change
 ```
 
-A library with doctests runs them as part of `buck2 test` of the library. Cargo
-works too (`cargo test -p <package> --locked`), but can resolve features
-differently from Buck's build, so a local Cargo pass is not a CI guarantee.
+A library with doctests runs them as part of `buck2 test` of the library.
 
 CI runs the full Linux tests (`buck2.yml`'s `Test` job) once per staging batch, not
 on each pull request. A pull request runs Format, Clippy, the generated-files check
@@ -32,25 +32,23 @@ passing batch had, and runs its other jobs once per batch, on the last commit.
 compared with the main commit it was made from, and a push to main with the last
 commit there whose jobs ran.
 
-`ci/affected/selection.py` still decides which projects' own workflows run
-(`select-project.sh`), and coverage reads flotilla's packages from it.
-
 ## Load benchmarks
 
 Nine `#[ignore]`d tests measure the engine at its 10,000-convoy ceiling. The Nightly workflow
 (`.github/workflows/coverage.yml`, job `Load benchmarks`) runs each at a reduced load as a
-pass/fail check, so they cannot rot unnoticed; PR CI does not run them. Run one at full load, in
-release, with `--ignored --nocapture`:
+pass/fail check, so they cannot rot unnoticed; PR CI does not run them. `crew_bench` also runs over a
+few convoys as an ordinary test, `crew_load_runs_small`. Run one at full load, in release, with
+`--ignored --nocapture`:
 
 ```bash
-cargo test -p flotilla-engine-store --release --locked --test convoy_bench -- --ignored --nocapture
-cargo test -p flotilla-provisioning --release --locked --test provisioning_bench provisioning:: -- --ignored --nocapture
-cargo test -p flotilla-schema-sqlite --release --locked --test integration bench_message_events -- --ignored --nocapture
-cargo test -p flotilla-schema-sqlite --release --locked --test integration workload_ceiling_resource_frames -- --ignored --nocapture
-cargo test -p flotilla-engine-messages --release --locked --test integration awaiting_bench:: -- --ignored --nocapture
-cargo test -p flotilla-provisioning --release --locked --test provisioning_bench crew_bench:: -- --ignored --nocapture
-cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
-cargo test -p flotilla-daemon --release --locked --test dummy_fleet_load -- --ignored --nocapture --test-threads=1
+buck2 run -c flotilla.release=true //flotilla:flotilla-engine-store-test-convoy_bench -- --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-provisioning-test-provisioning_bench -- provisioning:: --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-schema-sqlite-test-integration -- bench_message_events --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-schema-sqlite-test-integration -- workload_ceiling_resource_frames --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-engine-messages-test-integration -- awaiting_bench:: --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-provisioning-test-provisioning_bench -- crew_bench:: --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-engine-convoys-test-convoy_write_bench -- --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- --ignored --nocapture --test-threads=1
 ```
 
 | Test | Load variable (full load) | Nightly |
@@ -145,6 +143,13 @@ stored; records of a kind this build does not have are left out.
 `flotillad store rehearse-move <from> <to>` runs a first start's move of an earlier build's store over
 a copy: see [the roll onto the engine's log](fleet-install.md#the-roll-onto-the-engines-log-5081).
 
+`flotilla store file <path>` looks at any store's SQLite file, whether or not a program has it open and
+whatever kind of store it is: this host's engine log, or Porthole's `agent-policy.sqlite`. It prints one
+line of JSON with the store's `version`, the `bytes` of the file and `log_bytes` of the write-ahead log
+beside it, the rows in each of its `tables`, and the `problems` SQLite's checks find, and exits 1 when
+there are any. `--copy-to <file>` also copies the store there, as it was at one moment; never copy an
+open store's file by hand, because its newest writes can be in the log beside it.
+
 Pass `--state-dir` for a store elsewhere, such as a copy. To read a store with another build, run
 that build's `flotillad --state-dir <dir> store show`.
 
@@ -160,7 +165,7 @@ scripts/trial-fleet run [--provider-config FILE [--provider NAME] [--image REF]]
 ```
 
 It builds `flotillad`, `flotilla`, the vessel CLI, `drydock-agent` and
-`drydock-host` (debug, in this checkout's target directory) and lays them out as
+`drydock-host` with Buck2 (debug, into `target/trial-fleet`) and lays them out as
 an installed generation under a fresh `/tmp/trial-fleet.*` root. Cleat comes from
 the installed tools layer that provides `cleat` on `PATH` (or `--tools DIR`).
 It then starts one `flotillad` with its own config dir, state dir and socket.
@@ -227,6 +232,13 @@ for 10 minutes of successful observations is reclaimed by immutable container
 ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
 
+The short-lived containers the daemon starts to ask an image for its tools'
+versions (`flotilla-observation-<uuid>`) are labelled with the host's ID
+(`flotilla.observation.owner`) and the daemon's run (`flotilla.observation.run`).
+When it starts, the daemon removes those of its own earlier runs that a stop
+left behind, and no other host's. Those an older build left carry no label and
+are never removed: remove them with `docker rm`.
+
 Each environment provider is swept on its own: one that cannot list its
 environments stops no other's sweep. A drydockd also lists sandboxes the
 account's other clients made (a person's own `drydock` launches), under labels
@@ -267,114 +279,55 @@ This is the branch/PR rehydration primitive for #2872. Persisted agent homes,
 WIP checkpoint refs and a distinct environment-lost state remain that issue's
 work; this command does not restore a lost conversation or unpushed files.
 
-## Cargo target cache policy
+## Build caches
 
-A checkout's `target/` is managed cache state. The fleet uses two complementary controls: a daily, per-host mtime-based sweep for old Cargo artifact families and a per-checkout size-cap backstop for unusually large targets.
+`buck-out/` holds a checkout's build. rustc's incremental state for the tree's own crates is part of
+it on desks and in crews, because both iterate on one checkout; CI and candidate builds turn it off
+(`flotilla.incremental` in `.buckconfig`). In a crew that reads the shared cache only the crates it
+names keep that state ("In a crew vessel" in `buck2/README.md`). Three things remove what is no longer needed:
 
-### Daily mtime sweep and size caps
+- Buck2's daemon removes outputs no build has used for three days, or for one day when a tenth of
+  the disk or less is free (`clean_stale_*` in the tree's `.buckconfig`). `buck2 clean --stale` does
+  it at once, and `buck2 clean` removes everything.
+- A daily job on each fleet host, `scripts/host-sweep.sh`, removes `buck-out/` (and an old `target/`)
+  of desk checkouts nobody has built in for 14 days. It removes session archives only on a host told to.
+- Teardown removes a convoy's checkouts whole, so the sweep skips them.
 
-Install and immediately verify the schedule on each fleet host from a Flotilla checkout:
-
-```bash
-scripts/install-cargo-sweep-schedule.sh
-```
-
-The installer pins `cargo-sweep` 0.8.0 when the command is absent, copies the runner, `prune-target.sh`, and their shared cargo-sweep compatibility helper to `~/.local/libexec/flotilla/`, installs a systemd user timer on Linux or the checked-in launchd agent on macOS, enables the daily schedule, and starts one observed run. The installed policy runs `cargo-sweep --time 3` once a day. After that mtime-based three-day retention step, it applies `prune-target.sh` to the same root: oldest incremental generations are capped at 10 GiB and the complete target at 20 GiB. Re-run the installer to update existing schedules.
-
-Each run sweeps:
-
-- every immediate directory under `~/dev/` that has its own `target/`; and
-- non-convoy checkouts with a `target/` beneath `~/dev/flotilla-repos`.
-
-Both scheduled and manual pruning skip roots with a `convoy-*` ancestor after resolving symlinks. Checkout provisioning maintains this reserved directory convention (`<repository root>/<convoy name>/<branch>[/<repository>]`), so it serves as the ownership marker without depending on daemon availability. Live, terminal, and orphaned convoy checkouts are left to lifecycle teardown and GC. This also covers nested multi-repository checkouts and convoy roots outside the default repository directory.
-
-The schedule explicitly operates on each discovered checkout's `target/`, overriding any custom `build.target-dir` setting; custom target locations are outside its discovery scope.
-
-The runner records reclaimed bytes separately for the mtime and size-cap steps for every root, plus their combined total for the whole run, in:
-
-```text
-~/.local/state/flotilla/cargo-sweep-mtime.log
-```
-
-Reclaimed-byte figures use before/after disk usage and are approximate if builds run concurrently.
-
-Targets that remain over either cap log a warning (for example, artifacts that cargo-sweep cannot remove). Before touching a non-convoy target, each policy validates its manifest with `cargo metadata --no-deps --locked`. This preflight cannot create or update a lockfile. Root-resolution failures also refuse cleanup. Metadata failures log Cargo's reason on one line and skip that root without failing the job; other roots continue. Cleanup command failures are logged and make the scheduled run fail, while other roots are still processed. The same `FLOTILLA_TARGET_INCREMENTAL_MAX_SIZE` and `FLOTILLA_TARGET_MAX_SIZE` overrides apply to both scheduled and manual pruning when supplied in their environment.
-
-Inspect the scheduler and the most recent result with:
+Install the job on each fleet host, or update it, from a flotilla checkout:
 
 ```bash
-# Linux
-systemctl --user status flotilla-cargo-sweep-mtime.timer
-systemctl --user status flotilla-cargo-sweep-mtime.service
-tail -n 50 ~/.local/state/flotilla/cargo-sweep-mtime.log
-
-# macOS
-launchctl print "gui/$UID/org.flotilla.cargo-sweep-mtime"
-tail -n 50 ~/.local/state/flotilla/cargo-sweep-mtime.log
+scripts/install-host-sweep.sh
 ```
 
-Run the policy regression tests with `scripts/test-prune-target.sh` and `scripts/test-cargo-sweep-mtime.sh`; they require Cargo and provision cargo-sweep 0.8.0 in their temporary test directory when the command is absent. Offline hosts must have that binary installed before running these tests.
+It copies the script to `~/.local/libexec/flotilla/`, installs a systemd user timer on Linux or a
+launchd agent on macOS, removes the `cargo-sweep` job it replaces, and starts one run. It sweeps every
+checkout directly under `~/dev/` and those below `~/dev/flotilla-repos`, outside a `convoy-*`
+directory, and only directories Buck2 or Cargo tagged as caches.
+`FLOTILLA_BUILD_CACHE_RETENTION_DAYS` in the job's environment overrides the 14 days.
 
-An identity-based artifact policy remains a candidate for future evaluation; it is not part of the installed policy.
-
-### Incremental compilation split
-
-Desk builds and crew vessel builds keep Cargo's incremental compilation enabled, because both iterate on one checkout: a crew rebuilds after every edit, rebase and review fix, and a full non-incremental rebuild of the touched crates dominated rebase turnaround. Crew vessel provisioning exports `CARGO_INCREMENTAL=1` explicitly, because Cargo disables incremental compilation by default whenever `CI` is set and agent harness shells may set it. Crew target directories live on the hosts' scratch volumes and are reclaimed only when teardown removes their convoy checkout: both the daily sweep and `scripts/prune-target.sh` skip `convoy-*` roots (see above), so a long-lived convoy's incremental state grows until teardown. GitHub Actions and the Forgejo candidate builds set `CARGO_INCREMENTAL=0`, because each job builds once and incremental state would only inflate the target cache.
-
-To confirm the setting in a dispatched crew vessel, build once and check both the environment and target:
+Environment teardown archives agent homes, with the crews' conversations, under
+`~/.local/share/flotilla/session-archive/<convoy>/<env>`; unowned environments use `unowned` as the
+convoy directory, and an existing archive gets a timestamp suffix. These may be the only copy, so the
+sweep keeps them unless `FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS` is set in the job's environment; it
+then removes those older than that many days. The log line that starts each sweep says which it does.
 
 ```bash
-test "$CARGO_INCREMENTAL" = 1
-cargo check --locked
-test -n "$(find target -path '*/incremental/*' -print -quit)"
+tail -n 50 ~/.local/state/flotilla/host-sweep.log
+systemctl --user status flotilla-host-sweep.timer          # Linux
+launchctl print "gui/$UID/org.flotilla.host-sweep"         # macOS
 ```
 
-### Development debuginfo
-
-The workspace `[profile.dev]` defaults to `debug = "line-tables-only"` on desks, crews and CI. Test builds inherit this default.
-
-Contained `rust-build-limits` tools export `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and prepend a staged Cargo shim to `PATH`. The shim supplies `--config 'profile.dev.package."*".debug=0'`, so workspace crates retain file and line information in backtraces while third-party dependencies emit no debuginfo. CI supplies the same Cargo dependency override and workspace environment setting. Test builds inherit the dev profile. The override targets dev; test and custom profiles inheriting dev inherit these defaults. Release, bench, and independently configured custom profiles retain their existing Cargo settings.
-
-For a build requiring workspace variables and types in a debugger, use `CARGO_PROFILE_DEV_DEBUG=full cargo test --workspace --locked`. This explicit override wins over the workspace profile and the tool environment's default. In crews and CI, dependency debuginfo remains disabled. Desk builds use the same line-table default and can use the same explicit full-debuginfo override. The shim forwards `+toolchain` selectors and other arguments to the next Cargo executable on `PATH`, preserving repository Cargo config and Rust flags.
+Development builds carry line tables only, for the tree's crates and not for third-party ones.
 
 ### Executable build identity
 
 The root build script generates `FLOTILLA_BUILD_ID` for `flotilla` and `flotillad`; both inject it into libraries before parsing CLI arguments or starting tasks. Fleet and candidate builds can still set `FLOTILLA_BUILD_ID` explicitly. Otherwise it includes the Git revision and a fingerprint of workspace sources, including dirty changes. Library-only embeddings report `unknown` unless they call `flotilla_daemon_api::build_info::initialize_build_id`. Repeating the same identity is safe; empty or conflicting identities are rejected. This diagnostic identity does not gate compatibility, except that `flotilla-tui` and `flotilla-table` must match their parent's build exactly. Clients, hosts and vessels agree a version per interface from the ranges in `crates/flotilla-protocol/src/versions.rs`.
 
-### Size-cap backstop
-
-The daily host job applies age-based removal followed by the size caps. `scripts/prune-target.sh` also caps a single checkout on demand: it removes the oldest incremental generations until their total is at most 10 GiB, then asks `cargo-sweep` to reduce the complete target to at most 20 GiB.
-
-Preview the size decisions, then apply them when no build or test is running:
-
-```bash
-scripts/prune-target.sh --dry-run
-scripts/prune-target.sh
-```
-
-Preview mode runs the complete size-cap policy against a temporary hard-linked copy beside the target directory. This lets the complete-target decision observe the simulated incremental removals without changing the real target; the temporary copy is removed before the command exits.
-
-Both ceilings can be overridden for an exceptional checkout:
-
-```bash
-FLOTILLA_TARGET_INCREMENTAL_MAX_SIZE=15GiB \
-  FLOTILLA_TARGET_MAX_SIZE=30GiB \
-  scripts/prune-target.sh
-```
-
-Use `scripts/prune-target.sh --root /path/to/checkout` to cap another checkout; the installed runner uses this explicit root so it does not depend on a source checkout beside the installed scripts. With Cargo's default configuration the script acts only on that checkout's `target/`. When `CARGO_TARGET_DIR` is set, the command intentionally honors it. Relative values are anchored to this checkout's root, so use an absolute value if Cargo is normally invoked elsewhere.
-
-### CI cache decision
-
-GitHub Actions keeps target caches because compiled dependencies are expensive and reusable across runs with the same lockfile. Compiler incremental state is disabled with `CARGO_INCREMENTAL=0`; every target-caching job removes restored incremental directories before the cache post-action saves a new entry, so incremental generations are neither restored nor re-uploaded.
-
 ## CI for stacked pull requests
 
-In a GitHub PR stack, Format, Clippy and the platform jobs (`buck2.yml`) run on every layer; `Test` is left to the staging lane, as for any pull request. CI's `Stack scope` job (`ci.yml`) limits the cleat launch environment contracts to two layers:
-- the lowest unmerged layer, which merges next;
-- the top layer, which carries the whole changeset.
+In a GitHub PR stack, Format, Clippy and the platform jobs (`buck2.yml`) run on every layer; `Test` is left to the staging lane, as for any pull request.
 
-PRs outside a stack, pushes to `main` and merge-group runs are unchanged. The `ci:full` label forces the full set on any layer. CI reads the label live, but adding it starts no run: push again or re-run the workflow.
+The `ci:full` label forces the full set on any layer. CI reads the label live, but adding it starts no run: push again or re-run the workflow.
 
 The staging lane merges stacks, as far up as their layers are ready ([staging-lane.md](staging-lane.md), "Stacks"). By hand, use `gh stack merge`: GitHub refuses an ordinary merge of any layer.
 
@@ -400,6 +353,16 @@ crew stall declaration resets the corresponding budget. Unknown or unchanged
 revision evidence does not. Nudges back off by the grace interval, then twice
 that interval, and so on. Exhausting the budget enters the supervision ladder
 only after the next backoff has elapsed.
+
+An idle crew that waits for something outside it is not stalled, and is not nudged
+(#5617). It waits while a change request it submitted, or whose settled checks a turn
+rule tells it of, is open with checks running at its head, as last observed; and while a
+person owes a reply to a message it sent expecting one. `flotilla crew list` and
+`flotilla fleet list` show what it waits for. When that is over it has the idle grace
+again for the turn that follows, and is then nudged and stalled as any other, with
+what is left of its nudges. An
+observer that stops is raised as its own stall meanwhile. A crew whose harness needs input, or was stopped by its usage limit, is
+raised whatever its checks do.
 
 Claude Code's `Stop` remains a candidate `Idle` observation: it ends a response,
 not necessarily the assigned work. It is weaker evidence of inability than a
@@ -633,91 +596,10 @@ Escalation warnings now distinguish `supervisor_lookup_failed`,
 cursor and lookup evidence. A live governor can coexist with an exhausted policy;
 its existence alone does not mean that an escalation lookup failed.
 
-### Reproducible build experiments
-
-`scripts/build-bench` (Python 3, Linux `taskset`, `cc`, `du`, and Cargo) runs
-paired, interleaved baseline/challenger rounds from the **committed HEAD**.
-Commit source changes before measuring. Variants live in `scripts/build-bench.json`;
-each has optional Cargo `config`, `env`, `rustflags`, and crew gate ordering.
-Optional `commands` maps action names (`test`, `no-run`, `clippy`, `check`) to
-Cargo argument arrays. For example, `"commands": {"test": ["nextest", "run",
-"--workspace", "--locked"]}` supplies a test runner without changing the harness;
-include a `no-run` override too when comparing nextest binary selection. Linker
-variants can set `rustflags` or Cargo target linker config. These are extension
-points for #2750; those tools are not required by the default variant map.
-
-Ambient or config `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` are preserved, with
-encoded flags taking Cargo’s usual precedence; declared `rustflags` are appended.
-Effective flags are recorded in each run. If no flags are supplied, the harness
-leaves both flag environment variables unset so Cargo config flags still apply.
-
-The baseline explicitly uses line tables, dependency `debug=0`, four Cargo jobs,
-and incremental off. All variants use the same pinned nightly, including those
-without unstable flags, to avoid mixing compiler versions into comparisons.
-
-```bash
-scripts/build-bench --output /tmp/build-bench-4cpu --profiles limited contended \
-  --cpus 4 --contenders 2 --jobs 4 --reuse-prime --rounds 2
-scripts/build-bench --output /tmp/build-bench-quiet --profiles quiet --jobs "$(nproc)" --reuse-prime --rounds 5
-python3 -m pip install -r scripts/tests/build-bench-requirements.txt
-python3 -m unittest scripts.tests.test_build_bench
-```
-
-Use `--jobs N` to enforce a uniform job count over config and variant environment
-values. Both the environment variable and final Cargo `build.jobs` config are
-set deliberately: the latter also overrides a variant’s `build.jobs` entry.
-The four-job default is the crew vessel baseline; full host parallelism
-is an operator run. `--reuse-prime` keeps each worker’s private target across the
-selected scenarios in a pair and deletes it at the end. Edits accumulate in the
-disposable source, and the first crew round then starts primed by prior scenarios;
-`source_state` records this distinction. Omit it for independent fresh scenario
-primes, including a crew cycle starting from a cold target. A failed prime stops
-that worker’s suite because later edit timings would be invalid. Each non-cold
-scenario still runs its declared warm-up against the reused target; this is
-usually a no-change rebuild, is recorded separately, and is excluded from edit,
-primed and test-runtime timings. Crew-cycle includes both rounds in its total.
-
-Use `--variants incremental threads-4` and `--scenarios cold core-edit` for a
-smaller experiment. The quiet profile uses the vessel's available affinity;
-it cannot remove an inherited CPU quota. Limited runs pin to the first N allowed
-CPUs; contended runs launch K independent builds on that same CPU set. Record
-both the requested affinity and inherited quota when interpreting results.
-
-Every worker gets a disposable source archive and isolated target, removed after
-its scenario or scenario suite even on build failure. Dependency downloads share Cargo's registry;
-run `cargo fetch --locked` first to avoid timing downloads. `results.json` records
-flags, selected environment, host/toolchain/linker, affinity/quota, phase times,
-load samples and final target bytes. CPU quota and memory limits are read from
-cgroup v2 files and are null where those files are unavailable; `medians.md` compares each challenger with
-its paired baseline. Logs survive beside those files. Choose a new output directory
-for each invocation. Git prompts are disabled; SSH defaults to batch mode, strict
-host-key checking, and a five-second connection timeout so test fixtures cannot
-hang on an interactive prompt. An explicit caller `GIT_SSH_COMMAND` is preserved. Failed runs are shown and excluded from timing medians, and
-the command exits unsuccessfully if any build fails.
-
-Cold measures `cargo test --workspace --no-run --locked`. Leaf/core edit probes
-prime the target, then append one comment line to the disposable TUI/core source.
-Primed measures the no-change rebuild after that same prime. Crew-cycle measures
-both a full test/gate round and a second round after a core fix; individual phase
-and second-round times remain in JSON. Optimization variants can therefore be
-compared for test execution as well as build time. `--scenarios test-runtime`
-primes with `--no-run` and times just the subsequent test invocation. The `check-gate` variant is a
-cost probe, not a recommendation to drop lint coverage. A primed private target is
-only a phase-2 probe, not a shared-cache implementation. Load averages are sampled
-once per second; they describe the whole host, rather than only the vessel.
-
-The daily per-host sweep also removes session archives older than 30 days. Set
-`FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS` in the sweep environment to override
-that age. Environment teardown archives agent homes under
-`~/.local/share/flotilla/session-archive/<convoy>/<env>`; unowned environments use
-`unowned` as the convoy directory. Existing archives receive a timestamp suffix.
-
-
 ### Crew CPU sharing
 
 Docker crew vessels use equal CPU shares (1024) rather than a hard CPU quota.
 A crew can use the whole host while other crews are idle; busy crews share CPU
-evenly. Memory and swap limits remain enforced. Cargo jobs and linker threads
-use the host core count for both Docker and host-direct crews (at least one).
+evenly. Memory and swap limits remain enforced.
 `expected_concurrent_rust_crews` describes how many Rust crews the host is sized
 for; it does not divide CPU or build parallelism. Image-build limits are unchanged.

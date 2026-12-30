@@ -1,5 +1,5 @@
 //! The lamplighter and the sled, posed from the ride and rebuilt each frame.
-//! About six thousand vertices, so the upload is a quarter of a megabyte.
+//! The articulated mesh stays within the existing 8192-vertex rider buffer.
 use crate::{
     course::Frame,
     land::{kind, lantern, Shape},
@@ -348,15 +348,14 @@ impl Rider {
         let c = p.crouch.clamp(-0.1, 1.15);
         let lean = p.lean;
         let bob = p.bob;
-        let hips = at(
+        let mut hips = at(
             lean * 0.36,
             0.98 - 0.38 * c - 0.10 * lean.abs() + bob,
             -0.70 - 0.20 * c + 0.05 * p.slip,
         );
         let spine =
             (axes * vec3(lean * 0.66, 1. - 0.45 * c, 0.24 + 0.72 * c - 0.18 * p.brake)).normalize();
-        let chest = hips + spine * 0.42;
-        let neck = chest + spine * 0.16;
+
         let across = (axes
             * vec3(
                 1.,
@@ -370,19 +369,43 @@ impl Rider {
         let trouser = vec3(0.026, 0.028, 0.032);
         let leather = vec3(0.13, 0.062, 0.030);
 
-        for side in [-1.0f32, 1.] {
-            // The outside boot comes off to brake, or trails wide in a slide.
-            let outside = side * lean < 0. || (lean.abs() < 0.1 && side > 0.);
-            let off = if outside {
-                (p.brake + p.slip * 0.8).min(1.)
-            } else {
-                0.
-            };
+        // Each foot is a contact, not the result of shortening an overlong
+        // leg. Ease the outside runner release through neutral lean.
+        let contacts = [-1.0f32, 1.].map(|side| {
+            let outside = (0.5 - side * (lean - 0.035) * 15.).clamp(0., 1.);
+            let off = outside * (p.brake + p.slip * 0.8).clamp(0., 1.);
+            // Clear the outside edge of the footboard before dipping
+            // the boot. The wider toe turns outwards as it passes the edge.
+            let clear = ((off - 0.77) / 0.23).clamp(0., 1.);
+            let dip = clear * clear * (3. - 2. * clear);
             let foot = at(
                 side * (0.265 + 0.16 * off),
-                0.215 - 0.10 * off,
+                0.227 - 0.10 * dip,
                 -0.76 - 0.34 * off,
             );
+            (side, dip, foot)
+        });
+
+        // A glove can slide along the handle. Project the pelvis against
+        // both leg reaches and the grip before solving elbows and knees.
+        let arm = spine * 0.505 - across * 0.185;
+        let bar = at(
+            ((hips + arm - origin).dot(right)).clamp(-0.17, 0.12),
+            0.975,
+            -0.2,
+        );
+        for _ in 0..6 {
+            for (side, _, foot) in contacts {
+                let over = hips + across * side * 0.088 - spine * 0.03 - foot;
+                hips += over.clamp_length_max(0.876) - over;
+            }
+            let over = hips + arm - bar;
+            hips += over.clamp_length_max(0.566) - over;
+        }
+        let chest = hips + spine * 0.42;
+        let neck = chest + spine * 0.16;
+
+        for (side, dip, foot) in contacts {
             let hip = hips + across * side * 0.088 - spine * 0.03;
             let (knee, ankle) = bend(
                 hip,
@@ -394,6 +417,21 @@ impl Rider {
             limb(
                 b,
                 &[(hip, 0.098), (hip.lerp(knee, 0.55), 0.080), (knee, 0.061)],
+                kind::CLOTH,
+                trouser,
+                0.35,
+            );
+            #[cfg(test)]
+            assert!(
+                ankle.distance(foot) < 0.001,
+                "ankle gap {} at {}",
+                ankle.distance(foot),
+                p.seconds
+            );
+            // Trouser continues under the boot so the bent knee stays covered.
+            b.tube(
+                &[(ankle.lerp(knee, 0.69), 0.052), (knee, 0.056)],
+                12,
                 kind::CLOTH,
                 trouser,
                 0.35,
@@ -421,7 +459,7 @@ impl Rider {
                 leather * 1.7,
                 1.,
             );
-            let toe = (axes * vec3(side * 0.10, -0.02 - 0.25 * off, 1.)).normalize();
+            let toe = (axes * vec3(side * 0.10, -0.08 * dip, 1.)).normalize();
             let wide = axes.y_axis.cross(toe).normalize();
             let high = toe.cross(wide);
             let sole = ankle - high * 0.055;
@@ -443,6 +481,47 @@ impl Rider {
             })
             .collect();
             skin(b, &last, kind::CLOTH, leather * 0.75, 1., true);
+            // A flat dark welt sits on the ash plank at 0.117 m.
+            // Roll the toe up to keep the sole inside the leather upper.
+            for (lo, hi, tint) in [(0.110, 0.100, iron * 0.65), (0.100, 0.086, leather * 1.65)] {
+                let welt = [
+                    (-0.079, 0.024, 0.004),
+                    (-0.061, 0.041, 0.),
+                    (-0.005, 0.043, 0.),
+                    (0.065, 0.040, 0.),
+                    (0.114, 0.049, 0.),
+                    (0.156, 0.046, 0.),
+                    (0.185, 0.032, 0.005),
+                    (0.197, 0.012, 0.012),
+                ]
+                .map(|(z, width, rise)| Ring {
+                    centre: ankle + toe * z - high * ((lo + hi) * 0.5 - rise),
+                    x: wide * width,
+                    z: high * ((lo - hi) * 0.5),
+                });
+                skin(b, &welt, kind::CLOTH, tint, 0.7, true);
+            }
+            // Leather ankle strap and its brass buckle stay on the boot shaft.
+            let shaft = (knee - ankle).normalize();
+            let outer = (wide - shaft * shaft.dot(wide)).normalize_or(wide) * side;
+            let strap = ankle.lerp(knee, 0.18);
+            b.tube(
+                &[
+                    (strap - shaft * 0.015, 0.056),
+                    (strap + shaft * 0.015, 0.057),
+                ],
+                14,
+                kind::CLOTH,
+                leather * 1.85,
+                1.,
+            );
+            b.block(
+                strap + outer * 0.057,
+                [outer * 0.004, shaft * 0.016, outer.cross(shaft) * 0.019],
+                kind::BRASS,
+                brass,
+                0.,
+            );
         }
 
         // A short oilskin jacket over an arched back.
@@ -551,16 +630,17 @@ impl Rider {
 
         // One hand on the bar. The other carries the pole.
         let reach = p.pole;
+        let way = (axes * vec3(reach.x, reach.y * 0.62, reach.z * 0.75)).normalize_or(axes.y_axis);
         let grip = 1.0f32;
         let shoulder = |side: f32| neck - spine * 0.075 + across * side * 0.185;
-        let bar = at(-grip * 0.27, 0.99, -0.2);
-        let hold = shoulder(grip)
-            + axes
-                * vec3(
-                    0.12 + 0.22 * reach.x,
-                    -0.20 + 0.26 * reach.y,
-                    0.30 + 0.06 * reach.z,
-                );
+
+        let offset = axes
+            * vec3(
+                0.12 + 0.22 * reach.x,
+                -0.20 + 0.26 * reach.y,
+                0.30 + 0.06 * reach.z,
+            );
+        let hold = shoulder(grip) + offset.clamp_length_max(0.566);
         for (side, hand) in [(-grip, bar), (grip, hold)] {
             let from = shoulder(side);
             let (elbow, wrist) = bend(
@@ -569,6 +649,13 @@ impl Rider {
                 0.29,
                 0.28,
                 axes * vec3(side * 0.75, -0.8, -0.35),
+            );
+            #[cfg(test)]
+            assert!(
+                hand.distance(wrist) < 0.001,
+                "hand gap {} at {}",
+                hand.distance(wrist),
+                p.seconds
             );
             limb(
                 b,
@@ -590,16 +677,45 @@ impl Rider {
                 leather * 1.4,
                 1.,
             );
+            // Fingers curl around the actual shaft, independent of the
+            // direction of reach. The thumb opposes them on the palm side.
+            let shaft = if side < 0. { axes.x_axis } else { way };
+            let palm = if side < 0. { axes.y_axis } else { -axes.x_axis };
+            let radial = shaft.cross(palm).normalize_or(axes.z_axis);
+            let high = radial.cross(shaft);
+            let glove = Mat3::from_cols(shaft, high, radial);
             ball(
                 b,
-                wrist,
-                axes,
-                vec3(0.044, 0.044, 0.05),
+                wrist + high * 0.018,
+                glove,
+                vec3(0.052, 0.029, 0.043),
                 kind::CLOTH,
                 leather,
             );
+            for j in 0..4 {
+                let base = wrist + shaft * ((j as f32 - 1.5) * 0.021);
+                let knuckle = [
+                    (0.038, 0.002),
+                    (0.027, 0.029),
+                    (0.0, 0.034),
+                    (-0.025, 0.021),
+                    (-0.029, -0.002),
+                ]
+                .map(|(y, z)| (base + high * y + radial * z, 0.010));
+                b.tube(&knuckle, 7, kind::CLOTH, leather * 1.6, 1.);
+            }
+            b.tube(
+                &[
+                    (wrist + high * 0.018 - radial * 0.018, 0.019),
+                    (wrist - radial * 0.030 + shaft * 0.022, 0.017),
+                    (wrist - radial * 0.019 - high * 0.021 + shaft * 0.036, 0.014),
+                ],
+                9,
+                kind::CLOTH,
+                leather * 1.45,
+                1.,
+            );
         }
-        let way = (axes * vec3(reach.x, reach.y * 0.62, reach.z * 0.75)).normalize_or(axes.y_axis);
         self.ember = hold + way * 1.62;
         b.tube(
             &[(hold - way * 0.72, 0.012), (hold + way * 1.55, 0.010)],
@@ -771,6 +887,8 @@ fn a_posed_rider_is_finite_and_the_boots_stay_near_the_boards() {
         if i % 40 == 0 {
             let p = ride.now;
             rider.pose(&p, &ride.course.at(p.s));
+            assert!(rider.shape.vertices.len() <= 8192);
+            assert!(rider.shape.indices.len() <= 65536);
             for v in &rider.shape.vertices {
                 let q = Vec3::from_slice(&v.position);
                 assert!(

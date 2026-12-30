@@ -154,6 +154,70 @@ async fn hello_reports_build_identity_and_version_ranges() {
     assert_eq!(reply.headers[header::WWW_AUTHENTICATE], "Bearer");
 }
 
+// Each request is an operation named by its method and route, the paths under one route together,
+// and every authenticated caller can read what the operations allocated.
+#[tokio::test]
+async fn requests_are_operations_in_the_allocation_report() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(flotilla_tracing::allocations::layer()));
+    // While one subscriber exists, tracing asks the default of whichever thread first reaches a
+    // span whether anybody wants it, and another test's thread has none.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+    let daemon = Incarnation::new();
+    for table in ["one", "two"] {
+        daemon.call(CallerAuth::Bearer, get(&format!("/tables/{table}/rows"))).await;
+    }
+    for caller in [CallerAuth::Socket(None), environment(), CallerAuth::Bearer] {
+        let reply = daemon.call(caller, get("/v1/allocations")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let report: flotilla_tracing::allocations::Report = serde_json::from_slice(&reply.body).expect("report");
+        let runs = |name: &str| report.operations.iter().find(|line| line.operation == name).map_or(0, |line| line.runs);
+        // Other tests of this process may ask too.
+        assert!(runs("GET /tables/{table}/rows") >= 2, "{:?}", report.operations);
+        assert!(runs("GET /v1/allocations") >= 1);
+        assert!(!report.operations.iter().any(|line| line.operation.contains("/one/")));
+    }
+    assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/allocations")).await.status, StatusCode::UNAUTHORIZED);
+}
+
+// Every authenticated caller can read what the daemon's parts hold.
+#[tokio::test]
+async fn the_parts_say_what_they_hold() {
+    let daemon = Incarnation::new();
+    let _part = rigging_alloc::held::Figure::new("a test's part").claim(1_234, 2);
+    for caller in [CallerAuth::Socket(None), environment(), CallerAuth::Bearer] {
+        let reply = daemon.call(caller, get("/v1/memory")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let report: flotilla_tracing::held::Report = serde_json::from_slice(&reply.body).expect("report");
+        let part = report.parts.iter().find(|part| part.part == "a test's part").expect("the part");
+        assert_eq!((part.bytes, part.items), (1_234, 2));
+    }
+    assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/memory")).await.status, StatusCode::UNAUTHORIZED);
+}
+
+// The user starts one recording of what allocates and ends it with its profile, timed by the
+// router's clock; a crew's environment can do neither.
+#[tokio::test]
+async fn allocations_are_recorded_from_a_start_to_a_stop() {
+    let daemon = Incarnation::new();
+    let path = "/v1/allocations/recording";
+    let stop = || Request::delete(path).body(Body::empty()).expect("request");
+    for caller in [environment(), CallerAuth::Anonymous] {
+        for request in [post(path), stop()] {
+            assert!(daemon.call(caller.clone(), request).await.status.is_client_error());
+        }
+    }
+    assert_eq!(daemon.call(CallerAuth::Bearer, stop()).await.status, StatusCode::CONFLICT, "nothing to stop");
+    assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=lots"))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=4096"))).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(daemon.call(CallerAuth::Socket(None), post(path)).await.status, StatusCode::CONFLICT, "one at a time");
+    daemon.clock.advance(chrono::TimeDelta::seconds(90));
+    let reply = daemon.call(CallerAuth::Bearer, stop()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let profile = flotilla_tracing::pprof::Profile::from_file(&reply.body).expect("profile");
+    assert_eq!((profile.period, profile.duration_nanos), (4096, 90_000_000_000));
+}
+
 // The resource API keeps its paths, statuses and JSON error bodies on the router, and acts
 // only for callers that are the user: an environment socket gains no store access.
 #[tokio::test]
@@ -270,7 +334,7 @@ async fn a_names_copies_carry_a_position_a_watch_resumes_from() {
     }
     let line = String::from_utf8(received).expect("UTF-8");
     let first: serde_json::Value = serde_json::from_str(line.lines().next().expect("a line")).expect("one JSON event");
-    assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("MODIFIED"), Some("after")));
+    assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("ADDED"), Some("after")));
 }
 
 // #3108: a collection watch resumes from a listing's resourceVersion, with or without the other
@@ -301,7 +365,7 @@ async fn resource_watch_resumes_from_a_listing_resource_version() {
         }
         let line = String::from_utf8(received).expect("UTF-8");
         let first: serde_json::Value = serde_json::from_str(line.lines().next().expect("a line")).expect("one JSON event");
-        assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("MODIFIED"), Some("after")), "{replicas}");
+        assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("ADDED"), Some("after")), "{replicas}");
     }
 }
 

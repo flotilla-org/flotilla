@@ -6,7 +6,7 @@
                             [--guest-tools DIR]
 
 Builds flotillad, flotilla, the vessel CLI, drydock-agent, drydockd and
-drydock-host (debug, in this checkout's target directory), starts one drydockd
+drydock-host (debug, with Buck2), starts one drydockd
 and one flotillad driving it, each with its own config dir, state dir and socket, serves issues and pull requests from the
 fake forge (#3374), starts one convoy on a fixed trial issue and waits for the
 chosen end point. Every phase is printed; the first failure is printed with
@@ -120,81 +120,63 @@ class Clock:
 # Build
 
 
-def cargo_target_dir():
-    metadata = json.loads(subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps', '--offline'],
-                                         cwd=REPO, check=True, text=True, stdout=subprocess.PIPE).stdout)
-    return Path(metadata['target_directory'])
+TREE = REPO.parent
+BUCK = TREE / '.tools/bin/buck2'
+# Under this checkout's own ignored target directory.
+OUTPUT = REPO / 'target/trial-fleet'
+PROGRAMS = {
+    'flotilla': '//flotilla:flotilla-bin-flotilla',
+    'flotillad': '//flotilla:flotillad-bin-flotillad',
+    'flotilla-table': '//flotilla:flotilla-table-bin-flotilla-table',
+    'flotilla-fake-forge': '//flotilla:flotilla-fake-forge-bin-flotilla-fake-forge',
+    'drydockd': '//drydock:drydock-bin-drydockd',
+    'drydock-host': '//drydock:drydock-host-bin-drydock-host',
+}
+GUEST_PROGRAMS = {
+    'flotilla-vessel': '//flotilla:flotilla-cli-bin-flotilla-vessel',
+    'drydock-agent': '//drydock:drydock-agent-bin-drydock-agent',
+}
 
 
-def build(target, log, guest):
-    """Debug builds in the checkout's own target directory, so reruns are incremental.
+def build(log, guest):
+    """Debug builds with Buck2, so a rerun builds only what changed.
     The guest binaries are built only when this host builds the guest tools."""
-    # Cargo resolves features per invocation; combining these packages trips it.
-    guest_steps = [['cargo', 'build', '--locked', '-p', 'flotilla-cli', '--bin', 'flotilla-vessel'],
-                   ['cargo', 'build', '--locked', '-p', 'drydock-agent', '--bin', 'drydock-agent']]
-    steps = [
-        ['cargo', 'build', '--locked', '-p', 'flotilla', '--bin', 'flotilla', '-p', 'flotillad', '--bin', 'flotillad'],
-        ['cargo', 'build', '--locked', '-p', 'flotilla-table', '--bin', 'flotilla-table'],
-        *(guest_steps if guest else []),
-        ['cargo', 'build', '--locked', '-p', 'flotilla-fake-forge', '--bin', 'flotilla-fake-forge'],
-        ['cargo', 'build', '--locked', '-p', 'drydock', '--bin', 'drydockd'],
-        ['cargo', 'build', '--locked', '-p', 'drydock-host', '--bin', 'drydock-host'],
-    ]
-    for step in steps:
-        log.write(f'$ {" ".join(step)}\n')
+    def step(args, cwd=TREE, env=None, **options):
+        args = [str(arg) for arg in args]
+        log.write(f'$ {" ".join(args)}\n')
         log.flush()
-        if subprocess.run(step, cwd=REPO, stdout=log, stderr=log).returncode:
-            raise TrialFailure(f'build failed: {" ".join(step)} (see {log.name})')
-    rev = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
-    typescript = typescript_host(target / f'trial-fleet/drydock-host-typescript/{rev}', log)
-    return {
-        'drydock-host-typescript': typescript,
-        'flotilla': target / 'debug/flotilla', 'flotillad': target / 'debug/flotillad',
-        'flotilla-table': target / 'debug/flotilla-table',
-        'flotilla-vessel': target / 'debug/flotilla-vessel', 'drydock-agent': target / 'debug/drydock-agent',
-        'flotilla-fake-forge': target / 'debug/flotilla-fake-forge',
-        'drydockd': target / 'debug/drydockd', 'drydock-host': target / 'debug/drydock-host',
-    }
+        result = subprocess.run(args, cwd=cwd, env=env, stderr=log, text=True, **{'stdout': log, **options})
+        if result.returncode:
+            raise TrialFailure(f'build failed: {" ".join(args)} (see {log.name})')
+        return result.stdout
+
+    step([TREE / 'buck2/fetch-tools.sh'])
+    programs = PROGRAMS | (GUEST_PROGRAMS if guest else {})
+    companion = '//drydock:host-ts-companion'
+    built = json.loads(step([BUCK, 'build', '--materializations', 'all', '--show-full-json-output',
+                             *programs.values(), companion], stdout=subprocess.PIPE))
+    paths = {target.removeprefix('root'): Path(path) for target, path in built.items()}
+    return {name: paths[target] for name, target in programs.items()} | {
+        'drydock-host-typescript': typescript_host(paths[companion], step)}
 
 
-def typescript_host(destination, log):
-    """drydock's TypeScript host (its Namespace module, among others) from the
-    pinned drydock checkout, built as ci/fleet-candidates/build-candidate.sh does."""
+def typescript_host(archive, step):
+    """drydock's TypeScript host (its Namespace module, among others) with its production
+    packages, from the companion Buck packs, as ci/fleet-candidates/build-candidate.sh does."""
+    destination = OUTPUT / 'drydock-host-typescript' / hashlib.sha256(archive.read_bytes()).hexdigest()
     if (destination / 'dist/main.js').is_file():
         return destination
-    metadata = json.loads(subprocess.run(['cargo', 'metadata', '--format-version', '1', '--offline'], cwd=REPO, check=True,
-                                         text=True, stdout=subprocess.PIPE).stdout)
-    manifest = next(Path(package['manifest_path']) for package in metadata['packages'] if package['name'] == 'drydock')
-    source = next(parent for parent in manifest.parents if (parent / 'hosts/typescript/package.json').is_file())
-    with tempfile.TemporaryDirectory(dir=destination.parent.parent) as scratch:
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as scratch:
         scratch = Path(scratch)
-        # Its build reads the repository's openapi.json two levels up.
-        host = scratch / 'hosts/typescript'
-        shutil.copytree(source / 'hosts/typescript', host, ignore=shutil.ignore_patterns('node_modules'))
-        shutil.copy2(source / 'openapi.json', scratch / 'openapi.json')
         env = {**os.environ, 'COREPACK_HOME': str(scratch / 'corepack'), 'COREPACK_ENABLE_DOWNLOAD_PROMPT': '0'}
-
-        # pnpm 12 needs a newer corepack than some hosts ship (0.34 cannot start it); run a
-        # pinned one, which the host's own `corepack pnpm` scripts then find on PATH.
+        # pnpm 12 needs a newer corepack than some hosts ship (0.34 cannot start it).
         corepack = ['npm', 'exec', '--yes', f'--package=corepack@{COREPACK}', '--', 'corepack']
-
-        def step(args, cwd):
-            args = [*corepack, *args[1:]] if args[0] == 'corepack' else args
-            log.write(f'$ {" ".join(args)}\n')
-            log.flush()
-            if subprocess.run(args, cwd=cwd, env=env, stdout=log, stderr=log).returncode:
-                raise TrialFailure(f'build failed: {" ".join(args)} (see {log.name})')
-        step(['corepack', 'pnpm', 'install', '--frozen-lockfile'], host)
-        step(['corepack', 'pnpm', 'pack:companion'], host)
-        archives = list(host.glob('flotilla-drydock-host-typescript-*.tgz'))
-        if len(archives) != 1:
-            raise TrialFailure(f'expected one packed TypeScript host, found {archives}')
-        (scratch / 'unpacked').mkdir()
-        step(['tar', '-xzf', str(archives[0]), '-C', str(scratch / 'unpacked')], scratch)
-        step(['corepack', 'pnpm', 'install', '--prod', '--frozen-lockfile', '--node-linker=hoisted'], scratch / 'unpacked/package')
-        shutil.rmtree(scratch / 'unpacked/package/node_modules/.bin', ignore_errors=True)
+        step(['tar', '-xzf', archive, '-C', scratch], scratch)
+        package = scratch / 'package'
+        step([*corepack, 'pnpm', 'install', '--prod', '--frozen-lockfile', '--node-linker=hoisted'], package, env)
+        shutil.rmtree(package / 'node_modules/.bin', ignore_errors=True)
         shutil.rmtree(destination, ignore_errors=True)
-        shutil.copytree(scratch / 'unpacked/package', destination)
+        shutil.copytree(package, destination)
     return destination
 
 
@@ -1001,8 +983,7 @@ def run(args):
     clock = Clock()
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, interrupt)
-    target = cargo_target_dir()
-    logs = target / 'trial-fleet/logs'
+    logs = OUTPUT / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime('%Y%m%dT%H%M%S')
     # Socket paths must stay SUN_LEN-safe whatever TMPDIR is.
@@ -1017,7 +998,7 @@ def run(args):
         trial = Trial(args, root, clock, commands_log)
         try:
             guest = args.guest_tools is None
-            binaries = trial.step('build', lambda: build(target, build_log, guest))
+            binaries = trial.step('build', lambda: build(build_log, guest))
             trial.step('stage generation', lambda: stage_generation(root, binaries, tools_layer(args.tools, guest), args.guest_tools))
             if trial.real is None:
                 trial.step('fake forge', lambda: trial.start_forge(forge_log))

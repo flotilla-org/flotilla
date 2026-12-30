@@ -24,13 +24,14 @@ use std::{
 };
 
 use flotilla_agent::SharedAgentStateStore;
-use flotilla_config::ConfigStore;
-use flotilla_core::in_process::InProcessDaemon;
+use flotilla_config::{ConfigStore, DaemonConfig};
+use flotilla_core::in_process::{decided, InProcessDaemon};
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
-    ConnectionRole, EnvironmentId, HostName, Message,
+    ConnectionRole, EnvironmentId, HostName, Message, NodeId,
 };
+use flotilla_schema::reads::operation;
 use flotilla_store::load_metrics::{attributed, caller as reads_caller};
 use flotilla_transport::message::{unix_message_session_with_prefix, MessageSession};
 use rigging_process::atomic_write::{write_atomic, Durability};
@@ -39,7 +40,8 @@ use tokio::{
     sync::{mpsc, watch, Notify},
     task::JoinSet,
 };
-use tracing::{debug, error, info, warn};
+use tokio_util::task::TaskTracker;
+use tracing::{debug, error, info, warn, Instrument};
 
 pub use self::remote_commands::RemoteCommandRouter;
 use self::{client_connection::ClientConnection, environment_sockets::EnvironmentSocketRegistry};
@@ -162,6 +164,7 @@ pub struct DaemonServer {
     /// Registry of per-environment sockets, populated by provisioning/adoption
     /// and retired by teardown through EnvironmentSocketService.
     pub environment_sockets: Arc<tokio::sync::Mutex<EnvironmentSocketRegistry>>,
+    environment_serving: TaskTracker,
     /// The one HTTP router (ADR 0065), served on the main socket, environment sockets and
     /// the optional loopback TCP listener.
     http_router: axum::Router,
@@ -210,6 +213,8 @@ pub struct EnvironmentFrontDoor {
     client_notify: Arc<Notify>,
     shutdown: watch::Receiver<bool>,
     sockets: Arc<tokio::sync::Mutex<EnvironmentSocketRegistry>>,
+    /// The sockets' accept loops, each of which ends once it has answered what reached it.
+    serving: TaskTracker,
     directory: flotilla_protocol::DaemonHostPath,
 }
 
@@ -237,6 +242,7 @@ impl EnvironmentFrontDoor {
             client_notify: Arc::new(Notify::new()),
             shutdown,
             sockets: Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
+            serving: TaskTracker::new(),
             directory,
         }
     }
@@ -257,24 +263,49 @@ impl EnvironmentFrontDoor {
             move |listener, environment, reach| {
                 let front_door = front_door.clone();
                 let mut shutdown = front_door.shutdown.clone();
-                tokio::spawn(async move {
+                front_door.serving.clone().spawn(async move {
                     let mut connections = JoinSet::new();
-                    loop {
+                    let serve = |stream| {
+                        let serving = front_door.clone().serve(stream, environment.clone(), reach);
+                        attributed(reads_caller(Self::ENVIRONMENT_CONNECTIONS), serving)
+                    };
+                    let stopping = loop {
                         tokio::select! {
                             result = listener.accept() => match result {
-                                Ok((stream, _)) => {
-                                    let serving = front_door.clone().serve(stream, environment.clone(), reach);
-                                    connections.spawn(attributed(reads_caller(Self::ENVIRONMENT_CONNECTIONS), serving));
-                                }
+                                Ok((stream, _)) => { connections.spawn(serve(stream)); }
                                 Err(error) => { warn!(%error, "environment socket accept failed"); return; }
                             },
-                            _ = shutdown.changed() => return,
+                            stopping = shutdown.wait_for(|stopping| *stopping) => break stopping.is_ok(),
                             _ = connections.join_next(), if !connections.is_empty() => {},
                         }
+                    };
+                    // A server that went without saying so answers nothing more.
+                    if !stopping {
+                        return;
+                    }
+                    // A crew whose hook or verb had reached the daemon is answered, as on the main
+                    // socket: dropping the connections would cut it off.
+                    match accepted_already(listener) {
+                        Ok(streams) => streams.into_iter().for_each(|stream| {
+                            connections.spawn(serve(stream));
+                        }),
+                        Err(error) => warn!(%error, "environment socket's waiting connections were not taken"),
+                    }
+                    let drained = async { while connections.join_next().await.is_some() {} };
+                    if tokio::time::timeout(HTTP_DRAIN_DEADLINE, drained).await.is_err() {
+                        debug!("environment socket connections cut at the drain deadline");
                     }
                 })
             },
         )
+    }
+
+    /// Resolves once every environment socket has answered what had reached it when shutdown
+    /// began, within [`HTTP_DRAIN_DEADLINE`]. Before shutdown begins it does not resolve while a
+    /// socket is served.
+    pub async fn drained(&self) {
+        self.serving.close();
+        self.serving.wait().await;
     }
 
     /// Serve one connection to `environment`'s socket: HTTP when its first byte starts a
@@ -288,8 +319,10 @@ impl EnvironmentFrontDoor {
             // The socket binds the caller to its environment, as the framed protocol does.
             let caller =
                 move |kernel_peer| http::CallerAuth::Environment { environment, peer: caller::reach_evidence(reach, Some(kernel_peer)) };
-            let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown.clone()));
-            serve_until_drained(serving, shutdown, "environment socket").await;
+            let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown));
+            if let Err(error) = serving.await {
+                warn!(%error, "environment socket HTTP serving failed");
+            }
             return;
         }
         let claims = match tokio::task::spawn_blocking(move || caller::claims_from_peer(peer)).await {
@@ -300,7 +333,7 @@ impl EnvironmentFrontDoor {
             }
         };
         let session = unix_message_session_with_prefix(stream, vec![first_byte]);
-        environment_connection::serve(session, daemon, router, environment, claims, shutdown).await;
+        environment_connection::serve(session, daemon, router, environment, claims).await;
     }
 }
 
@@ -315,6 +348,7 @@ impl DaemonServer {
             client_notify: self.client_notify.clone(),
             shutdown: self.shutdown_rx.clone(),
             sockets: self.environment_sockets.clone(),
+            serving: self.environment_serving.clone(),
             directory: flotilla_protocol::DaemonHostPath::new(self.socket_path.with_extension("env")),
         }
     }
@@ -380,8 +414,7 @@ impl DaemonServer {
         idle_timeout: Duration,
     ) -> Result<Self, String> {
         let daemon_config = config.load_daemon_config()?;
-        let host_name = daemon_config.host_name.map(HostName::new).unwrap_or_else(HostName::local);
-        let load_metrics = Arc::new(http::metrics::LoadMetrics::default());
+        let host_name = daemon_config.host_name.clone().map(HostName::new).unwrap_or_else(HostName::local);
         let engine = crate::runtime::engine_opener(&config);
         let daemon = phase(
             "initialize_in_process_daemon",
@@ -395,6 +428,36 @@ impl DaemonServer {
             ),
         )
         .await?;
+        Self::over(daemon, &config, &daemon_config, socket_path, socket_discovery_path, idle_timeout)
+    }
+
+    /// Serves the store in `state_dir` as `home`'s, by a daemon that only loads: see
+    /// [`InProcessDaemon::load`].
+    pub(crate) async fn loading(
+        state_dir: &Path,
+        home: NodeId,
+        config: Arc<ConfigStore>,
+        discovery: DiscoveryRuntime,
+        socket_path: PathBuf,
+        socket_discovery_path: PathBuf,
+        idle_timeout: Duration,
+    ) -> Result<Self, String> {
+        let daemon_config = config.load_daemon_config()?;
+        let (clock, engine) = (Arc::new(flotilla_resources::SystemClock), decided::loader(state_dir));
+        let daemon = InProcessDaemon::load(Arc::clone(&config), discovery, HostName::local(), clock, engine, home).await?;
+        Self::over(daemon, &config, &daemon_config, socket_path, socket_discovery_path, idle_timeout)
+    }
+
+    /// A server of `daemon`.
+    fn over(
+        daemon: Arc<InProcessDaemon>,
+        config: &ConfigStore,
+        daemon_config: &DaemonConfig,
+        socket_path: PathBuf,
+        socket_discovery_path: PathBuf,
+        idle_timeout: Duration,
+    ) -> Result<Self, String> {
+        let load_metrics = Arc::new(http::metrics::LoadMetrics::default());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (shutdown_request_tx, shutdown_request_rx) = mpsc::unbounded_channel();
 
@@ -426,6 +489,7 @@ impl DaemonServer {
             remote_command_router,
             agent_state_store,
             environment_sockets: Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
+            environment_serving: TaskTracker::new(),
             http_router,
             logins,
             tcp_origin,
@@ -525,6 +589,8 @@ impl DaemonServer {
             })
         });
 
+        let environment_front_door = self.environment_front_door();
+
         // Tell the InProcessDaemon where the socket is so terminal sessions
         // can get FLOTILLA_DAEMON_SOCKET injected.
         self.daemon.set_daemon_socket_path(self.socket_path.clone()).await;
@@ -596,7 +662,7 @@ impl DaemonServer {
                             let tender_runtime = Arc::clone(&tender_runtime);
 
                             let shutdown_request_tx = shutdown_request_tx.clone();
-                            connection_tasks.spawn(async move {
+                            let connection = async move {
                                 let members = crate::fleet_members::FleetMembers::new(Arc::clone(&daemon));
                                 let tender_caller = match main_socket_caller(&stream, &tender_runtime, &members).await {
                                     Ok(tender_caller) => tender_caller,
@@ -617,7 +683,8 @@ impl DaemonServer {
                                     tender_caller,
                                 ))
                                 .await;
-                            });
+                            };
+                            connection_tasks.spawn(connection.instrument(operation("client connection")));
                         }
                         Err(e) => {
                             let delay = accept_error_backoff.next_delay();
@@ -675,8 +742,27 @@ impl DaemonServer {
             }
         }
 
+        environment_front_door.drained().await;
+
         info!("daemon server stopped");
         Ok(())
+    }
+}
+
+/// The connections already made to `listener` that it has not accepted, which closing it would reset.
+fn accepted_already(listener: UnixListener) -> std::io::Result<Vec<tokio::net::UnixStream>> {
+    // Asked of the system: Tokio learns of a new connection only when its driver next runs.
+    let listener = listener.into_std()?;
+    let mut streams = Vec::new();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(true)?;
+                streams.push(tokio::net::UnixStream::from_std(stream)?);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(streams),
+            Err(error) => return Err(error),
+        }
     }
 }
 

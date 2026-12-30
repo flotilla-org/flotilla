@@ -2,6 +2,7 @@
 use super::*;
 use prism_world::rehearsal::Revision;
 use std::time::Duration;
+pub(super) mod edits;
 mod preview;
 pub(crate) struct Candidate {
     pub(crate) relationship: Relationship,

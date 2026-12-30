@@ -578,10 +578,9 @@ uishell_ambient_draw(RD_WindowState *window, Vec2F32 size)
   UIShell_Ambient *a = &uishell_ambient;
   if(!a->configured) { uishell_ambient_configure(a); }
   uishell_ambient_settings(a);
-  if(!a->enabled || window == &rd_nil_window_state || size.x <= 0 || size.y <= 0 ||
-     wm_window_is_minimized(window->os)) { return; }
-  MAC_WM_Window *host = mac_wm_window_from_handle(window->os);
-  if(!host || !([host->ns_window occlusionState] & NSWindowOcclusionStateVisible)) { return; }
+  if(!a->enabled || window == &rd_nil_window_state || size.x <= 0 || size.y <= 0) { return; }
+  WM_WindowFacts *facts = wm_window_facts(window->os);
+  if(facts->minimized || !facts->visible) { return; }
   RD_WorkspaceSurfaceEntry *entry = window->active_workspace_surface_entry;
   if(entry && !entry->composite) { return; }
 

@@ -42,12 +42,16 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Ref, Text, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, Record},
+    reads::carry,
+    Identity, Kind, KindCode, ReadError as Unread, Ref, Text, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy, ConvoyLabel},
-        lifecycle::{Lifecycle, LifecycleState},
-        vessel::VesselKind,
+        convoy::{Convoy, ConvoyLabel, ConvoySpec},
+        lifecycle::Lifecycle,
+        vessel::{VesselKind, VesselSpec},
     },
     Cause, CauseCategory, Resource,
 };
@@ -57,7 +61,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
-    environment_actuator::{has_ended, state_of},
+    environment_actuator::{environment_realised, has_ended},
     environments::RecipeOf,
     launch_log::StagedFacts,
     reads::{ReadError, Reading, StoreReads},
@@ -152,23 +156,28 @@ pub(super) fn tried_again(message: String) -> ProviderFailure {
 /// This host's terminal pools and agent harnesses, as the TerminalSession controller uses them.
 #[async_trait]
 pub trait TerminalProvider: Send + Sync {
+    /// The listings of its pools, each made when first asked for: a reader that hands one value to
+    /// several reads has each pool listed once for them all, and an empty one has it listed anew.
+    type Listings: Default + Send + Sync;
     /// What `launch` still waits for on this host before it can start, such as its brief's
     /// artifact or its environment's adoption; none once it can start.
     async fn launch_waits_for(&self, launch: &TerminalRecord) -> Result<Option<String>, String>;
     /// Starts `launch`'s process: its harness prepared, its credentials delivered, its brief
     /// written.
     async fn launch(&self, launch: &TerminalRecord) -> Result<TerminalLaunched, LaunchFailure>;
-    async fn liveness(&self, launch: &TerminalRecord, session_id: &str) -> Result<TerminalLiveness, String>;
+    /// Whether `launch`'s session runs, as its pool's listing in `pools` shows it.
+    async fn liveness(&self, launch: &TerminalRecord, session_id: &str, pools: &Self::Listings) -> Result<TerminalLiveness, String>;
     /// The exit code an agent launch's process left in its receipt, once it exited.
     async fn exit_code(&self, launch: &TerminalRecord) -> Result<Option<i32>, String>;
     /// Why an agent that exited with `code` failed, if its harness says it did.
     async fn exit_failure(&self, launch: &TerminalRecord, session_id: &str, code: i32) -> Result<Option<String>, String>;
     /// Why an agent's settled screen says it cannot work (a refused credential), if it does.
-    async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<String>, String>;
+    async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str, pools: &Self::Listings) -> Result<Option<String>, String>;
     /// Why `launch`'s crew cannot reach this daemon, if it cannot.
     async fn daemon_reach(&self, launch: &TerminalRecord) -> Result<Option<String>, String>;
     /// Reads `launch`'s screen; none when it cannot be read now.
-    async fn read_screen(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<ScreenReading>, String>;
+    async fn read_screen(&self, launch: &TerminalRecord, session_id: &str, pools: &Self::Listings)
+        -> Result<Option<ScreenReading>, String>;
     /// Waits, within the provider's bound, for a turn already typed into `session_id` to settle.
     async fn settle_turn(&self, session_id: &str);
     async fn kill(&self, launch: &TerminalRecord, session_id: &str) -> Result<(), String>;
@@ -176,6 +185,8 @@ pub trait TerminalProvider: Send + Sync {
     async fn remove_exit_receipt(&self, launch: &TerminalRecord) -> Result<(), String>;
     /// Removes the files `launch`'s harness was prepared with.
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String>;
+    /// Drops what this daemon keeps of launch `name`'s hooks: it is over, and reports no more.
+    fn forget(&self, _name: &str) {}
     /// The sessions `launch`'s pool runs now, by session id.
     async fn pool_sessions(&self, launch: &TerminalRecord) -> Result<Vec<String>, String>;
 }
@@ -189,8 +200,13 @@ fn transient(message: impl Into<Text>) -> Cause {
     Cause::new(CauseCategory::Transient, message)
 }
 
-/// What became of a realised launch, or `None` while it runs.
-async fn ended<P: TerminalProvider + ?Sized>(provider: &P, record: &TerminalRecord, session_id: &str) -> Result<Option<Backing>, Cause> {
+/// What became of a realised launch, or `None` while it runs, as `pools` shows its pool.
+async fn ended<P: TerminalProvider + ?Sized>(
+    provider: &P,
+    record: &TerminalRecord,
+    session_id: &str,
+    pools: &P::Listings,
+) -> Result<Option<Backing>, Cause> {
     // An agent's exit is read before its session's liveness: its session can outlive it.
     if record.is_agent() {
         if let Some(code) = provider.exit_code(record).await.map_err(transient)? {
@@ -202,14 +218,14 @@ async fn ended<P: TerminalProvider + ?Sized>(provider: &P, record: &TerminalReco
             }));
         }
     }
-    match provider.liveness(record, session_id).await.map_err(transient)? {
+    match provider.liveness(record, session_id, pools).await.map_err(transient)? {
         TerminalLiveness::Running => {}
         TerminalLiveness::Stopped => return Ok(Some(Backing::Absent { reason: Some(PROCESS_EXITED.into()) })),
         TerminalLiveness::Lost(reason) => return Ok(Some(Backing::Absent { reason: Some(reason) })),
         TerminalLiveness::Unavailable(message) => return Err(transient(message)),
     }
     if record.is_agent() {
-        if let Some(reason) = provider.screen_failure(record, session_id).await.map_err(transient)? {
+        if let Some(reason) = provider.screen_failure(record, session_id, pools).await.map_err(transient)? {
             return Ok(Some(Backing::Failed { reason }));
         }
     }
@@ -311,7 +327,7 @@ where
         let record = self.record(name)?;
         // A launch never started is started now; a realised one is looked at.
         let Some(session_id) = record.session_id().map(str::to_owned) else { return Ok(Backing::Absent { reason: None }) };
-        Ok(ended(&*self.provider, &record, &session_id).await?.unwrap_or(Backing::Present { identity: session_id }))
+        Ok(ended(&*self.provider, &record, &session_id, &Default::default()).await?.unwrap_or(Backing::Present { identity: session_id }))
     }
 
     async fn realise(&self, name: &str, request: &TerminalSessionRequest) -> Result<String, ProviderFailure> {
@@ -349,6 +365,7 @@ where
         // An ended container's teardown removed its sessions, pool and harness with it; a
         // host-direct environment's end stops nothing, so its sessions are still killed here.
         if environment.ended && environment.ends_processes {
+            self.provider.forget(name);
             info!(session = name, "terminal session released: its environment's teardown ended it");
             return Ok(());
         }
@@ -371,11 +388,16 @@ where
         }
         match errors.is_empty() {
             true => {
+                self.provider.forget(name);
                 info!(session = name, "terminal session released");
                 Ok(())
             }
             false => Err(transient(errors.join("; "))),
         }
+    }
+
+    fn vanished(&self, name: &str) {
+        self.provider.forget(name);
     }
 
     fn followed(&self) -> Vec<KindCode> {
@@ -407,26 +429,29 @@ where
         }
         // It ends with its vessel's convoy too: the convoy's checkouts are released only once its
         // crew's sessions are gone, and its vessel only once those checkouts are.
-        let Some(found) = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, &self.home)? else {
+        let state = read.in_place();
+        let Some(vessel) = state.get::<VesselSpec>(vessel, &self.home)? else {
             return Ok(Holding::followed(false, lease));
         };
-        let convoy = &found.value.spec().convoy;
-        let record = Identity { kind: CONVOY, name: convoy.name.to_string(), home: convoy.home.to_string() };
+        let convoy = vessel.get(VesselSpec::CONVOY)?;
+        let record = Identity { kind: CONVOY, name: convoy.name.to_owned(), home: convoy.home.to_owned() };
+        read.readable(&record)?;
         // A convoy this store does not hold yet has not ended: its entries wake the session once
         // they replicate.
-        let ended = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home)?.is_some_and(|found| found.value.label() != ConvoyLabel::Open);
+        let label = |convoy: Record<ConvoySpec, _>| convoy.get(ConvoySpec::STATE);
+        let label = state.get(convoy.name, convoy.home)?.map(label).transpose()?;
+        let ended = label.is_some_and(|label| label != ConvoyLabel::Open);
         Ok(Holding { ended, records: vec![lease, record] })
     }
 
     fn told_about(&self, read: &Reading, _: &str, request: &TerminalSessionRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
-        Ok(super::vessel::reclaiming(read, vessel, &self.home))
+        Ok(super::vessel::reclaiming(&read.in_place(), vessel, &self.home))
     }
 
     fn usability(&self, read: &Reading, request: &TerminalSessionRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+        let realised = environment_realised(read, environment)?;
         let mut facts = vec![Usability { fact: environment.identity(), usable: realised }];
         facts.extend(self.brief_body(read, request)?);
         Ok(facts)
@@ -441,17 +466,23 @@ impl<P: ?Sized> TerminalActuator<P> {
         let Launch::Agent { brief, .. } = &request.source else { return Ok(None) };
         let Some(digest) = brief.value().artifact_digest.as_deref() else { return Ok(None) };
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
-        let Some(vessel) = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, &self.home)? else { return Ok(None) };
-        let convoy = vessel.value.spec().convoy.name.clone();
-        let artifacts = read.query::<_, ArtifactRecord>(&ArtifactRecord::by_convoy(&convoy))?;
-        let Some(artifact) =
-            artifacts.into_iter().find(|artifact| artifact.value.artifact_kind == "brief" && artifact.value.digest == digest)
-        else {
-            return Ok(None);
-        };
-        let usable = *artifact.home == self.home || artifact.value.uploaded.is_some();
-        Ok(Some(Usability { fact: Identity { kind: ARTIFACT, name: artifact.name, home: artifact.home.to_string() }, usable }))
+        let Some((fact, uploaded)) = brief_artifact(&read.in_place(), vessel, &self.home, digest)? else { return Ok(None) };
+        read.readable(&fact)?;
+        Ok(Some(Usability { usable: fact.home == self.home || uploaded, fact }))
     }
+}
+
+/// The brief artifact of digest `digest` of the convoy that `vessel` of `home` serves, and whether its
+/// writer has uploaded its body.
+pub(super) fn brief_artifact(read: &impl EngineRead, vessel: &str, home: &str, digest: &str) -> Result<Option<(Identity, bool)>, Unread> {
+    let Some(vessel) = read.get::<VesselSpec>(vessel, home)? else { return Ok(None) };
+    for artifact in read.walk(ArtifactRecord::by_convoy(vessel.get(VesselSpec::CONVOY)?.name))? {
+        let artifact = artifact?;
+        if artifact.get(ArtifactRecord::ARTIFACT_KIND)? == "brief" && artifact.get(ArtifactRecord::DIGEST)? == digest {
+            return Ok(Some((artifact.identity(), artifact.get(ArtifactRecord::UPLOADED)?.is_some())));
+        }
+    }
+    Ok(None)
 }
 
 /// How often this home's running launches are looked at. This is an edge probe: it reads the
@@ -548,23 +579,24 @@ where
                 return true;
             }
         };
+        let pools = P::Listings::default();
         for record in records.into_iter().filter(TerminalRecord::is_running) {
             let Some(session_id) = record.session_id().map(str::to_owned) else { continue };
-            match ended(&*self.provider, &record, &session_id).await {
+            match ended(&*self.provider, &record, &session_id, &pools).await {
                 Ok(Some(observed)) => {
                     self.records.observations().forget(&record.name);
                     if self.backings.send(BackingEvent { name: record.name.clone(), observed }).await.is_err() {
                         return false;
                     }
                 }
-                Ok(None) => self.observe(&record, &session_id).await,
+                Ok(None) => self.observe(&record, &session_id, &pools).await,
                 Err(cause) => debug!(launch = %record.name, ?cause, "terminal probe could not tell whether the launch runs"),
             }
         }
         true
     }
 
-    async fn observe(&self, record: &TerminalRecord, session_id: &str) {
+    async fn observe(&self, record: &TerminalRecord, session_id: &str, pools: &P::Listings) {
         match self.provider.daemon_reach(record).await {
             Ok(unreachable) => {
                 self.records.observations().update(&record.name, |observation| observation.daemon_unreachable = unreachable);
@@ -572,7 +604,7 @@ where
             Err(error) => warn!(launch = %record.name, %error, "daemon reach observation failed"),
         }
         let now = flotilla_resources::clock::now();
-        match self.provider.read_screen(record, session_id).await {
+        match self.provider.read_screen(record, session_id, pools).await {
             Ok(Some(reading)) => {
                 let output = self.progress.as_ref().zip(record.crew_id()).zip(reading.output_digest.as_deref());
                 if let Some(((progress, crew), digest)) = output {

@@ -1,7 +1,8 @@
+use rigging_alloc::held::HeapBytes;
 use std::path::PathBuf;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use flotilla_agent_connector::{valid_token, ChosenSegments};
+use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -9,14 +10,13 @@ use crate::{
     issue_query::{IssueQuery, IssueResultPage},
     qualified_path::QualifiedPath,
     query::{
-        CrewCommandContext, CrewListResponse, CrewStallsResponse, DispatchQueueResponse, FleetHealthResponse, FleetListResponse,
-        FulfilmentListResponse, HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxResponse, ProjectListResponse,
-        RepoProvidersResponse,
+        CrewCommandContext, CrewListResponse, CrewStallsResponse, FleetHealthResponse, FleetListResponse, FulfilmentListResponse,
+        HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxResponse, ProjectListResponse, RepoProvidersResponse,
     },
     IssueRef, PlacementDecision, RepoIdentity,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "kebab-case")]
 pub enum TurnDeliveryRung {
     WarmSession,
@@ -475,6 +475,23 @@ pub struct ExplainedLaunch {
     pub reason: Option<String>,
 }
 
+/// A vessel whose environment stopped or disappeared under it, as `convoy explain` shows it: its
+/// work goes on in its next launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedVesselLoss {
+    /// The work the vessel serves.
+    pub vessel: String,
+    /// The launch that was lost, `<convoy>-<work>#<n>`.
+    pub launch: String,
+    pub lost_at: chrono::DateTime<chrono::Utc>,
+    /// Why, where its home recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When the launch that replaced it was requested; none before one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaunched_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// A kind's vessel slots on one host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedSlots {
@@ -492,11 +509,6 @@ pub struct ConvoyExplanation {
     /// Invalid tracker capability labels skipped during admission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// Current mission ranking for each served ticket, keyed by source-qualified identity.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub dispatch_scores: std::collections::BTreeMap<String, crate::DispatchScore>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_score_error: Option<String>,
     /// Conditions keyed by vessel-ref/checkout-ref so shared checkout names cannot collide.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub degraded_checkouts: std::collections::BTreeMap<String, String>,
@@ -516,6 +528,10 @@ pub struct ConvoyExplanation {
     /// relaunch in place. Additive: absent from an older build's explanation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<ExplainedLaunch>,
+    /// Its vessel launches that were lost, oldest first. Additive: absent from an older build's
+    /// explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vessel_losses: Vec<ExplainedVesselLoss>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environment_observations: std::collections::BTreeMap<String, crate::environment::EnvironmentRuntimeObservation>,
     pub namespace: String,
@@ -987,8 +1003,8 @@ impl std::str::FromStr for AgentOverride {
             return Err(not_a_name(capability));
         }
         if let Some(model) = choice.strip_prefix(':') {
-            if !valid_token(model) {
-                return Err(not_a_name(model));
+            if !valid_model(model) {
+                return Err(syntax(format!("`{model}` is not a model: models are alphanumerics, `.`, `_`, `-` and `/`")));
             }
             return Ok(Self { capability: capability.to_string(), adapter: None, model: Some(model.to_string()), shape: None });
         }
@@ -1091,7 +1107,7 @@ pub enum CrewSupervisionAction {
     Escalate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallReason {
     Infra,
@@ -1113,7 +1129,7 @@ impl std::fmt::Display for StallReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "kebab-case")]
 pub enum StallProposedDisposition {
     Resume,
@@ -1407,13 +1423,6 @@ pub enum CommandAction {
     QueryCliList {
         kind: CliListKind,
     },
-    QueryDispatchBoard {
-        project: Option<String>,
-    },
-    QueryDispatchQueue {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        project: Option<String>,
-    },
     QueryHostStatus {
         target_environment_id: crate::EnvironmentId,
     },
@@ -1596,8 +1605,6 @@ impl CommandAction {
                 | CommandAction::QueryExplainProject { .. }
                 | CommandAction::QueryProjectList {}
                 | CommandAction::QueryCliList { .. }
-                | CommandAction::QueryDispatchBoard { .. }
-                | CommandAction::QueryDispatchQueue { .. }
                 | CommandAction::QueryHostStatus { .. }
                 | CommandAction::QueryHostProviders { .. }
                 | CommandAction::QueryFleetHealth {}
@@ -1698,8 +1705,6 @@ impl Command {
             CommandAction::QueryExplainProject { .. } => "explain project",
             CommandAction::QueryProjectList {} => "query project list",
             CommandAction::QueryCliList { .. } => "query cli list",
-            CommandAction::QueryDispatchBoard { .. } => "query dispatch board",
-            CommandAction::QueryDispatchQueue { .. } => "query dispatch queue",
             CommandAction::QueryHostStatus { .. } => "query host status",
             CommandAction::QueryHostProviders { .. } => "query host providers",
             CommandAction::QueryFleetHealth {} => "query fleet health",
@@ -1834,8 +1839,6 @@ pub enum CommandValue {
     HostList(Box<HostListResponse>),
     ProjectList(Box<ProjectListResponse>),
     CliList(Box<CliListResponse>),
-    DispatchBoard(Box<crate::DispatchBoardResponse>),
-    DispatchQueue(Box<DispatchQueueResponse>),
     HostStatus(Box<HostStatusResponse>),
     HostProviders(Box<HostProvidersResponse>),
     FleetHealth(Box<FleetHealthResponse>),
@@ -2020,6 +2023,20 @@ mod tests {
 
     use super::*;
 
+    // Behaviour (#5758): `--agent` takes a model named with its provider, alone or after its
+    // harness, and prints it as written; a `/` is a model's only, and stands between names.
+    #[test]
+    fn an_agent_override_takes_a_model_named_with_its_provider() {
+        for (written, adapter) in [("opencode:opencode-go/kimi-k3", Some("opencode")), ("code=:opencode-go/kimi-k3", None)] {
+            let choice: AgentOverride = written.parse().unwrap_or_else(|error| panic!("{written}: {error}"));
+            assert_eq!((choice.adapter.as_deref(), choice.model.as_deref()), (adapter, Some("opencode-go/kimi-k3")));
+            assert_eq!(choice.to_string().parse(), Ok(choice));
+        }
+        for refused in ["open/code", "a/b=opencode", "opencode:/kimi", "opencode:go/", "opencode:go//kimi", ":go/", "opencode:tui/x y"] {
+            assert!(refused.parse::<AgentOverride>().is_err(), "{refused}");
+        }
+    }
+
     // Formatting glue: every declared stall reason displays its wire/CLI label.
     #[test]
     fn stall_reason_display_matches_serialized_label() {
@@ -2198,7 +2215,6 @@ mod tests {
             Command::builder().action(CommandAction::QueryRepoProviders { repo: RepoSelector::Path(PathBuf::from("/repo")) }).build(),
             Command::builder().action(CommandAction::QueryHostList {}).build(),
             Command::builder().action(CommandAction::QueryProjectList {}).build(),
-            Command::builder().action(CommandAction::QueryDispatchQueue { project: Some("widgets".to_string()) }).build(),
             Command::builder().action(CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None }).build(),
             Command::builder()
                 .action(CommandAction::QueryCrewList {
@@ -2428,6 +2444,7 @@ mod tests {
                     vessel: None,
                     reason: None,
                     attention: None,
+                    waiting_for: Some("checks on team/one!7".into()),
                     adapter: Some("codex".into()),
                     model: None,
                     stance: Some("trusted-implicit".into()),
@@ -2712,49 +2729,6 @@ mod tests {
         assert_eq!(value["records"][0]["type"], "CURRENT");
         assert_eq!(value["records"][0]["provenance"]["source"], "local");
         assert_json_roundtrip(&envelope);
-    }
-
-    #[test]
-    fn dispatch_queue_command_value_has_a_stable_json_shape() {
-        let ready_at = "2026-08-04T12:00:00Z".parse().expect("timestamp");
-        let value = CommandValue::DispatchQueue(Box::new(crate::DispatchQueueResponse {
-            observed_at: ready_at,
-            entries: vec![crate::DispatchQueueRow::builder()
-                .namespace("flotilla".to_string())
-                .project("widgets".to_string())
-                .issue(crate::IssueRef {
-                    source: crate::IssueSource { service: "https://github.com".to_string(), scope: "acme/widgets".to_string() },
-                    id: "42".to_string(),
-                })
-                .title("Fix the queue".to_string())
-                .ready_observed_at(ready_at)
-                .age_seconds(90)
-                .attention(true)
-                .provenance("dispatch-reconciler".to_string())
-                .build()],
-            unavailable: Vec::new(),
-        }));
-
-        assert_eq!(
-            serde_json::to_value(value).expect("serialize"),
-            json!({
-                "kind": "dispatch_queue",
-                "observed_at": "2026-08-04T12:00:00Z",
-                "entries": [{
-                    "namespace": "flotilla",
-                    "project": "widgets",
-                    "issue": {
-                        "source": {"service": "https://github.com", "scope": "acme/widgets"},
-                        "id": "42"
-                    },
-                    "title": "Fix the queue",
-                    "ready_observed_at": "2026-08-04T12:00:00Z",
-                    "age_seconds": 90,
-                    "attention": true,
-                    "provenance": "dispatch-reconciler"
-                }]
-            })
-        );
     }
 }
 

@@ -76,6 +76,11 @@ impl Holder {
     pub fn vessel(name: &str) -> Holder {
         Holder(format!("vessel:{name}").into())
     }
+
+    /// The vessel `holder`, a holder's text, names, if it is a vessel's.
+    pub fn vessel_in(holder: &str) -> Option<&str> {
+        holder.strip_prefix("vessel:")
+    }
 }
 
 /// A lifecycle kind whose resources are launches of a name (`<of>#<n>`, owner's ruling, #3108):
@@ -85,7 +90,7 @@ impl Holder {
 /// home only: a name's newest launch is read at a home, through its `by_launch` index.
 pub trait Launches: LifecycleKind {
     /// The kind's `by_launch` index for the launches of `of`, in launch order.
-    fn by_launch(of: &str) -> IndexQuery<Self::Request>;
+    fn by_launch(of: &str) -> IndexQuery<'_, Self::Request>;
 }
 
 /// One second, in the engine's microseconds: the unit of an `AttemptPolicy`'s delays.

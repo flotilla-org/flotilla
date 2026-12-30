@@ -43,7 +43,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     visibility = ["PUBLIC"],
 )
 
@@ -85,7 +86,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -136,7 +138,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -187,7 +190,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -238,7 +242,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -289,7 +294,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -340,7 +346,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -391,7 +398,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -442,7 +450,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -493,7 +502,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -544,7 +554,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -595,7 +606,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -646,7 +658,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -697,7 +710,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -748,7 +762,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -799,7 +814,8 @@ rust_test(
         ":binnacle-chart",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-chart"),
+    use_content_based_paths = not incremental("binnacle-chart"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -870,7 +886,8 @@ rust_library(
     named_deps = {},
     doctests = True,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-cli"),
+    use_content_based_paths = not incremental("binnacle-cli"),
     visibility = ["PUBLIC"],
 )
 
@@ -919,7 +936,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-cli"),
+    use_content_based_paths = not incremental("binnacle-cli"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-cli",
         "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
@@ -978,7 +996,8 @@ rust_test(
         ":binnacle-cli",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-cli"),
+    use_content_based_paths = not incremental("binnacle-cli"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-cli",
         "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
@@ -1037,7 +1056,8 @@ rust_test(
         ":binnacle-cli",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-cli"),
+    use_content_based_paths = not incremental("binnacle-cli"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-cli",
         "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
@@ -1095,7 +1115,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     visibility = ["PUBLIC"],
 )
 
@@ -1132,7 +1153,8 @@ rust_test(
         "//third-party:insta",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1178,7 +1200,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1224,7 +1247,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1270,7 +1294,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1316,7 +1341,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1362,7 +1388,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1408,7 +1435,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1454,7 +1482,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1500,7 +1529,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1546,7 +1576,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1592,7 +1623,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1638,7 +1670,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1684,7 +1717,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1730,7 +1764,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1776,7 +1811,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1822,7 +1858,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1868,7 +1905,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1914,7 +1952,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1960,7 +1999,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2006,7 +2046,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2052,7 +2093,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2098,7 +2140,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2144,7 +2187,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2190,7 +2234,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2236,7 +2281,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2282,7 +2328,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2328,7 +2375,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2374,7 +2422,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2420,7 +2469,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2466,7 +2516,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2512,7 +2563,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2558,7 +2610,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2604,7 +2657,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2650,7 +2704,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2696,7 +2751,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2742,7 +2798,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2788,7 +2845,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2834,7 +2892,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2880,7 +2939,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2926,7 +2986,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2972,7 +3033,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3018,7 +3080,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3064,7 +3127,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3110,7 +3174,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3156,7 +3221,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3202,7 +3268,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3248,7 +3315,8 @@ rust_test(
         ":binnacle-core",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-core"),
+    use_content_based_paths = not incremental("binnacle-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3307,6 +3375,7 @@ rust_library(
         "//binnacle:binnacle-group",
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3316,7 +3385,8 @@ rust_library(
     named_deps = {},
     doctests = True,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     visibility = ["PUBLIC"],
 )
 
@@ -3354,6 +3424,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3363,7 +3434,8 @@ rust_test(
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3409,6 +3481,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3419,7 +3492,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3465,6 +3539,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3475,7 +3550,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3521,6 +3597,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3531,7 +3608,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3577,6 +3655,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3587,7 +3666,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3633,6 +3713,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3643,7 +3724,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3689,6 +3771,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3699,7 +3782,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3745,6 +3829,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3755,7 +3840,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3801,6 +3887,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3811,7 +3898,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3857,6 +3945,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3867,7 +3956,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3913,6 +4003,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3923,7 +4014,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3969,6 +4061,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -3979,7 +4072,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4025,6 +4119,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4035,7 +4130,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4081,6 +4177,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4091,7 +4188,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4137,6 +4235,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4147,7 +4246,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4193,6 +4293,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4203,7 +4304,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4249,6 +4351,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4259,7 +4362,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4305,6 +4409,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4315,7 +4420,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4361,6 +4467,7 @@ rust_test(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4371,7 +4478,8 @@ rust_test(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4416,6 +4524,7 @@ rust_binary(
         "//binnacle:binnacle-layout",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-address",
         "//rigging:rigging-condition",
         "//rigging:rigging-verbs",
         "//third-party:ciborium",
@@ -4426,7 +4535,8 @@ rust_binary(
         ":binnacle-described",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described"),
+    use_content_based_paths = not incremental("binnacle-described"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4485,7 +4595,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described-http"),
+    use_content_based_paths = not incremental("binnacle-described-http"),
     visibility = ["PUBLIC"],
 )
 
@@ -4530,7 +4641,8 @@ rust_test(
         "//third-party:tokio",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described-http"),
+    use_content_based_paths = not incremental("binnacle-described-http"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described-http",
         "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
@@ -4585,7 +4697,8 @@ rust_test(
         ":binnacle-described-http",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-described-http"),
+    use_content_based_paths = not incremental("binnacle-described-http"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described-http",
         "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
@@ -4651,7 +4764,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     visibility = ["PUBLIC"],
 )
 
@@ -4694,7 +4808,8 @@ rust_test(
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     run_env = {
         "BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
@@ -4747,7 +4862,8 @@ rust_test(
         ":binnacle-ffi",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     run_env = {
         "BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
@@ -4800,7 +4916,8 @@ rust_test(
         ":binnacle-ffi",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     run_env = {
         "BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
@@ -4853,7 +4970,8 @@ rust_test(
         ":binnacle-ffi",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     run_env = {
         "BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
@@ -4906,7 +5024,8 @@ rust_test(
         ":binnacle-ffi",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     run_env = {
         "BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
@@ -4959,7 +5078,8 @@ rust_test(
         ":binnacle-ffi",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ffi"),
+    use_content_based_paths = not incremental("binnacle-ffi"),
     run_env = {
         "BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
@@ -5020,7 +5140,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     visibility = ["PUBLIC"],
 )
 
@@ -5057,7 +5178,8 @@ rust_test(
         "//third-party:unicode-segmentation",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5103,7 +5225,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5149,7 +5272,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5195,7 +5319,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5241,7 +5366,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5287,7 +5413,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5333,7 +5460,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5379,7 +5507,8 @@ rust_test(
         ":binnacle-format",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-format"),
+    use_content_based_paths = not incremental("binnacle-format"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5440,7 +5569,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     visibility = ["PUBLIC"],
 )
 
@@ -5480,7 +5610,8 @@ rust_test(
         "//third-party:insta",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5529,7 +5660,8 @@ rust_test(
         ":binnacle-group",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5578,7 +5710,8 @@ rust_test(
         ":binnacle-group",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5627,7 +5760,8 @@ rust_test(
         ":binnacle-group",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5676,7 +5810,8 @@ rust_test(
         ":binnacle-group",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5725,7 +5860,8 @@ rust_test(
         ":binnacle-group",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5774,7 +5910,8 @@ rust_test(
         ":binnacle-group",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-group"),
+    use_content_based_paths = not incremental("binnacle-group"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5846,7 +5983,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -5904,7 +6042,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -5962,7 +6101,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6020,7 +6160,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6078,7 +6219,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6136,7 +6278,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6194,7 +6337,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6252,7 +6396,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6310,7 +6455,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6368,7 +6514,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6426,7 +6573,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6484,7 +6632,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6542,7 +6691,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6600,7 +6750,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6658,7 +6809,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6716,7 +6868,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6774,7 +6927,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6832,7 +6986,8 @@ rust_test(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     run_env = {
         "BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
@@ -6889,7 +7044,8 @@ rust_binary(
         "//third-party:unicode-width",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-integration-tests"),
+    use_content_based_paths = not incremental("binnacle-integration-tests"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6948,7 +7104,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     visibility = ["PUBLIC"],
 )
 
@@ -6993,7 +7150,8 @@ rust_test(
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7047,7 +7205,8 @@ rust_test(
         ":binnacle-layout",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7101,7 +7260,8 @@ rust_test(
         ":binnacle-layout",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7155,7 +7315,8 @@ rust_test(
         ":binnacle-layout",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7209,7 +7370,8 @@ rust_test(
         ":binnacle-layout",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7263,7 +7425,8 @@ rust_test(
         ":binnacle-layout",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-layout"),
+    use_content_based_paths = not incremental("binnacle-layout"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7323,7 +7486,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     visibility = ["PUBLIC"],
 )
 
@@ -7360,7 +7524,8 @@ rust_test(
         "//third-party:regex",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7406,7 +7571,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7452,7 +7618,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7498,7 +7665,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7544,7 +7712,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7590,7 +7759,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7636,7 +7806,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7682,7 +7853,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7728,7 +7900,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7774,7 +7947,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7820,7 +7994,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7866,7 +8041,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7912,7 +8088,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7958,7 +8135,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8004,7 +8182,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8050,7 +8229,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8096,7 +8276,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8142,7 +8323,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8188,7 +8370,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8234,7 +8417,8 @@ rust_test(
         ":binnacle-memory",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-memory"),
+    use_content_based_paths = not incremental("binnacle-memory"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -8313,7 +8497,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     visibility = ["PUBLIC"],
 )
 
@@ -8374,7 +8559,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -8441,7 +8627,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -8514,7 +8701,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -8581,7 +8769,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -8654,7 +8843,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -8721,7 +8911,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -8794,7 +8985,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -8870,7 +9062,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -8946,7 +9139,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9022,7 +9216,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9098,7 +9293,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9174,7 +9370,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9250,7 +9447,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9326,7 +9524,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9402,7 +9601,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9478,7 +9678,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9554,7 +9755,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9630,7 +9832,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9706,7 +9909,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9782,7 +9986,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9858,7 +10063,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -9934,7 +10140,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10010,7 +10217,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10086,7 +10294,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10162,7 +10371,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10238,7 +10448,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10314,7 +10525,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10390,7 +10602,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10466,7 +10679,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10542,7 +10756,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10618,7 +10833,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10694,7 +10910,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10770,7 +10987,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10846,7 +11064,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10922,7 +11141,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -10998,7 +11218,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11074,7 +11295,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11150,7 +11372,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11226,7 +11449,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11302,7 +11526,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11378,7 +11603,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11454,7 +11680,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11530,7 +11757,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11606,7 +11834,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11682,7 +11911,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11758,7 +11988,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11834,7 +12065,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     run_env = {
         "CARGO_BIN_EXE_binnacle-demo": "$(location :binnacle-ratatui-bin-binnacle-demo)",
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
@@ -11909,7 +12141,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-ratatui"),
+    use_content_based_paths = not incremental("binnacle-ratatui"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -11964,7 +12197,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-surface"),
+    use_content_based_paths = not incremental("binnacle-surface"),
     visibility = ["PUBLIC"],
 )
 
@@ -12003,7 +12237,8 @@ rust_test(
         "//third-party:serde",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-surface"),
+    use_content_based_paths = not incremental("binnacle-surface"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-surface",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -12051,7 +12286,8 @@ rust_test(
         ":binnacle-surface",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-surface"),
+    use_content_based_paths = not incremental("binnacle-surface"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-surface",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -12099,7 +12335,8 @@ rust_test(
         ":binnacle-surface",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-surface"),
+    use_content_based_paths = not incremental("binnacle-surface"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-surface",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -12167,7 +12404,8 @@ rust_library(
     named_deps = {},
     doctests = True,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-testkit"),
+    use_content_based_paths = not incremental("binnacle-testkit"),
     visibility = ["PUBLIC"],
 )
 
@@ -12213,7 +12451,8 @@ rust_test(
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-testkit"),
+    use_content_based_paths = not incremental("binnacle-testkit"),
     run_env = {
         "CARGO_BIN_EXE_fake-tables": "$(location :binnacle-testkit-bin-fake-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-testkit",
@@ -12267,7 +12506,8 @@ rust_binary(
         ":binnacle-testkit",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-testkit"),
+    use_content_based_paths = not incremental("binnacle-testkit"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -12323,7 +12563,8 @@ rust_test(
         ":binnacle-testkit",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-testkit"),
+    use_content_based_paths = not incremental("binnacle-testkit"),
     run_env = {
         "CARGO_BIN_EXE_fake-tables": "$(location :binnacle-testkit-bin-fake-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-testkit",
@@ -12380,7 +12621,8 @@ rust_test(
         ":binnacle-testkit",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-testkit"),
+    use_content_based_paths = not incremental("binnacle-testkit"),
     run_env = {
         "CARGO_BIN_EXE_fake-tables": "$(location :binnacle-testkit-bin-fake-tables)",
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-testkit",
@@ -12451,7 +12693,8 @@ rust_library(
     named_deps = {},
     doctests = False,
     rustdoc_flags = ["-Dwarnings"],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-wasm"),
+    use_content_based_paths = not incremental("binnacle-wasm"),
     visibility = ["PUBLIC"],
 )
 
@@ -12498,7 +12741,8 @@ rust_test(
         "//third-party:wasm-bindgen-test",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-wasm"),
+    use_content_based_paths = not incremental("binnacle-wasm"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-wasm",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -12554,7 +12798,8 @@ rust_test(
         ":binnacle-wasm",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("binnacle-wasm"),
+    use_content_based_paths = not incremental("binnacle-wasm"),
     run_env = {
         "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-wasm",
         "INSTA_WORKSPACE_ROOT": ".",

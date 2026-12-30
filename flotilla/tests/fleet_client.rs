@@ -29,6 +29,7 @@ use flotilla_resources::{
 };
 use serde_json::Value;
 use tender_types::api::Instance;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A person's machine: a home directory, Tender when it runs one, and `FLOTILLA_DAEMON` when it is
 /// set there.
@@ -211,7 +212,10 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
     let daemon = TestDaemon::builder().tender(true).start().await;
     let machine = james_at(&[(&daemon, "kiwi")]).await;
     let convoy = start(&machine, &daemon, "asking", DUMMY_FULFILMENT_KIND, "reporter ask=Which-file?").await;
-    assert_eq!(convoy.launch.admission.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
+    assert_eq!(
+        convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
+        Some(PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() })
+    );
     let name = convoy.launch.name;
     machine.once(&["convoy", "list"], |listed| listed.to_string().contains(&name).then_some(())).await;
 
@@ -244,7 +248,14 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
 async fn a_listed_person_opens_a_terminal_through_a_home() {
     let sessions = tempfile::Builder::new().prefix("fs").tempdir_in("/tmp").expect("sessions directory");
     std::fs::create_dir_all(sessions.path().join("default")).expect("session daemon's directory");
-    let _sessions = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
+    let session_daemon = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
+    // Attaching opens the client only once the session daemon answers.
+    let _answering = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = session_daemon.accept().await {
+            let _ = stream.read(&mut [0; 1024]).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        }
+    });
     let root = format!("runtime_root = \"{}\"", sessions.path().display());
     let daemon = TestDaemon::builder().host_direct(true).tender(true).terminal(&root).start().await;
     let machine = james_at(&[(&daemon, "kiwi")]).await;
@@ -298,7 +309,7 @@ async fn a_person_of_two_fleets_chooses_and_is_never_guessed_for() {
         }
     }
     for daemon in [&kiwi, &feta] {
-        assert!(daemon.convoys().iter().all(|convoy| convoy.launch.admission.dispatching_principal_ref.name != "james"), "one started");
+        assert!(daemon.convoys().iter().all(|convoy| convoy.launch.dispatcher_name() != "james"), "one started");
     }
     let unknown = machine.refusal(&["fleet", "use", "prod"]).await;
     assert!(unknown.contains("prod") && machine.files().is_empty(), "{unknown}");

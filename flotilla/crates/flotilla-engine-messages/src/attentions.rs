@@ -15,7 +15,10 @@ use flotilla_resources::{
     convoy::engine::{convoy_reference_address, split_launch, standing_name},
     outside_session, ConvoyEnsure, Project, ResourceObject,
 };
-use flotilla_schema::Timestamp;
+use flotilla_schema::{
+    read::{EngineRead, RefIn},
+    ReadError, Timestamp,
+};
 use flotilla_state_machines::{
     machines::message::{sent, DropReason, Message, MessageBody, MessageLabel, MessageRef, MessageSpec, MessageState},
     Resource, Version,
@@ -165,11 +168,9 @@ impl MessagePrimitives {
 
     /// Whether a reply to message `id`, homed at `home`, is held here.
     pub(crate) fn answered(&self, id: &str, home: String) -> Result<bool, String> {
-        let replies = self
-            .read()
-            .and_then(|read| read.select::<_, Resource<Message>>(&MessageSpec::by_reply(&MessageRef::new(id, home))))
-            .map_err(|error| error.to_string())?;
-        Ok(!replies.is_empty())
+        let read = self.read().map_err(|error| error.to_string())?;
+        let replied = replied_to(&read.in_place(), id, &home);
+        replied.map_err(|error| error.to_string())
     }
 
     /// The attentions among `messages`: from an attention's sender, about one subject, in text.
@@ -225,6 +226,12 @@ impl MessagePrimitives {
     }
 }
 
+/// Whether a reply to message `id`, homed at `home`, is held: one that cannot be read is still the
+/// reply.
+pub fn replied_to(read: &impl EngineRead, id: &str, home: &str) -> Result<bool, ReadError> {
+    Ok(read.walk(MessageSpec::by_reply(RefIn::new(id, home)))?.next().transpose()?.is_some())
+}
+
 /// The convoy record launch address `convoy` names: `project:P/convoy:R%23n` is launch `n` of
 /// standing role `R` when `standing` declares it in `P`, else the record its segment names.
 fn convoy_record(convoy: &Address, standing: &BTreeSet<(String, String)>) -> Result<String, String> {
@@ -267,7 +274,7 @@ impl MessagePrimitives {
         let held = declared
             .into_iter()
             .flat_map(|declared| declared.spec.role_definitions)
-            .filter(|(_, definition)| definition.principal.as_deref() == Some(principal))
+            .filter(|(_, definition)| definition.holder().as_deref() == Some(principal))
             .map(|(role, _)| role)
             .collect();
         roles.principal_role(principal, project, held)
@@ -299,7 +306,7 @@ impl MessagePrimitives {
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let principal = match fact {
             Fact::Stalled { person: Some(person), .. } => person.clone(),
-            _ => format!("principal:{}", convoy.convoy.launch.admission.dispatching_principal_ref.name),
+            _ => format!("principal:{}", convoy.convoy.launch.dispatcher_name()),
         };
         let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.convoy.launch.project)).await?;
         let cause = match fact {
@@ -344,6 +351,9 @@ impl MessagePrimitives {
             Fact::AccountLimit { role, .. } => {
                 Cause::AccountLimit { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
+            Fact::ConversationEndLost { role, .. } => {
+                Cause::ConversationEndLost { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+            }
         };
         Ok((cause, inbox))
     }
@@ -357,14 +367,28 @@ impl MessagePrimitives {
     }
 
     /// Sends attention `spec` in place of `replaced`, the open ones homed here that it says again.
-    pub(crate) async fn send_replacing(&self, mut spec: MessageSpec, replaced: &[Resource<Message>]) -> Result<(), String> {
+    /// One that says a convoy is stalled holds only `while_open`, that launch: none is sent once it
+    /// has ended.
+    pub(crate) async fn send_replacing(
+        &self,
+        mut spec: MessageSpec,
+        replaced: &[Resource<Message>],
+        while_open: Option<&str>,
+    ) -> Result<(), String> {
         if let Some(older) = replaced.first() {
             // The supersede gate asks that the sender saw the message it replaces, at its version.
             let reference = MessageRef::new(older.name(), self.home.clone());
             self.world.update(|world| world.sent.put_at(&sent(&reference), (), Version(older.version().0)));
             spec.supersedes = Some(reference);
         }
-        let id = self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?;
+        let id = match while_open {
+            Some(launch) => {
+                let admitted = self.inbox.enqueue_while_open(spec, launch.to_owned()).await.map_err(|error| error.to_string())?;
+                let Some(id) = admitted else { return Ok(()) };
+                id
+            }
+            None => self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?,
+        };
         for older in replaced {
             self.supersede(older.name(), &id, false).await;
         }
@@ -425,7 +449,11 @@ impl Attentions for MessagePrimitives {
         let (cause, inbox) = self.cause(namespace, &roles, attention).await?;
         let spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
         let replaced: Vec<_> = open.into_iter().filter(|held| held.home == self.home).map(|held| held.message).collect();
-        self.send_replacing(spec, &replaced).await
+        let while_open = match &attention.fact {
+            Fact::Stalled { convoy, .. } => Some(convoy.as_str()),
+            _ => None,
+        };
+        self.send_replacing(spec, &replaced, while_open).await
     }
 
     async fn clear(&self, namespace: &str, sender: Sender, subject: &Subject) -> Result<(), String> {

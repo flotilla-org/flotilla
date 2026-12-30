@@ -36,6 +36,15 @@ pub const Controller = struct {
         if (!self.closing and !self.closed) self.client.close();
         self.closing = true;
     }
+    /// The presenter's exit: let the source finish the input already sent, end
+    /// the session, and report what was lost.
+    pub fn finish(self: *Controller, timeout_ns: u64) void {
+        if (!self.closed) self.clean = self.client.closeAndWait(timeout_ns) catch false;
+        self.closed = true;
+        const lost = self.client.unsettled();
+        if (lost != 0) std.log.warn("Jackstay presenter exit: {d} sent input events have no outcome", .{lost});
+        if (!self.clean) std.log.warn("Jackstay input cleanup unconfirmed at presenter exit", .{});
+    }
     pub fn poll(self: *Controller, model: *input.InputModel) !void {
         while (try self.client.poll()) |status| switch (status) {
             .completed => |result| {

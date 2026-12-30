@@ -130,25 +130,26 @@ def _quint_targets():
 def targets():
     _quint_targets()
 
-    # scripts/dag-fetch and scripts/dag-compose.
-    script_test(
-        name = "dag-scripts",
-        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_dag_fetch", "scripts.tests.test_dag_compose"],
-        srcs = [
-            "scripts/dag-compose",
-            "scripts/dag-fetch",
-            "scripts/flotilla-tickets-dag.authored.json",
-            "scripts/flotilla-tickets-dag.template.html",
-            "scripts/tests/test_dag_compose.py",
-            "scripts/tests/test_dag_fetch.py",
-        ],
-    )
-
     # scripts/capture-stored-corpus: masking and one record per shape, on made-up records.
     script_test(
         name = "capture-stored-corpus",
         cmd = ["{python}", "-m", "unittest", "scripts.tests.test_capture_stored_corpus"],
         srcs = ["scripts/capture-stored-corpus", "scripts/tests/test_capture_stored_corpus.py"],
+    )
+
+    # The daily removal of unused build caches and old session archives, and its installer.
+    script_test(
+        name = "host-sweep",
+        cmd = ["scripts/test-host-sweep.sh"],
+        srcs = [
+            "config/launchd/org.flotilla.host-sweep.plist",
+            "config/systemd/user/flotilla-host-sweep.service",
+            "config/systemd/user/flotilla-host-sweep.timer",
+            "scripts/host-sweep.sh",
+            "scripts/install-host-sweep.sh",
+            "scripts/test-host-sweep.sh",
+        ],
+        target_compatible_with = ["prelude//os:linux"],
     )
 
     script_test(
@@ -179,13 +180,14 @@ def targets():
         )
     native.test_suite(name = "fleet-install", tests = fleet_install_tests)
 
-    # The staging lane's scenario and every host's setup, against stand-in
+    # What the staging lane's build removes, its scenario and every host's setup, against stand-in
     # daemons, engines and boxes, and the lane driver's stacks, against a stand-in GitHub.
     script_test(
         name = "staging-lane",
-        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_setup_fleet_host", "scripts.tests.test_staging_stacks"],
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_build", "scripts.tests.test_staging_scenario", "scripts.tests.test_setup_fleet_host", "scripts.tests.test_staging_stacks"],
         srcs = native.glob(["scripts/staging-lane/**"]) + [
             "scripts/tests/github_stand_in.py",
+            "scripts/tests/test_staging_build.py",
             "scripts/tests/test_staging_scenario.py",
             "scripts/tests/test_setup_fleet_host.py",
             "scripts/tests/test_staging_stacks.py",
@@ -213,6 +215,31 @@ def targets():
             "//buck2:timing.py",
         ],
         env = {"FAKE_FORGE": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)"},
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # flotilla's launches through the Cleat of this tree: the environment a session gets, by the
+    # same contract the unit tests check against a stand-in (#2827).
+    script_test(
+        name = "cleat-launch-contracts",
+        cmd = ["$(location :flotilla-terminal-unittest)", "--ignored", "real_launch_environment_contract"],
+        env = {"FLOTILLA_TEST_CLEAT_NEW": "$(location //cleat:cleat-bin-cleat)"},
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # The fleet candidate workflow, its builder's helpers and a generation's validation.
+    script_test(
+        name = "fleet-candidate-workflow",
+        cmd = ["ci/fleet-candidates/test-workflow.sh"],
+        srcs = native.glob(["ci/fleet-candidates/**"]) + ["ci/toolchain/pin.sh", "//:.forgejo/workflows/fleet-candidates.yml"],
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # The one compiler pin: how it is read, and the refusal of another compiler.
+    script_test(
+        name = "rust-pin",
+        cmd = ["ci/toolchain/test-pin.sh"],
+        srcs = native.glob(["ci/toolchain/*.sh"]) + ["//:rust-toolchain.toml"],
         target_compatible_with = ["prelude//os:linux"],
     )
 

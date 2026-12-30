@@ -1,4 +1,4 @@
-# The one workspace of the merged tree, written by ci/monorepo/stage1.
+# The tree's one Cargo workspace. Buck2 builds it: after a change here run buck2/regenerate.sh.
 # Versions live here; each crate keeps its own features (decision 1 of #4791).
 
 [workspace]
@@ -7,6 +7,8 @@ members = [
     "prism/crates/*",
     "binnacle/crates/*",
     "cleat/crates/cleat",
+    "cleat/crates/cleat-client",
+    "cleat/crates/cleat-client-web",
     "cleat/crates/cleat-protocol",
     "cleat/crates/terminal-screen",
     "drydock/crates/drydock",
@@ -43,6 +45,7 @@ members = [
     "flotilla/crates/flotilla-connector-claude-code",
     "flotilla/crates/flotilla-connector-codex",
     "flotilla/crates/flotilla-connector-dummy",
+    "flotilla/crates/flotilla-connector-opencode",
     "flotilla/crates/flotilla-core",
     "flotilla/crates/flotilla-credentials",
     "flotilla/crates/flotilla-credentials-testkit",
@@ -145,7 +148,6 @@ members = [
     "wheelhouse/crates/wheelhouse-tables-http",
     "wheelhouse/crates/wheelhouse-terminal",
     "wheelhouse/crates/wheelhouse-testkit",
-    "wheelhouse/crates/wheelhouse-text",
     "wheelhouse/crates/wheelhouse-tui",
     "wheelhouse/crates/wheelhouse-wasm",
 ]
@@ -155,6 +157,7 @@ exclude = [
 
 [workspace.dependencies]
 accesskit = "0.25.2"
+addr2line = {version = "0.27", default-features = false, features = ["loader", "rustc-demangle"]}
 accesskit_consumer = "0.39.3"
 accesskit_macos = "0.27.3"
 accesskit_unix = "0.24.2"
@@ -179,6 +182,7 @@ binnacle-ratatui = {path = "binnacle/crates/binnacle-ratatui"}
 binnacle-surface = {path = "binnacle/crates/binnacle-surface"}
 binnacle-testkit = {path = "binnacle/crates/binnacle-testkit"}
 binnacle-wasm = {path = "binnacle/crates/binnacle-wasm"}
+bip39 = {version = "2", default-features = false, features = ["zeroize"]}
 bitflags = {version = "2", default-features = false}
 block2 = "0.5"
 bon = "3"
@@ -190,6 +194,7 @@ cel = {version = "=0.15.0", default-features = false}
 chrono = {version = "0.4", default-features = false}
 ciborium = "0.2"
 clap = "4"
+cleat-client = {path = "cleat/crates/cleat-client"}
 cleat-protocol = {path = "cleat/crates/cleat-protocol"}
 color-eyre = "0.6"
 comfy-table = {version = "7.2.2", default-features = false}
@@ -215,6 +220,7 @@ drydock-provider = {path = "drydock/crates/drydock-provider"}
 drydock-transport = {path = "drydock/crates/drydock-transport"}
 ed25519 = {version = "2", default-features = false}
 ed25519-dalek = "2"
+equivalent = "1"
 errno = "0.3"
 fearnought = {path = "fearnought/crates/fearnought"}
 fearnought-client = {path = "fearnought/crates/fearnought-client"}
@@ -251,6 +257,7 @@ flotilla-config = {path = "flotilla/crates/flotilla-config"}
 flotilla-connector-claude-code = {path = "flotilla/crates/flotilla-connector-claude-code"}
 flotilla-connector-codex = {path = "flotilla/crates/flotilla-connector-codex"}
 flotilla-connector-dummy = {path = "flotilla/crates/flotilla-connector-dummy"}
+flotilla-connector-opencode = {path = "flotilla/crates/flotilla-connector-opencode"}
 flotilla-core = {path = "flotilla/crates/flotilla-core"}
 flotilla-credentials = {path = "flotilla/crates/flotilla-credentials"}
 flotilla-credentials-testkit = {path = "flotilla/crates/flotilla-credentials-testkit"}
@@ -339,6 +346,7 @@ headers = "0.4"
 hegeltest = "=0.49.2"
 hex = "0.4"
 hickory-proto = {version = "0.25", default-features = false}
+hkdf = "0.12"
 hmac = {version = "0.12", default-features = false}
 http = "1"
 http-body = "1"
@@ -365,7 +373,7 @@ js-sys = "0.3"
 json-patch = "4.2.0"
 jsonschema = {version = "0.60.2", default-features = false}
 jsonwebtoken = "11"
-kdl = {version = "4.7.1", default-features = false}
+kdl = {version = "4.7.1", default-features = false, features = ["span"]}
 lazy_static = {version = "1", default-features = false}
 libc = "0.2"
 linux-raw-sys = {version = "0.12", default-features = false}
@@ -388,6 +396,8 @@ objc2-core-foundation = {version = "0.3.2", default-features = false}
 objc2-core-text = {version = "0.3.2", default-features = false}
 objc2-foundation = "0.2"
 object_store = "0.12"
+# Features as `backtrace` and `addr2line` select them.
+object = {version = "0.40", default-features = false, features = ["compression", "read", "std", "unaligned"]}
 once_cell = "1"
 opentelemetry = {version = "0.33", default-features = false}
 opentelemetry-otlp = {version = "0.33", default-features = false}
@@ -422,6 +432,9 @@ regex-automata = {version = "0.4", default-features = false}
 regex-syntax = "0.8"
 reqwest = {version = "0.13.2", default-features = false}
 rich-text = {path = "fearnought/crates/rich-text"}
+rigging-address = {path = "rigging/crates/rigging-address"}
+rigging-alloc = {path = "rigging/crates/rigging-alloc"}
+rigging-alloc-derive = {path = "rigging/crates/rigging-alloc-derive"}
 rigging-condition = {path = "rigging/crates/rigging-condition"}
 rigging-http-client = {path = "rigging/crates/rigging-http-client", default-features = false}
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
@@ -430,13 +443,18 @@ rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-process = {path = "rigging/crates/rigging-process"}
 rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}
 rigging-replay-testkit = {path = "rigging/crates/rigging-replay-testkit"}
+rigging-sqlite = {path = "rigging/crates/rigging-sqlite"}
+rigging-sqlite-testkit = {path = "rigging/crates/rigging-sqlite-testkit"}
 rigging-ssh = {path = "rigging/crates/rigging-ssh"}
 rigging-stream = {path = "rigging/crates/rigging-stream"}
+rigging-text = {path = "rigging/crates/rigging-text"}
+rigging-text-field = {path = "rigging/crates/rigging-text-field"}
 rigging-tls = {path = "rigging/crates/rigging-tls"}
 rigging-verbs = {path = "rigging/crates/rigging-verbs"}
 ring = "0.17"
 rstest = "0.23"
 rusqlite = {version = "0.37", default-features = false}
+rustc-demangle = "0.1"
 rustix = "1"
 rustls = {version = "0.23.37", default-features = false}
 rustls-native-certs = "0.8"
@@ -505,6 +523,7 @@ utoipa-axum = "0.2"
 uuid = "1"
 visibility = "0.1.1"
 wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
 wasm-bindgen-test = "0.3"
 webpki-root-certs = "1"
 webpki-roots = "1"
@@ -515,11 +534,11 @@ wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
 wheelhouse-tables-http = {path = "wheelhouse/crates/wheelhouse-tables-http"}
 wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}
 wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
-wheelhouse-text = {path = "wheelhouse/crates/wheelhouse-text"}
 windows = "0.62.2"
 windows-core = "0.62.2"
 windows-sys = "0.61.2"
 winnow = "1"
+worker = "0.9.0"
 zbus = {version = "5.13.2", default-features = false}
 zerocopy = "0.8"
 zeroize = "1"
@@ -670,6 +689,9 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.flotilla-connector-dummy]
+opt-level = "s"
+
+[profile.release.package.flotilla-connector-opencode]
 opt-level = "s"
 
 [profile.release.package.flotilla-core]

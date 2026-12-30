@@ -23,6 +23,8 @@ pub(super) const HARNESS_PATH: &str = ".flotilla/harness";
 /// The most a controller downloads for one pinned harness: well above Codex's 427 MB
 /// extracted package, so only a wrong or runaway response reaches it.
 const DOWNLOAD_LIMIT: u64 = 2 << 30;
+/// The harness executables whose archive holds nothing but the executable, at its root.
+const ARCHIVED_ALONE: &[&str] = &["opencode"];
 /// How long the controller's download may wait to connect, and between bytes.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -100,10 +102,13 @@ impl StoreDelivery for PinnedHarness {
             }
             other => return Err(format!("a harness cannot be delivered by {other}").into()),
         }
-        // A single file is the executable itself; an archive's entry is the harness tree.
+        // A single file is the executable itself; an archive's entry is the harness tree, or its
+        // `bin` where the archive holds the executable alone.
         let link = match self.unpack {
             PinUnpack::File => Some(RelativePath::new(Path::new("bin").join(self.binary)).expect("a relative executable path")),
-            PinUnpack::TarGz | PinUnpack::TarXz => None,
+            PinUnpack::TarGz | PinUnpack::TarXz => {
+                ARCHIVED_ALONE.contains(&self.binary).then(|| RelativePath::new("bin").expect("a relative path"))
+            }
         };
         Ok(StoreEntry { sha256: ContentDigest::new(&self.sha256), link })
     }
@@ -144,13 +149,14 @@ async fn download(url: &str, sha256: &str, limit: u64) -> Result<tempfile::TempP
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flotilla_environment::environment::VesselError;
 
     // Behaviour (#3909): each built-in adapter's harness resolves to its stdlib pin's
     // artifact for the vessel's architecture; an architecture without one, or a harness
     // two layers provide, is refused.
     #[test]
     fn adapters_resolve_their_pinned_harness_per_architecture() {
-        for adapter in ["claude-code", "codex"] {
+        for adapter in ["claude-code", "codex", "opencode"] {
             let layers = stdlib_image_layers().expect("stdlib");
             let layer = layers.iter().find(|layer| layer.provides.contains(&format!("harness:{adapter}"))).expect("harness layer");
             let pin = layer.pins.values().next().expect("pin");
@@ -204,41 +210,41 @@ mod tests {
 
     #[async_trait]
     impl VesselAgent for Store {
-        async fn ready(&self) -> Result<(), String> {
+        async fn ready(&self) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+        async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+        async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
         fn commands(&self) -> std::sync::Arc<dyn flotilla_provider_runtime::CommandRunner> {
             unreachable!("delivery uses only the store")
         }
-        async fn writable_base(&self) -> Result<PathBuf, String> {
+        async fn writable_base(&self) -> Result<PathBuf, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+        async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn create_dir(&self, _: &Path, _: u32) -> Result<(), String> {
+        async fn create_dir(&self, _: &Path, _: u32) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, String> {
+        async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), String> {
+        async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn symlink(&self, _: &Path, _: &Path) -> Result<(), String> {
+        async fn symlink(&self, _: &Path, _: &Path) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn fetch_artifact(&self, sha256: &str, urls: &[String], _: PinUnpack) -> Result<(), String> {
+        async fn fetch_artifact(&self, sha256: &str, urls: &[String], _: PinUnpack) -> Result<(), VesselError> {
             self.0.lock().expect("store").push(format!("fetched {sha256} from {}", urls.join(" ")));
             Ok(())
         }
-        async fn push_artifact(&self, sha256: &str, file: &Path, _: PinUnpack) -> Result<(), String> {
+        async fn push_artifact(&self, sha256: &str, file: &Path, _: PinUnpack) -> Result<(), VesselError> {
             let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
             self.0.lock().expect("store").push(format!("pushed {sha256} ({} bytes)", bytes.len()));
             Ok(())
@@ -272,6 +278,10 @@ mod tests {
             assert_eq!(entry.link.map_or_else(|| place.to_path_buf(), |entry| entry.under(place)), Path::new(link), "{unpack:?}");
             assert_eq!(harness.executable(Path::new("/home")), Path::new("/home/.flotilla/harness/bin/claude"));
         }
+        let alone =
+            PinnedHarness { binary: "opencode", version: "1".into(), sha256: sha256.clone(), url: url.clone(), unpack: PinUnpack::TarGz };
+        let entry = alone.store(fetch, place, &Store::default()).await.expect("stored");
+        assert_eq!(entry.link.expect("a link").under(place).join("opencode"), alone.executable(Path::new("/home")));
         let refused = PinnedHarness { binary: "claude", version: "1".into(), sha256, url, unpack: PinUnpack::File };
         let error = refused.store(Mechanism::AgentFetch { by: FetchBy::Url }, place, &Store::default()).await.unwrap_err();
         assert!(error.error.contains("cannot be delivered by agent-fetch(url)"), "{error:?}");

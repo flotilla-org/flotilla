@@ -6,7 +6,7 @@
 //! CI runs a few sequences, the same each time. To run more, or others, by hand:
 //!
 //! ```sh
-//! HEGEL_TEST_CASES=200 HEGEL_SEED=none cargo test -p flotilla-daemon --locked --test integration random_faults
+//! HEGEL_TEST_CASES=200 HEGEL_SEED=none buck2 run //flotilla:flotilla-daemon-test-integration -- random_faults
 //! ```
 //!
 //! A sequence that fails is printed as the list of [`Fault`]s that [`run`] takes. Added to
@@ -49,8 +49,10 @@ use Fault::{Convoy, ConvoyKilled, Cut, Heal, Kill, Stop, Up, Wait};
 const LINKS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
 
 /// Sequences run every time: one that has every fault in it, and any that have failed.
-const FOUND: &[&[Fault]] =
-    &[&[ConvoyKilled(1, 12), Cut(1), Convoy(2), Wait(20), Up(1), Convoy(0), Kill(0), Wait(200), Stop(2), Up(0), Up(2), Heal(1), Convoy(1)]];
+const FOUND: &[&[Fault]] = &[
+    &[ConvoyKilled(1, 12), Cut(1), Convoy(2), Wait(20), Up(1), Convoy(0), Kill(0), Wait(200), Stop(2), Up(0), Up(2), Heal(1), Convoy(1)],
+    &[Kill(1), Convoy(0), Kill(0), Convoy(2), Up(0), Kill(0)],
+];
 
 /// A sequence of four to twelve steps, each one that can happen where the steps before it leave the
 /// hosts and links: the hosts at a link's two ends must be up for it to break or heal, since a

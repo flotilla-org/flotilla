@@ -526,7 +526,7 @@ async fn restart_failed_adoption_preserves_backing() {
     let prepared = fixture_prepared(&host, &restarted).await;
     let failure = restarted.provision(EnvironmentId::new("survivor"), &prepared, host.opts()).await.err().expect("no agent answers");
     assert!(
-        matches!(&failure, EnvironmentProvisionError::RetryAdoption(diagnostic) if diagnostic.contains("agent through drydock")),
+        matches!(&failure, EnvironmentProvisionError::Unanswered(diagnostic) if diagnostic.contains("agent through drydock")),
         "{failure}"
     );
     assert_eq!(host.client.inspect("reference", &backing).await.unwrap().id, backing);
@@ -658,7 +658,7 @@ async fn crew_talks_back_through_an_outward_exposure() {
         .await
         .expect("a refused exposure never hangs")
         .expect_err("a refused exposure fails");
-    assert!(message.contains("hosts-file/daemon.sock"), "{message}");
+    assert!(message.to_string().contains("hosts-file/daemon.sock"), "{message}");
     let tcp = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
     assert!(agent.forward_controller_socket(&guest, Some(tcp), &controller).await.is_err());
     handle.destroy().await.unwrap();
@@ -779,6 +779,8 @@ fn protocol_errors_keep_the_kinds_the_adapter_acts_on() {
     };
     assert_eq!(kind(wire::ProtocolError::not_found("gone")), (ProtocolErrorKind::NotFound, "gone".into()));
     assert_eq!(kind(wire::ProtocolError::Refused { reason: "no".into() }), (ProtocolErrorKind::Refused, "no".into()));
+    let limited = wire::ProtocolError::RateLimited { reason: "slow down".into(), retry_after: None };
+    assert_eq!(kind(limited), (ProtocolErrorKind::Unavailable, "slow down".into()));
     assert_eq!(kind(wire::ProtocolError::QuotaExhausted { reason: "full".into() }), (ProtocolErrorKind::Other, String::new()));
     let missing = wire::Readiness::MissingCredential { reason: "no key".into() };
     assert_eq!(api_error(::drydock::client::Error::NotReady(missing.clone())), ApiError::NotReady(missing.to_string()));

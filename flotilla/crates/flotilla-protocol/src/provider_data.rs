@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{qualified_path::QualifiedPath, EnvironmentId, HostName};
@@ -39,7 +40,7 @@ pub struct WorkingTreeStatus {
     pub untracked: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct ChangeRequest {
     pub title: String,
     pub branch: String,
@@ -51,7 +52,7 @@ pub struct ChangeRequest {
     pub provider_display_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub enum ChangeRequestStatus {
     Open,
     Draft,
@@ -70,13 +71,13 @@ impl std::fmt::Display for ChangeRequestStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub struct IssueSource {
     pub service: String,
     pub scope: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub struct IssueRef {
     pub source: IssueSource,
     pub id: String,
@@ -99,13 +100,13 @@ impl IssueRef {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[derive(flotilla_schema::Describe)]
+#[derive(flotilla_schema::Describe, HeapBytes)]
 pub enum IssueState {
     Open,
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, HeapBytes)]
 pub struct Issue {
     pub reference: IssueRef,
     pub title: String,
@@ -128,16 +129,7 @@ pub struct Issue {
     pub provider_display_name: String,
 }
 
-/// Native tracker facts required by the daemon's dispatch predicate.
-/// Unavailable facts are an error at the provider seam, never an empty set.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct DispatchIssueFacts {
-    pub issue_type: Option<String>,
-    pub blockers: Vec<IssueRef>,
-    pub has_open_pull_request: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct IssueChangeset {
     pub updated: Vec<Issue>,
     pub closed: Vec<IssueRef>,
@@ -149,7 +141,7 @@ pub struct IssueChangeset {
 }
 
 /// Which CLI tool / runtime is running the agent.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 pub enum AgentHarness {
     ClaudeCode,
     Codex,
@@ -158,7 +150,7 @@ pub enum AgentHarness {
 }
 
 /// Fine-grained agent lifecycle status, richer than cloud session status.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 pub enum AgentStatus {
     Idle,
     Active,
@@ -349,7 +341,7 @@ pub enum SessionStatus {
     Expired,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct AttachableId(String);
 

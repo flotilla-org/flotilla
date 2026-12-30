@@ -88,6 +88,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
 dependencies = [
  "gimli",
+ "memmap2",
+ "object 0.40.0",
+ "rustc-demangle",
+ "typed-arena",
 ]
 
 [[package]]
@@ -543,7 +547,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit",
+ "matchit 0.8.4",
  "memchr",
  "mime",
  "percent-encoding",
@@ -674,6 +678,7 @@ dependencies = [
  "ciborium",
  "hegeltest 0.49.2",
  "insta",
+ "rigging-address",
  "rigging-condition",
  "rigging-verbs",
  "serde",
@@ -850,6 +855,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bip39"
+version = "2.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90dbd31c98227229239363921e60fcf5e558e43ec69094d46fc4996f08d1d5bc"
+dependencies = [
+ "bitcoin_hashes",
+ "zeroize",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -905,6 +920,15 @@ checksum = "72503af1e72be411d74ca45cd6b309878fcb35354e252fc2a3a8bda3a97082a0"
 dependencies = [
  "borsh",
  "serde",
+]
+
+[[package]]
+name = "bitcoin_hashes"
+version = "0.14.101"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bca4c7abb40c8817d77403c880988cfd484f23ab2365726afb2f798363e2c4a2"
+dependencies = [
+ "hex-conservative",
 ]
 
 [[package]]
@@ -1273,6 +1297,7 @@ name = "cleat"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "cleat-client",
  "cleat-protocol",
  "comfy-table",
  "hegeltest 0.48.1",
@@ -1282,7 +1307,6 @@ dependencies = [
  "libc",
  "nix 0.31.4",
  "png 0.17.16",
- "postcard",
  "semver",
  "serde",
  "serde_json",
@@ -1293,6 +1317,28 @@ dependencies = [
  "unicode-width 0.2.3",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cleat-client"
+version = "0.1.0"
+dependencies = [
+ "cleat-protocol",
+ "httparse",
+ "libc",
+ "serde",
+ "serde_json",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cleat-client-web"
+version = "0.1.0"
+dependencies = [
+ "cleat-client",
+ "cleat-protocol",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2586,9 +2632,10 @@ dependencies = [
  "hegeltest 0.49.2",
  "libc",
  "memchr",
- "percent-encoding",
  "proc-macro2",
  "quote",
+ "rigging-address",
+ "rigging-alloc",
  "serde",
  "serde_core",
  "serde_json",
@@ -2633,6 +2680,7 @@ dependencies = [
  "flotilla-discovery-testkit",
  "flotilla-engine-convoys-testkit",
  "flotilla-engine-messages-testkit",
+ "flotilla-engine-store",
  "flotilla-environment",
  "flotilla-issue-tracker",
  "flotilla-log-testkit",
@@ -2649,6 +2697,7 @@ dependencies = [
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -2692,6 +2741,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "insta",
  "minijinja",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -2977,10 +3027,13 @@ dependencies = [
 name = "flotilla-build-features-time"
 version = "0.1.0"
 dependencies = [
+ "addr2line",
  "flotilla-build-features",
  "lazy_static",
  "libc",
+ "memchr",
  "miniz_oxide 0.9.1",
+ "object 0.40.0",
  "serde",
  "serde_core",
  "time",
@@ -3055,6 +3108,7 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-resources",
  "hegeltest 0.49.2",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -3092,6 +3146,7 @@ dependencies = [
 name = "flotilla-cli"
 version = "0.1.0"
 dependencies = [
+ "addr2line",
  "async-trait",
  "binnacle-core",
  "binnacle-described",
@@ -3128,6 +3183,7 @@ dependencies = [
  "flotilla-paths",
  "flotilla-protocol",
  "flotilla-resources",
+ "flotilla-tracing",
  "futures",
  "http-body-util",
  "humantime",
@@ -3135,10 +3191,13 @@ dependencies = [
  "hyper-util",
  "insta",
  "libc",
+ "notify",
+ "object 0.40.0",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
  "rigging-stream",
+ "rustc-demangle",
  "serde",
  "serde_json",
  "serde_yml",
@@ -3287,6 +3346,7 @@ dependencies = [
 name = "flotilla-connector-codex"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "conversation-events",
  "flotilla-agent-connector",
  "flotilla-build-features",
@@ -3309,6 +3369,16 @@ dependencies = [
  "flotilla-build-features-base",
  "flotilla-build-features-types",
  "flotilla-connector-claude-code",
+]
+
+[[package]]
+name = "flotilla-connector-opencode"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
 ]
 
 [[package]]
@@ -3451,6 +3521,7 @@ dependencies = [
  "jsonwebtoken",
  "notify",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-relay-protocol",
  "rigging-tls",
  "serde",
@@ -3583,6 +3654,7 @@ dependencies = [
  "flotilla-cbor",
  "flotilla-change-request",
  "flotilla-charter",
+ "flotilla-cli",
  "flotilla-client",
  "flotilla-config",
  "flotilla-connector-codex",
@@ -3661,6 +3733,7 @@ dependencies = [
  "purser",
  "purser-types",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-condition",
  "rigging-http-serve",
  "rigging-http-wire",
@@ -3704,6 +3777,7 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
+ "rigging-alloc",
  "tokio",
  "uuid",
 ]
@@ -3944,19 +4018,25 @@ dependencies = [
  "flotilla-engine-messages",
  "flotilla-engine-messages-testkit",
  "flotilla-engine-store",
+ "flotilla-log-testkit",
  "flotilla-messaging",
  "flotilla-protocol",
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
  "hegeltest 0.49.2",
+ "rigging-alloc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -3999,6 +4079,7 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -4006,6 +4087,7 @@ dependencies = [
  "flotilla-verbs",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4057,8 +4139,8 @@ dependencies = [
  "flotilla-state-machines",
  "futures",
  "hegeltest 0.49.2",
- "imbl",
  "rand_core 0.9.5",
+ "rigging-alloc",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4255,6 +4337,7 @@ dependencies = [
  "flotilla-replay-testkit",
  "flotilla-resources",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -4262,7 +4345,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "urlencoding",
 ]
 
 [[package]]
@@ -4329,6 +4411,8 @@ dependencies = [
  "flotilla-resources",
  "hegeltest 0.49.2",
  "http",
+ "rigging-alloc",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4353,6 +4437,7 @@ dependencies = [
  "flotilla-tracing",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "tempfile",
  "tokio",
  "tracing",
@@ -4395,7 +4480,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -4564,8 +4648,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "http",
  "reqwest 0.13.5",
- "serde",
- "serde_json",
+ "rigging-alloc",
  "sha2",
  "tokio",
  "tokio-util",
@@ -4696,6 +4779,7 @@ dependencies = [
  "flotilla-verbs",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -4726,12 +4810,14 @@ dependencies = [
  "flotilla-connector-claude-code",
  "flotilla-connector-codex",
  "flotilla-connector-dummy",
+ "flotilla-connector-opencode",
  "flotilla-schema",
  "gethostname",
  "hegeltest 0.49.2",
  "hex",
  "indexmap",
  "percent-encoding",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "serde_yml",
@@ -4770,6 +4856,7 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-protocol",
  "flotilla-schema",
+ "flotilla-tracing",
  "hegeltest 0.49.2",
  "http",
  "libc",
@@ -4778,11 +4865,14 @@ dependencies = [
  "rigging-process",
  "rigging-replay-testkit",
  "rigging-tls",
+ "serde",
+ "serde_json",
  "sha2",
  "sysinfo",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -4830,6 +4920,7 @@ dependencies = [
  "futures",
  "hegeltest 0.49.2",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rstest",
  "rusqlite",
  "serde",
@@ -4995,6 +5086,8 @@ dependencies = [
  "hegeltest 0.49.2",
  "hex",
  "indexmap",
+ "memchr",
+ "rigging-alloc",
  "rstest",
  "serde",
  "serde_json",
@@ -5031,18 +5124,22 @@ dependencies = [
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-base",
+ "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-cbor",
  "flotilla-schema-derive",
  "hegeltest 0.49.2",
  "hex",
  "libc",
+ "rigging-address",
+ "rigging-alloc",
  "rigging-condition",
  "serde",
  "serde_json",
  "sha2",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
  "trybuild",
 ]
 
@@ -5061,6 +5158,7 @@ name = "flotilla-schema-sqlite"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "equivalent",
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-base",
@@ -5079,7 +5177,9 @@ dependencies = [
  "imbl",
  "libc",
  "rand_core 0.9.5",
+ "rigging-alloc",
  "rigging-condition",
+ "rigging-sqlite",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5108,6 +5208,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -5126,6 +5227,7 @@ dependencies = [
  "flotilla-build-features-logging",
  "flotilla-build-features-os",
  "flotilla-build-features-types",
+ "flotilla-connector-claude-code",
  "flotilla-connector-codex",
  "flotilla-environment",
  "flotilla-provider-runtime",
@@ -5134,12 +5236,14 @@ dependencies = [
  "futures",
  "hegeltest 0.49.2",
  "object_store",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -5168,6 +5272,7 @@ dependencies = [
  "flotilla-schema",
  "hegeltest 0.49.2",
  "libc",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "smallvec",
@@ -5195,6 +5300,7 @@ dependencies = [
  "flotilla-verbs",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -5217,6 +5323,7 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-read-surface",
  "flotilla-resources",
+ "flotilla-schema",
  "flotilla-store",
  "futures",
  "hegeltest 0.49.2",
@@ -5255,6 +5362,7 @@ dependencies = [
  "flotilla-cli",
  "flotilla-client",
  "flotilla-daemon-api",
+ "flotilla-daemon-testkit",
  "flotilla-presentation",
  "flotilla-presentation-bake",
  "ratatui",
@@ -5309,14 +5417,20 @@ dependencies = [
 name = "flotilla-tracing"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "flotilla-build-features",
  "flotilla-build-features-async",
  "flotilla-build-features-base",
  "flotilla-build-features-logging",
+ "flotilla-schema",
  "hegeltest 0.49.2",
+ "libc",
+ "object 0.40.0",
  "opentelemetry",
  "opentelemetry_sdk",
+ "prost",
  "rand 0.9.5",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -5451,6 +5565,7 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-schema",
  "flotilla-schema-derive",
+ "rigging-address",
  "serde",
  "serde_json",
  "tokio",
@@ -5513,10 +5628,13 @@ dependencies = [
  "flotilla-resources",
  "flotilla-store",
  "flotilla-test-support",
+ "flotilla-tracing",
  "flotilla-vcs",
  "hegeltest 0.49.2",
  "libc",
  "reqwest 0.13.5",
+ "rigging-alloc",
+ "rigging-sqlite",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -5806,6 +5924,9 @@ name = "gimli"
 version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+dependencies = [
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "glam"
@@ -6036,6 +6157,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hex-conservative"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db3fef046dca3ca91ee1408a8c1b80ab777e80a4d308d1bf4e7adb3fcb047e08"
+dependencies = [
+ "arrayvec",
+]
 
 [[package]]
 name = "hickory-proto"
@@ -7038,6 +7168,12 @@ dependencies = [
 
 [[package]]
 name = "matchit"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
+
+[[package]]
+name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
@@ -7204,6 +7340,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a198f9589efc03f544388dfc4a19fe8af4323662b62f598b8dcfdac62c14771c"
 dependencies = [
  "byteorder",
+]
+
+[[package]]
+name = "muster"
+version = "0.1.0"
+dependencies = [
+ "bip39",
+ "ed25519-dalek",
+ "flotilla-cbor",
+ "hegeltest 0.49.2",
+ "hkdf",
+ "rigging-address",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -7704,7 +7857,9 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
+ "flate2",
  "memchr",
+ "ruzstd",
 ]
 
 [[package]]
@@ -8516,6 +8671,7 @@ dependencies = [
  "porthole-core",
  "porthole-protocol",
  "porthole-transport",
+ "rigging-sqlite",
  "rusqlite",
  "serde",
  "serde_json",
@@ -8653,6 +8809,7 @@ dependencies = [
  "prism-core",
  "prism-panels",
  "prism-world",
+ "rigging-alloc",
  "wgpu",
  "wheelhouse-core",
 ]
@@ -8663,6 +8820,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "prism-world",
+ "rigging-alloc",
  "serde",
  "serde_json",
 ]
@@ -8677,6 +8835,7 @@ dependencies = [
  "notify",
  "png 0.18.1",
  "prism-core",
+ "rigging-alloc",
  "wgpu",
 ]
 
@@ -9358,10 +9517,39 @@ dependencies = [
  "insta",
  "pulldown-cmark",
  "regex",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "stream",
  "surface",
+]
+
+[[package]]
+name = "rigging-address"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rigging-alloc"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "rigging-alloc-derive",
+ "serde_json",
+]
+
+[[package]]
+name = "rigging-alloc-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -9371,6 +9559,7 @@ dependencies = [
  "cel",
  "chrono",
  "hegeltest 0.49.2",
+ "rigging-address",
  "rusqlite",
  "serde",
  "serde_json",
@@ -9484,6 +9673,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-sqlite"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "libc",
+ "rigging-process",
+ "rigging-sqlite-testkit",
+ "rusqlite",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "windows-sys 0.61.2",
+ "worker",
+]
+
+[[package]]
+name = "rigging-sqlite-testkit"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "rigging-sqlite",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "worker",
+]
+
+[[package]]
 name = "rigging-ssh"
 version = "0.1.0"
 dependencies = [
@@ -9504,6 +9723,30 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rigging-text"
+version = "0.1.0"
+dependencies = [
+ "fontique",
+ "hegeltest 0.49.2",
+ "insta",
+ "objc2-core-foundation",
+ "objc2-core-text",
+ "parley",
+ "read-fonts",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "rigging-text-field"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "rigging-text",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -9756,6 +9999,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -11201,6 +11453,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
 name = "typed-arena"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11593,6 +11851,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-streams"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "434504846030952e6c0d1e0abf6cb4be16f56e129a9af54a4452d5a2a40f84b1"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11897,6 +12168,7 @@ dependencies = [
  "accesskit_unix",
  "accesskit_windows",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "wheelhouse-core",
  "wheelhouse-ingress",
 ]
@@ -11921,6 +12193,8 @@ dependencies = [
  "hegeltest 0.49.2",
  "insta",
  "kdl",
+ "rigging-address",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "smallvec",
@@ -11945,6 +12219,9 @@ dependencies = [
  "porthole-protocol",
  "prism-overview",
  "rich-text",
+ "rigging-alloc",
+ "rigging-text",
+ "rigging-text-field",
  "serde_json",
  "tempfile",
  "tender-types",
@@ -11954,7 +12231,6 @@ dependencies = [
  "wheelhouse-tables",
  "wheelhouse-tables-http",
  "wheelhouse-testkit",
- "wheelhouse-text",
 ]
 
 [[package]]
@@ -11994,6 +12270,7 @@ dependencies = [
  "image-webp",
  "libc",
  "png 0.18.1",
+ "rigging-alloc",
  "rigging-http-serve",
  "serde",
  "serde_json",
@@ -12021,6 +12298,7 @@ dependencies = [
  "binnacle-layout",
  "binnacle-memory",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "rigging-verbs",
  "serde_json",
  "tender-types",
@@ -12040,6 +12318,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-alloc",
  "serde_json",
  "tender-client",
  "tender-types",
@@ -12068,21 +12347,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wheelhouse-text"
-version = "0.1.0"
-dependencies = [
- "fontique",
- "hegeltest 0.49.2",
- "insta",
- "objc2-core-foundation",
- "objc2-core-text",
- "parley",
- "read-fonts",
- "windows",
- "windows-core",
-]
-
-[[package]]
 name = "wheelhouse-tui"
 version = "0.1.0"
 dependencies = [
@@ -12106,6 +12370,7 @@ dependencies = [
  "fearnought-wasm",
  "hegeltest 0.49.2",
  "js-sys",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "tsify",
@@ -12432,6 +12697,65 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "worker"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d055db1ea6baa6c329730897f63ff7b6ac93c46a9f053804e497e5960eb98e3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "futures-channel",
+ "futures-util",
+ "http",
+ "http-body",
+ "js-sys",
+ "matchit 0.7.3",
+ "pin-project",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "serde_urlencoded",
+ "strum",
+ "tokio",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-streams 0.7.1",
+ "web-sys",
+ "worker-macros",
+ "worker-sys",
+]
+
+[[package]]
+name = "worker-macros"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37729e2aa37d2bc2a755e4cc71c6e567b31496c0f2de634c200608aa70bd3ead"
+dependencies = [
+ "async-trait",
+ "proc-macro2",
+ "quote",
+ "strum",
+ "syn 3.0.10",
+ "wasm-bindgen",
+ "wasm-bindgen-macro-support",
+ "worker-sys",
+]
+
+[[package]]
+name = "worker-sys"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9adbe3d1305578979a7019a140bbfb7448254e73c0e62521717e4ce8c2ab5a64"
+dependencies = [
+ "cfg-if",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12461,8 +12785,6 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "porthole-protocol",
- "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
 ]

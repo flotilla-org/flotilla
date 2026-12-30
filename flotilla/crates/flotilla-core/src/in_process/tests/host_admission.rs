@@ -503,7 +503,7 @@ async fn ssh_host_owner(temp: &tempfile::TempDir) -> Arc<InProcessDaemon> {
 async fn admit_placed(daemon: &InProcessDaemon, name: &str, decision: PlacementDecision) -> String {
     let spec = ConvoySpec::builder().workflow_ref("missing".to_string()).project_ref("flotilla".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-    Arc::make_mut(&mut convoy.admission).placement_decision = Some(decision);
+    convoy.admission_mut().expect("started").placement_decision = Some(decision);
     super::support::admit_convoy(daemon, convoy).await
 }
 
@@ -559,6 +559,103 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_admit_beyond_their_cap() {
     let allocation = placed[3].1.allocation.as_ref().expect("fourth allocation");
     let chosen = allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind).expect("chosen candidate");
     assert_eq!((chosen.free_vessel_slots, chosen.max_vessels, chosen.available), (Some(0), Some(1), false), "{allocation:?}");
+}
+
+/// What placing an unpinned convoy on `b1`, the only host, answers for its free slots, and the
+/// vessel and convoy records read to say so.
+async fn free_slots(daemon: &InProcessDaemon) -> (Option<u32>, [flotilla_store::load_metrics::KindReadCounts; 2]) {
+    let workflow = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
+    let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
+    let (placement, reads) = flotilla_store::load_metrics::measure(daemon.admission.resolve_capability_placement(
+        "flotilla",
+        "project",
+        &[],
+        &workflow,
+        &BTreeSet::new(),
+        &unpinned,
+    ))
+    .await;
+    let allocation = placement.expect("the only host takes the convoy").0.allocation.expect("allocation");
+    let host = allocation.candidates.iter().find(|candidate| candidate.kind == "host-direct-b1").expect("b1");
+    (host.free_vessel_slots, ["Vessel", "Convoy"].map(|kind| reads[kind]))
+}
+
+/// The decision that places a convoy on `b1`.
+fn placed_on_b1() -> PlacementDecision {
+    PlacementDecision {
+        provider_instance: None,
+        provider_storage_host: None,
+        provider_capture: None,
+        minimal_alternatives: Vec::new(),
+        escalation_reason: None,
+        kind: "host-direct-b1".into(),
+        target_host: flotilla_protocol::PlacementTargetHost {
+            reference: flotilla_protocol::CanonicalHostId::resolved("b1".to_string()),
+            display_name: "b1".into(),
+        },
+        refused_candidates: Vec::new(),
+        viable_not_selected: Vec::new(),
+        allocation: None,
+        provider_workspace_root: None,
+    }
+}
+
+// A vessel holds its slot until it is released, whether or not its convoy is over; one that was
+// lost holds it while its convoy is live, as its work's next launch takes it, and no longer. What
+// admission reads to say so does not grow with the vessels and convoys that ended.
+#[tokio::test(start_paused = true)]
+async fn admission_counts_the_slots_held_without_reading_ended_vessels() {
+    use flotilla_resources::vessel_records::VesselStep;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let daemon = ssh_host_owner(&temp).await;
+    ssh_host(&daemon, "b1", Some(10)).await;
+    let engine = super::test_engine(&daemon);
+    let lost = || VesselStep::Lost { reason: "gone".into() };
+    let admit = |name: String| {
+        let daemon = Arc::clone(&daemon);
+        async move { admit_placed(&daemon, &name, placed_on_b1()).await }
+    };
+    let launched = |convoy: &str| {
+        let vessel = engine.vessels.request(convoy, "work", "b1");
+        engine.vessels.ready(&vessel, &format!("{vessel}-environment"));
+        vessel
+    };
+    let abandon = |convoy: String| {
+        let convoys = super::support::convoy_engine(&daemon);
+        let convoy = held(&daemon.lifecycle_reads(), &convoy).launch;
+        async move { convoys.abandon(&convoy, "operator", "over").await.expect("ended") }
+    };
+    assert_eq!(free_slots(&daemon).await.0, Some(10));
+
+    admit("waiting".into()).await;
+    assert_eq!(free_slots(&daemon).await.0, Some(9), "an admission holds a slot before its vessel is created");
+    let running = admit("running".into()).await;
+    let first = launched(&running);
+    assert_eq!(free_slots(&daemon).await.0, Some(8));
+    engine.vessels.step(&first, lost());
+    assert_eq!(free_slots(&daemon).await.0, Some(8), "a live convoy's lost vessel holds its slot");
+    launched(&running);
+    assert_eq!(free_slots(&daemon).await.0, Some(8), "its next launch takes that slot, not another");
+    let ending = admit("ending".into()).await;
+    launched(&ending);
+    abandon(ending).await;
+    assert_eq!(free_slots(&daemon).await.0, Some(7), "an ended convoy's vessel holds its slot until it is released");
+
+    let mut reads = Vec::new();
+    for ended in [2, 30] {
+        for n in 0..ended {
+            let convoy = admit(format!("ended-{ended}-{n}")).await;
+            let vessel = launched(&convoy);
+            engine.vessels.step(&vessel, if n % 2 == 0 { VesselStep::Released } else { lost() });
+            abandon(convoy).await;
+        }
+        let (held, read) = free_slots(&daemon).await;
+        assert_eq!(held, Some(7), "ended convoys' ended vessels hold nothing");
+        reads.push(read);
+    }
+    let [few, many] = reads.try_into().expect("two counts");
+    assert!(few.iter().all(|read| read.rows > 0 && read.whole_kind == 0), "the records read are counted: {few:?}");
+    assert_eq!(many, few, "the records read do not grow with ended vessels");
 }
 
 // #3793: a host without `max_vessels` keeps the pin-only rule, even beside a

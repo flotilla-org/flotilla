@@ -73,6 +73,14 @@ body {
   font-size: 11px;
   color: var(--muted);
 }
+/* Why a crew failed, cut where its row ends. */
+.why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
 .attention > .row .label {
   color: var(--attention);
 }

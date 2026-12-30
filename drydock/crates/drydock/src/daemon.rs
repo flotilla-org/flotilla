@@ -506,6 +506,12 @@ impl Daemon {
             None => Ok(host),
         }
     }
+    /// What `provider` declares, once its host is ready: while it is not, its declaration says
+    /// that it can do nothing.
+    pub(crate) async fn declaration_when_ready(&self, provider: &str) -> Result<ProviderDeclaration, Error> {
+        self.ready_host(provider)?;
+        ProviderApi::provider(self, provider).await
+    }
     fn runtime(&self, provider: &str) -> Result<crate::runtime::Runtime, Error> {
         Ok(self.ready_host(provider)?.handle.client.credentialed(self.credential.clone()))
     }
@@ -770,10 +776,15 @@ impl Daemon {
     async fn staged(&self, provider: &str, request: PrepareRequest) -> Result<PrepareRequest, Error> {
         let pull_from = self.config.providers.get(provider).map(|p| p.pull_from.as_slice()).unwrap_or_default();
         // An unready host is the prepare call's to report.
-        let Ok(host) = self.ready_host(provider) else { return Ok(request) };
-        let status = host.handle.status.borrow().clone();
-        let Some(declaration) = status.providers.iter().find(|d| d.provider == provider) else { return Ok(request) };
+        let Ok(runtime) = self.runtime(provider) else { return Ok(request) };
+        // Asked now: the host's last status can predate the engine's answer,
+        // and an image prepared by it would go unstaged.
+        let declaration = runtime.provider(provider).await?;
         let capabilities = &declaration.capabilities;
+        // A missing credential is the call's to judge: the request may carry its own.
+        if !matches!(declaration.readiness, Readiness::Ready | Readiness::MissingCredential { .. }) {
+            return Err(Error::NotReady(declaration.readiness));
+        }
         let route = crate::runtime::module::resolve_route(request.route, &capabilities.image_routes);
         let platform = crate::runtime::module::resolve_platform(request.platform.clone(), &capabilities.platforms);
         let (Ok(kind), Ok(platform)) = (route, platform) else { return Ok(request) };
@@ -781,7 +792,6 @@ impl Daemon {
         let request = PrepareRequest { route: Some(kind), ..request };
         match route {
             ImageRoute::ProviderPush { max_image_bytes, chunk_bytes, .. } if declaration.ports.push_access => {
-                let runtime = self.runtime(provider)?;
                 let mint = async {
                     runtime.push_access(provider).await.map_err(|error| match error {
                         Error::Protocol(error) => error,
@@ -1099,9 +1109,9 @@ impl ProviderApi for Daemon {
     }
     async fn inspect(&self, p: &str, id: &str) -> Result<Environment, Error> {
         if self.credential.is_some() {
-            return environment(self.runtime(p)?.inspect(p, id).await);
+            return Ok(self.killed(p, environment(self.runtime(p)?.inspect(p, id).await)?).await);
         }
-        environment(self.cache(p).await?.inspect(p, id).await)
+        Ok(self.killed(p, environment(self.cache(p).await?.inspect(p, id).await)?).await)
     }
     async fn destroy(&self, p: &str, id: &str) -> Result<(), Error> {
         environment(self.invalidating(p, self.runtime(p)?.destroy(p, id).await).await)?;

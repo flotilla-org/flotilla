@@ -24,7 +24,7 @@
 //! An ended launch is never provisioned again; a replacement is the work's next launch.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, PoisonError,
@@ -36,14 +36,16 @@ use flotilla_engine_store::{store::StoreHandle, stream::Service};
 use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
-    convoy::admission::AdmissionDocument,
     lifecycle_reads::RecordChange,
     vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Identity, Kind, Text, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, RefIn},
+    Identity, Kind, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy, ConvoyId, Priority, VesselClass},
+        convoy::{Convoy, ConvoyId, ConvoySpec, Priority, VesselClass},
         lifecycle::{BeginRelease, Lifecycle, LifecycleEdge, Realise, Release, Vanish, VanishCause},
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
@@ -53,11 +55,12 @@ use flotilla_state_machines::{
 
 use super::{
     checkouts::holder_of,
+    environment_actuator::live,
     evidence,
     leasing::{self, realisation, Caps, Leasing},
-    reads::{indexed, keyed, scan, view, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
-    viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
+    reads::{indexed, keyed, newest_of, scan, view, ReadError, Reading, Scan, StoreReads, View},
+    record_feed::{RecordFeed, EACH_CREW},
+    viewed_read, EngineError, Gather, Lifecycles, LiveKind, ReleaseEvidence, Step,
 };
 use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
 
@@ -203,8 +206,6 @@ pub struct EngineVessels {
     feed: RecordFeed,
     /// Launches read into records by listing, index and scan reads, the cost of those reads.
     launches_read: AtomicU64,
-    /// Convoy records [`VesselRecords::of_convoy`] reads by name, for its works.
-    convoys_read: AtomicU64,
 }
 
 impl EngineVessels {
@@ -220,9 +221,8 @@ impl EngineVessels {
             store: Arc::clone(&store),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<Vessel> as Kind>::CODE]),
+            feed: RecordFeed::new([<Resource<Vessel> as Kind>::CODE], EACH_CREW),
             launches_read: AtomicU64::new(0),
-            convoys_read: AtomicU64::new(0),
         }
     }
 
@@ -235,11 +235,6 @@ impl EngineVessels {
     /// How many launches listing, index and scan reads have read, for read-cost tests.
     pub fn launches_read(&self) -> u64 {
         self.launches_read.load(Ordering::Relaxed)
-    }
-
-    /// How many convoy records [`VesselRecords::of_convoy`] has read by name, for read-cost tests.
-    pub fn convoys_read(&self) -> u64 {
-        self.convoys_read.load(Ordering::Relaxed)
     }
 
     /// The port over `service`'s store and homes.
@@ -312,34 +307,36 @@ impl VesselRecords for EngineVessels {
             .map_err(|error| format!("engine Vessel/{name}: {error}"))
     }
 
-    /// Read by the `by_launch` index, once for each work of each home's launch `convoy`: its works
-    /// are those its admission froze. Where a home's launch of that name is not held (it is gone,
-    /// or only named by its vessels' references), its vessels are found by a scan, so the
-    /// launches it leaves behind are still read.
+    fn convoy_of(&self, name: &str) -> Result<Option<String>, String> {
+        let here = self.home();
+        self.reads
+            .read(|read| {
+                let mut found = None;
+                for held in read.in_place().named::<VesselSpec>(name)? {
+                    let held = held?;
+                    if found.is_none() || held.home() == here {
+                        found = Some(held.get(VesselSpec::CONVOY)?.name.to_owned());
+                    }
+                }
+                Ok(found)
+            })
+            .map_err(|error| format!("engine Vessel/{name}: {error}"))
+    }
+
+    /// Read by the `by_launch` index, once for each home's launch `convoy`, a work's launches
+    /// together. Where no home holds a launch of that name (it is gone, or only named by its vessels'
+    /// references), its vessels are found by a scan, so the launches it leaves behind are still read.
     fn of_convoy(&self, convoy: &str) -> Result<Vec<VesselRecord>, String> {
         let launches = self
             .reads
             .read(|read| {
-                let convoys = read.views().named::<Resource<Convoy>>(convoy).whole()?;
-                if convoys.is_empty() {
-                    return Ok(None);
+                let mut launches = None;
+                for held in read.views().in_place().named::<ConvoySpec>(convoy)? {
+                    let of = ConvoyId::new(convoy, held?.home());
+                    let vessels = indexed::<VesselKind, _>(read, &VesselSpec::of_convoy(&of))?;
+                    launches.get_or_insert_with(Vec::new).extend(vessels.into_iter().map(record));
                 }
-                let mut launches = Vec::new();
-                for found in convoys {
-                    self.convoys_read.fetch_add(1, Ordering::Relaxed);
-                    let admission = found
-                        .value
-                        .admission(|bytes| AdmissionDocument::decode(convoy, bytes))
-                        .map_err(|error| ReadError::new(format!("convoy {convoy}'s admission: {error}")))?;
-                    let id = ConvoyId::new(convoy, &*found.home);
-                    for work in &admission.workflow_snapshot.vessels {
-                        let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
-                        for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, &launch_of.into()))? {
-                            launches.push(record(view));
-                        }
-                    }
-                }
-                Ok(Some(launches))
+                Ok(launches)
             })
             .map_err(|error| format!("engine vessels of convoy {convoy}: {error}"))?;
         match launches {
@@ -347,15 +344,16 @@ impl VesselRecords for EngineVessels {
                 self.launches_read.fetch_add(launches.len() as u64, Ordering::Relaxed);
                 Ok(launches)
             }
-            None => Ok(self.every()?.into_iter().filter(|record| record.convoy == convoy).collect()),
+            None => self.every_of(&HashSet::from([convoy.to_owned()])),
         }
     }
 
     fn launches(&self, convoy: &str, convoy_home: &str, launch_of: &str, home: Option<&str>) -> Result<Vec<VesselRecord>, String> {
         let home = home.unwrap_or(self.home()).to_owned();
-        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
+        let of = ConvoyId::new(convoy, convoy_home);
+        let query = VesselSpec::by_launch(&of, launch_of);
         let mut records = self.records(&format!("{launch_of} of convoy {convoy}@{convoy_home}"), |read| {
-            Ok(indexed::<VesselKind, _>(read, &query)?.into_iter().filter(|view| view.home == home).collect())
+            read.query_at::<_, Resource<Vessel>>(&query, &home)?.into_iter().map(|found| view(read, found)).collect()
         })?;
         records.sort_by_key(VesselRecord::launch_number);
         Ok(records)
@@ -367,11 +365,10 @@ impl VesselRecords for EngineVessels {
             .read(|read| {
                 let mut records = Vec::new();
                 for (convoy_home, launch_of) in launches {
-                    let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
+                    let of = ConvoyId::new(convoy, convoy_home);
+                    let query = VesselSpec::by_launch(&of, launch_of.as_str());
                     for home in &homes {
-                        if let Some(found) = read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
-                            records.push(record(view::<VesselKind>(read, found)?));
-                        }
+                        records.extend(newest_of(read, &query, home)?.map(record));
                     }
                 }
                 Ok(records)
@@ -381,17 +378,41 @@ impl VesselRecords for EngineVessels {
 
     fn newest(&self, convoy: &str, convoy_home: &str, launch_of: &str, home: Option<&str>) -> Result<Option<VesselRecord>, String> {
         let home = home.unwrap_or(self.home());
-        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
+        let of = ConvoyId::new(convoy, convoy_home);
+        let query = VesselSpec::by_launch(&of, launch_of);
         self.reads
-            .read(|read| match read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
-                Some(found) => Ok(Some(record(view::<VesselKind>(read, found)?))),
-                None => Ok(None),
-            })
+            .read(|read| Ok(newest_of(read, &query, home)?.map(record)))
             .map_err(|error| format!("engine Vessel {launch_of} of convoy {convoy}@{convoy_home}: {error}"))
     }
 
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
         self.records(&format!("at {home}"), |read| scan(read, home, Scan::Whole, Ok))
+    }
+
+    /// Read by the `live_by_host_realisation` index.
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.records(&format!("live on {host} at {home}"), |read| {
+            let mut found = Vec::new();
+            read.views().walk_readable::<_, Resource<Vessel>>(&VesselSpec::live_on(&Host::new(host), None), false, |vessel| {
+                if *vessel.home == *home {
+                    found.push(vessel);
+                }
+                true
+            })?;
+            found.into_iter().map(|vessel| view(read, vessel)).collect()
+        })
+    }
+
+    /// Read by the `live` index.
+    fn live(&self) -> Result<Vec<VesselRecord>, String> {
+        self.records("live at every home", |read| {
+            let mut found = Vec::new();
+            read.views().walk_readable::<_, Resource<Vessel>>(&<VesselKind as LiveKind>::live(), false, |vessel| {
+                found.push(vessel);
+                true
+            })?;
+            found.into_iter().map(|vessel| view(read, vessel)).collect()
+        })
     }
 
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
@@ -400,6 +421,31 @@ impl VesselRecords for EngineVessels {
             let mut views = Vec::new();
             for home in &homes {
                 views.extend(scan(read, home, Scan::Listing, Ok)?);
+            }
+            Ok(views)
+        })
+    }
+
+    fn readable_at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.records(&format!("readable at {home}"), |read| scan(read, home, Scan::Listing, Ok))
+    }
+
+    fn every_of(&self, convoys: &HashSet<String>) -> Result<Vec<VesselRecord>, String> {
+        let homes = (self.homes)();
+        self.records("of some convoys", |read| {
+            let mut views = Vec::new();
+            for home in &homes {
+                let mut theirs = Vec::new();
+                for vessel in serving(&read.in_place(), convoys, home)? {
+                    // One this build cannot read is left out, as a listing leaves it.
+                    if read.views().unreadable(vessel.kind, &vessel.name, home).is_none() {
+                        theirs.extend(read.get::<Resource<Vessel>>(&vessel.name, home)?);
+                    }
+                }
+                theirs.sort_by_key(|found| found.arrival);
+                for found in theirs {
+                    views.push(view(read, found)?);
+                }
             }
             Ok(views)
         })
@@ -475,7 +521,7 @@ impl EngineVessels {
             return Ok(true);
         }
         let convoy = &held.spec().convoy;
-        let checkouts = CheckoutRequest::by_holder(&holder_of(&CheckoutHolder::Convoy(convoy.name.to_string())));
+        let holder = holder_of(&CheckoutHolder::Convoy(convoy.name.to_string()));
         let home = self.lifecycles.home().to_owned();
         let (read, blockers) = self
             .reads
@@ -483,10 +529,9 @@ impl EngineVessels {
                 let convoy = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
                 let convoy = viewed_read(read, &convoy, &home);
                 let mut blockers = Vec::new();
-                let held = if wait_for_checkouts { indexed::<CheckoutKind, _>(read, &checkouts)? } else { Vec::new() };
-                for checkout in held.into_iter().filter(|checkout| checkout.state.live()) {
-                    let checkout = Identity { kind: Resource::<Lifecycle<CheckoutKind>>::CODE, name: checkout.name, home: checkout.home };
-                    blockers.push(viewed_read(read, &checkout, &home));
+                if wait_for_checkouts {
+                    let checkouts = live::<CheckoutKind>(&read.in_place(), CheckoutRequest::by_holder(&holder))?;
+                    blockers.extend(checkouts.iter().map(|checkout| viewed_read(read, checkout, &home)));
                 }
                 Ok((convoy, blockers))
             })
@@ -504,17 +549,50 @@ impl EngineVessels {
     }
 }
 
+/// The vessels at `home` that serve one of `convoys`; one whose convoy does not read is left out, as a
+/// listing leaves it. Those of a convoy held at any home are read by its index; those of one no home
+/// holds, whose home is not known, by a scan.
+pub(super) fn serving(read: &impl EngineRead, convoys: &HashSet<String>, home: &str) -> Result<Vec<Identity>, flotilla_schema::ReadError> {
+    let mut vessels = Vec::new();
+    let mut unheld = HashSet::new();
+    for convoy in convoys {
+        let mut held = false;
+        for copy in read.named::<ConvoySpec>(convoy)? {
+            held = true;
+            for vessel in read.walk(VesselSpec::of_convoy(RefIn::new(convoy, copy?.home())))? {
+                let vessel = vessel?;
+                if vessel.home() == home {
+                    vessels.push(vessel.identity());
+                }
+            }
+        }
+        if !held {
+            unheld.insert(convoy.as_str());
+        }
+    }
+    if unheld.is_empty() {
+        return Ok(vessels);
+    }
+    for vessel in read.every_at::<VesselSpec>(home)? {
+        let vessel = vessel?;
+        match vessel.get(VesselSpec::CONVOY) {
+            Ok(convoy) if unheld.contains(convoy.name) => vessels.push(vessel.identity()),
+            Ok(_) | Err(flotilla_schema::ReadError::Unreadable { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(vessels)
+}
+
 /// What vessel launch `vessel` at `home` serves: its convoy, and its work, as what a person is
 /// told of when the release of something held for it keeps failing. None when this store does not
 /// hold it, or cannot read it.
-pub(crate) fn reclaiming(read: &Reading, vessel: &str, home: &str) -> Option<(String, Reclaiming)> {
-    let found = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, home).ok()??;
-    let spec = found.value.spec();
-    let convoy = spec.convoy.name.clone();
-    let of = format!("{}-", flotilla_resources::convoy::launch_of(&convoy));
-    let work = spec.launch_of.strip_prefix(&of)?;
-    let what = Reclaiming::Vessel { vessel: work.to_owned() };
-    Some((convoy.into(), what))
+pub(crate) fn reclaiming(read: &impl EngineRead, vessel: &str, home: &str) -> Option<(String, Reclaiming)> {
+    let vessel = read.get::<VesselSpec>(vessel, home).ok()??;
+    let convoy = vessel.get(VesselSpec::CONVOY).ok()?.name;
+    let of = format!("{}-", flotilla_resources::convoy::launch_of(convoy));
+    let work = vessel.get(VesselSpec::LAUNCH_OF).ok()?.strip_prefix(&of)?;
+    Some((convoy.to_owned(), Reclaiming::Vessel { vessel: work.to_owned() }))
 }
 
 /// `view` as a reader sees it.

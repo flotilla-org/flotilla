@@ -20,7 +20,7 @@ use flotilla_protocol::{EnvironmentId, ImageId};
 
 use super::{
     docker_vessels::DockerVessels, runner::DockerEnvironmentRunner, EnvironmentBacking, EnvironmentHandle, EnvironmentProvider,
-    ProvisionedEnvironment, ProvisionedMount,
+    ProvisionedEnvironment, ProvisionedMount, VesselError,
 };
 #[cfg(any(unix, test))]
 use super::{
@@ -50,14 +50,13 @@ const ROOT_UTILITY_SELECTION: &str = concat!(
     "[ -x \"$chmod\" ] || chmod=/usr/bin/chmod;\n",
 );
 
-/// Image trees root startup gives the crew user recursively: the agent replaces
-/// its binary under `/opt/drydock` by rename and pushes tools into `/opt/flotilla`.
-/// A recursive chown would cross into anything mounted inside them, failing on a
-/// read-only mount and re-owning host files through a read-write one, so
-/// provisioning refuses mounts at, above or below these trees. Mounted material
-/// (skills under `/run/flotilla`, sockets, homes) has its ownership set host-side.
+/// The image tree root startup gives the crew user recursively: the agent replaces
+/// its binary there by rename. A recursive chown would cross into anything mounted
+/// inside it, failing on a read-only mount and re-owning host files through a
+/// read-write one, so provisioning refuses mounts at, above or below it. Mounted
+/// material (tools, skills, sockets, homes) has its ownership set host-side.
 #[cfg(unix)]
-const CREW_OWNED_TREES: [&str; 2] = ["/opt/drydock", "/opt/flotilla"];
+const CREW_OWNED_TREE: &str = "/opt/drydock";
 
 /// The `PATH` Docker gives a container whose image does not set one.
 #[cfg(any(unix, test))]
@@ -109,6 +108,35 @@ impl DockerEnvironmentProvider {
 /// The container a launch runs in is named after its environment.
 fn container_name(id: &EnvironmentId) -> String {
     format!("flotilla-env-{id}")
+}
+
+/// The host whose daemon started an observation container, and which run of that daemon.
+const OBSERVATION_OWNER_LABEL: &str = "flotilla.observation.owner";
+const OBSERVATION_RUN_LABEL: &str = "flotilla.observation.run";
+
+/// Whose observation containers a provider starts, and whether it has removed those that earlier
+/// runs of its daemon left.
+struct Observations {
+    /// Unset for a provider that no daemon runs, whose containers carry no labels.
+    owner: std::sync::OnceLock<String>,
+    run: String,
+    cleared: tokio::sync::OnceCell<()>,
+}
+
+impl Default for Observations {
+    fn default() -> Self {
+        Self { owner: Default::default(), run: uuid::Uuid::new_v4().to_string(), cleared: Default::default() }
+    }
+}
+
+impl Observations {
+    fn labels(&self) -> Vec<String> {
+        let Some(owner) = self.owner.get() else { return Vec::new() };
+        [(OBSERVATION_OWNER_LABEL, owner), (OBSERVATION_RUN_LABEL, &self.run)]
+            .into_iter()
+            .flat_map(|(label, value)| ["--label".to_string(), format!("{label}={value}")])
+            .collect()
+    }
 }
 
 /// One line per container: `<id> <name>`, then the environment, source image and
@@ -300,16 +328,21 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
             return super::ProviderReadiness::MissingTool { reason: NO_DOCKER_VESSELS.into() };
         }
         // Probe the provider endpoint's host, which can be reached over SSH.
-        if let Err(reason) = self.inner.runner.run("docker", &["--version"], Path::new("/"), &ChannelLabel::Default).await {
-            return super::ProviderReadiness::MissingTool { reason };
-        }
-        match self.inner.runner.run("uname", &["-s"], Path::new("/"), &ChannelLabel::Default).await {
-            Ok(os) if os.trim() == "Linux" => {
-                match self.inner.runner.run("docker", &["info", "--format", "{{json .}}"], Path::new("/"), &ChannelLabel::Default).await {
-                    Ok(_) => super::ProviderReadiness::Ready,
-                    Err(reason) => super::ProviderReadiness::Unknown { reason },
-                }
+        let run = |command: &'static str, args: &'static [&'static str]| async move {
+            self.inner.runner.run(command, args, Path::new("/"), &ChannelLabel::Default).await
+        };
+        let info = run("docker", &["info", "--format", "{{json .}}"]).await;
+        // Only a Docker that did not answer is asked whether it is there at all.
+        if info.is_err() {
+            if let Err(reason) = run("docker", &["--version"]).await {
+                return super::ProviderReadiness::MissingTool { reason };
             }
+        }
+        match self.inner.system.get_or_try_init(|| run("uname", &["-s"])).await {
+            Ok(os) if os.trim() == "Linux" => match info {
+                Ok(_) => super::ProviderReadiness::Ready,
+                Err(reason) => super::ProviderReadiness::Unknown { reason },
+            },
             Ok(_) => super::ProviderReadiness::MissingTool { reason: "Linux host required for daemon-adjacent injection".into() },
             Err(reason) => super::ProviderReadiness::Unknown { reason },
         }
@@ -389,13 +422,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 return Err(format!("unsupported guest platform {}", prepared.platform).into());
             }
             let directory = self.inner.runtime_directory(&id)?;
-            let mut tools = opts.tools.clone();
-            // Files are pushed only after hello. Shared writable material and
-            // vessel-specific daemon sockets keep their existing mount contract.
-            for tool in &mut tools {
-                tool.assets.retain(|asset| asset.requires_mount());
-            }
-            if opts.tools.iter().flat_map(|tool| &tool.assets).any(|asset| {
+            let tools = opts.tools;
+            if tools.iter().flat_map(|tool| &tool.assets).any(|asset| {
                 asset.environment_path.as_path().starts_with("/run/drydock")
                     || Path::new("/run/drydock").starts_with(asset.environment_path.as_path())
             }) {
@@ -410,10 +438,12 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
             }
             let mounted_assets = tools.iter().flat_map(|tool| &tool.assets).map(|asset| asset.environment_path.as_path());
             for target in mounts.iter().map(|mount| mount.environment_path.as_path()).chain(mounted_assets) {
-                if let Some(tree) = CREW_OWNED_TREES.iter().find(|tree| target.starts_with(tree) || Path::new(tree).starts_with(target)) {
-                    return Err(
-                        format!("mount target {} overlaps {tree}, which vessel startup gives to the crew user", target.display()).into()
-                    );
+                if target.starts_with(CREW_OWNED_TREE) || Path::new(CREW_OWNED_TREE).starts_with(target) {
+                    return Err(format!(
+                        "mount target {} overlaps {CREW_OWNED_TREE}, which vessel startup gives to the crew user",
+                        target.display()
+                    )
+                    .into());
                 }
             }
             mounts.push(ProvisionedMount::new(directory.join("guest"), "/run/drydock", ProvisionedMountMode::Rw));
@@ -435,10 +465,9 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                     },
                 )
                 .await?;
-            let result = async { handle.reach_agent().await?.push_tools(&opts.tools).await }.await;
-            if let Err(error) = result {
+            if let Err(error) = handle.reach_agent().await {
                 let _ = self.inner.destroy(handle.backing_id()).await;
-                return Err(super::EnvironmentProvisionError::Failed(error));
+                return Err(super::EnvironmentProvisionError::Failed(error.to_string()));
             }
             Ok(handle)
         }
@@ -558,6 +587,9 @@ fn protected_git_mount(mount: &ProvisionedMount) -> bool {
 pub(super) struct DockerEnvironmentProviderInner {
     pub(super) runner: Arc<dyn CommandRunner>,
     vessels: Option<DockerVessels>,
+    observations: Observations,
+    /// The endpoint host's operating system, once it has answered: it does not change.
+    system: tokio::sync::OnceCell<String>,
     #[cfg(unix)]
     agent_settings: DockerAgentSettings,
     #[cfg(unix)]
@@ -578,6 +610,8 @@ impl DockerEnvironmentProviderInner {
         Self {
             runner,
             vessels: None,
+            observations: Observations::default(),
+            system: Default::default(),
             #[cfg(unix)]
             agent_settings: DockerAgentSettings {
                 runtime_root: PathBuf::from("/tmp/flotilla-drydock"),
@@ -825,8 +859,8 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
         }
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
-        self.inner.env_vars(&self.container_name).await
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
+        Ok(self.inner.env_vars(&self.container_name).await?)
     }
 
     fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -839,7 +873,7 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
         }
         Arc::new(super::vessel_ops::UnavailableAgent(format!("container {} has no live vessel agent", self.container_name)))
     }
-    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, String> {
+    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, VesselError> {
         #[cfg(unix)]
         if let Some(directory) = &self.agent.directory {
             self.inner.agent_for(&self.id, &self.backing_id, directory, &self.agent).await?;
@@ -1040,9 +1074,9 @@ fn classify_inspection(inspect: &DockerInspection, oomd: &str, kernel: &str) -> 
     let code = inspect.state.exit_code;
     let signal = (129..=192).contains(&code).then_some(code - 128);
     let scope = format!("docker-{}.scope", inspect.id);
-    // Match the systemd-oomd format recorded on feta (Docker 27, systemd/cgroup v2).
-    // Other journal formats remain unknown unless they provide this kill evidence.
-    let oomd_kill = oomd.lines().find(|line| line.contains(&scope) && line.contains("Marked ") && line.contains(" for killing"));
+    // systemd-oomd has written both "Killed <cgroup> due to …" and "Marked <cgroup> for killing due
+    // to …" (recorded on feta: Docker 27, systemd/cgroup v2). Any other line is no evidence.
+    let oomd_kill = oomd.lines().find(|line| line.contains(&scope) && (line.contains(": Killed ") || line.contains(": Marked ")));
     let kernel_kill =
         kernel.lines().find(|line| line.contains(&inspect.id) && (line.contains("oom-kill:") || line.contains("Killed process")));
     let (cause, evidence) = if inspect.state.oom_killed {
@@ -1295,6 +1329,7 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
         let context = context.with_base(self.image_base(image, context.accounts()).await?);
         let name = format!("flotilla-observation-{}", uuid::Uuid::new_v4());
         let mut command = ["run", "--rm"].map(str::to_string).to_vec();
+        command.extend(self.inner.observations.labels());
         command.extend(devices.iter().flat_map(|device| ["--device".to_string(), device.clone()]));
         let options =
             ["--name", &name, "--pull=never", "--network=none", "--workdir", "/", "--tmpfs", "/tmp", "--entrypoint", "env", image]
@@ -1311,6 +1346,32 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
             false,
         )
         .await
+    }
+
+    /// `--rm` removes a container when it ends, so one that a stopping daemon's `docker run` had
+    /// created and not yet started stays, and holds its image.
+    async fn clear_earlier_runs(&self, owner: &str) -> Result<(), String> {
+        let observations = &self.inner.observations;
+        let owner = observations.owner.get_or_init(|| owner.to_string());
+        let clear = || async {
+            let runner = self.inner.runner.as_ref();
+            let filter = format!("label={OBSERVATION_OWNER_LABEL}={owner}");
+            let format = format!(r#"{{{{.ID}}}}\t{{{{.Label "{OBSERVATION_RUN_LABEL}"}}}}"#);
+            let listed = look(runner, &["ps", "-a", "--no-trunc", "--filter", &filter, "--format", &format]).await?;
+            let earlier: Vec<&str> = listed
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .filter(|(_, run)| *run != observations.run)
+                .map(|(id, _)| id)
+                .collect();
+            if earlier.is_empty() {
+                return Ok(());
+            }
+            look(runner, &[&["rm", "--force"], earlier.as_slice()].concat()).await?;
+            tracing::info!(containers = ?earlier, "removed the observation containers an earlier run left");
+            Ok(())
+        };
+        observations.cleared.get_or_try_init(clear).await.copied()
     }
 }
 
@@ -1374,6 +1435,11 @@ mod seam_tests {
         let fixtures = [
             (include_str!("fixtures/cgroup-oomkilled.json"), "", GoneCause::MemoryLimitReached),
             (include_str!("fixtures/oomd-exit137.json"), include_str!("fixtures/oomd-journal.txt"), GoneCause::HostOutOfMemory),
+            (
+                include_str!("fixtures/oomd-exit137.json"),
+                "Oct 05 11:13:10 feta systemd-oomd[1155]: Killed /system.slice/docker-dbb8a5519c4d1f0529c9ac380b9e61b51b75275359dc2e282a61370deab3a12d.scope due to memory pressure for /system.slice being 60.51% > 50.00% for > 20s with reclaim activity",
+                GoneCause::HostOutOfMemory,
+            ),
             (include_str!("fixtures/oomd-exit137.json"), "", GoneCause::BackingExited { code: 137 }),
             (include_str!("fixtures/nonzero-exit3.json"), "", GoneCause::BackingExited { code: 3 }),
             (include_str!("fixtures/normal-stop.json"), "", GoneCause::GuestPoweredOff),
@@ -1486,7 +1552,7 @@ impl DockerEnvironmentProviderInner {
         // Upgrade replaces the image's binary by rename. Give the container's
         // configured user its own copy's directory; never write the tools image.
         // Root exec overrides the crew PATH and repairs legacy PATH directory
-        // ownership before publishing tools into the separate crew-owned prefix.
+        // ownership.
         // The repair list must cover DOCKER_DEFAULT_PATH. The script's narrower
         // PATH excludes legacy crew-owned /usr/local directories during repair.
         // Repair directories only: recursively chowning legacy /usr/local files
@@ -1495,17 +1561,16 @@ impl DockerEnvironmentProviderInner {
         // to discard any previously planted binaries.
         // Select utilities only from absolute system paths, supporting split-/usr
         // images as well as /bin utilities and merged-/usr images.
-        // Only CREW_OWNED_TREES are chowned, and provisioning keeps mounts out
-        // of them. Nothing under /run/flotilla is crew-written in a Docker
+        // Only CREW_OWNED_TREE is chowned, and provisioning keeps mounts out
+        // of it. Nothing under /run/flotilla is crew-written in a Docker
         // vessel: it holds only host-owned mounts such as read-only skills.
         let root_script = format!(
-            "{ROOT_UTILITY_SELECTION}{}\"$chown\" -R \"$1\" {}",
+            "{ROOT_UTILITY_SELECTION}{}\"$chown\" -R \"$1\" {CREW_OWNED_TREE}",
             concat!(
-                "\"$mkdir\" -p /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin /opt/flotilla/crew-bin && ",
+                "\"$mkdir\" -p /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
                 "\"$chown\" 0:0 /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
                 "\"$chmod\" go-w /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
             ),
-            CREW_OWNED_TREES.join(" "),
         );
         Self::run_as_root(runner, container, &root_script, &["flotilla-agent-owner", &host_user()]).await?;
         Self::supervise_agent(runner, container).await
@@ -1620,7 +1685,7 @@ impl DockerEnvironmentProviderInner {
                             Ok(_) => {
                                 let restored = match Self::supervise_agent(inner.runner.as_ref(), &backing).await {
                                     Ok(_) => super::VesselAgent::ready(&watched).await,
-                                    Err(error) => Err(format!("restart the vessel agent: {error}")),
+                                    Err(error) => Err(format!("restart the vessel agent: {error}").into()),
                                 };
                                 match restored {
                                     // No receiver is no one to tell.
@@ -1698,7 +1763,7 @@ mod agent_contract_tests {
                     let metadata = args.iter().find_map(|arg| arg.strip_prefix("flotilla.provisioned_mounts=")).unwrap();
                     let mounts: Vec<ProvisionedMount> = serde_json::from_str(metadata).unwrap();
                     let (agent, requested) = mounts.split_last().unwrap();
-                    assert_eq!(requested, self.requested.as_slice(), "CLI layer must not be a bind mount");
+                    assert!(requested.ends_with(&self.requested));
                     assert_eq!(agent.environment_path.as_path(), Path::new("/run/drydock"));
                     assert_eq!(agent.mode, ProvisionedMountMode::Rw);
                     assert_eq!(
@@ -1717,7 +1782,6 @@ mod agent_contract_tests {
                 {
                     assert_eq!(*path, format!("PATH={DOCKER_DEFAULT_PATH}"));
                     assert!(script.contains("/opt/drydock"));
-                    assert!(script.contains("/opt/flotilla"));
                     *self.root_script.lock().unwrap() = Some(script.to_string());
                     Ok(String::new())
                 }
@@ -1793,7 +1857,6 @@ mod agent_contract_tests {
                     let script = args[shell + 2];
                     assert!(script.starts_with(ROOT_UTILITY_SELECTION));
                     assert!(!script.contains("chown \"$1\" /usr/local/bin"));
-                    assert!(script.contains("/opt/flotilla/crew-bin"));
                     // Execute only the unprivileged selection prologue against fake
                     // system directories. Exhaust /bin-only, /usr/bin-only, both,
                     // and neither: no utility is ever resolved through PATH.
@@ -1853,12 +1916,12 @@ mod agent_contract_tests {
     // through the real agent, and readoption keeps that runner after a roll.
     // The fake checks preparation, fixed alongside startup and per-vessel mounts.
     #[tokio::test]
-    async fn prepares_starts_waits_for_hello_pushes_layer_and_readopts() {
+    async fn prepares_starts_waits_for_hello_mounts_tools_and_readopts() {
         let root = tempfile::tempdir().unwrap();
         let assets = tempfile::tempdir().unwrap();
         let source = assets.path().join("source");
-        let destination = assets.path().join("guest/flotilla");
-        std::fs::write(&source, b"cut-down CLI").unwrap();
+        let destination = Path::new("/opt/flotilla/bin");
+        std::fs::write(&source, b"agent").unwrap();
         let engine = Arc::new(Engine::default());
         let memory = MemoryAgent::new();
         let shared = memory.clone();
@@ -1873,21 +1936,27 @@ mod agent_contract_tests {
         })
         .unwrap();
         let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
-        let tools = vec![EnvironmentTool::new("flotilla", &destination).with_asset(EnvironmentToolAsset::new(
-            &source,
-            &destination,
-            EnvironmentToolAssetKind::File,
+        let tools = vec![EnvironmentTool::new("flotilla", destination.join("flotilla")).with_asset(EnvironmentToolAsset::new(
+            assets.path(),
+            destination,
+            EnvironmentToolAssetKind::Directory,
             EnvironmentToolAssetAccess::ReadOnly,
-            "cut-down CLI",
+            "generation tools",
         ))];
         let handle =
             provider.provision(EnvironmentId::new("test"), &prepared, ProvisionOpts { tools, ..Default::default() }).await.unwrap();
-        assert_eq!(std::fs::read(destination).unwrap(), b"cut-down CLI");
+        let shared = format!("{}:/opt/flotilla/bin:ro", assets.path().display());
+        assert!(
+            engine.calls.lock().unwrap().iter().any(|call| call[0] == "run" && call.contains(&shared)),
+            "the vessel sees the host's own"
+        );
         assert!(handle.agent().ready().await.is_ok());
         assert!(handle.fallback_runner().is_some());
         assert_eq!(handle.image().as_str(), BASE);
         assert_eq!(handle.runner().run("printf", &["agent runner"], Path::new("/"), &ChannelLabel::Default).await.unwrap(), "agent runner");
         let readopted = provider.list().await.unwrap().pop().unwrap();
+        let mounted = ProvisionedMount::new(assets.path(), destination, ProvisionedMountMode::Ro);
+        assert!(readopted.provisioned_mounts().contains(&mounted), "a later daemon knows it needs no tools sent");
         assert!(readopted.agent().ready().await.is_ok());
         assert_eq!(readopted.runner().run("printf", &["readopted"], Path::new("/"), &ChannelLabel::Default).await.unwrap(), "readopted");
         handle.destroy().await.unwrap();
@@ -2021,14 +2090,14 @@ mod agent_contract_tests {
                 );
             }
         }
-        assert_eq!(recursive, CREW_OWNED_TREES.map(Path::new));
+        assert_eq!(recursive, [Path::new(CREW_OWNED_TREE)]);
     }
 
-    // Mounts and mounted tool assets inside, at or above a crew-owned tree are
+    // Mounts and mounted tool assets inside, at or above the crew-owned tree are
     // refused before any container exists; sibling names are not overlaps.
     #[tokio::test]
-    async fn provisioning_refuses_mounts_overlapping_crew_owned_trees() {
-        for target in ["/opt/flotilla/cache", "/opt/flotilla", "/opt/drydock/bin", "/opt"] {
+    async fn provisioning_refuses_mounts_overlapping_the_crew_owned_tree() {
+        for target in ["/opt/drydock", "/opt/drydock/bin", "/opt"] {
             let root = tempfile::tempdir().unwrap();
             let requested = vec![ProvisionedMount::new(root.path().join("m"), target, ProvisionedMountMode::Ro)];
             let engine = Arc::new(Engine { requested, ..Default::default() });
@@ -2041,7 +2110,7 @@ mod agent_contract_tests {
             (EnvironmentToolAssetKind::UnixSocket, EnvironmentToolAssetAccess::ReadOnly),
         ] {
             let root = tempfile::tempdir().unwrap();
-            let state = "/opt/flotilla/state";
+            let state = "/opt/drydock/state";
             let tools =
                 vec![EnvironmentTool::new("state", state).with_asset(EnvironmentToolAsset::new(root.path(), state, kind, access, "state"))];
             let engine = Arc::new(Engine::default());
@@ -2171,7 +2240,7 @@ mod adoption_tests {
     struct Unreachable;
     #[async_trait]
     impl AgentConnector for Unreachable {
-        async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+        async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
             Err("agent unreachable".into())
         }
     }
@@ -2303,7 +2372,7 @@ mod adoption_tests {
     }
     #[async_trait]
     impl AgentConnector for GatedConnector {
-        async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+        async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
             self.entered.notify_one();
             std::future::pending().await
         }

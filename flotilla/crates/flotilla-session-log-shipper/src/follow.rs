@@ -4,7 +4,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
 };
 
 use async_trait::async_trait;
@@ -45,15 +45,37 @@ pub trait VesselFiles: Send + Sync {
     async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>>;
 }
 
-/// One thread's transcript under a harness home in a vessel. The declared trees are listed on
-/// each look, so a newer transcript (the one a Codex revert starts) is current as soon as it is
-/// written. The bytes come from one follow of the file, opened where the stream first reads it.
+/// One thread's transcript under a harness home in a vessel. The declared trees are searched for it
+/// until it is found; each look then lists only the directory it is in, which tells its length. They
+/// are searched again on a sign that the thread moved to another file:
+///
+/// - Codex moves a thread when it is reverted: it writes a new rollout, under the day it is reverted
+///   on, and never writes the old one again. One of the same day is in the directory listed, and is
+///   current as soon as it is written. One of another day is looked for once the session acts
+///   ([`ByteSource::acted`]): the hook that tells of a turn follows the turn's first line, and a turn's
+///   end tells again.
+/// - Claude Code never moves a thread: a resume appends to the file, wherever it is started. It is
+///   looked for at the same times, and finds the same file.
+/// - Either's file that is no longer where it was is searched for at that look.
+///
+/// The bytes come from one follow of the file, opened where the stream first reads it.
 pub struct Follow {
     files: Arc<dyn VesselFiles>,
     home: PathBuf,
     patterns: &'static [LogFilePattern],
     thread: ThreadId,
+    found: StdMutex<Found>,
     following: Mutex<Option<Following>>,
+}
+
+/// Where the transcript was found.
+#[derive(Default)]
+struct Found {
+    /// Its path under the home; none until a search finds it, and from when the session acts until the
+    /// next does.
+    path: Option<String>,
+    /// How often the session acted, so what was found by a look it acted during is searched for again.
+    acted: u64,
 }
 
 /// The open follow and the bytes it has sent that a read may still want: from where the stream
@@ -68,7 +90,7 @@ struct Following {
 
 impl Follow {
     pub fn new(files: Arc<dyn VesselFiles>, home: impl Into<PathBuf>, patterns: &'static [LogFilePattern], thread: ThreadId) -> Self {
-        Self { files, home: home.into(), patterns, thread, following: Mutex::new(None) }
+        Self { files, home: home.into(), patterns, thread, found: StdMutex::default(), following: Mutex::new(None) }
     }
 
     /// The thread's transcript written last. The home is there before its harness names a thread, so
@@ -78,9 +100,37 @@ impl Follow {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist", self.home.display())));
         };
         let of_thread = files.into_iter().filter(|(thread, _, _)| *thread == self.thread);
-        let newest = of_thread.max_by(|(_, one, a), (_, other, b)| (one, &a.path).cmp(&(other, &b.path)));
-        Ok(newest.map(|(_, _, file)| file))
+        Ok(newest(of_thread.map(|(_, modified, file)| (modified, file))))
     }
+
+    /// The thread's transcript written last in the directory that held it at `found`; none where that is
+    /// no longer there.
+    async fn beside(&self, found: &str) -> io::Result<Option<SourceFile>> {
+        let (directory, name) = found.rsplit_once('/').unwrap_or(("", found));
+        let Some(entries) = self.files.list(&self.home.join(directory)).await? else { return Ok(None) };
+        let files = || entries.iter().filter(|entry| entry.kind == ListedKind::File);
+        if !files().any(|entry| entry.name == name) {
+            return Ok(None);
+        }
+        let mut path = found.to_owned();
+        let of_thread = files().filter_map(|entry| {
+            path.truncate(found.len() - name.len());
+            path.push_str(&entry.name);
+            let (thread, role) = identify(self.patterns, &path)?;
+            let transcript = role == LogRole::Transcript && thread == self.thread;
+            transcript.then(|| (entry.modified_ns, SourceFile { path: path.clone(), len: entry.size }))
+        });
+        Ok(newest(of_thread))
+    }
+
+    fn found(&self) -> MutexGuard<'_, Found> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The file written last, of those written at once the last by name.
+fn newest(files: impl Iterator<Item = (i128, SourceFile)>) -> Option<SourceFile> {
+    files.max_by(|(one, a), (other, b)| (one, &a.path).cmp(&(other, &b.path))).map(|(_, file)| file)
 }
 
 /// Every transcript under `home` now, with its thread and when it was written, from a listing of
@@ -125,7 +175,29 @@ pub async fn transcripts(
 #[async_trait]
 impl ByteSource for Follow {
     async fn transcript(&self) -> io::Result<Option<SourceFile>> {
-        self.search().await
+        let (found, acted) = {
+            let found = self.found();
+            (found.path.clone(), found.acted)
+        };
+        let beside = match &found {
+            Some(path) => self.beside(path).await?,
+            None => None,
+        };
+        let file = match beside {
+            Some(file) => Some(file),
+            None => self.search().await?,
+        };
+        let mut found = self.found();
+        if found.acted == acted {
+            found.path = file.as_ref().map(|file| file.path.clone());
+        }
+        Ok(file)
+    }
+
+    fn acted(&self) {
+        let mut found = self.found();
+        found.path = None;
+        found.acted += 1;
     }
 
     /// The bytes come from the open follow; a read before them or of another file opens a follow

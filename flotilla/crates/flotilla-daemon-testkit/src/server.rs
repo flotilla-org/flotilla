@@ -238,7 +238,7 @@ impl HttpDoors {
                 let listener = tokio::net::UnixListener::bind(&door).map_err(|error| format!("{}: {error}", door.display()))?;
                 serving.push(Serving(tokio::spawn(super::front_door::serve_http_door(listener, routers[other].clone(), host.clone()))));
                 if let Some(replication) = &replication {
-                    replication.follow(home.node_id().as_str(), door.clone()).await;
+                    replication.follow(home.node_id().as_str(), door.clone(), &Default::default()).await;
                 }
                 doors.insert(home.node_id().to_string(), door);
             }

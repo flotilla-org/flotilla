@@ -141,6 +141,11 @@ impl<'a> Field<'a> {
         quote!(#via::TABLES)
     }
 
+    pub(crate) fn columns(&self) -> TokenStream {
+        let via = self.via();
+        quote!(#via::COLUMNS)
+    }
+
     /// Declares the field's columns under `prefix` (an expression of type `&str`).
     pub(crate) fn layout(&self, prefix: &TokenStream, required: &TokenStream) -> TokenStream {
         let layout = self.layout_columns(prefix, required);
@@ -183,22 +188,28 @@ impl<'a> Field<'a> {
         self.ident.unraw().to_string().to_uppercase()
     }
 
-    /// The field's edge handle, an associated const of the struct: a `StateOf` for a state field,
-    /// a `ColumnOf` for another column-shaped field, a `RecordsOf` or `HistoryOf` for a records or
-    /// history field, and none for a spec collection, which changes only by a spec edit.
-    pub(crate) fn handle(&self) -> Option<TokenStream> {
+    /// The field's handle, an associated const of the struct that edges write and reads in place
+    /// read by: a `StateOf` for a state field, a `ColumnOf` for another column-shaped field, a
+    /// `RecordsOf` or `HistoryOf` for a records or history field, a `MapOf` for a map, which is only
+    /// read by it, and none for another spec collection: a spec edit alone changes either. It is named `called`; `at` is the row's column it begins at, and `table` how many
+    /// tables after the row's own its table would be.
+    pub(crate) fn handle(&self, called: &str, at: &TokenStream, table: &TokenStream) -> Option<TokenStream> {
         let (schema, via, name, ty, vis) = (schema(), self.via(), &self.name, self.ty, self.vis);
-        let handle = format_ident!("{}", self.handle_name(), span = self.ident.span());
+        let handle = format_ident!("{called}", span = self.ident.span());
         let inner = || shape::first_arg(ty).unwrap_or(ty);
         let (doc, ty, value) = match self.shape {
+            FieldShape::Child(Collection::Map) => {
+                let (key, value) = shape::map_args(ty).unwrap_or((ty, ty));
+                ("map", quote!(#schema::MapOf<Self, #key, #value>), quote!(#schema::MapOf::placed(#table)))
+            }
             FieldShape::Child(_) => return None,
             FieldShape::Records => {
                 let inner = inner();
-                ("records", quote!(#schema::RecordsOf<Self, #inner>), quote!(#schema::RecordsOf::new(#name)))
+                ("records", quote!(#schema::RecordsOf<Self, #inner>), quote!(#schema::RecordsOf::new(#name).placed(#table)))
             }
             FieldShape::History => {
                 let inner = inner();
-                ("history", quote!(#schema::HistoryOf<Self, #inner>), quote!(#schema::HistoryOf::new(#name)))
+                ("history", quote!(#schema::HistoryOf<Self, #inner>), quote!(#schema::HistoryOf::new(#name).placed(#table)))
             }
             FieldShape::State => {
                 let inner = inner();
@@ -207,15 +218,19 @@ impl<'a> Field<'a> {
                     quote!(#schema::StateOf<Self, #ty>),
                     quote! {
                         #schema::StateOf::new(
-                            #schema::ColumnOf::new(#name, #via::TABLES, #via::encode),
+                            #schema::ColumnOf::new(#name, #via::TABLES, #via::encode).placed(#at),
                             <#inner as #schema::StateData>::DATA,
                         )
                     },
                 )
             }
-            _ => ("column", quote!(#schema::ColumnOf<Self, #ty>), quote!(#schema::ColumnOf::new(#name, #via::TABLES, #via::encode))),
+            _ => (
+                "column",
+                quote!(#schema::ColumnOf<Self, #ty>),
+                quote!(#schema::ColumnOf::new(#name, #via::TABLES, #via::encode).placed(#at)),
+            ),
         };
-        let doc = format!("Edge handle of the {doc} field `{}`.", name.value());
+        let doc = format!("Handle of the {doc} field `{}`.", name.value());
         Some(quote! {
             #[doc = #doc]
             #vis const #handle: #ty = #value;
@@ -278,6 +293,7 @@ pub(crate) fn columns_element(ident: &Ident, generics: &Generics<'_>) -> TokenSt
         #[automatically_derived]
         impl #impl_generics #schema::Element for #ident #ty_generics #where_clause {
             const TABLES: usize = <Self as #schema::Columns>::TABLES;
+            const COLUMNS: usize = <Self as #schema::Columns>::COLUMNS;
 
             fn layout_row(layout: &mut #schema::Layout) {
                 <Self as #schema::Columns>::layout(layout, "", true);

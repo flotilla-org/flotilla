@@ -6,6 +6,7 @@ pub(super) const AGGREGATOR_CONTROLLER: &str = "aggregator";
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
     time::Duration,
@@ -18,7 +19,7 @@ use flotilla_provisioning::engine::controller::Runner;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::lifecycle_reads::RecordChange;
 
-use super::local_host::LocalHostReads;
+use super::local_host::{LocalHost, LocalHostReads};
 use super::vessel_requests_controller::VesselRequestsPolicy;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_projections::aggregator_projection::AggregatorProjectionState;
@@ -32,7 +33,7 @@ use flotilla_resources::{
     attentions::Attentions,
     crew_changes::{self, CrewChange},
     Artifact, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState,
-    Project, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
+    Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::load_metrics::{attributed, caller, inherit};
 use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
@@ -64,7 +65,6 @@ use super::StartupRestoration;
 use crate::{
     artifact::ArtifactService,
     blobs::TieredBlobStore,
-    dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReconciler},
     resource_manifest::{materialize_bound_manifest_root, ResourceManifestReconciler},
     sleep_inhibitor,
     supervisor::{supervise, ControllerSupervision},
@@ -103,8 +103,8 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                 return;
             }
         };
-        // Each Project's spec as last seen: its status is the pass's own write.
-        let mut specs = BTreeMap::<String, String>::new();
+        // The hash of each Project's spec as last seen: its status is the pass's own write.
+        let mut specs = BTreeMap::<String, u64>::new();
         loop {
             if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
                 warn!(%error, "bound project charter reconciliation failed");
@@ -121,6 +121,11 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
                                 break;
                             }
                         }
+                        // Which specs changed is not known: reconcile, and take each as new when next seen.
+                        Some(Err(ResourceError::WatchExpired { .. })) => {
+                            specs.clear();
+                            break;
+                        }
                         // The watch reads the change again at the store's next commit.
                         Some(Err(error)) => warn!(%error, "the project watch could not read a change"),
                         None => return,
@@ -135,22 +140,16 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
     }))
 }
 
-/// Whether `event` changed a Project's spec from the one last seen in `specs`, recording it.
-fn project_spec_changed(
-    specs: &mut BTreeMap<String, String>,
-    event: &flotilla_resources::ReadWatchEvent<flotilla_resources::Project>,
-) -> bool {
-    use flotilla_resources::ReadWatchEvent;
+/// Whether `event` changed a Project's spec from the one last seen in `specs`, recording its hash.
+fn project_spec_changed(specs: &mut BTreeMap<String, u64>, event: &ReadWatchEvent<flotilla_resources::Project>) -> bool {
     match event {
-        ReadWatchEvent::Added(object) | ReadWatchEvent::Modified(object) => {
-            let spec = serde_json::to_string(&object.object.spec).unwrap_or_default();
-            specs.insert(object.object.metadata.name.clone(), spec.clone()) != Some(spec)
+        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
+            let mut spec = DefaultHasher::new();
+            serde_json::to_string(&read.object.spec).unwrap_or_default().hash(&mut spec);
+            let spec = spec.finish();
+            specs.insert(read.object.metadata.name.clone(), spec) != Some(spec)
         }
-        ReadWatchEvent::Deleted(object) => {
-            specs.remove(&object.object.metadata.name);
-            true
-        }
-        ReadWatchEvent::DeletedByName { tombstone, .. } => {
+        ReadWatchEvent::Deleted { tombstone, .. } => {
             specs.remove(&tombstone.name);
             true
         }
@@ -331,12 +330,23 @@ async fn retain(
             batch = changes.next() => {
                 let Some(events) = batch else { return "the artifact watch ended".into() };
                 let now = flotilla_resources::clock::now();
+                let mut missed = false;
                 for event in events {
-                    let event = match event {
-                        Ok(event) => event,
+                    match event {
+                        Ok(event) => retention.apply(event, now),
+                        // The log no longer reaches back to the watch: which artifacts changed is not
+                        // known, so they are read again, and the stores are looked at again for the
+                        // blobs whose last reference went unseen.
+                        Err(ResourceError::WatchExpired { .. }) => missed = true,
                         Err(error) => return format!("artifact watch: {error}"),
+                    }
+                }
+                if missed {
+                    retention = match service.retention(grace).await {
+                        Ok(retention) => retention,
+                        Err(error) => return format!("list artifacts: {error}"),
                     };
-                    retention.apply(event, now);
+                    leftovers = Some(tokio::time::Instant::now());
                 }
             }
             digest = unwritten.recv() => match digest {
@@ -652,6 +662,8 @@ pub(super) struct LocalFulfilmentProbe {
     observations: HostObservations,
     local_observation: StdMutex<super::discovery::LocalObservation>,
     listings: Mutex<ProbeListings>,
+    /// Why what earlier runs' detections left was not cleared, as last logged.
+    uncleared: StdMutex<Option<String>>,
 }
 
 impl LocalFulfilmentProbe {
@@ -673,12 +685,34 @@ impl LocalFulfilmentProbe {
             observations,
             local_observation: StdMutex::default(),
             listings: Mutex::default(),
+            uncleared: StdMutex::default(),
         }
     }
 
+    /// Has each provider take its detections as this host's and clear those of earlier runs. One
+    /// that cannot yet is asked again on the next tick.
+    async fn clear_earlier_runs(&self, host: &LocalHost) {
+        let mut failures = Vec::new();
+        for (_, provider) in host.registry.environment_providers.iter() {
+            let Some(detection) = provider.detection() else { continue };
+            let cleared = tokio::time::timeout(Duration::from_secs(15), detection.clear_earlier_runs(&host.profile.host_id)).await;
+            if let Err(error) = cleared.unwrap_or_else(|_| Err("timed out".into())) {
+                failures.push(format!("{}: {error}", provider.kind().implementation));
+            }
+        }
+        let failure = Some(failures.join("; ")).filter(|failure| !failure.is_empty());
+        let mut last = self.uncleared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = failure.as_ref().filter(|_| *last != failure) {
+            warn!(%error, "failed to clear what an earlier run's detections left; will retry");
+        }
+        *last = failure;
+    }
+
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings, .. } = self;
         let host = Arc::clone(&host.borrow());
+        // Before the first detection, which must carry this host's name.
+        self.clear_earlier_runs(&host).await;
         let (profile, providers) = (&host.profile, &host.registry);
         let capability_images = host.images.as_ref().map(|images| {
             capability_images.get_or_init(|| CapabilityImages {
@@ -892,7 +926,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
         // writes. The watch ends only with its store.
         let mut declarations: Option<BoxStream<'static, ()>> = None;
         if credential_store.is_some() {
-            match daemon.resource_reads().listed::<CredentialSpec>().watch(&namespace).await {
+            match daemon.resource_reads().listed::<CredentialSpec>().record_changes(&namespace).await {
                 Ok(watch) => declarations = Some(watch.map(|_| ()).boxed()),
                 Err(error) => error!(%error, "credential declarations cannot be watched; held credentials are judged each heartbeat"),
             }
@@ -1224,94 +1258,6 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
             .await;
         }
     })
-}
-
-/// Failed dispatch passes back off from one second to a minute; a pass gives up after this many
-/// failures until the next change.
-const DISPATCH_RETRY_LIMIT: u32 = 10;
-const DISPATCH_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
-
-/// Dispatch passes wake on board probe changes, on Project, Repository, WorkflowTemplate and Convoy
-/// changes, and when a queue goes stale. Project and Repository changes also read every Project's
-/// boards, which enrols their sources in the probe and retires removed ones. Its watches end only
-/// with their stores; ones it cannot make stop it, with the reason.
-pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
-    let issues = Arc::new(DaemonDispatchIssueSource::new(Arc::clone(&daemon))) as Arc<dyn DispatchIssueSource>;
-    let surface = daemon.resource_reads();
-    let reads = daemon.lifecycle_reads();
-    let reconciler = DispatchReconciler::new(surface.listed(), daemon.node_id().clone(), namespace.clone(), issues, Arc::clone(&reads));
-    tokio::spawn(attributed(caller("DispatchReconciler"), async move {
-        let mut boards = daemon.dispatch_board_changes();
-        let mut enrol = true;
-        let mut pass_failures = 0_u32;
-        // Subscribe before the pass so a change during it wakes the next one. Each event says
-        // whether it changes the board sources.
-        let watches = async {
-            // A convoy's change is its record's, heard from the engine's log by name: what its
-            // vessels and sessions do moves no queue. A lagged follower missed changes but not the
-            // next pass, which reads every queue.
-            let convoys = futures::stream::unfold(reads.convoys().map_err(ResourceError::other)?.changes(), |mut changes| async move {
-                match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((false, changes)),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-                }
-            })
-            .boxed();
-            Ok::<_, ResourceError>(futures::stream::select_all([
-                convoys,
-                wakes::<Project, _>(&surface, true).await?,
-                wakes::<Repository, _>(&surface, true).await?,
-                wakes::<WorkflowTemplate, _>(&surface, false).await?,
-            ]))
-        };
-        let mut watches = match watches.await {
-            Ok(watches) => watches.ready_chunks(64),
-            Err(error) => {
-                error!(%error, %namespace, "could not watch the dispatch inputs; dispatch does not run until the daemon restarts");
-                return;
-            }
-        };
-        loop {
-            // Until every board has been read once, the probe's first observations wake this
-            // pass to finish enrolling and retiring.
-            if enrol {
-                match daemon.refresh_dispatch_boards_internal().await {
-                    Ok(()) => enrol = false,
-                    Err(error) => debug!(%error, "dispatch board observation unavailable"),
-                }
-            }
-            let (failed, due) = match reconciler.reconcile_once().await {
-                Ok(pass) => (pass.project_errors > 0, pass.next_due),
-                Err(error) => {
-                    warn!(%error, "dispatch reconciliation pass failed");
-                    (true, None)
-                }
-            };
-            pass_failures = if failed { pass_failures.saturating_add(1) } else { 0 };
-            if pass_failures == DISPATCH_RETRY_LIMIT {
-                error!(%namespace, failures = pass_failures, "dispatch passes failed repeatedly; waiting for the next change");
-            }
-            let retry = (failed && pass_failures < DISPATCH_RETRY_LIMIT).then(|| DISPATCH_RETRY.delay(pass_failures));
-            let due = due.map(|due| due.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default());
-            let wake = retry.into_iter().chain(due).min();
-            tokio::select! {
-                events = watches.next() => match events {
-                    Some(events) => enrol |= events.into_iter().any(|sources| sources),
-                    None => return,
-                },
-                changed = boards.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                }
-                _ = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => continue,
-            }
-            // A change revives a pass that gave up.
-            if pass_failures >= DISPATCH_RETRY_LIMIT {
-                pass_failures = 0;
-            }
-        }
-    }))
 }
 
 /// `R`'s changes as wakes each carrying `value`.

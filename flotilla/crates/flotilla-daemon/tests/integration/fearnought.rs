@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{binaries, control_socket, older_fearnought, OneSocket, ProbeAnswer, CLAUDE},
+    fearnought::{binaries, control_socket, older_fearnought, opencode_starts, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -649,9 +649,7 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
             .await;
         assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread ({ending})");
         daemon
-            .wait_convoy("the coder Working again", |convoy| {
-                convoy.name() == fed.convoy && coder_phase(convoy) == Some(CrewWorkPhase::Working)
-            })
+            .wait_convoy_named(&fed.convoy, "the coder Working again", |convoy| coder_phase(convoy) == Some(CrewWorkPhase::Working))
             .await;
     }
 }
@@ -721,8 +719,8 @@ async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch(
 
     answer.send_replace(ProbeAnswer::Found);
     daemon
-        .wait_convoy("the convoy failed after its feeder's exits", |found| {
-            found.name() == convoy && found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
+        .wait_convoy_named(&convoy, "the convoy failed after its feeder's exits", |found| {
+            found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
         })
         .await;
     let launches = launches().await;
@@ -976,6 +974,71 @@ async fn a_feeder_crew_at_its_accounts_limit_moves_to_another_account() {
     assert_eq!((text(&idle, "thread_id"), text(&idle, "stop_notice")), (fed.thread.as_str(), ""), "it carries on: {idle:?}");
 }
 
+/// Declares `name`, a key for `service` whose text is `sk-test-key`, granted to the fleet's project,
+/// and waits until the host holds it.
+async fn declare_service_key(daemon: &TestDaemon, name: &'static str, service: &str) {
+    use flotilla_resources::{CredentialGrant, CredentialSpec, Host, ResourceObject};
+    let key = daemon.config_dir().join(format!("{name}.key"));
+    std::fs::write(&key, "sk-test-key\n").expect("a placeholder key");
+    let spec = serde_json::json!({
+        "consumer": { "adapter": "agent-service-key", "service": service, "account": "ops@example.invalid" },
+        "lifecycle": "static",
+        "source": { "kind": "file", "path": key },
+    });
+    daemon.apply::<CredentialSpec>(name, serde_json::from_value(spec).expect("credential")).await;
+    let grant = serde_json::json!({ "credentials": [name], "selector": { "projects": [FLEET_PROJECT] } });
+    daemon.apply::<CredentialGrant>(name, serde_json::from_value(grant).expect("grant")).await;
+    let holds = |host: &ResourceObject<Host>| {
+        let held = host.status.as_ref().and_then(|status| status.held_credentials().ok()).unwrap_or_default();
+        held.contains(name)
+    };
+    daemon.wait("the host holds the key", holds).await;
+}
+
+// Behaviour (#5758): an OpenCode crew runs on a declared key for its own service, and on nothing
+// else: without one its start is refused, another service's key is not one, and with it the feeder
+// is given the key in a file and a home of the crew's own. Ended and started again on the same
+// host, it continues its session.
+#[tokio::test(start_paused = true)]
+async fn an_opencode_crew_runs_on_its_declared_key_and_resumes_its_session() {
+    use crate::dummy_accounts::account;
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).opencode(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let choice = "coding=opencode:opencode-go/kimi-k3";
+    let refused = |answer: CommandValue| match answer {
+        CommandValue::Error { message } => assert!(message.contains("opencode:go"), "{message}"),
+        answer => panic!("no key: {answer:?}"),
+    };
+    refused(start(&daemon, "keyless", &kind, choice).await);
+    declare_service_key(&daemon, "another-key", "another-service").await;
+    refused(start(&daemon, "mismatched", &kind, choice).await);
+
+    declare_service_key(&daemon, "go-key", "opencode-go").await;
+    let fed = Fed::start_as(&daemon, "keyed", &kind, choice).await;
+    assert_eq!((account(&daemon, &fed.convoy).await.as_str(), fed.thread.as_str()), ("go-key", "ses_new"));
+    let feeders = ask(&control_socket(&fed.socket), reqwest::Method::GET, "/feeders", None).await;
+    assert!(!feeders.to_string().contains("sk-test-key"), "the key is in no argument: {feeders}");
+
+    let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
+        text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != fed.session
+    });
+    let (relaunched, ()) = tokio::join!(relaunched, stop_feeder(&fed.socket, &fed.feeder));
+    let launch = text(&relaunched, "resource.name").to_owned();
+    let resumed = daemon
+        .wait_row("the relaunch's session identified", "agent_session", "", |row| {
+            text(row, "resource.name") == launch && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    assert_eq!(text(&resumed, "thread_id"), fed.thread);
+
+    let starts = std::fs::read_to_string(opencode_starts(daemon.config_dir().parent().expect("the host's directory"))).expect("its starts");
+    let starts: Vec<_> = starts.lines().map(|start| start.split_once(' ').expect("a key and a home")).collect();
+    let [first, second] = starts[..] else { panic!("two starts: {starts:?}") };
+    assert_eq!(first, second, "the same key and home");
+    assert_eq!(first.0, "sk-test-key");
+    assert!(first.1.contains("/agent-homes/requesters/") && first.1.ends_with("/coder/opencode"), "a home of its own: {}", first.1);
+}
+
 // Behaviour (#5523): a feeder crew's forge credential stays delivered while it runs, across a
 // daemon restart and a rebind, and is gone once the crew has settled, its convoy abandoned.
 #[tokio::test(start_paused = true)]
@@ -1062,9 +1125,7 @@ async fn a_feeder_crews_failed_turn_stalls_at_once_with_the_harness_notice() {
         assert_eq!(states, resets.map(|at| at.parse().expect("time")), "{stopped:?}");
 
         let stopped_at = tokio::time::Instant::now();
-        daemon
-            .wait_convoy("the stall", |convoy| convoy.name() == fed.convoy && convoy.stalls().any(|stall| stall.evidence.contains(notice)))
-            .await;
+        daemon.wait_convoy_named(&fed.convoy, "the stall", |convoy| convoy.stalls().any(|stall| stall.evidence.contains(notice))).await;
         // An inactive crew is judged after many minutes; a stopped one says so itself.
         assert!(stopped_at.elapsed() < Duration::from_secs(60), "stalled at once: {:?}", stopped_at.elapsed());
 
@@ -1556,10 +1617,8 @@ async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
         .await;
     // The failure ends the convoy, and with it the coder: nobody has to abandon it.
     daemon
-        .wait_convoy("the convoy failed, saying why", |found| {
-            found.name() == fed.convoy
-                && found.finished_at().is_some()
-                && names_the_older_build(found.message().unwrap_or_default(), &fed, "reviewer")
+        .wait_convoy_named(&fed.convoy, "the convoy failed, saying why", |found| {
+            found.finished_at().is_some() && names_the_older_build(found.message().unwrap_or_default(), &fed, "reviewer")
         })
         .await;
     daemon.wait::<Message>("a person told why", |message| names_the_older_build(&message.spec.body, &fed, "coder")).await;
@@ -1587,7 +1646,7 @@ async fn a_host_with_an_older_fearnought_refuses_a_feeder_and_says_why() {
         let path = older.display().to_string();
         [path.as_str(), "the host", "older than this flotilla", "up to date"].iter().all(|part| said.contains(part))
     };
-    daemon.wait_convoy("failed for its host's fearnought", |read| read.name() == convoy && says(&format!("{read:?}"))).await;
+    daemon.wait_convoy_named(&convoy, "failed for its host's fearnought", |read| says(&format!("{read:?}"))).await;
     tokio::time::sleep(Duration::from_secs(3600)).await;
     let launches = daemon.rows("process", "").await;
     let feeders: Vec<_> = launches.iter().filter(|row| text(row, "resource.name").starts_with("feeder-")).collect();

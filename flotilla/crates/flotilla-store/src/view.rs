@@ -1,5 +1,6 @@
 //! Indexed list/watch state shared by continuous store consumers.
 //! Authoritative handles and bounded key deltas avoid replica-wide materialization.
+use rigging_alloc::held::{self, Claim};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -92,8 +93,8 @@ impl<T: Resource> Followed<T> {
 
 fn event_name<T: Resource>(event: &ReadWatchEvent<T>) -> String {
     match event {
-        ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => item.object.metadata.name.clone(),
-        ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name.clone(),
+        ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) => item.object.metadata.name.clone(),
+        ReadWatchEvent::Deleted { tombstone, .. } => tombstone.name.clone(),
     }
 }
 
@@ -143,10 +144,10 @@ impl<T: Resource> ViewState<T> {
     }
     pub fn apply(&mut self, event: ReadWatchEvent<T>) -> Result<(), ResourceError> {
         let identity = match &event {
-            ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => {
+            ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) => {
                 (item.object.metadata.namespace.clone(), item.object.metadata.name.clone())
             }
-            ReadWatchEvent::DeletedByName { tombstone, .. } => (tombstone.namespace.clone(), tombstone.name.clone()),
+            ReadWatchEvent::Deleted { tombstone, .. } => (tombstone.namespace.clone(), tombstone.name.clone()),
         };
         self.apply_source(event)?;
         self.refresh_definition(&identity)
@@ -254,10 +255,7 @@ impl<T: Resource> ViewState<T> {
                 let item = Arc::new(item);
                 self.objects.insert(key, item);
             }
-            ReadWatchEvent::Deleted(item) => {
-                self.remove_source(&item.object.metadata.namespace, &item.object.metadata.name, &item.provenance);
-            }
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => {
+            ReadWatchEvent::Deleted { tombstone, provenance } => {
                 self.remove_source(&tombstone.namespace, &tombstone.name, &provenance);
             }
         }
@@ -445,8 +443,31 @@ pub struct WatchView<T: Resource> {
     task: Arc<ViewTask>,
     flush: tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
     materialized: Arc<std::sync::atomic::AtomicU64>,
-    keys: tokio::sync::broadcast::Sender<Option<String>>,
+    keys: Arc<ChangedNames>,
 }
+
+/// How many changed names a view's reader may fall behind by. One that lags judges every row again,
+/// and as sixty convoys start at once it is some 350 behind.
+const NAMES: usize = 512;
+
+/// The names a view tells its readers of, in a buffer made for the first of them: most views have
+/// none, and are read as their revision moves.
+#[derive(Default)]
+struct ChangedNames(std::sync::OnceLock<(tokio::sync::broadcast::Sender<Option<String>>, Claim)>);
+
+impl ChangedNames {
+    fn follow(&self) -> tokio::sync::broadcast::Receiver<Option<String>> {
+        let made = || held::made("watch views' changed names", || tokio::sync::broadcast::channel(NAMES).0);
+        self.0.get_or_init(made).0.subscribe()
+    }
+
+    fn tell(&self, name: Option<String>) {
+        if let Some((names, _)) = self.0.get() {
+            let _ = names.send(name);
+        }
+    }
+}
+
 impl<T: Resource> Clone for WatchView<T> {
     fn clone(&self) -> Self {
         Self {
@@ -455,7 +476,7 @@ impl<T: Resource> Clone for WatchView<T> {
             task: self.task.clone(),
             flush: self.flush.clone(),
             materialized: self.materialized.clone(),
-            keys: self.keys.clone(),
+            keys: Arc::clone(&self.keys),
         }
     }
 }
@@ -485,8 +506,8 @@ impl<T: Resource> WatchView<T> {
         let (tx, changes) = watch::channel(0_u64);
         let worker_state = state.clone();
         let (flush, mut flush_rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(16);
-        let (keys, _) = tokio::sync::broadcast::channel(1024);
-        let worker_keys = keys.clone();
+        let keys = Arc::new(ChangedNames::default());
+        let worker_keys = Arc::clone(&keys);
         let task = tokio::spawn(crate::load_metrics::attributed(crate::load_metrics::caller(VIEW_WORKER), async move {
             let mut warnings = RecoveryWarnings::default();
             loop {
@@ -494,7 +515,7 @@ impl<T: Resource> WatchView<T> {
                     event = events.next() => {
                         let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                         let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                        let _ = worker_keys.send(if recovered { None } else { key });
+                        worker_keys.tell(if recovered { None } else { key });
                     }
                     request = flush_rx.recv() => {
                         let Some(request) = request else { break };
@@ -511,7 +532,7 @@ impl<T: Resource> WatchView<T> {
                                 event = events.next() => {
                                     let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                                     let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                                    let _ = worker_keys.send(if recovered { None } else { key });
+                                    worker_keys.tell(if recovered { None } else { key });
                                     changed = true;
                                     if recovered {
                                         recovered_early = true;
@@ -523,7 +544,7 @@ impl<T: Resource> WatchView<T> {
                         while let Some(event) = (!recovered_early).then(|| events.next().now_or_never()).flatten() {
                             let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                             let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                            let _ = worker_keys.send(if recovered { None } else { key });
+                            worker_keys.tell(if recovered { None } else { key });
                             changed = true;
                             // A fresh snapshot is a coherent read boundary. Do
                             // not chase immediately ended replacement streams.
@@ -555,7 +576,7 @@ impl<T: Resource> WatchView<T> {
     /// Bounded key deltas. None means a replacement snapshot; lagging readers
     /// must reselect their inventory. Bodies remain in the indexed view.
     pub fn subscribe_keys(&self) -> tokio::sync::broadcast::Receiver<Option<String>> {
-        self.keys.subscribe()
+        self.keys.follow()
     }
     pub async fn shared_named(&self, name: &str) -> Result<Vec<Arc<ReadResourceObject<T>>>, ResourceError> {
         self.flush().await?;
@@ -758,7 +779,7 @@ mod tests {
             assert_eq!(view.snapshot_partition().unwrap().index.names(&query).len(), 1);
             let old = StoreQuery { labels: BTreeMap::from([("team".into(), "old".into())]), ..StoreQuery::default() };
             assert_eq!(view.query(&old).unwrap().items.len(), size - 1);
-            view.apply(ReadWatchEvent::Deleted(item(selected, "deleted"))).unwrap();
+            view.apply(ReadWatchEvent::deleted(item(selected, "deleted"))).unwrap();
             assert!(view.query(&query).unwrap().items.is_empty());
         }
     }
@@ -814,11 +835,11 @@ mod tests {
                     expected.insert((name, origin), item);
                 }
                 2 => {
-                    view.apply(ReadWatchEvent::Deleted(item)).unwrap();
+                    view.apply(ReadWatchEvent::deleted(item)).unwrap();
                     expected.remove(&(name, origin));
                 }
                 _ => {
-                    view.apply(ReadWatchEvent::DeletedByName {
+                    view.apply(ReadWatchEvent::Deleted {
                         tombstone: flotilla_resources::ResourceTombstone {
                             namespace: "test".into(),
                             name: format!("object-{name}"),

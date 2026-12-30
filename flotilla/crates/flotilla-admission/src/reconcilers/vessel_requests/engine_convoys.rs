@@ -8,6 +8,7 @@ use flotilla_resources::{
     capabilities::CapabilityDeclarations,
     convoy::reconcile::is_ensured,
     convoy_reads::{self, ConvoyRead, ConvoyReads},
+    convoy_records::{ListedConvoy, Over},
     lifecycle_reads::LifecycleReads,
     WorkPhase,
 };
@@ -113,7 +114,7 @@ fn placed_host(convoy: &ConvoyRead, work: &str) -> Option<(Option<CanonicalHostI
         return Some((Some(pin.decision.target_host.reference.clone()), pin.kind_ref.clone()));
     }
     let kind = flotilla_resources::pinned_placement_ref(convoy)?.to_owned();
-    let host = convoy.launch.admission.placement_decision.as_ref().map(|decision| decision.target_host.reference.clone());
+    let host = convoy.launch.placement().map(|decision| decision.target_host.reference.clone());
     Some((host, kind))
 }
 
@@ -122,7 +123,8 @@ impl ConvoyWorks for EngineConvoyWorks {
     /// Every live launch at every home: read at the start and after missed changes alone.
     fn live(&self) -> Result<Vec<ConvoyKey>, String> {
         let convoys = self.reads.convoys()?;
-        Ok(convoys.every()?.records.into_iter().filter(|record| record.ended.is_none()).map(|record| (record.name, record.home)).collect())
+        let open = |convoy: &ListedConvoy| convoy.read.as_ref().is_some_and(|record| record.open);
+        Ok(convoys.unretired()?.into_iter().filter(open).map(|convoy| (convoy.name, convoy.home)).collect())
     }
 
     async fn convoy(&self, convoy: &str, convoy_home: &str) -> Result<Option<ConvoyWorksRead>, String> {
@@ -150,6 +152,13 @@ impl ConvoyWorks for EngineConvoyWorks {
     }
 
     async fn standing(&self, convoy: &str, convoy_home: &str) -> Result<ConvoyStanding, String> {
+        let named = convoy.to_owned();
+        match self.blocking(move |reads| Ok(reads.convoys()?.over(&named).ok().flatten())).await? {
+            Some((home, Over::Open)) if home == convoy_home => return Ok(ConvoyStanding::Live),
+            Some((home, Over::Ended)) if home == convoy_home => return Ok(ConvoyStanding::Ended),
+            // Its works decide it, the copy read is another home's, or it does not read.
+            _ => {}
+        }
         match self.read(convoy, convoy_home).await? {
             Held::Read(convoy) => return Ok(standing(&convoy)),
             Held::Unreadable => return Ok(ConvoyStanding::Live),

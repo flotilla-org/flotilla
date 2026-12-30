@@ -10,7 +10,7 @@
 //! | a live Checkout it holds | its holder, `convoy:<name>` | Checkout `by_holder` |
 //! | a live Vessel of its work | its convoy and work | Vessel `by_launch` |
 //! | a live Environment held for one of those vessels | its holder, `vessel:<name>` | Environment `by_holder` |
-//! | an AccessDelivery to its crew | its access, a crew member's role address | AccessDelivery `by_access` |
+//! | an AccessDelivery to its crew, where a vessel of its work runs | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
 //! | the news of its end, not yet sent to the session flotilla did not start that started it (#5459) | the message in that session's inbox | Message `by_inbox` |
 //! | its standing role, until a newer run of the role replaces it or no home declares the role | the role, from its admission | Convoy `by_launch` and `open_by_role`; the ConvoyEnsure by name |
@@ -27,106 +27,124 @@
 //! A change request linked with no pr promise holds nothing, and the change request's own record
 //! is never read: the forge observer collects it once nothing demands it. The holds name each
 //! dependent `kind:name`, the first a query finds, so a refusal says what it waits for.
+//!
+//! A dependent whose fields read here do not read is refused, and so is the convoy's end.
 
 use std::collections::BTreeSet;
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::session_inbox::owes_its_end;
-use flotilla_engine_store::store::StoreError;
-use flotilla_engine_store::views::{Found, ViewRead};
 use flotilla_provisioning::stored::{
-    account::{AccountBinding, BindingLabel, BindingSpec},
-    checkout::{Checkout, CheckoutRequest},
+    account::{BindingLabel, BindingSpec},
+    checkout::CheckoutRequest,
     definition::ConvoyEnsureDefinition,
-    environment::{Environment, EnvironmentRequest},
+    environment::EnvironmentRequest,
     Holder,
 };
 use flotilla_resources::{
     access_delivery::access_key,
     account_access::requester_address,
     convoy::{
-        admission::AdmissionDocument,
+        admission::StandingRun,
         engine::{launch_address, seat_address, split_launch, standing_name},
+        launch_of,
     },
     promises::PromiseKind,
-    vessel_resource_name, AccessDeliverySpec, ENSURED_FROM_ANNOTATION,
+    AccessDeliverySpec,
 };
-use flotilla_schema::{IndexQuery, Kind};
-use flotilla_state_machines::{
-    machines::{
-        awaiting_reply::{AwaitingReply, AwaitingReplySpec},
-        convoy::{Convoy, ConvoyId, ConvoyLabel, ConvoySpec, Progress},
-        message::{Message, MessageLabel, MessageSpec},
-        vessel::{Vessel, VesselSpec},
-    },
-    Resource,
+use flotilla_schema::{
+    read::{thaw, EngineRead, HeldRecord, Record, Recorded, RefIn},
+    CreatedAt, IndexQuery, ReadError,
+};
+use flotilla_state_machines::machines::{
+    awaiting_reply::AwaitingReplySpec,
+    convoy::{AdmissionBytes, ConvoyLabel, ConvoySpec, Progress, Promise, Seat, Submission},
+    message::{MessageLabel, MessageSpec},
+    vessel::VesselSpec,
 };
 
-/// What holds `convoy`, homed at `home`: empty when nothing does.
-pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<BTreeSet<String>, StoreError> {
+/// Why a convoy's holds were not read.
+#[derive(Debug, thiserror::Error)]
+pub enum HoldsError {
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// A name of its own makes no address, or its admission does not read.
+    #[error("convoy {convoy}: {reason}")]
+    Convoy { convoy: String, reason: String },
+}
+
+/// What holds `convoy`: empty when nothing does.
+pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<BTreeSet<String>, HoldsError> {
     let name = convoy.name();
-    let spec = convoy.spec();
-    let project = &spec.project;
+    let refused = |reason: String| HoldsError::Convoy { convoy: name.to_owned(), reason };
+    let project: Address = convoy.get(ConvoySpec::PROJECT)?.as_str().parse().map_err(|error| refused(format!("its project: {error}")))?;
     let project_name = project.get(AddressKind::Project).unwrap_or_default();
-    let unaddressable = |error: String| StoreError::Stream(format!("convoy {name}'s holds: {error}"));
     let mut holds = BTreeSet::new();
 
-    let (convoy_address, seats) = addresses(convoy).map_err(unaddressable)?;
-    let roles: BTreeSet<&str> = spec.seats.iter().map(|row| row.record.role.as_str()).collect();
+    // A seat names its work where another work has a seat of its role.
+    let mut seats: Vec<(&str, &str)> = Vec::new();
+    for seat in convoy.rows(ConvoySpec::SEATS)? {
+        seats.push((seat.get(Seat::ROLE)?, seat.get(Seat::SEAT)?));
+    }
+    let mut roles: Vec<&str> = seats.iter().map(|(role, _)| *role).collect();
+    roles.sort_unstable();
+    roles.dedup();
+    let convoy_address = match split_launch(name) {
+        Some(_) => launch_address(&project, name).map_err(refused)?,
+        None => project.child(AddressKind::Convoy, name).map_err(|error| refused(error.to_string()))?,
+    };
 
-    if owes_its_end(read, name, convoy)? {
+    if owes_its_end(read, convoy)? {
         holds.insert(format!("news:{name}"));
     }
-    for seat in &seats {
+    for role in &roles {
+        let seat = seat_address(&project, name, role).map_err(refused)?;
         for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
-            first::<_, Resource<Message>>(read, &MessageSpec::by_inbox(seat, &label), &mut holds, "message")?;
+            first(read, MessageSpec::by_inbox(&seat, &label), &mut holds, "message")?;
         }
+        first(read, AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
     }
-    for subject in seats.iter().chain([&convoy_address]) {
-        first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(subject), &mut holds, "awaiting-reply")?;
+    first(read, AwaitingReplySpec::open_by_subject(&convoy_address), &mut holds, "awaiting-reply")?;
+
+    for promise in convoy.rows(ConvoySpec::PROMISES)? {
+        if promise.get(Promise::KIND)? != PromiseKind::Pr.as_str() || promise.get(Promise::PROGRESS)? != Progress::Submitted {
+            continue;
+        }
+        holds.insert(match promise.rows(Promise::SUBMISSIONS)?.last() {
+            Some(submission) => format!("change-request:{}", submission.get(Submission::ADDRESS)?.as_str()),
+            None => format!("promise:{}", promise.get(Promise::LABEL)?),
+        });
     }
 
-    let pr = PromiseKind::Pr.as_str();
-    for row in spec.promises.iter().filter(|row| row.record.kind == pr && row.record.progress.value == Progress::Submitted) {
-        let promise = &row.record;
-        match promise.submissions.iter().last() {
-            Some(submission) => holds.insert(format!("change-request:{}", submission.record.address)),
-            None => holds.insert(format!("promise:{}", promise.label)),
-        };
-    }
-
-    for checkout in read.query::<_, Resource<Checkout>>(&CheckoutRequest::by_holder(&Holder::convoy(name)))? {
-        if checkout.value.state().live() {
-            holds.insert(format!("checkout:{}", checkout.name));
+    let launch_of_convoy = launch_of(name);
+    for checkout in read.walk(CheckoutRequest::by_holder(&Holder::convoy(name)))? {
+        let checkout = checkout?;
+        if checkout.get(CheckoutRequest::STATE)?.live() {
+            holds.insert(format!("checkout:{}", checkout.name()));
         }
     }
-
-    let admission = convoy.admission(|bytes| AdmissionDocument::decode(name, bytes)).map_err(|error| unaddressable(error.to_string()))?;
-    let id = ConvoyId::new(name, home);
-    let mut vessels = Vec::new();
-    for work in &admission.workflow_snapshot.vessels {
-        let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(name), &work.name);
-        for vessel in read.query::<_, Resource<Vessel>>(&VesselSpec::by_launch(&id, &launch_of.into()))? {
-            if vessel.value.state().live() {
-                holds.insert(format!("vessel:{}", vessel.name));
-            }
-            vessels.push(vessel.name);
+    for vessel in read.walk(VesselSpec::of_convoy(RefIn::new(name, convoy.home())))? {
+        let vessel = vessel?;
+        if vessel.get(VesselSpec::STATE)?.live() {
+            holds.insert(format!("vessel:{}", vessel.name()));
         }
-    }
-    for vessel in &vessels {
-        for environment in read.query::<_, Resource<Environment>>(&EnvironmentRequest::by_holder(&Holder::vessel(vessel)))? {
-            if environment.value.state().live() {
-                holds.insert(format!("environment:{}", environment.name));
+        for environment in read.walk(EnvironmentRequest::by_holder(&Holder::vessel(vessel.name())))? {
+            let environment = environment?;
+            if environment.get(EnvironmentRequest::STATE)?.live() {
+                holds.insert(format!("environment:{}", environment.name()));
             }
         }
-    }
-    for access in crew_accesses(convoy)? {
-        first::<_, AccessDeliverySpec>(read, &AccessDeliverySpec::by_access(&access.into()), &mut holds, "access-delivery")?;
+        // Its crew's accesses, delivered where it runs.
+        let launch_of = vessel.get(VesselSpec::LAUNCH_OF)?;
+        let Some(work) = launch_of.strip_prefix(launch_of_convoy).and_then(|work| work.strip_prefix('-')) else { continue };
+        for (role, _) in seats.iter().filter(|(_, seat)| seat.is_empty() || *seat == work) {
+            first(read, AccessDeliverySpec::by_access(access_key(project_name, name, work, role).as_str()), &mut holds, "access-delivery")?;
+        }
     }
 
-    if let (Some(admitted), Some(ensure)) = (&admission.ensure_admission, admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
-        if convoy.label() == ConvoyLabel::Open
-            || (declared(read, ensure, &admitted.project_ref, &admitted.role) && !replaced(read, convoy, home, &admitted.role)?)
+    if let Some(StandingRun { ensure, role: Some((project_ref, role)) }) = &standing_run(read, convoy)? {
+        if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open
+            || (declared(read, ensure, project_ref, role)? && !replaced(read, convoy, &project, role)?)
         {
             holds.insert(format!("standing-role:{ensure}"));
         }
@@ -134,11 +152,12 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
 
     // A binding names its requester with or without the project, as its admission had one.
     for role in &roles {
-        for requester in [requester_address(Some(project_name), name, role), requester_address(None, name, role)] {
-            let requester = requester.map_err(unaddressable)?;
-            for binding in read.query::<_, Resource<AccountBinding>>(&BindingSpec::by_requester(&requester))? {
-                if binding.value.label() == BindingLabel::Open {
-                    holds.insert(format!("account-binding:{}", binding.name));
+        for project in [Some(project_name), None] {
+            let requester = requester_address(project, name, role).map_err(refused)?;
+            for binding in read.walk(BindingSpec::by_requester(&requester))? {
+                let binding = binding?;
+                if binding.get(BindingSpec::STATE)? == BindingLabel::Open {
+                    holds.insert(format!("account-binding:{}", binding.name()));
                 }
             }
         }
@@ -146,74 +165,96 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     Ok(holds)
 }
 
-/// Whether ConvoyEnsure `ensure` declares standing role `role` of `project` at any home. One that does
-/// not read may still declare it.
-fn declared(read: &ViewRead, ensure: &str, project: &str, role: &str) -> bool {
-    let copies = read.named::<ConvoyEnsureDefinition>(ensure);
-    !copies.unreadable.is_empty() || copies.found.iter().any(|copy| &*copy.value.project == project && &*copy.value.role == role)
+/// The standing role `convoy` is a run of, which no field of its record says: its admission does, once
+/// its crew has started.
+fn standing_run(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<StandingRun>, HoldsError> {
+    let refused = |reason: String| HoldsError::Convoy { convoy: convoy.name().to_owned(), reason };
+    // Every run is stored with its role, but one admitted before roles were stored has none.
+    if convoy.get(ConvoySpec::ROLE)? == Some("") {
+        return Ok(None);
+    }
+    let Some(admission) = convoy.get(ConvoySpec::ADMISSION)? else { return Ok(None) };
+    let stored = read.document(admission)?;
+    let stored = stored.ok_or_else(|| refused("its admission document is not held".into()))?;
+    if !StandingRun::may_be_in(&stored) {
+        return Ok(None);
+    }
+    let document: AdmissionBytes = thaw(&stored)?;
+    StandingRun::of(convoy.name(), document.bytes()).map_err(|error| refused(error.to_string()))
 }
 
-/// Whether another run of standing role `role` has replaced ended run `convoy`, homed at `home`: one
-/// that is open, or one admitted after it. The role's runs are the launches of its standing name;
-/// one it adopted keeps its own name, and counts while it is open. An unreadable launch is no
-/// evidence of a replacement.
-fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) -> Result<bool, StoreError> {
-    let Some(this) = read.found::<Resource<Convoy>>(convoy.name(), home)? else { return Ok(false) };
-    let project = &convoy.spec().project;
+/// Whether ConvoyEnsure `ensure` declares standing role `role` of `project` at any home. One that does
+/// not read may still declare it.
+fn declared(read: &impl EngineRead, ensure: &str, project: &str, role: &str) -> Result<bool, ReadError> {
+    for copy in read.named::<ConvoyEnsureDefinition>(ensure)? {
+        let copy = copy?;
+        let declares = |copy: &Record<ConvoyEnsureDefinition, _>| {
+            Ok(copy.get(ConvoyEnsureDefinition::PROJECT)? == project && copy.get(ConvoyEnsureDefinition::ROLE)? == role)
+        };
+        match declares(&copy) {
+            Ok(false) => {}
+            Ok(true) | Err(ReadError::Unreadable { .. }) => return Ok(true),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
+/// Whether another run of standing role `role` of `project` has replaced ended run `convoy`: one that
+/// is open, or one admitted after it. The role's runs are the launches of its standing name; one it
+/// adopted keeps its own name, and counts while it is open. A launch that does not read is no evidence
+/// of a replacement.
+fn replaced(
+    read: &impl EngineRead,
+    convoy: &Record<ConvoySpec, impl HeldRecord>,
+    project: &Address,
+    role: &str,
+) -> Result<bool, HoldsError> {
     let standing = standing_name(project.get(AddressKind::Project).unwrap_or_default(), role)
-        .map_err(|error| StoreError::Stream(format!("convoy {}'s standing role: {error}", convoy.name())))?;
-    // Each home numbers its own launches, so the number only orders launches admitted at one instant.
-    let admitted = |run: &Found<Resource<Convoy>>| (run.created_at, run.value.spec().launch, run.home.to_string());
-    let launches = read.select::<_, Resource<Convoy>>(&ConvoySpec::by_launch(project, &standing.into()))?;
-    if launches.found.iter().any(|run| admitted(run) > admitted(&this)) {
-        return Ok(true);
+        .map_err(|error| HoldsError::Convoy { convoy: convoy.name().to_owned(), reason: format!("its standing role: {error}") })?;
+    let this = run(convoy)?;
+    for later in read.walk(ConvoySpec::by_launch(project, standing.as_str()))? {
+        let later = later?;
+        if run(&later).map_or_else(passed_over, |later| Ok(later > this))? {
+            return Ok(true);
+        }
     }
     // The open run may be the earlier, or adopted. An ad hoc convoy may hold the same role: only an
     // ensured one is the standing role's.
-    let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
-    Ok(open.found.iter().any(|run| {
-        let admission = run.value.admission(|bytes| AdmissionDocument::decode(&run.name, bytes));
-        admission.is_ok_and(|admission| admission.provenance.contains_key(ENSURED_FROM_ANNOTATION))
-    }))
+    for open in read.walk(ConvoySpec::open_by_role(project, role))? {
+        let open = open?;
+        // One whose crew has not started is a standing role's: no other opens without one.
+        let started = open.get(ConvoySpec::ADMISSION).map(|admission| admission.is_some());
+        if started.is_ok_and(|started| !started || standing_run(read, &open).is_ok_and(|run| run.is_some())) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
-/// `convoy`'s address, its launch's when it is one, and the addresses of its seats.
-pub(crate) fn addresses(convoy: &Resource<Convoy>) -> Result<(Address, Vec<Address>), String> {
-    let (name, project) = (convoy.name(), &convoy.spec().project);
-    let convoy_address = match split_launch(name) {
-        Some(_) => launch_address(project, name)?,
-        None => project.child(AddressKind::Convoy, name).map_err(|error| error.to_string())?,
-    };
-    let roles: BTreeSet<&str> = convoy.spec().seats.iter().map(|row| row.record.role.as_str()).collect();
-    let seats = roles.into_iter().map(|role| seat_address(project, name, role)).collect::<Result<_, _>>()?;
-    Ok((convoy_address, seats))
+/// Where `convoy` is among the runs of its role. Each home numbers its own launches, so the number
+/// only orders launches admitted at one instant.
+fn run<H: HeldRecord>(convoy: &Record<ConvoySpec, H>) -> Result<(Option<CreatedAt>, u64, &str), ReadError> {
+    Ok((convoy.created()?, convoy.get(ConvoySpec::LAUNCH)?, convoy.home()))
 }
 
-/// Names the first resource of kind `K` `query` finds as `<label>:<name>`.
-pub(crate) fn first<Q, K: Kind + Send + Sync + 'static>(
-    read: &ViewRead,
-    query: &IndexQuery<Q>,
+/// A record that does not read is evidence of nothing; any other failure is the read's.
+fn passed_over(error: ReadError) -> Result<bool, ReadError> {
+    match error {
+        ReadError::Unreadable { .. } => Ok(false),
+        error => Err(error),
+    }
+}
+
+/// Names the first record `query` finds as `<label>:<name>`.
+pub(crate) fn first<K: Recorded>(
+    read: &impl EngineRead,
+    query: IndexQuery<'_, K>,
     holds: &mut BTreeSet<String>,
     label: &str,
-) -> Result<(), StoreError> {
-    if let Some(found) = read.query::<_, K>(query)?.into_iter().next() {
-        holds.insert(format!("{label}:{}", found.name));
+) -> Result<(), ReadError> {
+    if let Some(found) = read.walk(query)?.next() {
+        holds.insert(format!("{label}:{}", found?.name()));
     }
     Ok(())
-}
-
-/// The access keys of `convoy`'s crew, one per role of each work in its admission: what an
-/// AccessDelivery to its crew is keyed by (`by_access`).
-pub fn crew_accesses(convoy: &Resource<Convoy>) -> Result<Vec<String>, StoreError> {
-    let name = convoy.name();
-    let project = convoy.spec().project.get(AddressKind::Project).unwrap_or_default();
-    let admission = convoy
-        .admission(|bytes| AdmissionDocument::decode(name, bytes))
-        .map_err(|error| StoreError::Stream(format!("convoy {name}'s crew accesses: {error}")))?;
-    Ok(admission
-        .workflow_snapshot
-        .vessels
-        .iter()
-        .flat_map(|work| work.crew.iter().map(|crew| access_key(project, name, &work.name, &crew.role)))
-        .collect())
 }

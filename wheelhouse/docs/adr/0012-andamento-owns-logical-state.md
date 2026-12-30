@@ -56,8 +56,9 @@ nodes; the host writes them to a Dashboard directory when their generation
 changes. Andamento itself never touches the filesystem.
 
 RAD's config tree keeps only **Presentation State**: absolute geometry, the
-visible workspace and focus per window, section collapse, fonts, keybindings
-and chrome, stored in a device-local area. Machine-local Target Resolutions
+visible workspace and focus per window, section collapse, fonts and the settings
+that differ on this device, stored in a device-local area. A person's settings
+and shortcuts are the core's record "You" (`docs/design/settings.md`). Machine-local Target Resolutions
 live there too.
 
 ## Consequences

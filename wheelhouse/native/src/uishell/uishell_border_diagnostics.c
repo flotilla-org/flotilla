@@ -79,7 +79,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
   for(U32 phase = 0; phase < 9; phase++)
   {
     Temp scratch = scratch_begin(&saved.arena, 1);
-    Rng2F32 client = wm_client_rect_from_window(ws->os);
+    Rng2F32 client = wm_window_facts(ws->os)->client_rect;
     F32 available = dim_2f32(client).x - 2.f*rd_window_edge_inset_px(ws);
     F32 width = floor_f32(available*0.2f) + phase/8.f;
     cfg_node_new_replacef(rd_state->cfg, pct, "%.9f", width/available);
@@ -164,14 +164,11 @@ uishell_border_diagnostics(RD_WindowState *ws)
   // the sidebar's seam.
   {
     CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    CFG_Node *show = cfg_node_child_from_string(user, str8_lit("show_tool_strip"));
-    B32 had_show = show != &cfg_nil_node;
-    String8 old_show = str8_copy(saved.arena, show->first->string);
+    String8 old_show = str8_copy(saved.arena, rd_device_setting(user, str8_lit("show_tool_strip")));
     for(U32 shown = 0; shown < 2; shown++)
     {
       Temp scratch = scratch_begin(&saved.arena, 1);
-      show = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("show_tool_strip"));
-      cfg_node_new_replace(rd_state->cfg, show, shown ? str8_lit("1") : str8_lit("0"));
+      rd_device_setting_write(user, str8_lit("show_tool_strip"), shown ? str8_lit("1") : str8_lit("0"));
       for(U32 frame = 0; frame < 2; frame++)
       {
         fnt_frame();
@@ -196,8 +193,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
       }
       scratch_end(scratch);
     }
-    if(had_show) { cfg_node_new_replace(rd_state->cfg, show, old_show); }
-    else { cfg_node_release(rd_state->cfg, show); }
+    rd_device_setting_write(user, str8_lit("show_tool_strip"), old_show);
   }
   // The sidebar's seam takes a press anywhere in its reach, over the
   // sidebar's rows on one side and the tool strip on the other (the first
@@ -213,7 +209,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
     for(U32 probe = 0; probe < 4; probe++)
     {
       Temp scratch = scratch_begin(&saved.arena, 1);
-      Rng2F32 client = wm_client_rect_from_window(ws->os);
+      Rng2F32 client = wm_window_facts(ws->os)->client_rect;
       F32 available = dim_2f32(client).x - 2.f*rd_window_edge_inset_px(ws);
       cfg_node_new_replacef(rd_state->cfg, pct, "%.9f", floor_f32(available*0.2f)/available);
       rd_state->frame_replay.events = (UI_EventList){0};
@@ -264,13 +260,10 @@ uishell_border_diagnostics(RD_WindowState *ws)
   // it was and fades it (#536); without the bar there is no border.
   {
     CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    CFG_Node *show = cfg_node_child_from_string(user, str8_lit("show_status_bar"));
-    B32 had_show = show != &cfg_nil_node;
-    String8 old_show = str8_copy(saved.arena, show->first->string);
+    String8 old_show = str8_copy(saved.arena, rd_device_setting(user, str8_lit("show_status_bar")));
     for(U32 shown = 0; shown < 2; shown++)
     {
-      show = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("show_status_bar"));
-      cfg_node_new_replace(rd_state->cfg, show, shown ? str8_lit("1") : str8_lit("0"));
+      rd_device_setting_write(user, str8_lit("show_status_bar"), shown ? str8_lit("1") : str8_lit("0"));
       String8 error = str8_lit("Couldn't open a new tab because no panel was available.");
       MemoryCopy(ws->error_buffer, error.str, error.size);
       ws->error_string_size = error.size;
@@ -285,8 +278,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
       }
       ws->error_t = 0;
     }
-    if(had_show) { cfg_node_new_replace(rd_state->cfg, show, old_show); }
-    else { cfg_node_release(rd_state->cfg, show); }
+    rd_device_setting_write(user, str8_lit("show_status_bar"), old_show);
   }
   // A divider drag resizes smoothly with the pointer from where the section
   // ended, never below none or above the setting's range.

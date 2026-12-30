@@ -15,9 +15,7 @@ walk's hand-off, and the actions done).
 
 Each window has an adapter while the `accessibility` setting is on (the
 default; `accessibility: off` in the user file closes them, as does any
-value but `on`) and the build
-has `WHEELHOUSE_ACCESSKIT` (the default; `WHEELHOUSE_ACCESSKIT=0` when
-building leaves AccessKit out). An adapter costs nothing until an assistive
+value but `on`). An adapter costs nothing until an assistive
 tool connects: only then does each frame annotate its boxes and walk them,
 as it does while a Placement Tree client wants them, and one walk serves
 both.
@@ -153,7 +151,7 @@ tool to act.
   (`add_focus_forwarder_to_window_class`) isn't used, because it answers
   nothing in that case. NSWindow itself is left alone.
 - **Windows:** AccessKit's adapter, answering `WM_GETOBJECT` in the window
-  procedure through the window manager's `w32_wm_get_object_hook`. UI
+  procedure through the window manager's `wm_win32_set_get_object`. UI
   Automation asks for a tree inside that message and won't wait for a
   frame, so a window with no walk yet answers with the window alone, and a
   frame is asked for. UI Automation never says a tool has left: a window
@@ -163,7 +161,7 @@ tool to act.
 
 ## Tests
 
-`cargo test -p wheelhouse-accesskit` plays the updates to
+`buck2 test //wheelhouse:wheelhouse-accesskit-unittest` plays the updates to
 `accesskit_consumer`'s tree (as a tool sees it) and checks roles, structure,
 IDs, that only changes are sent, where actions go, and the allocations.
 `tools/test-accesskit.py` reads a running Wheelhouse over AT-SPI and acts on

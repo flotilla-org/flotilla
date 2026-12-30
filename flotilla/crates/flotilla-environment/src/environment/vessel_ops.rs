@@ -17,7 +17,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 
-use super::{runner::CONTAINED_WRITABLE_CONFIG_BASE, EntryKind, EnvironmentTool, VesselAgent};
+use super::{runner::CONTAINED_WRITABLE_CONFIG_BASE, EntryKind, EnvironmentTool, VesselAgent, VesselError};
 
 fn absolute(path: &Path) -> Result<String, String> {
     if !path.is_absolute() {
@@ -57,7 +57,7 @@ pub async fn create_dir(runner: &dyn CommandRunner, path: &Path, mode: u32) -> R
 }
 
 /// Create the directory `path` through `agent` where nothing is there.
-pub(super) async fn make_missing_dir<A: VesselAgent + ?Sized>(agent: &A, path: &Path) -> Result<(), String> {
+pub(super) async fn make_missing_dir<A: VesselAgent + ?Sized>(agent: &A, path: &Path) -> Result<(), VesselError> {
     match agent.stat(path).await? {
         None => agent.create_dir(path, 0o755).await,
         Some(_) => Ok(()),
@@ -104,36 +104,36 @@ pub struct RunnerVesselAgent(pub Arc<dyn CommandRunner>);
 
 #[async_trait]
 impl VesselAgent for RunnerVesselAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Ok(())
     }
-    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
         Err("this environment has no vessel agent to forward a socket".into())
     }
-    async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), VesselError> {
         Err("this environment has no vessel agent to push tools".into())
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.0.clone()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
-        self.0.writable_config_base(None, Path::new(CONTAINED_WRITABLE_CONFIG_BASE)).await
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
+        Ok(self.0.writable_config_base(None, Path::new(CONTAINED_WRITABLE_CONFIG_BASE)).await?)
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
-        stat(&*self.0, path).await
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
+        Ok(stat(&*self.0, path).await?)
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
-        create_dir(&*self.0, path, mode).await
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
+        Ok(create_dir(&*self.0, path, mode).await?)
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
-        read(&*self.0, path, limit).await
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
+        Ok(read(&*self.0, path, limit).await?)
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         let text = String::from_utf8(bytes).map_err(|_| format!("{} must be UTF-8 through a runner", path.display()))?;
-        self.0.write_file_with_mode(path, &text, mode).await
+        Ok(self.0.write_file_with_mode(path, &text, mode).await?)
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
-        symlink(&*self.0, path, target).await
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
+        Ok(symlink(&*self.0, path, target).await?)
     }
 }
 
@@ -143,45 +143,45 @@ impl VesselAgent for RunnerVesselAgent {
 pub struct UnavailableAgent(pub String);
 
 impl UnavailableAgent {
-    fn refused<T>(&self) -> Result<T, String> {
-        Err(format!("vessel agent unavailable: {}", self.0))
+    fn refused<T>(&self) -> Result<T, VesselError> {
+        Err(format!("vessel agent unavailable: {}", self.0).into())
     }
 }
 
 #[async_trait]
 impl VesselAgent for UnavailableAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         self.refused()
     }
-    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
         self.refused()
     }
-    async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), VesselError> {
         self.refused()
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         Arc::new(UnavailableRunner(self.0.clone()))
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         self.refused()
     }
-    async fn stat(&self, _: &Path) -> Result<Option<EntryKind>, String> {
+    async fn stat(&self, _: &Path) -> Result<Option<EntryKind>, VesselError> {
         self.refused()
     }
-    async fn create_dir(&self, _: &Path, _: u32) -> Result<(), String> {
+    async fn create_dir(&self, _: &Path, _: u32) -> Result<(), VesselError> {
         self.refused()
     }
-    async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.refused()
     }
-    async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), String> {
+    async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), VesselError> {
         self.refused()
     }
-    async fn symlink(&self, _: &Path, _: &Path) -> Result<(), String> {
+    async fn symlink(&self, _: &Path, _: &Path) -> Result<(), VesselError> {
         self.refused()
     }
     fn follows_files(&self) -> Result<bool, String> {
-        self.refused()
+        Ok(self.refused()?)
     }
 }
 
@@ -231,12 +231,12 @@ mod tests {
             agent.read(path, 1).await.err(),
             agent.write(path, Vec::new(), 0o644).await.err(),
             agent.symlink(path, path).await.err(),
-            agent.follows_files().err(),
-            commands.run("true", &[], path, &ChannelLabel::Default).await.err(),
-            commands.run_output("true", &[], path, &ChannelLabel::Default).await.err(),
-            commands.same_filesystem(path, path).await.err(),
+            agent.follows_files().err().map(VesselError::from),
+            commands.run("true", &[], path, &ChannelLabel::Default).await.err().map(VesselError::from),
+            commands.run_output("true", &[], path, &ChannelLabel::Default).await.err().map(VesselError::from),
+            commands.same_filesystem(path, path).await.err().map(VesselError::from),
         ];
-        assert!(failures.iter().all(|failure| failure.as_ref() == Some(&reason)), "{failures:?}");
+        assert!(failures.iter().all(|failure| failure.as_ref() == Some(&VesselError::Refused(reason.clone()))), "{failures:?}");
         assert!(!commands.exists("true", &[]).await);
     }
 }

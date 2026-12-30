@@ -14,6 +14,7 @@ use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     convoy::engine::{Actor, Delivery, EngineConvoys, SettlementEvidence, VerdictScope},
     convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, SeatRecord},
+    lifecycle_reads::RecordChange,
     promises::{
         self, DispatchPromise, PromiseKind, PromiseOperation, PromiseSource as OldSource, PromiseState, Submission, SubmissionVerdict,
     },
@@ -565,10 +566,12 @@ async fn an_admission_with_a_label_clash_is_refused() {
 async fn followers_hear_of_an_engine_edge() {
     let fixture = fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    let mut changes = fixture.engine.changes();
+    drop(fixture.records.follow().expect("follow"));
+    let mut changes = fixture.records.changes();
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");
     assert_eq!(old_promise(&reread(&fixture, "c").await, "work", "coder", "template/pr").state, PromiseState::Submitted);
-    assert_eq!(changes.try_recv().expect("a change"), convoy.name, "followers hear of the engine edge");
+    let told = RecordChange::Changed { name: convoy.name, home: fixture.convoys.home().to_owned() };
+    assert_eq!(changes.recv().await.expect("a change"), told, "followers hear of the engine edge");
 }
 
 // Behaviour (#3587 layer 8): a reader at another home sees a replicated convoy's promises from
@@ -757,7 +760,7 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     let name = "project:fleet/convoy:governor";
     let workflow = bootstrapped(vec![("work", vec![governor])]);
     let mut standing = convoy(name, ConvoySpec { role: "governor".into(), ..spec() }, workflow);
-    Arc::make_mut(&mut standing.admission).provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+    standing.admission_mut().expect("started").provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
     assert_eq!(convoy_map::address(&standing).unwrap().as_str(), name);
     let first = admit(&fixture, &standing).await.expect("admitted");
     assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties.len(), 1);

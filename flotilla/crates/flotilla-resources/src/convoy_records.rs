@@ -11,11 +11,12 @@
 //! starts again from observation. Readers at other homes see none of it.
 
 use crate::lifecycle_reads::RecordChange;
+use rigging_alloc::held::{Figure, HeapBytes, Tree, TreeSet};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
     },
 };
 
@@ -26,9 +27,11 @@ use crate::convoy::{
     engine::split_launch,
     promises,
     view::{self, ConvoyFacts, CrewReading, Ended, VesselReading},
-    ConvoyAttention, ConvoySpec, CrewWorkPhase, CrewWorkState, DiscoveredSubject, NudgeObligation, StalledCondition, TurnDeliveryStatus,
-    WorkCompletionAuthority, WorkPhase, WorkState,
+    BoundChangeRequest, ConvoyAttention, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, CrewWorkPhase, CrewWorkState, DeclaredSubject,
+    DiscoveredSubject, NudgeObligation, StalledCondition, TurnDeliveryStatus, WorkCompletionAuthority, WorkPhase, WorkState,
+    WorkflowSnapshot,
 };
+use flotilla_protocol::{PlacementDecision, PrincipalRef};
 
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,9 +109,15 @@ pub struct ConvoyRecord {
     pub launch: u64,
     /// The project it belongs to, by name.
     pub project: String,
-    pub workflow_ref: String,
-    /// What admission froze, shared with the engine record it was read from.
-    pub admission: Arc<AdmissionDocument>,
+    /// The workflow its crew runs; none while its crew has not started.
+    pub workflow_ref: Option<String>,
+    /// What admission froze, shared with the engine record it was read from. None for a standing
+    /// role's convoy whose crew has not started (#5633): it has no vessel, seat, repository or
+    /// subject yet, which [`Self::workflow`] and the accessors beside it say.
+    pub admission: Option<Arc<AdmissionDocument>>,
+    /// The role stored with it; none for a launch admitted before its role was stored, whose
+    /// admission names it ([`Self::role`]).
+    pub stored_role: Option<String>,
     /// When it was admitted: its creation's log time.
     pub admitted_at: DateTime<Utc>,
     /// That it ended, and how and when where held here; none while it is open.
@@ -145,7 +154,7 @@ pub struct UnreadableLaunch {
     pub project: String,
     /// The role it holds, where its admission reads.
     pub role: Option<String>,
-    pub workflow_ref: String,
+    pub workflow_ref: Option<String>,
     /// When it was created: its record's creation time.
     pub created_at: DateTime<Utc>,
     /// Whether it retired, where that reads: no listing holds one that did.
@@ -201,7 +210,7 @@ pub struct WorkFacts {
 }
 
 /// What the convoy's home observes of one crew member, in memory.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, HeapBytes)]
 pub struct CrewNotes {
     pub task_assigned: bool,
     pub pending_follow_up: Option<flotilla_protocol::ResourceRef>,
@@ -212,9 +221,12 @@ pub struct CrewNotes {
     pub stall_report: Option<String>,
 }
 
+/// What seats wait for, as a person reads it, by work, then role.
+pub type Waiting = BTreeMap<String, BTreeMap<String, String>>;
+
 /// What the convoy's home observes of one launch, in memory (owner's ruling: local observations
 /// stay local, #3108). Traced where each changes; empty after a restart.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, HeapBytes)]
 pub struct ConvoyNotes {
     pub attention: Option<ConvoyAttention>,
     /// Turn delivery's failures and episodes, by source.
@@ -225,6 +237,9 @@ pub struct ConvoyNotes {
     /// about it ([`SeatRecord::stalled`]); what the judge saw and how far it has escalated is the
     /// home's own.
     pub stalls: crate::Stalls,
+    /// What each seat left idle waits for that will give it its next turn, by work, then role: its
+    /// change request's checks, or a person's reply. Such a seat is not stalled (#5617).
+    pub waiting: Waiting,
     /// When the home last scanned the convoy's branches for subjects, which paces the next scan.
     pub branch_subject_scan_at: Option<DateTime<Utc>>,
     pub branch_subject_scan_error: Option<String>,
@@ -242,6 +257,19 @@ impl ConvoyNotes {
     /// The launch waits for capacity on a host its placement chose.
     pub fn waits_for_capacity(&self) -> bool {
         self.stalls.about(None).is_some_and(|stall| stall.cause == Some(crate::StallCause::Capacity))
+    }
+
+    /// What seat `(work, role)` waits for: what the stall judge found, or, once it declared a stall
+    /// that is with a person, that person's ruling on what it reported.
+    pub fn waiting_for(&self, work: &str, role: &str) -> Option<String> {
+        let with_person = || {
+            let stall = self.stalls.about(Some((work, role)))?;
+            let told =
+                stall.source == crate::StallEvidenceSource::Crew && stall.rung == crate::StallRung::Operator && stall.supervisor.is_none();
+            let report = self.crew.get(work)?.get(role)?.stall_report.as_ref();
+            told.then(|| format!("a person: {}", report.unwrap_or(&stall.evidence)))
+        };
+        self.waiting.get(work).and_then(|roles| roles.get(role)).cloned().or_else(with_person)
     }
 
     /// The launch's delivery is held on a crew turn not yet delivered.
@@ -274,9 +302,10 @@ impl ConvoyRecord {
             launch_of: of.to_owned(),
             launch,
             project: spec.project_ref,
-            workflow_ref: spec.workflow_ref,
+            workflow_ref: Some(spec.workflow_ref),
+            stored_role: None,
             promises: promises::admitted_promises(&admission.workflow_snapshot, &spec.promises, ensured),
-            admission: Arc::new(admission),
+            admission: Some(Arc::new(admission)),
             admitted_at: at,
             ended: None,
             retired: false,
@@ -291,7 +320,86 @@ impl ConvoyRecord {
 
     /// The ensure it was admitted or adopted under, by name.
     pub fn ensured_from(&self) -> Option<&str> {
-        self.admission.provenance.get(crate::ENSURED_FROM_ANNOTATION).map(String::as_str)
+        self.provenance(crate::ENSURED_FROM_ANNOTATION)
+    }
+
+    /// What admission recorded with it under annotation `key`.
+    pub fn provenance(&self, key: &str) -> Option<&str> {
+        self.admission.as_deref()?.provenance.get(key).map(String::as_str)
+    }
+
+    /// Whether its crew has started: a standing role's convoy opens before its crew can be worked
+    /// out (#5633).
+    pub fn started(&self) -> bool {
+        self.admission.is_some()
+    }
+
+    /// The workflow admission froze for it: an empty one while its crew has not started.
+    pub fn workflow(&self) -> &WorkflowSnapshot {
+        static NOT_STARTED: OnceLock<WorkflowSnapshot> = OnceLock::new();
+        self.admission
+            .as_deref()
+            .map_or_else(|| NOT_STARTED.get_or_init(WorkflowSnapshot::default), |admission| &admission.workflow_snapshot)
+    }
+
+    /// The repositories admission resolved for it.
+    pub fn repositories(&self) -> &[ConvoyRepositorySpec] {
+        self.admission.as_deref().map_or(&[], |admission| &admission.repositories)
+    }
+
+    /// The subjects its admission declared, carried issues and a bound change request among them.
+    pub fn declared_subjects(&self) -> &[DeclaredSubject] {
+        self.admission.as_deref().map_or(&[], |admission| &admission.subjects)
+    }
+
+    /// The issues admission carried.
+    pub fn issues(&self) -> impl Iterator<Item = &ConvoyIssue> {
+        self.admission.as_deref().into_iter().flat_map(AdmissionDocument::issues)
+    }
+
+    /// The change request admission bound.
+    pub fn change_request(&self) -> Option<&BoundChangeRequest> {
+        self.admission.as_deref()?.change_request()
+    }
+
+    /// The branch its crew works on, as its admission names it.
+    pub fn branch(&self) -> Option<&str> {
+        self.admission.as_deref()?.r#ref.as_deref()
+    }
+
+    /// Where admission placed its vessels, when it pinned them.
+    pub fn placement(&self) -> Option<&PlacementDecision> {
+        self.admission.as_deref()?.placement_decision.as_ref()
+    }
+
+    /// The checkouts its admission adopted, by repository.
+    pub fn adopted_checkouts(&self) -> &BTreeMap<crate::RepositoryKey, String> {
+        static NONE: BTreeMap<crate::RepositoryKey, String> = BTreeMap::new();
+        self.admission.as_deref().map_or(&NONE, |admission| &admission.adopted_checkout_refs)
+    }
+
+    /// The project and role it stands for; none for a finite convoy.
+    pub fn standing_role(&self) -> Option<(&str, &str)> {
+        match self.admission.as_deref() {
+            Some(admission) => admission.ensure_admission.as_ref().map(|ensure| (ensure.project_ref.as_str(), ensure.role.as_str())),
+            None => Some((&self.project, self.role())),
+        }
+    }
+
+    /// Who asked for it, where admission recorded it.
+    pub fn dispatching_principal(&self) -> Option<&PrincipalRef> {
+        self.admission.as_deref()?.dispatching_principal_ref.as_ref()
+    }
+
+    /// The name what waits on its dispatcher is sent to: who asked for it, else nobody's name,
+    /// which reaches the operator role.
+    pub fn dispatcher_name(&self) -> &str {
+        self.dispatching_principal().map_or(PrincipalRef::IMPLICIT_NAME, |principal| &principal.name)
+    }
+
+    /// The document its crew was admitted with, to change before it is written.
+    pub fn admission_mut(&mut self) -> Option<&mut AdmissionDocument> {
+        self.admission.as_mut().map(Arc::make_mut)
     }
 
     /// What people call it: its title, else its name.
@@ -299,9 +407,9 @@ impl ConvoyRecord {
         self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
     }
 
-    /// Whether this is a standing role's convoy.
+    /// Whether this is a standing role's convoy: only one opens before its crew starts.
     pub fn standing(&self) -> bool {
-        self.admission.ensure_admission.is_some()
+        self.admission.as_ref().is_none_or(|admission| admission.ensure_admission.is_some())
     }
 
     /// The relaunches counted for work `work`: the most any of its seats counts (#4957).
@@ -337,7 +445,10 @@ impl ConvoyRecord {
 
     /// The role it was admitted for.
     pub fn role(&self) -> &str {
-        self.admission.ensure_admission.as_ref().map_or(self.admission.role.as_str(), |ensure| ensure.role.as_str())
+        match &self.admission {
+            Some(admission) => admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()),
+            None => self.stored_role.as_deref().unwrap_or_default(),
+        }
     }
 
     /// The seats `(work, role)` at work: each whose session is `live` and that is wanted running.
@@ -349,8 +460,7 @@ impl ConvoyRecord {
     /// once its task is delivered (`notes`, at the launch's home).
     pub fn wanted_running(&self, work: &str, role: &str, notes: Option<&ConvoyNotes>) -> bool {
         let eager = self
-            .admission
-            .workflow_snapshot
+            .workflow()
             .vessels
             .iter()
             .find(|vessel| vessel.name == work)
@@ -362,7 +472,7 @@ impl ConvoyRecord {
     /// [`Self::derive`] derives it. Its home's notes and its live sessions are left out: they
     /// never make a phase terminal.
     pub fn is_terminal(&self, launches: &[crate::vessel_records::VesselRecord]) -> bool {
-        let snapshot = &self.admission.workflow_snapshot;
+        let snapshot = self.workflow();
         let vessels = snapshot
             .vessels
             .iter()
@@ -382,6 +492,9 @@ impl ConvoyRecord {
 
     /// A view's message for a launch that ended where how it ended is not held here.
     pub const END_NOT_HELD: &'static str = "retired; the log entry of how it ended is not held here";
+
+    /// A view's message for an open convoy whose crew has not started (#5633).
+    pub const NOT_STARTED: &'static str = "not started";
 
     fn end(&self) -> Option<Ended> {
         self.ended.as_ref().map(|ending| match ending {
@@ -448,7 +561,7 @@ impl ConvoyRecord {
     pub fn derive(&self, joins: &ConvoyJoins<'_>) -> view::ConvoyReading {
         let vessels = joins.works.iter().map(|(work, facts)| (work.clone(), facts.reading)).collect();
         let crew = self.crew_readings(joins.working, joins.notes);
-        let snapshot = &self.admission.workflow_snapshot;
+        let snapshot = self.workflow();
         view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &crew, standing: self.standing() })
     }
 
@@ -539,6 +652,58 @@ pub fn several_projects<P: AsRef<str>>(name: &str, projects: impl IntoIterator<I
     format!("convoy `{name}` is held in several projects; name one: {}", candidates.join(", "))
 }
 
+/// Whether a convoy is over, as far as its own record and its vessels' say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// It ended.
+    Ended,
+    /// It is open, and nothing of it failed.
+    Open,
+    /// It is open, and a seat or a work's vessel of it failed or may have: it is over as its works'
+    /// phases say, which read its crew's sessions too ([`crate::convoy_reads::is_over`]).
+    AsItsWorksRead,
+}
+
+/// A convoy as a listing tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedConvoy {
+    pub name: String,
+    pub home: String,
+    /// `None` when its record does not read.
+    pub read: Option<ListedRecord>,
+}
+
+/// What a listing tells of a convoy whose record reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedRecord {
+    /// Whether it has not ended.
+    pub open: bool,
+    pub project: String,
+    pub title: Option<String>,
+    /// The address of the session that started it, when one did.
+    pub started_by: Option<String>,
+}
+
+impl ListedConvoy {
+    /// What people call it: its title, else its name.
+    pub fn called(&self) -> &str {
+        let title = self.read.as_ref().and_then(|read| read.title.as_deref());
+        title.filter(|title| !title.is_empty()).unwrap_or(&self.name)
+    }
+}
+
+impl From<&ConvoyRecord> for ListedConvoy {
+    fn from(record: &ConvoyRecord) -> Self {
+        let read = ListedRecord {
+            open: record.ended.is_none(),
+            project: record.project.clone(),
+            title: record.title.clone(),
+            started_by: record.started_by.as_ref().map(|starter| starter.session.clone()),
+        };
+        Self { name: record.name.clone(), home: record.home.clone(), read: Some(read) }
+    }
+}
+
 /// The convoys' records at this home and the replicas of other homes', with this home's notes.
 pub trait ConvoyRecords: Send + Sync {
     /// The stored kinds these launches are read from: a log entry of any other kind changes none.
@@ -553,6 +718,13 @@ pub trait ConvoyRecords: Send + Sync {
     fn named(&self, name: &str, home: Option<&str>) -> Result<ConvoyListing, String> {
         Ok(ConvoyListing { records: self.get(name, home)?.into_iter().collect(), unreadable: Vec::new() })
     }
+    /// What a listing tells of launch `name` at each home that holds it, retired or not: what a
+    /// reader that needs no whole record asks. The default tells [`ConvoyRecords::named`]'s.
+    fn copies(&self, name: &str) -> Result<Vec<ListedConvoy>, String> {
+        let ConvoyListing { records, unreadable } = self.named(name, None)?;
+        let unread = unreadable.into_iter().map(|launch| ListedConvoy { name: launch.name, home: launch.home, read: None });
+        Ok(records.iter().map(ListedConvoy::from).chain(unread).collect())
+    }
     /// Whether launch `name` homed at `home` was archived: its record is gone, and its home's
     /// archive left its tombstone. A launch never read here, or whose replica is missing, was not.
     /// A port that keeps no archive has archived none.
@@ -564,6 +736,22 @@ pub trait ConvoyRecords: Send + Sync {
     /// What holds launch `name` held at `home`, or at this home when `None`, from retiring; none
     /// when no such launch is held.
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String>;
+    /// Whether launch `name` is over, and the home whose copy says so: this home's, else the
+    /// lexically first that holds one; `None` when none does. `Err` when that copy's state does not
+    /// read.
+    fn over(&self, name: &str) -> Result<Option<(String, Over)>, String>;
+    /// Whether this home holds a vessel: a launch of a work here, its newest, neither released nor,
+    /// having ended otherwise, of a convoy that is over. One that does not read counts: it is
+    /// there, and its crew may be at work. `works_over` says whether the open convoy of that name and
+    /// home is over, where [`Over::AsItsWorksRead`] leaves that to it.
+    fn holds_vessel(&self, works_over: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String>;
+    /// Every launch at every home this store holds that has not retired, by home then name: what a
+    /// reader that needs no whole record lists. The default tells [`ConvoyRecords::every`]'s.
+    fn unretired(&self) -> Result<Vec<ListedConvoy>, String> {
+        let ConvoyListing { records, unreadable } = self.every()?;
+        let unread = unreadable.into_iter().map(|launch| ListedConvoy { name: launch.name, home: launch.home, read: None });
+        Ok(records.iter().map(ListedConvoy::from).chain(unread).collect())
+    }
     /// The newest launch, at any home this store holds and retired or not, that holds `role` in
     /// `project`, or in whichever one project holds it when `None`: what a plain name names once
     /// no live or unretired launch answers for it. `Err` ([`several_projects`]) when `project` is
@@ -602,6 +790,13 @@ pub trait ConvoyRecords: Send + Sync {
         listing
             .records
             .retain(|record| record.subjects.iter().any(|linked| linked.subject == subject) || record.unlinked.contains(&subject));
+        Ok(listing)
+    }
+    /// Every home's launches that have not ended; one that cannot be read is listed as unreadable.
+    /// The default filters [`ConvoyRecords::every`].
+    fn open(&self) -> Result<ConvoyListing, String> {
+        let mut listing = self.every()?;
+        listing.records.retain(|record| record.ended.is_none());
         Ok(listing)
     }
     /// Every home's launches in `project` that have not ended, read through the kind's
@@ -644,8 +839,9 @@ pub trait ConvoyRecords: Send + Sync {
 /// This home's notes on its launches, in memory.
 #[derive(Debug)]
 pub struct ConvoyMemory {
-    notes: Mutex<BTreeMap<String, ConvoyNotes>>,
+    notes: Mutex<Tree<String, ConvoyNotes>>,
     changes: tokio::sync::broadcast::Sender<String>,
+    _changes_held: rigging_alloc::held::Claim,
     /// Which launches' notes changed, and how many times, since this home started: told and
     /// counted together.
     changed: Mutex<crate::engine_records::UnloggedJournal>,
@@ -654,30 +850,40 @@ pub struct ConvoyMemory {
     /// The evidence records each launch's last pass read: a change of one wakes only the
     /// launches that read it. Kept apart from the notes, which readers see.
     evidence: Mutex<EvidenceReads>,
+    /// What `notes`, `changed` and `evidence` hold, one figure each.
+    held: [Arc<Figure>; 3],
 }
+
+/// How many notes a slow follower may fall behind by. One that lags reads every convoy again, and as
+/// sixty convoys start at once the slowest is this far behind.
+const NOTES: usize = 256;
 
 impl Default for ConvoyMemory {
     fn default() -> Self {
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("convoy note changes being told", || tokio::sync::broadcast::channel(NOTES).0);
         Self {
             notes: Mutex::default(),
-            changes: tokio::sync::broadcast::channel(256).0,
+            changes,
+            _changes_held,
             changed: Mutex::default(),
             unreadable: AtomicU64::new(0),
             evidence: Mutex::default(),
+            held: ["convoy notes", "convoy note changes", "convoy evidence reads"].map(Figure::new),
         }
     }
 }
 
 /// Which records each launch's last pass read, by kind and record name, both ways round: the
 /// evidence its promises are observed from and the hosts it waits on for capacity.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, HeapBytes)]
 struct EvidenceReads {
     /// What each launch's last completed pass noted; an empty set is a pass that read none.
-    by_launch: BTreeMap<(String, &'static str), BTreeSet<String>>,
-    by_record: BTreeMap<(&'static str, String), BTreeSet<String>>,
+    by_launch: Tree<(String, &'static str), BTreeSet<String>>,
+    by_record: Tree<(&'static str, String), TreeSet<String>>,
     /// The launches reading every record of a kind: no pass of theirs has noted what it reads,
     /// so any change of the kind wakes them. Each holds the names noted before its first read.
-    every: BTreeMap<(String, &'static str), BTreeSet<String>>,
+    every: Tree<(String, &'static str), BTreeSet<String>>,
 }
 
 impl EvidenceReads {
@@ -686,15 +892,16 @@ impl EvidenceReads {
         let before = self.by_launch.remove(&(name.to_owned(), kind)).unwrap_or_default();
         for record in before.difference(&records) {
             let key = (kind, record.clone());
-            if let Some(launches) = self.by_record.get_mut(&key) {
+            let left = self.by_record.change(&key, |launches| {
                 launches.remove(name);
-                if launches.is_empty() {
-                    self.by_record.remove(&key);
-                }
+                launches.len()
+            });
+            if left == Some(0) {
+                self.by_record.remove(&key);
             }
         }
         for record in records.difference(&before) {
-            self.by_record.entry((kind, record.clone())).or_default().insert(name.to_owned());
+            self.by_record.change_or_new((kind, record.clone()), |launches| launches.insert(name.to_owned()));
         }
         self.by_launch.insert((name.to_owned(), kind), records);
     }
@@ -740,6 +947,7 @@ impl ConvoyMemory {
         // No follower is no reason to fail: one may subscribe later.
         drop(self.changes.send(name.to_owned()));
         changed.record([name.to_owned()]);
+        self.held[1].set(changed.heap_bytes(), changed.len());
     }
 
     /// The launches with a crew member's follow-up pending, read from the notes alone.
@@ -761,16 +969,19 @@ impl ConvoyMemory {
     /// is traced, as the only record of it.
     pub fn update<T>(&self, name: &str, change: impl FnOnce(&mut ConvoyNotes) -> T) -> (T, bool) {
         let mut held = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
-        let notes = held.entry(name.to_owned()).or_default();
-        let before = notes.clone();
-        let output = change(notes);
-        let changed = *notes != before;
-        if changed {
-            tracing::info!(convoy = %name, notes = ?notes, "convoy notes changed");
-        }
-        if *notes == ConvoyNotes::default() {
+        let (output, changed, empty) = held.change_or_new(name.to_owned(), |notes| {
+            let before = notes.clone();
+            let output = change(notes);
+            let changed = *notes != before;
+            if changed {
+                tracing::info!(convoy = %name, notes = ?notes, "convoy notes changed");
+            }
+            (output, changed, *notes == ConvoyNotes::default())
+        });
+        if empty {
             held.remove(name);
         }
+        self.held[0].set(held.heap_bytes(), held.len());
         drop(held);
         if changed {
             self.noted(name);
@@ -795,7 +1006,9 @@ impl ConvoyMemory {
     /// capacity wait notes its Hosts by every reference a change may name them by: placement's,
     /// the canonical id and the display name.
     pub fn note_evidence(&self, name: &str, kind: &'static str, records: BTreeSet<String>) {
-        self.evidence.lock().unwrap_or_else(PoisonError::into_inner).replace(name, kind, records);
+        let mut held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
+        held.replace(name, kind, records);
+        self.reckon_evidence(&held);
     }
 
     /// Notes, before a pass's first read that may fail, the `kind` records it names without
@@ -805,14 +1018,16 @@ impl ConvoyMemory {
     pub fn note_evidence_unread(&self, name: &str, kind: &'static str, records: BTreeSet<String>) {
         let mut held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
         let EvidenceReads { by_launch, by_record, every } = &mut *held;
-        let Some(noted) = by_launch.get_mut(&(name.to_owned(), kind)) else {
-            every.insert((name.to_owned(), kind), records);
-            return;
-        };
-        for record in records {
-            by_record.entry((kind, record.clone())).or_default().insert(name.to_owned());
-            noted.insert(record);
+        let key = (name.to_owned(), kind);
+        if by_launch.contains_key(&key) {
+            for record in &records {
+                by_record.change_or_new((kind, record.clone()), |launches| launches.insert(name.to_owned()));
+            }
+            by_launch.change(&key, |noted| noted.extend(records));
+        } else {
+            every.insert(key, records);
         }
+        self.reckon_evidence(&held);
     }
 
     /// Ends a pass that completed without noting its `kind` reads: a launch still reading every
@@ -821,7 +1036,12 @@ impl ConvoyMemory {
         let mut held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(records) = held.every.remove(&(name.to_owned(), kind)) {
             held.replace(name, kind, records);
+            self.reckon_evidence(&held);
         }
+    }
+
+    fn reckon_evidence(&self, held: &EvidenceReads) {
+        self.held[2].set(held.heap_bytes(), held.by_launch.len() + held.every.len());
     }
 
     /// Drops what launch `name` reads, once it has ended and reads nothing.
@@ -832,13 +1052,14 @@ impl ConvoyMemory {
             held.replace(name, kind, BTreeSet::new());
             held.by_launch.remove(&(name.to_owned(), kind));
         }
+        self.reckon_evidence(&held);
     }
 
     /// The launches whose last pass read the `kind` record `record`, and those reading every
     /// `kind` record.
     pub fn reading(&self, kind: &'static str, record: &str) -> Vec<String> {
         let held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
-        let named = held.by_record.get(&(kind, record.to_owned())).into_iter().flatten();
+        let named = held.by_record.get(&(kind, record.to_owned())).into_iter().flat_map(|launches| launches.iter());
         let every = held.every.keys().filter(|(_, read)| *read == kind).map(|(name, _)| name);
         named.chain(every).cloned().collect::<BTreeSet<_>>().into_iter().collect()
     }
@@ -853,7 +1074,13 @@ impl ConvoyMemory {
 
     /// Drops the notes on launch `name`, once it has ended and its home no longer judges it.
     pub fn forget(&self, name: &str) {
-        if self.notes.lock().unwrap_or_else(PoisonError::into_inner).remove(name).is_some() {
+        let forgotten = {
+            let mut held = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
+            let forgotten = held.remove(name).is_some();
+            self.held[0].set(held.heap_bytes(), held.len());
+            forgotten
+        };
+        if forgotten {
             self.noted(name);
         }
     }

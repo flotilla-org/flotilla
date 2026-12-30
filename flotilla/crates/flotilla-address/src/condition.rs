@@ -10,12 +10,13 @@
 
 use std::{fmt, str::FromStr};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{lenient::resolve, Address, Error, ForgeLookup};
 
 /// A comparison operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, HeapBytes)]
 pub enum Operator {
     Equal,
     NotEqual,
@@ -64,7 +65,7 @@ impl FromStr for Operator {
 /// A path into the addressed thing's fields: `.status.phase`,
 /// `.labels."good first issue"`. The empty path, printed `.`, is the thing
 /// itself.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, HeapBytes)]
 pub struct FieldPath(Vec<String>);
 
 impl FieldPath {
@@ -102,7 +103,7 @@ impl FromStr for FieldPath {
 }
 
 /// A condition: the addressed thing's field compared with a literal.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, HeapBytes)]
 pub struct Condition {
     pub address: Address,
     pub path: FieldPath,
@@ -144,7 +145,7 @@ impl FromStr for Condition {
 
 /// A template's subject: a variable bound when the template is instantiated,
 /// with optional arguments: `$cr`, `$artifact(reviewer,review-round,head)`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, HeapBytes)]
 pub struct Variable {
     name: String,
     arguments: Vec<String>,
@@ -190,7 +191,7 @@ impl fmt::Display for Variable {
 }
 
 /// A condition with a variable in place of its address.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, HeapBytes)]
 pub struct Template {
     pub subject: Variable,
     pub path: FieldPath,

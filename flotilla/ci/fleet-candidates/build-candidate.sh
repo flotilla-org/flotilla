@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source "$(dirname "${BASH_SOURCE[0]}")/cleat-toolchain.sh"
-source "$(dirname "${BASH_SOURCE[0]}")/zig-package-mirror.sh"
-source "$(dirname "${BASH_SOURCE[0]}")/reproducible-paths.sh"
+# Build a fleet candidate from one tree commit with Buck2 (ci/fleet-candidates/README.md).
+# It builds commits that have Buck's release settings (#5004). For an older one, a rollback
+# runs that commit's own copy of this script.
+
+require_sha() {
+  local name="$1"
+  local value="$2"
+  if [[ ${#value} -ne 40 || "$value" == *[!0-9a-fA-F]* ]]; then
+    printf '%s must be an exact 40-character hexadecimal commit: %s\n' "$name" "$value" >&2
+    return 1
+  fi
+  printf '%s' "$value" | tr 'A-F' 'a-f'
+}
 
 fetch_exact() {
   local repository="$1"
@@ -20,7 +30,7 @@ fetch_exact() {
   git -C "$destination" fetch --depth=1 origin "$commit"
   test "$(git -C "$destination" rev-parse FETCH_HEAD)" = "$commit"
   git -C "$destination" checkout --detach --force FETCH_HEAD
-  git -C "$destination" clean -ffdx -e target/ -e .tools/ -e buck-out/
+  git -C "$destination" clean -ffdx -e .tools/ -e buck-out/
 }
 
 sha256_file() {
@@ -42,6 +52,33 @@ read_protocol_version() {
   fi
   printf '%s --version did not report a hosts interface version range: %s\n' "$binary" "$version" >&2
   return 1
+}
+
+# Turns on the shared action cache FLEET_ACTION_CACHE names (grpcs://HOST:PORT) and starts the
+# tree's Buck2 daemon with it, so that the build reuses what earlier candidates built.
+# FLEET_ACTION_CACHE_AUTHORIZATION, an authorization header's value, lets it store what it builds.
+# With no address, or no answer, the build runs without. The staging lane sets no address: it has
+# started a cache of its own (scripts/staging-lane/build-generation).
+start_action_cache() {
+  local tree="$1" cache="$2/cache.sh" said
+  if [[ -z "${FLEET_ACTION_CACHE:-}" ]]; then
+    echo 'FLEET_ACTION_CACHE is not set: building without the shared action cache'
+    return
+  fi
+  if said="$("$cache" remote --address "$FLEET_ACTION_CACHE" --authorization-env FLEET_ACTION_CACHE_AUTHORIZATION \
+      --host --salt "$tree" --salt-file "$tree/rust-toolchain.toml" 2>&1)" \
+      && (cd "$tree" && .tools/bin/buck2 server >/dev/null); then
+    trap "'$cache' stop" EXIT
+    echo "$said"
+    # buck2/timing.py --cache then says what the build stored.
+    [[ "$said" != *', reads and writes, '* ]] || export BUCK2_CACHE_WRITES=true
+  else
+    "$cache" stop
+    (cd "$tree" && .tools/bin/buck2 kill) || true
+    printf '%s\nbuilding without the shared action cache\n' "$said"
+  fi
+  # The daemon has read it; the packages the TypeScript host installs need not.
+  unset FLEET_ACTION_CACHE_AUTHORIZATION
 }
 
 require_node_toolchain() {
@@ -118,23 +155,13 @@ main() {
 flotilla_sha="$(require_sha FLEET_FLOTILLA_SHA "${FLEET_FLOTILLA_SHA:-}")"
 mattpocock_skills_sha="$(require_sha FLEET_MATTPOCOCK_SKILLS_SHA "${FLEET_MATTPOCOCK_SKILLS_SHA:-}")"
 rjw_skills_sha="$(require_sha FLEET_RJW_SKILLS_SHA "${FLEET_RJW_SKILLS_SHA:-}")"
-# Unset selects the lab mirror; an explicit empty value fetches from upstream.
-zig_package_mirror="${FLEET_ZIG_PACKAGE_MIRROR-$FLEET_ZIG_PACKAGE_MIRROR_URL}"
-zig_package_mirror_token="${FLEET_ZIG_PACKAGE_MIRROR_TOKEN:-}"
-unset FLEET_ZIG_PACKAGE_MIRROR_TOKEN
-if [[ -n "$zig_package_mirror" && -z "$zig_package_mirror_token" ]]; then
-  echo 'FLEET_ZIG_PACKAGE_MIRROR_TOKEN must hold a token that reads the Zig package mirror (or set FLEET_ZIG_PACKAGE_MIRROR= to fetch from upstream)' >&2
-  exit 1
-fi
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
     platform="linux-x86_64-gnu2.36"
-    ghostty_library="libghostty-vt.so"
     ;;
   Darwin-arm64)
     platform="darwin-aarch64"
-    ghostty_library="libghostty-vt.dylib"
     ;;
   *)
     printf 'unsupported fleet candidate platform: %s-%s\n' "$(uname -s)" "$(uname -m)" >&2
@@ -151,6 +178,7 @@ fi
 
 source_root="$PWD/sources"
 output_root="$PWD/dist"
+symbols_root="$PWD/symbols"
 bundle_name="fleet-candidate-$platform"
 bundle="$output_root/$bundle_name"
 if [[ "$PWD" == / || "$output_root" != "$PWD/dist" ]]; then
@@ -158,48 +186,16 @@ if [[ "$PWD" == / || "$output_root" != "$PWD/dist" ]]; then
   exit 1
 fi
 
-# FLEET_FLOTILLA_SHA names a commit of flotilla-org/flotilla in either source
-# layout (ci/fleet-candidates/source_layout.py). The checkout lands where this
-# orchestration checkout's own workflow fetched it for the dependency cache:
-# sources/tree from a tree checkout, sources/flotilla from flotilla's own.
-layout_tool="$(dirname "${BASH_SOURCE[0]}")/source_layout.py"
-if python3 "$layout_tool" tree-of "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null; then
-  checkout_root="$source_root/tree"
-else
-  checkout_root="$source_root/flotilla"
+# FLEET_FLOTILLA_SHA names a commit of the flotilla-org/flotilla tree (#4791): this one commit
+# builds every program, Cleat included. The checkout lands where the workflow fetched it.
+tree_root="$source_root/tree"
+fetch_exact https://github.com/flotilla-org/flotilla.git "$flotilla_sha" "$tree_root"
+if ! grep -q '^ghostty_zig_target' "$tree_root/.buckconfig" 2>/dev/null; then
+  printf '%s predates Buck2 release builds (#5004): build it with its own ci/fleet-candidates\n' "$flotilla_sha" >&2
+  exit 1
 fi
-fetch_exact https://github.com/flotilla-org/flotilla.git "$flotilla_sha" "$checkout_root"
-if python3 "$layout_tool" is-tree "$checkout_root"; then
-  # The tree (#4791): this one commit builds every program, Cleat included, in
-  # its one Cargo workspace with its one compiler pin.
-  source_layout=tree
-  tree_root="$checkout_root"
-  # Buck builds a tree commit that has its release configuration (#5004); Cargo
-  # builds an older one, which a rollback can still name.
-  builder=cargo
-  if grep -q '^ghostty_zig_target' "$tree_root/.buckconfig" 2>/dev/null; then
-    builder=buck
-  fi
-  flotilla_root="$tree_root/flotilla"
-  cleat_root="$tree_root/cleat"
-  drydock_root="$tree_root/drydock"
-  rust_pin_file="$tree_root/rust-toolchain.toml"
-  if [[ -n "${FLEET_CLEAT_SHA:-}" && "${FLEET_CLEAT_SHA,,}" != "$flotilla_sha" ]]; then
-    printf 'cleat pin %s refused: tree commit %s builds its own cleat\n' "$FLEET_CLEAT_SHA" "$flotilla_sha" >&2
-    exit 1
-  fi
-  cleat_sha="$flotilla_sha"
-else
-  # Flotilla's own repository: Cleat comes from flotilla-org/cleat.
-  source_layout=repository
-  builder=cargo
-  flotilla_root="$checkout_root"
-  cleat_root="$source_root/cleat"
-  rust_pin_file="$flotilla_root/rust-toolchain.toml"
-  # An empty pin selects the Cleat this Flotilla revision declares; an older one is refused.
-  cleat_sha="$(python3 "$(dirname "${BASH_SOURCE[0]}")/cleat_pairing.py" "$flotilla_root" "${FLEET_CLEAT_SHA:-}")"
-  fetch_exact https://github.com/flotilla-org/cleat.git "$cleat_sha" "$cleat_root"
-fi
+flotilla_root="$tree_root/flotilla"
+rust_pin_file="$tree_root/rust-toolchain.toml"
 # Both platforms build with the selected Flotilla revision's compiler.
 source "$(dirname "${BASH_SOURCE[0]}")/../toolchain/pin.sh"
 rust_toolchain="$(read_rust_pin "$rust_pin_file")"
@@ -215,44 +211,21 @@ assert_rust_pin "$rust_pin_file"
 tools_image=
 release_agent="$PWD/release-agent"
 rm -rf "$release_agent"
-if [[ "$platform" == linux-* && "$source_layout" == tree ]]; then
+if [[ "$platform" == linux-* ]]; then
   tools_image="$(python3 "$(dirname "${BASH_SOURCE[0]}")/release_agent.py" --tree "$tree_root" --commit "$flotilla_sha" \
     --repository https://github.com/flotilla-org/flotilla.git --output "$release_agent")"
 fi
-if [[ "$builder" == buck ]]; then
-  # Buck's outputs, copied under Cargo's names; Buck runs every action in the
-  # tree with relative paths, so no builder path needs remapping.
-  target_dir="$PWD/buck-release"
-  # Zig and Ghostty's packages are Buck's pinned downloads (cleat/ghostty/BUCK),
-  # checked by digest.
-  zig_package_mirror=
-else
-metadata="$(cd "$flotilla_root" && cargo metadata --locked --no-deps --format-version 1)"
-if [[ "$source_layout" == tree ]]; then
-  # One Cargo workspace: its target directory (CARGO_TARGET_DIR when set) holds
-  # every program's binaries. Absolute, so every build below shares it
-  # whichever directory it runs from.
-  target_dir="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])' <<<"$metadata")"
-  export CARGO_TARGET_DIR="$target_dir"
-else
-  target_dir="$flotilla_root/target"
-fi
-# Every build below embeds fixed paths rather than this builder's (reproducible-paths.sh).
-RUSTFLAGS="$(fleet_remap_rustflags "$source_root" "$target_dir")"
-export RUSTFLAGS
-zig_version="$(read_cleat_toolchain_value "$cleat_root/tools/ghostty-toolchain.toml" zig version)"
-test "$(zig version)" = "$zig_version"
-fi
+# Buck's outputs, named as the programs are. Buck runs every action in the tree with relative
+# paths, so two builders' binaries of one commit are the same (S4).
+target_dir="$PWD/buck-release"
 
-rm -rf "$output_root"
+rm -rf "$output_root" "$symbols_root"
 mkdir -p "$bundle/bin" "$bundle/lib"
 
 skills_bundle="$bundle/share/flotilla/skills"
 mkdir -p "$skills_bundle"
 FLEET_SKILLS_BUNDLE="$skills_bundle" \
   FLEET_FLOTILLA_SHA="$flotilla_sha" \
-  FLEET_CLEAT_SHA="$cleat_sha" \
-  FLEET_SOURCE_LAYOUT="$source_layout" \
   FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock_skills_sha" \
   FLEET_RJW_SKILLS_SHA="$rjw_skills_sha" \
   python3 - <<'PY'
@@ -261,11 +234,9 @@ import os
 from pathlib import Path
 
 bundle = Path(os.environ["FLEET_SKILLS_BUNDLE"])
-# In the tree (#4791) Cleat's and Flotilla's skills both come from the tree
-# commit, each from its own project directory. `moved_from` keeps authorizing
-# the skills convoys froze before the move, at their old repository and path
-# (shim `skill-source-moved-from`, #4847).
-tree = os.environ["FLEET_SOURCE_LAYOUT"] == "tree"
+# Cleat's and Flotilla's skills both come from the tree commit, each from its own project
+# directory. `moved_from` keeps authorizing the skills convoys froze before the move to the
+# tree (#4791), at their old repository and path (shim `skill-source-moved-from`, #4847).
 # Supply side only: the manifest pins sources. Per-crew skill requirements are
 # demand declarations (flotilla-org/flotilla#1790), never a list baked into a
 # generation.
@@ -286,20 +257,16 @@ manifest = {
         {
             "name": "cleat",
             "repository": "https://github.com/flotilla-org/flotilla.git",
-            "revision": os.environ["FLEET_CLEAT_SHA"],
+            "revision": os.environ["FLEET_FLOTILLA_SHA"],
             "paths": ["cleat/skills"],
             "moved_from": [{"repository": "https://github.com/flotilla-org/cleat.git", "paths": ["skills"]}],
-        } if tree else {
-            "name": "cleat",
-            "repository": "https://github.com/flotilla-org/cleat.git",
-            "revision": os.environ["FLEET_CLEAT_SHA"],
         },
         {
             "name": "flotilla",
             "repository": "https://github.com/flotilla-org/flotilla.git",
             "revision": os.environ["FLEET_FLOTILLA_SHA"],
-            "paths": ["flotilla/skills" if tree else "skills"],
-            **({"moved_from": [{"repository": "https://github.com/flotilla-org/flotilla.git", "paths": ["skills"]}]} if tree else {}),
+            "paths": ["flotilla/skills"],
+            "moved_from": [{"repository": "https://github.com/flotilla-org/flotilla.git", "paths": ["skills"]}],
         },
     ],
 }
@@ -320,39 +287,36 @@ python3 "$(dirname "$0")/generation_validation.py" codex-home "$codex_home_bundl
 # The siblings `flotilla` hands commands to (#4249): its allowlist, read from the source, less any
 # whose crate has not landed yet (no `flotilla-<command>` binary in the workspace).
 siblings=()
-if [[ "$builder" == buck ]]; then
-  buck_binaries="$(cd "$tree_root" && buck2/fetch-tools.sh >/dev/null && .tools/bin/buck2 uquery 'kind(rust_binary, //flotilla:)')"
-fi
-has_sibling_binary() {
-  if [[ "$builder" == buck ]]; then
-    grep -Fxq "root//flotilla:flotilla-$1-bin-flotilla-$1" <<<"$buck_binaries"
-  else
-    python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {t["name"] for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "bin" in t["kind"]})' "flotilla-$1" <<<"$metadata"
-  fi
-}
+buck2_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../buck2" && pwd)"
+build_started="$(date +%s)"
+(cd "$tree_root" && buck2/fetch-tools.sh >/dev/null)
+start_action_cache "$tree_root" "$buck2_scripts"
+buck_binaries="$(cd "$tree_root" && .tools/bin/buck2 uquery 'kind(rust_binary, //flotilla:)')"
 while IFS= read -r sibling; do
-  if has_sibling_binary "$sibling"; then
+  if grep -Fxq "root//flotilla:flotilla-$sibling-bin-flotilla-$sibling" <<<"$buck_binaries"; then
     siblings+=("$sibling")
   else
     printf 'skipping sibling flotilla-%s: no such binary in this flotilla revision yet\n' "$sibling" >&2
   fi
 done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" siblings "$flotilla_root/crates/flotilla-client/src/sibling.rs")
 
-if [[ "$builder" == buck ]]; then
+# Cargo's release profile, stamped with the tree commit, which leads the build id
+# (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
+# Clean: fetch_exact checked the commit out with --force and cleaned the checkout.
+buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.tree_dirty=false
+  -c flotilla.incremental=false)
+if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+  # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
+  # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
+  # (stdlib/guest-layers), so it links Ghostty's shared library.
+  # Line tables are for the symbols kept beside the bundle; nothing in it ships them.
+  buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true
+    -c flotilla.line_tables=true)
+fi
+
 (
   cd "$tree_root"
-  # Cargo's release profile, stamped with the tree commit, which leads the build id
-  # (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
-  # Clean: fetch_exact checked the commit out with --force and cleaned the checkout.
-  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.tree_dirty=false
-    -c flotilla.incremental=false)
-  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
-    # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
-    # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
-    # (stdlib/guest-layers), so it links Ghostty's shared library.
-    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true)
-  fi
-  # Each output's Cargo name, beside the target that builds it.
+  # Each output's name, beside the target that builds it.
   outputs=(
     flotilla=//flotilla:flotilla-bin-flotilla
     flotillad=//flotilla:flotillad-bin-flotillad
@@ -373,149 +337,50 @@ if [[ "$builder" == buck ]]; then
   fi
   rm -rf "$target_dir"
   mkdir -p "$target_dir/release"
-  # FLEET_BUCK2_EVENT_LOGS (the staging lane's) keeps each build's Buck event log there, for
-  # buck2/timing.py (#5028): Buck keeps only its last dozen, fewer than this loop runs.
-  for output in "${outputs[@]}"; do
-    .tools/bin/buck2 build "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}" \
-      ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/${output%%=*}.pb.zst"}
-  done
-  .tools/bin/buck2 kill
-  # The TypeScript host comes from the same tree commit.
-  build_typescript_host "$drydock_root" "$target_dir/drydock-host-typescript"
-)
-drydockd_binary="$target_dir/release/drydockd"
-drydock_host_binary="$target_dir/release/drydock-host"
-tender_binary="$target_dir/release/tender"
-fearnought_binary="$target_dir/release/fearnought"
-cleat_binary="$target_dir/release/cleat"
-cleat_terminfo="$target_dir/release/terminfo"
-elif [[ "$source_layout" == tree ]]; then
-(
-  cd "$tree_root"
-  export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
-  # The checkout is one commit deep: the build names the tree commit it compiles (#4859), which
-  # the stdlib fearnought layer fetches, rather than reading it from a history it does not have.
-  export FLOTILLA_TREE_COMMIT="$flotilla_sha"
-  cargo build --locked --release -p flotilla --bin flotilla -p flotillad --bin flotillad
-  # Built with the same build id, which `flotilla` hands each one and it checks.
-  for sibling in ${siblings[@]+"${siblings[@]}"}; do
-    cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
-  done
-  # drydockd runs as its own service and finds provider hosts beside itself.
-  # drydock, tender and fearnought are workspace members of the tree, built from this commit.
-  cargo build --locked --release -p drydock --bin drydockd
-  cargo build --locked --release -p drydock-host --bin drydock-host
-  cargo build --locked --release -p tender --bin tender
-  cargo build --locked --release -p fearnought --bin fearnought
-  # The TypeScript host comes from the same tree commit.
-  build_typescript_host "$drydock_root" "$target_dir/drydock-host-typescript"
-  if [[ "$platform" == linux-* ]]; then
-    cargo build --locked --release -p flotilla-cli --bin flotilla-vessel
-    [[ -n "$tools_image" ]] || cargo build --locked --release -p drydock-agent --bin drydock-agent
-  fi
-)
-drydockd_binary="$target_dir/release/drydockd"
-drydock_host_binary="$target_dir/release/drydock-host"
-tender_binary="$target_dir/release/tender"
-fearnought_binary="$target_dir/release/fearnought"
-else
-(
-  cd "$flotilla_root"
-  export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
-  cargo build --locked --release -p flotilla --bin flotilla -p flotillad --bin flotillad
-  # Built with the same build id, which `flotilla` hands each one and it checks.
-  for sibling in ${siblings[@]+"${siblings[@]}"}; do
-    cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
-  done
-  # drydockd runs as its own service and finds provider hosts beside itself.
-  # drydock-host is only a dev-dependency here, which cargo cannot build as a package.
-  # Cargo.toml declares drydock by branch; the lockfile holds the one commit.
-  drydock_rev="$(awk '$0 == "name = \"drydock-host\"" { found = 1 } found && /^source = / { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)"
-  [[ "$drydock_rev" =~ ^[0-9a-f]{40}$ ]]
-  cargo install --locked --force --git https://github.com/flotilla-org/drydock --rev "$drydock_rev" \
-    --root "$flotilla_root/target/drydock-host-install" --bin drydock-host drydock-host
-  cargo install --locked --force --git https://github.com/flotilla-org/drydock --rev "$drydock_rev" \
-    --root "$flotilla_root/target/drydockd-install" --bin drydockd drydock
-  # Tender is built from the rigging revision this flotilla builds against, the one Cargo.lock
-  # holds for every rigging crate; its own lockfile pins the rest.
-  rigging_rev="$(awk '$0 == "name = \"rigging-tls\"" { found = 1 } found && /^source = / { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)"
-  [[ "$rigging_rev" =~ ^[0-9a-f]{40}$ ]]
-  cargo install --locked --force --git https://github.com/flotilla-org/rigging --rev "$rigging_rev" \
-    --root "$flotilla_root/target/tender-install" --bin tender tender
-  # Fearnought is built from the revision this flotilla links, as its image layer is.
-  fearnought_rev="$(awk '$0 == "name = \"fearnought-client\"" { found = 1 } found && /^source = / { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)"
-  [[ "$fearnought_rev" =~ ^[0-9a-f]{40}$ ]]
-  cargo install --locked --force --git https://github.com/flotilla-org/fearnought --rev "$fearnought_rev" \
-    --root "$flotilla_root/target/fearnought-install" --bin fearnought fearnought
-  # The TypeScript host comes from the same drydock revision.
-  fetch_exact https://github.com/flotilla-org/drydock.git "$drydock_rev" "$source_root/drydock"
-  build_typescript_host "$source_root/drydock" "$flotilla_root/target/drydock-host-typescript"
-  if [[ "$platform" == linux-* ]]; then
-    cargo build --locked --release -p flotilla-cli --bin flotilla-vessel
-    cargo build --locked --release -p drydock-agent --bin drydock-agent
-  fi
-)
-drydockd_binary="$flotilla_root/target/drydockd-install/bin/drydockd"
-drydock_host_binary="$flotilla_root/target/drydock-host-install/bin/drydock-host"
-tender_binary="$flotilla_root/target/tender-install/bin/tender"
-fearnought_binary="$flotilla_root/target/fearnought-install/bin/fearnought"
-fi
+  # One build for every output, so that the programs' actions overlap. FLEET_BUCK2_EVENT_LOGS (the
+  # staging lane's) keeps its Buck event log there, for buck2/timing.py (#5028). Under a shared
+  # cache Buck leaves its outputs there unless told to fetch them.
+  "$buck2_scripts/cache_guard.py" .tools/bin/buck2 build "${buck_config[@]}" --materializations all \
+    --build-report "$target_dir/report.json" \
+    ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/candidate.pb.zst"} "${outputs[@]#*=}"
+  python3 - "$target_dir" "${outputs[@]}" <<'PY'
+import json
+import shutil
+import sys
+from pathlib import Path
 
-if [[ "$builder" == cargo ]]; then
-(
-  cd "$cleat_root"
-  # Zig packages come from the lab mirror (see "Zig package mirror" in the
-  # README); the token stays in a header file for the fetch only.
-  scratch="$(mktemp -d)"
-  trap 'rm -rf "$scratch"' EXIT
-  if [[ -n "$zig_package_mirror" ]]; then
-    grep -q 'ZIG_PACKAGE_MIRROR' tools/prepare-ghostty-vt.sh \
-      || { printf 'cleat %s predates the Zig package mirror; dispatch a commit whose cleat has it, or set FLEET_ZIG_PACKAGE_MIRROR= to fetch from upstream\n' "$cleat_sha" >&2; exit 1; }
-    write_zig_package_mirror_header "$zig_package_mirror_token" "$scratch/mirror.header"
-    export ZIG_PACKAGE_MIRROR="$zig_package_mirror" ZIG_PACKAGE_MIRROR_AUTH_HEADER_FILE="$scratch/mirror.header"
-  else
-    echo 'warning: FLEET_ZIG_PACKAGE_MIRROR is empty; Zig packages come from their upstream hosts' >&2
-  fi
-  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
-    # The bundle's glibc and Zig's default Linux version range (5.10 up, checked at run
-    # time), not the builder's running kernel: Zig's native target takes the kernel version
-    # as both minimum and maximum, so the lab's libghostty-vt (6.1 kernel) differed from
-    # feta's (7.3) for the same commit, and a library built on a new kernel assumed it (S4).
-    export CLEAT_GHOSTTY_ZIG_TARGET=x86_64-linux-gnu.2.36
-  fi
-  ./tools/prepare-ghostty-vt.sh
-  unset CLEAT_GHOSTTY_ZIG_TARGET
-  rm -f "$scratch/mirror.header"
-  unset ZIG_PACKAGE_MIRROR ZIG_PACKAGE_MIRROR_AUTH_HEADER_FILE
-  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
-    # Linked with the bundle's runpath from the start: rewriting a longer build path with
-    # patchelf below would leave its length behind as padding, so two builders' binaries differ.
-    # The literal ELF loader token must reach the linker unchanged.
-    # shellcheck disable=SC2016
-    CLEAT_GHOSTTY_RPATH='$ORIGIN/../lib' cargo build -p cleat --locked --features ghostty-vt --release
-  else
-    cargo build -p cleat --locked --features ghostty-vt --release
-  fi
+target_dir = Path(sys.argv[1])
+results = json.loads((target_dir / "report.json").read_text())["results"]
+for output in sys.argv[2:]:
+    name, target = output.split("=", 1)
+    label, _, provider = target.rstrip("]").partition("[")
+    [built] = results[f"root{label}"]["outputs"][provider or "DEFAULT"]
+    if Path(built).is_dir():
+        shutil.copytree(built, target_dir / "release" / name, symlinks=True)
+    else:
+        shutil.copy2(built, target_dir / "release" / name)
+PY
+  # The TypeScript host comes from the same tree commit.
+  build_typescript_host "$tree_root/drydock" "$target_dir/drydock-host-typescript"
 )
-
-# Cleat's binary: the tree's one target directory, or the Cleat checkout's own.
-if [[ "$source_layout" == tree ]]; then
-  cleat_binary="$target_dir/release/cleat"
-else
-  cleat_binary="$cleat_root/target/release/cleat"
-fi
-cleat_terminfo="$cleat_root/.tools/ghostty-install/share/terminfo"
-fi
 
 # Descriptor handover is a release gate on the host, below the provider/Docker
 # seam. Passthrough is sufficient: this proves PTY ownership, not rendering.
-"$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$cleat_root" "$builder"
+"$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$tree_root" "${buck_config[@]}" \
+  ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/handover.pb.zst"}
+# What each command ran, what the cache gave it and how long it took.
+(
+  cd "$tree_root"
+  python3 "$buck2_scripts/timing.py" --cache --since "$build_started" \
+    ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"} || true
+  .tools/bin/buck2 kill
+)
 install -m 0755 "$target_dir/release/flotilla" "$bundle/bin/flotilla"
 install -m 0755 "$target_dir/release/flotillad" "$bundle/bin/flotillad"
-install -m 0755 "$drydockd_binary" "$bundle/bin/drydockd"
-install -m 0755 "$drydock_host_binary" "$bundle/bin/drydock-host"
-install -m 0755 "$tender_binary" "$bundle/bin/tender"
-install -m 0755 "$fearnought_binary" "$bundle/bin/fearnought"
+install -m 0755 "$target_dir/release/drydockd" "$bundle/bin/drydockd"
+install -m 0755 "$target_dir/release/drydock-host" "$bundle/bin/drydock-host"
+install -m 0755 "$target_dir/release/tender" "$bundle/bin/tender"
+install -m 0755 "$target_dir/release/fearnought" "$bundle/bin/fearnought"
 mkdir -p "$bundle/share/flotilla"
 cp -R "$target_dir/drydock-host-typescript" "$bundle/share/flotilla/drydock-host-typescript"
 write_typescript_host_wrapper "$bundle/bin/drydock-host-typescript"
@@ -529,27 +394,25 @@ fi
 for sibling in ${siblings[@]+"${siblings[@]}"}; do
   install -m 0755 "$target_dir/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
 done
-install -m 0755 "$cleat_binary" "$bundle/bin/cleat"
-package_cleat_terminfo "$cleat_terminfo" "$bundle"
-
-# Buck links libghostty-vt statically on Darwin: no library to ship or point the binary at.
-if [[ "$builder" == cargo && "$platform" == darwin-aarch64 && -f "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" ]]; then
-  install -m 0755 "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" "$bundle/lib/$ghostty_library"
+install -m 0755 "$target_dir/release/cleat" "$bundle/bin/cleat"
+if [[ "$platform" == linux-* ]]; then
+  # The whole flotillad, whose line tables name what a recording of the daemon's allocations saw
+  # (`flotilla allocations stop --symbols`). Stripping keeps the build id that pairs the two.
+  mkdir -p "$symbols_root"
+  gzip -c "$target_dir/release/flotillad" >"$symbols_root/flotillad.gz"
+  for program in "$bundle"/bin/*; do
+    # The published agent ships as its image holds it.
+    [[ "$program" == */drydock-agent && -n "$tools_image" ]] && continue
+    [[ "$(head -c 4 "$program" | tail -c 3)" == ELF ]] || continue
+    strip --strip-debug "$program"
+  done
 fi
+package_cleat_terminfo "$target_dir/release/terminfo" "$bundle"
 
 if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
   dependency="$(patchelf --print-needed "$bundle/bin/cleat" | awk '/^libghostty-vt\.so/{print; exit}')"
   if [[ -n "$dependency" ]]; then
-    if [[ "$builder" == buck ]]; then
-      ghostty_source="$target_dir/release/$dependency"
-    else
-      ghostty_source="$cleat_root/.tools/ghostty-install/lib/$dependency"
-    fi
-    if [[ ! -f "$ghostty_source" ]]; then
-      ghostty_source="$cleat_root/.tools/ghostty-install/lib/$ghostty_library"
-    fi
-    test -f "$ghostty_source"
-    install -m 0755 "$ghostty_source" "$bundle/lib/$dependency"
+    install -m 0755 "$target_dir/release/$dependency" "$bundle/lib/$dependency"
     # Zig leaves DWARF naming this builder's source and cache paths in the library, and local
     # symbol names (__anon_N) that follow the builder's CPU count, so two builders' copies of
     # one commit differ (S4). Only the dynamic symbol table is read at run time.
@@ -561,18 +424,9 @@ if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
     readelf -d "$bundle/bin/cleat" | grep -Fq '$ORIGIN/../lib'
     ldd "$bundle/bin/cleat" | grep -F "$dependency" | grep -Fvq 'not found'
   fi
-else
-  dependency="$(otool -L "$bundle/bin/cleat" | awk '/libghostty-vt\.dylib/{print $1; exit}')"
-  if [[ -n "$dependency" ]]; then
-    test -f "$bundle/lib/$ghostty_library"
-    install_name_tool -change "$dependency" "@rpath/$ghostty_library" "$bundle/bin/cleat"
-    install_name_tool -add_rpath '@executable_path/../lib' "$bundle/bin/cleat"
-    codesign --force --sign - "$bundle/bin/cleat"
-    otool -L "$bundle/bin/cleat" | grep -Fq "@rpath/$ghostty_library"
-    codesign --verify --strict "$bundle/bin/cleat"
-  else
-    rm -f "$bundle/lib/$ghostty_library"
-  fi
+elif otool -L "$bundle/bin/cleat" | grep -F libghostty-vt; then
+  echo 'cleat must link libghostty-vt statically on Darwin' >&2
+  exit 1
 fi
 
 # Every member the guest layers declare, laid out, before anything is packaged.
@@ -610,10 +464,9 @@ test "$(read_protocol_version "$bundle/bin/flotillad")" = "$protocol_version"
 export FLEET_BUNDLE="$bundle"
 export FLEET_PLATFORM="$platform"
 export FLEET_FLOTILLA_SHA="$flotilla_sha"
-# In the tree (#4791) Cleat is built from the same commit, so its source is the
-# tree commit too: the manifests keep their `cleat` source (the generation id,
-# promotion and validation read it), equal to `flotilla`.
-export FLEET_CLEAT_SHA="$cleat_sha"
+# Cleat is built from the same commit (#4791): the manifests keep their `cleat` source (the
+# generation id, promotion and validation read it), equal to `flotilla`.
+export FLEET_CLEAT_SHA="$flotilla_sha"
 export FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock_skills_sha"
 export FLEET_RJW_SKILLS_SHA="$rjw_skills_sha"
 export FLEET_PROTOCOL_VERSION="$protocol_version"

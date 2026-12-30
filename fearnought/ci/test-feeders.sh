@@ -12,6 +12,8 @@ cd "$(dirname "$0")/.."
 : "${FEEDERS_TEST:?run as buck2 test //fearnought:feeder-tests}"
 
 node feeders/codex/test-codex-feeder.mjs
+# Against recordings of OpenCode, and a scripted harness of its own.
+node feeders/acp/test-acp-feeder.mjs
 python3 feeders/claude-log/test-claude-to-events.py
 # Against a scripted stand-in for the Agent SDK, so the SDK isn't installed.
 node feeders/claude-sdk/test-claude-sdk-feeder.mjs

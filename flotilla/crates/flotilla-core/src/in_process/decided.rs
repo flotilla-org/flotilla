@@ -9,9 +9,10 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_engine_store::store;
+use flotilla_engine_store::{store, stream::Service};
 use flotilla_provider_runtime::available_space::system_available_space_probe;
 use flotilla_provisioning::engine::decided::{open_ports, DecidedPorts};
+use flotilla_resources::Clock;
 
 use super::{ComposedEngine, EngineIdentity, EngineOpener};
 
@@ -53,6 +54,31 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
         store::open(&path, &home, registry)
             .map_err(|error| format!("open decided store {}: {error}{}", path.display(), store::remedy(&error)))?,
     );
+    serve(service, own_host, identity.clock)
+}
+
+/// The opener of a daemon that only loads: the store at `state_dir` as it is, homed at this daemon's
+/// node id. Nothing in `state_dir` is created or moved, and the store refuses every write.
+pub fn loader(state_dir: impl Into<PathBuf>) -> EngineOpener {
+    let state_dir = state_dir.into();
+    Box::new(move |identity: EngineIdentity| {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || load(&state_dir, identity)))
+                .await
+                .map_err(|error| error.to_string())?
+        }) as futures::future::BoxFuture<'static, _>
+    })
+}
+
+fn load(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine, String> {
+    let registry = registry().map_err(|error| format!("decided store registry: {error:?}"))?;
+    let path = state_dir.join(ENGINE_STORE);
+    let service = store::load(&path, identity.node_id.as_str(), registry).map_err(|error| format!("load {}: {error}", path.display()))?;
+    serve(Arc::new(service), identity.host_id.to_string(), identity.clock)
+}
+
+/// The ports serving the store's kinds.
+fn serve(service: Arc<Service>, own_host: String, clock: Arc<dyn Clock>) -> Result<ComposedEngine, String> {
     flotilla_engine_convoys::convoys::declare_carried(&service);
     let DecidedPorts {
         records,
@@ -70,7 +96,7 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
         manifest_roots,
         standing_roles,
         hosts,
-    } = open_ports(&service, &own_host, identity.clock)?;
+    } = open_ports(&service, &own_host, clock)?;
     Ok(ComposedEngine {
         service,
         records,
@@ -136,6 +162,43 @@ mod tests {
             assert!(error.contains(&path.display().to_string()), "{error}");
             assert!(error.contains("do not delete it"), "{error}");
             assert!(error.contains("throws away every write it holds"), "{error}");
+            assert_eq!(std::fs::read(&path).expect("the file"), before, "{name} is left as it was");
+        }
+    }
+
+    // Behaviour (rigging#117): so does every other engine store this build refuses: a later format
+    // marked as an engine log, another program's file, one that is not SQLite's, and a damaged one.
+    #[test]
+    fn a_store_refused_for_what_it_holds_is_kept() {
+        fn sql(path: &Path, sql: &str) {
+            rusqlite::Connection::open(path).expect("connection").execute_batch(sql).expect("change the store");
+        }
+        type Spoil = fn(&Path);
+        let cases: [(&str, Spoil, &str); 5] = [
+            ("later", |path| sql(path, "PRAGMA user_version = 999;"), "newer than this build's"),
+            ("unmarked", |path| sql(path, "PRAGMA application_id = 0; DROP TABLE snapshot_part;"), "something else's"),
+            ("another's", |path| sql(path, "PRAGMA application_id = 7;"), "another kind of store"),
+            ("not SQLite's", |path| std::fs::write(path, "not a database. ".repeat(512)).expect("write"), "not a SQLite file"),
+            (
+                "damaged",
+                |path| {
+                    let mut bytes = std::fs::read(path).expect("the file");
+                    bytes[100..].fill(0xff);
+                    std::fs::write(path, bytes).expect("write");
+                },
+                "damaged",
+            ),
+        ];
+        for (name, spoil, reason) in cases {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join(ENGINE_STORE);
+            drop(open(dir.path(), identity("node")).expect("a new store"));
+            spoil(&path);
+            let before = std::fs::read(&path).expect("the file");
+            let Err(error) = open(dir.path(), identity("node")) else { panic!("{name} is refused") };
+            for says in [path.to_str().expect("a UTF-8 path"), reason, "do not delete it", "throws away every write it holds"] {
+                assert!(error.contains(says), "{name}: {says:?} is not in: {error}");
+            }
             assert_eq!(std::fs::read(&path).expect("the file"), before, "{name} is left as it was");
         }
     }

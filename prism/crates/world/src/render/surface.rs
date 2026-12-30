@@ -30,7 +30,7 @@ impl Renderer {
             && self.rigid.is_some()
             && self.prepared.is_some_and(|f| {
                 !f.needs_water
-                    && f.shallow.is_none()
+                    && !f.plane.shallow
                     && f.study.is_none()
                     && f.posed[0] == f.posed[1]
                     && f.guide_indices == 0

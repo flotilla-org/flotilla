@@ -6,8 +6,10 @@
 //! kind's stored records onto the resource (an origin read from a definition's stamps, a
 //! repository's ops data from its annotations).
 
+use rigging_alloc::held::{HeapBytes, Tree, TreeSet};
 use std::collections::BTreeMap;
 
+use flotilla_schema::engine::What;
 pub use flotilla_schema::KindCode;
 use futures::stream::BoxStream;
 
@@ -85,7 +87,7 @@ impl<R: crate::Resource> Clone for Record<R> {
 /// and, for a port whose records change in memory as well, the run that holds them and how many of
 /// its changes it had read. A reader hands it back to resume from it; its encoding is opaque to
 /// readers.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, HeapBytes)]
 pub struct LogPosition {
     #[serde(rename = "h")]
     pub homes: BTreeMap<String, u64>,
@@ -94,7 +96,7 @@ pub struct LogPosition {
 }
 
 /// How many of a port's changes in memory had been read, in the run that holds them.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, HeapBytes)]
 pub struct UnloggedRead {
     pub run: String,
     pub read: u64,
@@ -134,16 +136,16 @@ pub const JOURNAL: usize = 1024;
 pub struct UnloggedJournal {
     run: String,
     count: u64,
-    latest: BTreeMap<String, u64>,
+    latest: Tree<String, u64>,
     /// [`Self::latest`] by count.
-    by_count: BTreeMap<u64, std::collections::BTreeSet<String>>,
+    by_count: Tree<u64, TreeSet<String>>,
     /// The latest change of the names forgotten: a read before it can no longer name them.
     forgotten: u64,
 }
 
 impl Default for UnloggedJournal {
     fn default() -> Self {
-        Self { run: uuid::Uuid::new_v4().to_string(), count: 0, latest: BTreeMap::new(), by_count: BTreeMap::new(), forgotten: 0 }
+        Self { run: uuid::Uuid::new_v4().to_string(), count: 0, latest: Tree::default(), by_count: Tree::default(), forgotten: 0 }
     }
 }
 
@@ -153,31 +155,43 @@ impl UnloggedJournal {
         self.count += 1;
         for name in names {
             if let Some(before) = self.latest.insert(name.clone(), self.count) {
-                if let Some(at) = self.by_count.get_mut(&before) {
-                    at.remove(&name);
-                    if at.is_empty() {
-                        self.by_count.remove(&before);
-                    }
-                }
+                self.forget(before, &name);
             }
-            self.by_count.entry(self.count).or_default().insert(name);
+            self.by_count.change_or_new(self.count, |names| names.insert(name));
         }
         while self.latest.len() > JOURNAL {
-            let Some(mut oldest) = self.by_count.first_entry() else { break };
-            let count = *oldest.key();
-            let name = oldest.get_mut().pop_first().expect("a count holds a name");
-            if oldest.get().is_empty() {
-                oldest.remove();
-            }
+            let Some((count, names)) = self.by_count.first_key_value() else { break };
+            let (count, name) = (*count, names.first().expect("a count holds a name").clone());
+            self.forget(count, &name);
             self.latest.remove(&name);
             self.forgotten = count;
         }
         self.count
     }
 
+    /// Takes `name` from what changed at `count`.
+    fn forget(&mut self, count: u64, name: &str) {
+        let left = self.by_count.change(&count, |names| {
+            names.remove(name);
+            names.len()
+        });
+        if left == Some(0) {
+            self.by_count.remove(&count);
+        }
+    }
+
     /// How many changes this run has counted.
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// How many names it can say the latest change of.
+    pub fn len(&self) -> usize {
+        self.latest.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.latest.is_empty()
     }
 
     /// Where a reader stands that has read every change counted so far.
@@ -205,13 +219,96 @@ impl UnloggedJournal {
     }
 }
 
+impl HeapBytes for UnloggedJournal {
+    fn heap_bytes(&self) -> usize {
+        self.run.heap_bytes() + self.latest.heap_bytes() + self.by_count.heap_bytes()
+    }
+}
+
+/// What happened to a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Happened {
+    Created,
+    /// Written while it was there.
+    Changed,
+    Deleted,
+    /// Nothing of its own: a record it is read with changed.
+    Joined,
+}
+
+impl From<What> for Happened {
+    /// What a log entry about the record's own stored resource did to it.
+    fn from(what: What) -> Self {
+        match what {
+            What::Create => Self::Created,
+            What::Delete | What::Expunge => Self::Deleted,
+            What::Change | What::Edit | What::Edge => Self::Changed,
+        }
+    }
+}
+
+/// One thing that happened to one home's record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub name: String,
+    pub home: String,
+    pub what: Happened,
+    /// The key its home stores it under, where that says more than `name`.
+    pub stored: Option<String>,
+}
+
+impl Change {
+    /// The key its home stores it under.
+    pub fn stored(&self) -> &str {
+        self.stored.as_deref().unwrap_or(&self.name)
+    }
+}
+
 /// What changed since a [`LogPosition`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Since {
-    /// The names whose records may have changed, as read through `through`.
-    Changed { names: std::collections::BTreeSet<String>, through: LogPosition },
-    /// The changes since cannot be named; a reader lists again.
+    /// What happened to each record, as its home's log says, read through `through`: each record's
+    /// own entries in the order its home wrote them.
+    Changed { changes: Vec<Change>, through: LogPosition },
+    /// The changes since cannot be named; a reader starts again from the present state.
     Expired(String),
+}
+
+/// `changes` as one change of each record, taken together: created if it was not there before the
+/// first of them, deleted if it is not there after the last, and nothing if neither. In the order
+/// each record first changed.
+pub fn settled(changes: Vec<Change>) -> Vec<Change> {
+    let mut settled: Vec<(Change, Happened)> = Vec::new();
+    let mut at = std::collections::HashMap::<(String, String), usize>::new();
+    for change in changes {
+        let what = change.what;
+        match at.entry((change.stored().to_owned(), change.home.clone())) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(settled.len());
+                settled.push((change, what));
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let (first, last) = &mut settled[*entry.get()];
+                if what != Happened::Joined {
+                    if first.what == Happened::Joined {
+                        first.what = what;
+                    }
+                    *last = what;
+                }
+            }
+        }
+    }
+    let together = |(first, last): (Change, Happened)| {
+        let what = match (first.what, last) {
+            (Happened::Joined, _) => Happened::Joined,
+            (Happened::Created, Happened::Deleted) => return None,
+            (Happened::Created, _) => Happened::Created,
+            (_, Happened::Deleted) => Happened::Deleted,
+            _ => Happened::Changed,
+        };
+        Some(Change { what, ..first })
+    };
+    settled.into_iter().filter_map(together).collect()
 }
 
 /// When a port's [`KindRecords::changes`] ticks for a change, which decides how a reader that
@@ -347,8 +444,8 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     async fn positioned(&self) -> Result<(Vec<Record<R>>, LogPosition), String>;
     /// The position a read now starts from.
     async fn position(&self) -> Result<LogPosition, String>;
-    /// The names whose records may have changed since `position`, read through the position it
-    /// returns; expired when the log or the port's memory can no longer name them all.
+    /// What happened to each record since `position`, from each home's log, read through the
+    /// position it returns; expired when the log or the port's memory no longer reaches back to it.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String>;
     /// Every home's record `name`, as a read by name finds it.
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String>;
@@ -357,6 +454,11 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     /// listing leaves out.
     async fn sources_named(&self, name: &str) -> Result<Vec<Record<R>>, String> {
         self.copies(name).await
+    }
+    /// The record `change` is of as [`KindRecords::sources_named`] finds it, among any others of its
+    /// name: read by the key its home stores it under.
+    async fn sources_changed(&self, change: &Change) -> Result<Vec<Record<R>>, String> {
+        self.sources_named(&change.name).await
     }
     /// The newest record at any home whose labels hold `labels`, one that only a read by name
     /// finds included (a retired convoy); `None` when the port reads none so.

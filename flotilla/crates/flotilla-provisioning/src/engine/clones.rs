@@ -18,7 +18,7 @@ use flotilla_state_machines::{machines::lifecycle::LifecycleState, CauseCategory
 
 use super::{
     reads::{indexed, keyed, latest, scan, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, SHARED},
     EngineError, Lifecycles,
 };
 use crate::stored::clone::{Clone, CloneFacts, CloneKind, CloneRequest};
@@ -84,7 +84,7 @@ impl EngineClones {
             lifecycles,
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<Clone> as Kind>::CODE, CloneFacts::CODE]),
+            feed: RecordFeed::new([<Resource<Clone> as Kind>::CODE, CloneFacts::CODE], SHARED),
         }
     }
 
@@ -150,7 +150,7 @@ impl CloneRecords for EngineClones {
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CloneRecord>, String> {
         self.reads
             .read(|read| {
-                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(&repository.to_string().into()))?;
+                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(repository.to_string().as_str()))?;
                 views.into_iter().map(|view| record(read, view)).collect()
             })
             .map_err(|error| format!("engine clones of repository {repository}: {error}"))

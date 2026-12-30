@@ -170,12 +170,31 @@ the caller sent.
 - A local client of this instance's own publication reaches the socket
   through its Binding's link, without the daemon, so there is no caller to
   ask about.
+- **A service that needs its callers named** says so as it is published, with
+  `needs_caller` in `PublishEndpoint`; flotillad and drydockd do. Tender then
+  refuses each connection it can't name the caller of, rather than carry it
+  with no record. The publication is unavailable, and its `unnamed` says why:
+  `no_room` (the runtime directory's path is too long for a client socket) or
+  `platform` (Windows). Every `BindingEntry` of it carries the same, and
+  `tender-client` gives it as `Reason::Unnamed`, whose words say what to do.
+  A service that doesn't say so is connected to all the same, with no caller
+  recorded. `tender publish` and `config.toml` don't say so.
+- Tender checks the length of its runtime directory as it starts, and logs a
+  warning when its client sockets or the longest Bindings don't fit: a client
+  socket needs a runtime directory of at most 84 bytes.
+- **Versions mix.** Both fields are optional, and older builds pass over them.
+  A service older than `needs_caller` is carried as before. A Tender older than
+  it still connects without a record where it can't name a caller, whatever
+  the service asks. A client, or a client's Tender, older than `unnamed` is
+  refused too, and reads only that the publication is unavailable.
 - The caller is the calling instance. Tender knows nothing of a person or
   crew acting through it.
 - Windows: Unix only for now. A named pipe's server learns only its client's
   process (`GetNamedPipeClientProcessId`), and that is the daemon for every
   connection; a pipe client has no name of its own to look up. The route is
-  there and answers 404.
+  there and answers 404, and a service that needs its callers named is refused
+  to everyone, this instance's own Binding of it included, which Tender carries
+  there.
 
 ### How a connection is protected
 
@@ -538,7 +557,14 @@ survive process restarts and include suspend time. Reboot changes the epoch and
 expires prior grants. On other platforms inject an equivalent boot-scoped clock,
 or use `ProcessClock` with conservative expiry of all prior grants on restart.
 Epoch mismatch or clock regression fails closed, never rebases deadlines into a
-fresh lifetime. The store remembers the sampled tick high-water mark.
+fresh lifetime.
+
+The record holds the tick of the last save, not of the last sample: a call that
+finds nothing changed but the time saves nothing. A restart therefore checks the
+clock against the last save alone. That is enough because neither clock goes back
+within an epoch: `CLOCK_BOOTTIME` does not within a boot, and `ProcessClock`
+takes a new epoch at every start. A `Clock` that could go back would have to
+change its epoch when it did.
 
 `runtime::Store` has memory and atomic file adapters. File saves sync a private
 temporary file, atomically replace the record, and sync the directory before

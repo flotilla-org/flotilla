@@ -30,6 +30,7 @@ check-cfg = ["cfg(coverage)"]
 absolute_paths = "warn"
 
 [dev-dependencies]
+flotilla-schema = {workspace = true}
 flotilla-provisioning = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-read-surface = {workspace = true}

@@ -34,10 +34,11 @@ use flotilla_resources::{
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
+    occupancy::HeldOccupancy,
     Listed,
 };
 use serde_json::json;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, warn};
 
 use crate::fulfilment_probe::{capability_finding, look, probe_kind, DetectionTarget};
@@ -88,6 +89,8 @@ pub(super) struct SshHostProfile {
     /// The host is declared dedicated and single-tenant (#4002).
     pub(super) single_tenant: bool,
     pub(super) fulfilment_facts: Arc<RwLock<BTreeMap<String, FulfilmentFacts>>>,
+    /// The vessels held against its cap, as its last observation counted them.
+    pub(super) occupancy: Arc<Mutex<HeldOccupancy>>,
     /// How its vessel agents are reached (#3792), or why they cannot be.
     pub(super) vessel_agent: Result<SshAgentReach, String>,
 }
@@ -174,6 +177,7 @@ pub(super) async fn discover_ssh_host_profile(
         accounts: daemon.discovery_runtime().factories.account_variables(),
         single_tenant: direct.single_tenant,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
+        occupancy: Default::default(),
         vessel_agent,
     })
 }
@@ -355,7 +359,7 @@ pub(super) async fn apply_ssh_host_observation(
     // vessels held against the host's cap (#3793).
     let vessel_slots = match profile.limits.max_vessels {
         Some(cap) => {
-            let occupancy = flotilla_store::occupancy::host_occupancy(daemon.lifecycle_reads().as_ref(), &profile.host_id)?;
+            let occupancy = ssh.occupancy.lock().await.read(daemon.lifecycle_reads().as_ref(), &profile.host_id)?;
             // A probe that found a kind's terminal pool missing keeps it full.
             let pool_missing = ssh
                 .fulfilment_facts
@@ -574,12 +578,13 @@ pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) listings: &'a mut ProbeListings,
 }
 
-/// The Hosts and kinds a fulfilment probe reads, held between its ticks and listed again only
-/// once their collections move.
+/// The Hosts and kinds a fulfilment probe reads and what its host holds, kept between its ticks and
+/// read again only once their records move.
 #[derive(Default)]
 pub(super) struct ProbeListings {
     hosts: Listed<Host>,
     kinds: Listed<FulfilmentKind>,
+    occupancy: HeldOccupancy,
 }
 
 /// The daemon's own host declares its environment through the daemon
@@ -660,6 +665,7 @@ async fn composed_findings(
                 harnesses: probe.harnesses,
                 pinned_harnesses: &NO_PINNED_HARNESSES,
                 capabilities: probe.capabilities,
+                unanswered: &Default::default(),
             };
             Ok(capability_finding(&target, &sought, probe.scratch).await)
         };
@@ -703,7 +709,7 @@ pub(super) async fn observe_fulfilment_facts(
     let host_spec =
         hosts.iter().find(|host| host.metadata.name == host_ref).map(|host| &host.spec).filter(|host| host.connection.is_daemon());
     let occupancy = match host_spec.and_then(|host| host.max_vessels) {
-        Some(_) => Some(flotilla_store::occupancy::host_occupancy(reads.lifecycles.as_ref(), host_ref)?),
+        Some(_) => Some(listings.occupancy.read(reads.lifecycles.as_ref(), host_ref)?),
         None => None,
     };
     let mut facts = BTreeMap::new();
@@ -817,6 +823,7 @@ pub(super) async fn observe_fulfilment_facts(
                             &NO_PINNED_HARNESSES
                         },
                         capabilities: probe.capabilities,
+                        unanswered: &Default::default(),
                     },
                     pool_available,
                     probe.runner,

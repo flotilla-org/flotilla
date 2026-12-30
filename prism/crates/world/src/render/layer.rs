@@ -214,7 +214,7 @@ pub enum PlanarCapture {
     /// Reflection flips winding. Write linear HDR with opaque alpha.
     Reflection { level: f32 },
     /// Project normally. Write linear HDR with signed depth (level - y)
-    /// in alpha. The upper clip limit includes the shallow crest allowance.
+    /// in alpha. The upper clip limit includes the configured crest allowance.
     Refraction { level: f32, limit: f32 },
 }
 
@@ -325,6 +325,13 @@ pub struct FacingCapture {
 /// stock material and capture passes. Custom shadow and world draws follow
 /// stock geometry, before the sky. Use planar to opt into water captures.
 pub trait Layer {
+    /// Return false only when this layer supplies no additional consumers
+    /// of the stock planar textures (including solids and instances) and
+    /// allows planar callbacks to be omitted when all receivers are hidden.
+    fn may_sample_water(&self) -> bool {
+        true
+    }
+
     /// Opt into reuse of the final HDR image on a held snapshot. Every layer
     /// must opt in. A hit skips compute, draw and resolve. Snapshot still runs
     /// once per preparation. Return a dedicated token and advance it before

@@ -106,8 +106,7 @@ pub fn main(init: std.process.Init) !void {
     if (!rt.active) return error.PresentationUnavailable;
     var controller: ?Controller = null;
     defer if (controller) |*control| {
-        if (!control.closed) control.clean = control.client.closeAndWait(2 * std.time.ns_per_s) catch false;
-        if (!control.clean) std.log.warn("Jackstay input cleanup unconfirmed at presenter exit", .{});
+        control.finish(2 * std.time.ns_per_s);
         control.deinit();
     };
     // A standalone presenter owns its terminal, so the command key quits it

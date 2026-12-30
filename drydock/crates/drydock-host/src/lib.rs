@@ -76,11 +76,14 @@ impl Host {
     /// they never run under the bindings lock.
     async fn declaration(&self, name: String, config: ProviderConfiguration, p: Arc<dyn Provider>) -> ProviderDeclaration {
         p.refresh_readiness(&self.credentials).await;
+        // Readiness first: a refresh in between then never shows a provider
+        // ready with the capabilities it had before.
+        let readiness = p.readiness(&self.credentials);
         ProviderDeclaration {
             provider: name,
             module: config.module,
             capabilities: p.capabilities(),
-            readiness: p.readiness(&self.credentials),
+            readiness,
             rate_limits: p.rate_limits(),
             time_limits: p.time_limits(),
             ports: p.operations().into(),
@@ -311,6 +314,10 @@ impl ProviderApi for Host {
     async fn feed(&self, p: &str) -> ApiResult<ByteStream> {
         let provider = self.instance(p).await?;
         Ok(port(provider.operations().feed)?.open(&self.credentials).await?)
+    }
+    async fn oomd_kill(&self, p: &str, ended: &EndedUnit) -> ApiResult<Option<String>> {
+        let provider = self.instance(p).await?;
+        Ok(port(provider.operations().journal)?.oomd_kill(ended, &self.credentials).await?)
     }
     fn with_credential(&self, credential: Secret) -> Arc<dyn ProviderApi> {
         Arc::new(Self { credentials: Credentials::new(Some(credential)), ..self.clone() })

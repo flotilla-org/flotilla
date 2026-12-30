@@ -7,7 +7,10 @@ use flotilla_test_support::TestSocketDir;
 use tender_types::{api::PublishEndpoint, paths::binding_path, Availability, Label, PublicationId};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::UnixListener, net::UnixStream};
 
-use super::{cleat_publications::TestTender, *};
+use super::{
+    cleat_publications::{older_tender, TestTender},
+    *,
+};
 use crate::fleet_members::FleetMembers;
 use crate::runtime::{
     front_door_publication::FrontDoorPublisher,
@@ -142,6 +145,7 @@ async fn a_pass_withdraws_only_the_retired_names_of_its_own_front_door() {
             display: String::new(),
             endpoint: socket.clone(),
             audience: None,
+            needs_caller: false,
         };
         control.publish(&request).await.expect("published");
     }
@@ -171,6 +175,49 @@ async fn a_pass_withdraws_only_the_retired_names_of_its_own_front_door() {
         vec![front_door_publication_name("lab", "kiwi-node"), front_door_publication_name("lab", "other-node"), other_unfleeted.name];
     expected.sort();
     assert_eq!(live, expected);
+}
+
+// The door needs its callers named (#5692). One an earlier build of flotillad left published, which
+// does not say so, is published again saying it; one that says it is left as it is. An older Tender
+// never lists what a publication needs, so there a flotillad publishes its door again once.
+#[tokio::test]
+async fn an_earlier_builds_door_is_published_again_needing_its_callers_named() {
+    let dir = TestSocketDir::new();
+    let tender = TestTender::start(&dir.path().join("t")).await;
+    let socket = dir.path().join("flotilla.sock");
+    let _listener = UnixListener::bind(&socket).expect("main socket");
+    let daemon = designated(&dir).await;
+    let id = PublicationId { scope: tender.scope().await, name: front_door_publication_name("lab", "kiwi-node") };
+    let earlier = PublishEndpoint {
+        id: id.clone(),
+        label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
+        display: String::new(),
+        endpoint: socket.clone(),
+        audience: None,
+        needs_caller: false,
+    };
+    TenderControl::open(&tender.paths.runtime).expect("control").publish(&earlier).await.expect("published");
+    let start_at = |runtime: &Path| {
+        let link = TenderLink::new(Ok(runtime.to_owned()), RuntimeHealth::default());
+        let members = FleetMembers::new(Arc::clone(&daemon));
+        FrontDoorPublisher::new(link, socket.clone(), "lab".to_owned(), "kiwi-node".to_owned(), members, RuntimeHealth::default())
+    };
+    let start = || start_at(&tender.paths.runtime);
+
+    start().pass().await;
+    let entry = tender.listed(&id).await.1.expect("published");
+    assert!(entry.needs_caller && entry.publication.availability == Availability::Available, "{entry:?}");
+    start().pass().await;
+    assert_eq!(tender.listed(&id).await.1, Some(entry.clone()), "a flotillad that starts again leaves it");
+
+    let runtime = dir.path().join("old");
+    let _older = older_tender(&tender, &runtime);
+    let publisher = start_at(&runtime);
+    publisher.pass().await;
+    let again = tender.listed(&id).await.1.expect("published");
+    assert!(again.publication.generation > entry.publication.generation, "{again:?}");
+    publisher.pass().await;
+    assert_eq!(tender.listed(&id).await.1, Some(again), "a pass with nothing changed");
 }
 
 // Behaviour (#5372): once the designation this host holds lists no homes, a pass withdraws the door

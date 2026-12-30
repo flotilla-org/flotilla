@@ -149,7 +149,7 @@ fn unstored(write: &mut Write<'_>, rule: &Uniqueness) -> Result<(), LogError> {
         if convoy.label() != ConvoyLabel::Open || (!unstored_role && !spec.branches.is_empty()) {
             return ControlFlow::Continue(());
         }
-        let Ok(admission) = convoy.admission(|bytes| AdmissionDocument::decode(convoy.name(), bytes)) else {
+        let Ok(Some(admission)) = convoy.admission(|bytes| AdmissionDocument::decode(convoy.name(), bytes)) else {
             return ControlFlow::Continue(());
         };
         if unstored_role && rule.role.as_deref().is_some_and(|role| !role.is_empty() && *role == *admission.role) {

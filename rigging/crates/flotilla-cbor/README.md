@@ -37,11 +37,11 @@ first user.
 ## Read path
 
 1. The message limit.
-2. `cbor2::validate_slice`: one well-formed item, UTF-8 text, bounded nesting.
-3. One scan of the raw bytes for the safe-reader rejects and the limits. It
-   never allocates from a declared length or count, and stops at depth 255
-   whatever the limits say, so its recursion is bounded.
-4. `cbor2` deserialization, with its recursion limit set from the depth limit.
+2. One scan of the raw bytes: one well-formed item, UTF-8 text, the
+   safe-reader rejects and the limits. It never allocates from a declared
+   length or count, and stops at depth 255 whatever the limits say, so its
+   recursion is bounded.
+3. `cbor2` deserialization, with its recursion limit set from the depth limit.
 
 `cbor2` is pinned to an exact version and the [conformance corpus](tests/cbor_corpus/README.md)
 pins its behaviour; an upgrade is a deliberate change that reruns the corpus.

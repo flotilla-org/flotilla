@@ -29,7 +29,6 @@ use flotilla_resources::{
     InputMeta, ResourceObject, TerminalAttention, VesselRequirement, WorkflowSnapshot, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
 };
 
-use crate::in_process::dispatch_board_tests::tests::board;
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 use flotilla_crew::ports::WorkCredentialReconciler;
@@ -588,8 +587,8 @@ pub(in crate::in_process) async fn admit_standing(
         .repositories(Vec::new())
         .build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(role, spec, snapshot);
-    Arc::make_mut(&mut convoy.admission).ensure_admission = Some(ensure);
-    Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
+    convoy.admission_mut().expect("started").ensure_admission = Some(ensure);
+    convoy.admission_mut().expect("started").provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
     admit_convoy(daemon, convoy).await
 }
 
@@ -840,13 +839,11 @@ pub(super) async fn stall_test_session(
     launch
 }
 
-pub(super) struct SuspendedBoardProvider {
-    pub(super) calls: AtomicUsize,
+pub(super) struct CountingIssueProvider {
     pub(super) issue_calls: AtomicUsize,
-    pub(super) release: tokio::sync::Semaphore,
 }
 
-impl SuspendedBoardProvider {
+impl CountingIssueProvider {
     fn issue(source: &flotilla_protocol::IssueSource, id: &str) -> flotilla_protocol::Issue {
         flotilla_protocol::Issue::builder()
             .reference(flotilla_protocol::IssueRef { source: source.clone(), id: id.into() })
@@ -861,14 +858,7 @@ impl SuspendedBoardProvider {
 }
 
 #[async_trait]
-impl IssueProvider for SuspendedBoardProvider {
-    fn board_includes_mission_fields(&self) -> bool {
-        true
-    }
-    async fn mission_fields(&self, _: &flotilla_protocol::IssueRef) -> Result<flotilla_protocol::MissionFields, String> {
-        panic!("complete bulk boards must not cause per-ticket field requests")
-    }
-
+impl IssueProvider for CountingIssueProvider {
     fn supports(&self, _: &flotilla_protocol::IssueSource) -> bool {
         true
     }
@@ -898,15 +888,7 @@ impl IssueProvider for SuspendedBoardProvider {
     async fn open_in_browser(&self, _: &flotilla_protocol::IssueRef) -> Result<(), String> {
         unreachable!("no browser")
     }
-    async fn dispatch_board(&self, source: &flotilla_protocol::IssueSource) -> Result<flotilla_protocol::DispatchBoardRepository, String> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.release.acquire().await.expect("release observation").forget();
-        Ok(board(source, 3))
-    }
 }
-
-// #2842: realistic Project status and serving convoys must not turn a
-// board read into per-issue forge calls or wait on an unfinished bulk fetch.
 
 /// `daemon`'s Message path over its decided store, opened with the daemon.
 pub(in crate::in_process) fn install_engine_messages(

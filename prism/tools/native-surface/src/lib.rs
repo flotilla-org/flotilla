@@ -4,7 +4,12 @@ use std::sync::Arc;
 use wgpu::*;
 use winit::{dpi::PhysicalSize, window::Window};
 
+#[cfg(all(feature = "display", target_os = "macos"))]
+pub mod receipts;
+
 pub struct WindowSurface {
+    #[cfg(all(feature = "display", target_os = "macos"))]
+    probe: Option<receipts::Display>,
     instance: Instance,
     window: Arc<Window>,
     surface: Surface<'static>,
@@ -20,6 +25,14 @@ impl WindowSurface {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let window = Arc::new(window);
         let instance = Instance::default();
+        #[cfg(all(feature = "display", target_os = "macos"))]
+        let (probe, surface) = if std::env::var_os("PRISM_PRESENT_TRACE").is_some() {
+            let (display, surface) = receipts::Display::open(&instance, &window, true, false);
+            (Some(display), surface)
+        } else {
+            (None, instance.create_surface(window.clone())?)
+        };
+        #[cfg(not(all(feature = "display", target_os = "macos")))]
         let surface = instance.create_surface(window.clone())?;
         let adapter = instance
             .request_adapter(&RequestAdapterOptions {
@@ -42,6 +55,8 @@ impl WindowSurface {
         let info = adapter.get_info();
         eprintln!("{} · {:?} · {:?}", info.name, info.backend, config.format);
         let mut host = Self {
+            #[cfg(all(feature = "display", target_os = "macos"))]
+            probe,
             instance,
             window,
             surface,
@@ -51,6 +66,11 @@ impl WindowSurface {
         };
         host.resize(size);
         Ok(host)
+    }
+
+    #[cfg(all(feature = "display", target_os = "macos"))]
+    pub fn probe(&self) -> Option<&receipts::Display> {
+        self.probe.as_ref()
     }
 
     pub fn window(&self) -> &Window {
@@ -85,6 +105,12 @@ impl WindowSurface {
                 return false;
             }
             CurrentSurfaceTexture::Lost => {
+                #[cfg(all(feature = "display", target_os = "macos"))]
+                if let Some(probe) = &self.probe {
+                    self.surface = probe.surface(&self.instance);
+                    self.resize(self.window.inner_size());
+                    return false;
+                }
                 self.surface = self
                     .instance
                     .create_surface(self.window.clone())

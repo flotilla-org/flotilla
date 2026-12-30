@@ -9,7 +9,7 @@ use flotilla_address::Address;
 use crate::{
     code::Code,
     codec::{DecodeError, Decoder, EncodeError, Encoder},
-    descriptor::{ColumnType, TableSet},
+    descriptor::{ColumnType, TableSet, MAY_LACK},
     history::Labelled,
     layout::Layout,
     state::StateDelta,
@@ -27,6 +27,8 @@ pub const SUPPORTED_ATTRIBUTES: &str =
 pub trait Columns: Sized {
     /// Tables the layout declares, in pre-order; the codec cursor skips this many.
     const TABLES: usize;
+    /// Columns the layout declares on the row itself.
+    const COLUMNS: usize;
     /// Declares the columns under `name` (a joined prefix; empty for a scalar element).
     fn layout(layout: &mut Layout, name: &str, required: bool);
     fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError>;
@@ -77,6 +79,9 @@ pub trait CodeEnum: Column {
     /// `codes` table's names, which only the readable views read.
     const NAMES: &'static [&'static str];
     fn code(&self) -> Code;
+    /// The variant whose code's [`Code::tag`] is `tag`; `None` for a code this build does not
+    /// declare, unless the enum has an unknown variant to hold it.
+    fn from_tag(tag: u64) -> Option<Self>;
 }
 
 /// The value of a `#[store(state)]` field's `State<S>`: a code enum (the label alone) or a
@@ -92,6 +97,8 @@ pub trait CodeEnum: Column {
 pub trait StateData: Labelled + Sized {
     /// Tables the data declares, in pre-order.
     const TABLES: usize;
+    /// Columns the data declares.
+    const COLUMNS: usize;
     /// Every label's code, ascending: the variant codes.
     const CODES: &'static [Code];
     /// The Rust name of each label, in the order of [`StateData::CODES`].
@@ -135,6 +142,8 @@ pub trait Intern {
 pub trait Element: Sized {
     /// Tables nested under one row, in pre-order (the row's own table excluded).
     const TABLES: usize;
+    /// Columns of the row, its key excluded.
+    const COLUMNS: usize;
     fn layout_row(layout: &mut Layout);
     fn encode_row(&self, e: &mut Encoder) -> Result<(), EncodeError>;
     fn decode_row(d: &mut Decoder) -> Result<Self, DecodeError>;
@@ -206,6 +215,7 @@ macro_rules! scalar {
     ($ty:ty, $column:expr, |$this:ident| $encode:expr, |$value:ident| $decode:expr $(, then $mark:ident)?) => {
         impl Columns for $ty {
             const TABLES: usize = 0;
+            const COLUMNS: usize = 1;
 
             fn layout(layout: &mut Layout, name: &str, required: bool) {
                 layout.column(name, $column, required);
@@ -248,6 +258,7 @@ macro_rules! scalar {
 
         impl Element for $ty {
             const TABLES: usize = 0;
+            const COLUMNS: usize = 1;
 
             fn layout_row(layout: &mut Layout) {
                 <Self as Columns>::layout(layout, "", true);
@@ -299,7 +310,7 @@ scalar!(String, ColumnType::Text, |this| Ok(Value::Text(this.clone())), |value| 
 });
 
 scalar!(crate::Text, ColumnType::Text, |this| Ok(Value::Text(this.to_string())), |value| match value {
-    Value::Text(text) => Ok(crate::Text::interned(text)),
+    Value::Text(text) => Ok(crate::Text::from(text)),
     other => Err(DecodeError::unexpected("text", &other)),
 });
 
@@ -309,7 +320,7 @@ impl Intern for crate::Text {
     }
 
     fn from_string(value: String) -> Self {
-        crate::Text::interned(value)
+        crate::Text::from(value)
     }
 }
 
@@ -372,6 +383,7 @@ scalar!(Identity, ColumnType::Ref, |this| Ok(Value::Ref(this.clone())), |value| 
 /// non-null (a data enum's tag, say), and all null when absent.
 impl<T: Column> Columns for Option<T> {
     const TABLES: usize = T::TABLES;
+    const COLUMNS: usize = T::COLUMNS;
 
     fn layout(layout: &mut Layout, name: &str, _required: bool) {
         layout.optional(|layout| T::layout(layout, name, true));
@@ -398,6 +410,42 @@ impl<T: Column> Columns for Option<T> {
 }
 
 impl<T: Column> Column for Option<T> {}
+
+/// A field every build so far writes and a later one no longer has. Its column stays as it is
+/// declared, required, so its table's SQL does not change; a row lacking it reads as absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MayLack<T>(pub Option<T>);
+
+impl<T: Column> Columns for MayLack<T> {
+    const TABLES: usize = T::TABLES;
+    const COLUMNS: usize = {
+        assert!(T::COLUMNS == 1, "a field that may be lacking is one column");
+        1
+    };
+
+    fn layout(layout: &mut Layout, name: &str, required: bool) {
+        T::layout(layout, name, required);
+        layout.property(MAY_LACK, true.into());
+    }
+
+    fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
+        self.0.encode(e)
+    }
+
+    fn encode_absent(e: &mut Encoder) -> Result<(), EncodeError> {
+        T::encode_absent(e)
+    }
+
+    fn decode(d: &mut Decoder) -> Result<Option<Self>, DecodeError> {
+        T::decode(d).map(|value| Some(MayLack(value)))
+    }
+
+    fn decode_absent(d: &mut Decoder) -> Result<(), DecodeError> {
+        T::decode_absent(d)
+    }
+}
+
+impl<T: Column> Column for MayLack<T> {}
 
 #[cfg(test)]
 mod tests {

@@ -26,8 +26,7 @@ use tokio::{
 
 #[cfg(test)]
 use super::host_direct::HostVesselAgent;
-use super::{DirEntry, EntryKind, EnvironmentTool, EnvironmentToolAsset, FileFollow, VesselAgent};
-use crate::composition::role;
+use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent, VesselError};
 
 pub mod client;
 
@@ -35,7 +34,7 @@ pub mod client;
 /// uses the private socket in its per-environment mounted dir.
 #[async_trait]
 pub trait AgentConnector: Send + Sync {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String>;
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError>;
 }
 
 pub struct UnixAgentConnector {
@@ -57,19 +56,17 @@ impl UnixAgentConnector {
 }
 #[async_trait]
 impl AgentConnector for UnixAgentConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let executable = self
             .executable_bytes
             .get_or_try_init(|| async {
-                let bytes = tokio::fs::read(&self.executable)
+                tokio::fs::read(&self.executable)
                     .await
-                    .map_err(|e| format!("read current drydock agent {}: {e}", self.executable.display()))?;
-                crate::guest_tools::validate_native(&bytes, role::AGENT, &self.platform)?;
-                Ok::<_, String>(bytes)
+                    .map_err(|e| format!("read current drydock agent {}: {e}", self.executable.display()))
             })
             .await?;
         let mut open = || Box::pin(async { Ok(Box::new(UnixStream::connect(&self.socket).await?) as ByteStream) }) as _;
-        self.link.connect(&mut open, &self.platform, executable, self.timeout).await.map_err(|e| e.to_string())
+        self.link.connect(&mut open, &self.platform, executable, self.timeout).await.map_err(VesselError::from)
     }
 }
 
@@ -85,6 +82,11 @@ struct Connection {
     /// with the configuration to every new client or restarted agent.
     outward_forwards: BTreeMap<String, (OutwardForward, Endpoint)>,
 }
+/// What an agent client's failure of `step` is.
+fn failed(step: impl std::fmt::Display) -> impl FnOnce(io::Error) -> VesselError {
+    move |error| VesselError::from(error).within(step)
+}
+
 impl Connection {
     /// Let the client go, and the host endpoints it claimed with it: the next client registers
     /// them whether or not a call on this one ever ends.
@@ -94,19 +96,19 @@ impl Connection {
         }
     }
 
-    async fn configure(&mut self, client: &dyn AgentClient, configuration: Configuration) -> Result<(), String> {
-        self.etag = Some(client.configure(configuration.clone()).await.map_err(|e| e.to_string())?);
+    async fn configure(&mut self, client: &dyn AgentClient, configuration: Configuration) -> Result<(), VesselError> {
+        self.etag = Some(client.configure(configuration.clone()).await?);
         self.configuration = Some(configuration);
         Ok(())
     }
 
     /// Give the agent this handle's state. A handle that has no configuration yet, as one a
     /// restarted daemon makes for a running vessel, takes the vessel's own.
-    async fn push(&mut self, client: &dyn AgentClient) -> Result<(), String> {
+    async fn push(&mut self, client: &dyn AgentClient) -> Result<(), VesselError> {
         let etag = match &self.configuration {
-            Some(configuration) => client.configure(configuration.clone()).await.map_err(|e| e.to_string())?,
+            Some(configuration) => client.configure(configuration.clone()).await?,
             None => {
-                let (current, etag) = client.configuration().await.map_err(|e| format!("read the vessel's configuration: {e}"))?;
+                let (current, etag) = client.configuration().await.map_err(failed("read the vessel's configuration"))?;
                 self.configuration = Some(current);
                 etag
             }
@@ -116,13 +118,10 @@ impl Connection {
             client
                 .put_outward_forward(forward.clone(), endpoint.clone())
                 .await
-                .map_err(|e| format!("outward forward {}: {e}", forward.id))?;
+                .map_err(failed(format_args!("outward forward {}", forward.id)))?;
         }
         for (id, path) in &self.targets {
-            client
-                .put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(path.clone()) })
-                .await
-                .map_err(|e| e.to_string())?;
+            client.put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(path.clone()) }).await?;
         }
         Ok(())
     }
@@ -133,7 +132,14 @@ impl Connection {
 pub struct ForwardFailure {
     pub id: String,
     pub guest: PathBuf,
-    pub reason: String,
+    pub reason: VesselError,
+}
+
+impl From<ForwardFailure> for VesselError {
+    fn from(failure: ForwardFailure) -> Self {
+        let step = format!("outward forward {} at {}", failure.id, failure.guest.display());
+        failure.reason.within(step)
+    }
 }
 
 impl std::fmt::Display for ForwardFailure {
@@ -144,7 +150,7 @@ impl std::fmt::Display for ForwardFailure {
 
 impl std::error::Error for ForwardFailure {}
 
-/// What flotilla reads back whole is small: configuration it ensures, and the record of a layer.
+/// What flotilla reads back whole is small: configuration it ensures.
 pub(crate) const ENSURED_FILE_LIMIT: u64 = 16 * 1024 * 1024;
 /// Command output collected in memory, per stream. Generous, but finite.
 pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
@@ -169,7 +175,6 @@ pub struct AgentRunner {
     state: Mutex<Connection>,
     forwards: Mutex<BTreeMap<PathBuf, ForwardListener>>,
     host_directory: PathBuf,
-    layer: Mutex<Option<PublishedLayer>>,
     bases: WritableBases,
     closed: std::sync::atomic::AtomicBool,
     user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
@@ -184,93 +189,16 @@ pub trait DirectoryOwner: Send + Sync {
     async fn own_dir(&self, path: &Path) -> Result<(), String>;
 }
 
-/// The tool layer this handle last saw in its vessel.
-struct PublishedLayer {
-    sources: String,
-    record: LayerRecord,
+/// What a tool puts in a vessel: files, then links, then the link that makes its version current.
+#[derive(Default)]
+struct Sending {
+    files: Vec<FileEntry>,
+    links: Vec<Link>,
+    current: Option<Link>,
 }
 
-/// What a vessel's tool layer holds, by path in the vessel. The vessel keeps it beside the layer,
-/// so the next daemon sends only what differs. An entry is recorded only while the vessel has it.
-type LayerRecord = BTreeMap<PathBuf, LayerEntry>;
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum LayerEntry {
-    File { mode: u32, sha256: String },
-    Link { target: PathBuf },
-}
-
-/// Where the layer of `assets` is recorded: in the directory that holds them all, whatever their
-/// order, so every push of a layer there reads the last one's record; none for no assets.
-fn layer_record_path(assets: &[EnvironmentToolAsset]) -> Option<PathBuf> {
-    let mut directories = assets.iter().filter_map(|asset| asset.environment_path.as_path().parent());
-    let first = directories.next()?.to_path_buf();
-    let common = directories.fold(first, |common, directory| {
-        common.components().zip(directory.components()).take_while(|(held, other)| held == other).map(|(held, _)| held).collect()
-    });
-    Some(common.join(".layer.json"))
-}
-
-// The content digest is cached by file identity, including replacement, length,
-// mode and nanosecond change/modify times. Unchanged reconciles stat assets but
-// never read or hash their bytes. Cache no binary payloads per vessel.
-fn source_identity(entries: &[FileEntry], links: &[(PathBuf, PathBuf)]) -> Result<String, String> {
-    use std::os::unix::fs::MetadataExt;
-    let mut identity = Sha256::new();
-    for (source, destination, mode) in entries {
-        let metadata = std::fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-        for path in [source, destination] {
-            identity.update((path.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-            identity.update(path.as_os_str().as_encoded_bytes());
-        }
-        identity.update(mode.to_le_bytes());
-        for value in [
-            metadata.dev(),
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime() as u64,
-            metadata.mtime_nsec() as u64,
-            metadata.ctime() as u64,
-            metadata.ctime_nsec() as u64,
-        ] {
-            identity.update(value.to_le_bytes());
-        }
-    }
-    for (target, destination) in links {
-        for path in [target, destination] {
-            identity.update((path.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-            identity.update(path.as_os_str().as_encoded_bytes());
-        }
-    }
-    Ok(format!("{:x}", identity.finalize()))
-}
-
-struct LayerSnapshot {
-    /// Each file's bytes, as its entry in `record` digests them.
-    files: BTreeMap<PathBuf, Vec<u8>>,
-    record: LayerRecord,
-    sources: String,
-}
-fn snapshot_layer(
-    entries: Vec<FileEntry>,
-    links: Vec<(PathBuf, PathBuf)>,
-    previous_sources: Option<&String>,
-    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
-) -> Result<Option<LayerSnapshot>, String> {
-    let sources = source_identity(&entries, &links)?;
-    if previous_sources == Some(&sources) {
-        return Ok(None);
-    }
-    let mut record: LayerRecord = links.into_iter().map(|(target, destination)| (destination, LayerEntry::Link { target })).collect();
-    let mut files = BTreeMap::new();
-    for (source, destination, mode) in entries {
-        let bytes = read(&source).map_err(|e| e.to_string())?;
-        record.insert(destination.clone(), LayerEntry::File { mode, sha256: format!("{:x}", Sha256::digest(&bytes)) });
-        files.insert(destination, bytes);
-    }
-    Ok(Some(LayerSnapshot { files, record, sources }))
-}
+/// A link's target and where it goes.
+type Link = (PathBuf, PathBuf);
 
 struct ForwardListener {
     path: PathBuf,
@@ -303,7 +231,6 @@ impl AgentRunner {
             }),
             forwards: Mutex::default(),
             host_directory,
-            layer: Mutex::new(None),
             bases: WritableBases::Contained,
             closed: std::sync::atomic::AtomicBool::new(false),
             user: Default::default(),
@@ -327,7 +254,7 @@ impl AgentRunner {
         let _ = self.user.set(user);
     }
 
-    fn exec(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<Exec, String> {
+    fn exec(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<Exec, VesselError> {
         Ok(Exec { cwd: Some(absolute_cwd(cwd)?), user: self.user(), ..Exec::new(cmd, args.iter().copied()) })
     }
 
@@ -336,9 +263,9 @@ impl AgentRunner {
     }
 
     /// Gives the vessel's user the directory `path`, which keeps its mode and contents.
-    pub async fn own_directory(&self, path: &Path) -> Result<(), String> {
+    pub async fn own_directory(&self, path: &Path) -> Result<(), VesselError> {
         let options = self.options(FileOptions::default());
-        self.client().await?.create_dir(path, &options).await.map_err(|error| format!("own {}: {error}", path.display()))
+        self.client().await?.create_dir(path, &options).await.map_err(failed(format_args!("own {}", path.display())))
     }
 
     /// A runner whose vessel's sockets are carried by something else, as a
@@ -352,7 +279,7 @@ impl AgentRunner {
         self
     }
 
-    async fn client(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn client(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let mut state = self.state.lock().await;
         if self.is_closed() {
             return Err("vessel agent handle is closed".into());
@@ -371,9 +298,9 @@ impl AgentRunner {
     /// A configuration tag this handle did not set means the agent restarted
     /// (or was reconfigured) behind a live link: it gets its state again.
     /// An unhealthy agent's connection is dropped, and the error says why.
-    pub async fn healthy(&self) -> Result<(), String> {
+    pub async fn healthy(&self) -> Result<(), VesselError> {
         let client = self.state.lock().await.client.clone();
-        let Some(client) = client else { return Err("the vessel agent is not connected".into()) };
+        let Some(client) = client else { return Err(VesselError::Unanswered("the vessel agent is not connected".into())) };
         let reason = match tokio::time::timeout(Duration::from_secs(2), client.configuration()).await {
             Ok(Ok((_, current))) => {
                 let mut state = self.state.lock().await;
@@ -385,12 +312,12 @@ impl AgentRunner {
                 // not hold every other caller with it.
                 match tokio::time::timeout(PUSH_TIMEOUT, state.push(client.as_ref())).await {
                     Ok(Ok(())) => return Ok(()),
-                    Ok(Err(error)) => format!("push the vessel agent's configuration again: {error}"),
-                    Err(_) => "pushing the vessel agent's configuration again timed out".to_string(),
+                    Ok(Err(error)) => error.within("push the vessel agent's configuration again"),
+                    Err(_) => VesselError::Unanswered("pushing the vessel agent's configuration again timed out".into()),
                 }
             }
-            Ok(Err(error)) => format!("read the vessel agent's configuration tag: {error}"),
-            Err(_) => "reading the vessel agent's configuration tag timed out".to_string(),
+            Ok(Err(error)) => failed("read the vessel agent's configuration tag")(error),
+            Err(_) => VesselError::Unanswered("reading the vessel agent's configuration tag timed out".into()),
         };
         let mut state = self.state.lock().await;
         if state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) {
@@ -399,7 +326,7 @@ impl AgentRunner {
         Err(reason)
     }
 
-    pub async fn configure_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    pub async fn configure_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         state.configure(client.as_ref(), Configuration { environment }).await
@@ -407,7 +334,7 @@ impl AgentRunner {
 
     /// Add `environment` to what the vessel's commands run with, over what is
     /// already configured there.
-    pub async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    pub async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         let mut config = state.configuration.clone().unwrap_or_default();
@@ -417,7 +344,7 @@ impl AgentRunner {
 
     /// Set those of `environment` the vessel's commands run without: all of it where the agent
     /// restarted and lost its configuration. What is configured there stands.
-    pub async fn restore_environment(&self, mut environment: BTreeMap<String, String>) -> Result<(), String> {
+    pub async fn restore_environment(&self, mut environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         environment.extend(state.configuration.clone().unwrap_or_default().environment);
@@ -429,9 +356,9 @@ impl AgentRunner {
     /// connection on its event stream; this handle's client claims it, so the
     /// forward serves nothing while no controller is connected. It survives
     /// reconnects, and its endpoint stays claimed by this vessel alone.
-    pub async fn add_outward_forward(&self, id: &str, guest: &Path, host: &Path) -> Result<(), String> {
+    pub async fn add_outward_forward(&self, id: &str, guest: &Path, host: &Path) -> Result<(), VesselError> {
         let forward = OutwardForward { id: id.into(), unix: guest.into(), tcp: None, user: None };
-        self.put_outward_forward(forward, Endpoint::Unix(host.into())).await.map_err(|failure| failure.to_string())
+        self.put_outward_forward(forward, Endpoint::Unix(host.into())).await.map_err(VesselError::from)
     }
 
     /// Register `forward` in the guest, reaching `host` on the controller, as
@@ -439,7 +366,7 @@ impl AgentRunner {
     /// listen on a loopback TCP address. A refusal, or no answer within the
     /// push timeout, is a failure naming the forward.
     pub async fn put_outward_forward(&self, forward: OutwardForward, host: Endpoint) -> Result<(), ForwardFailure> {
-        let failed = |reason: String| ForwardFailure { id: forward.id.clone(), guest: forward.unix.clone(), reason };
+        let failed = |reason: VesselError| ForwardFailure { id: forward.id.clone(), guest: forward.unix.clone(), reason };
         if !forward.unix.is_absolute() {
             return Err(failed("outward forward path must be absolute".into()));
         }
@@ -455,14 +382,14 @@ impl AgentRunner {
         // A refused upsert releases its endpoint claim.
         match tokio::time::timeout(PUSH_TIMEOUT, current.put_outward_forward(forward.clone(), host.clone())).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(failed(error.to_string())),
-            Err(_) => return Err(failed(format!("no answer within {PUSH_TIMEOUT:?}"))),
+            Ok(Err(error)) => return Err(failed(error.into())),
+            Err(_) => return Err(failed(VesselError::Unanswered(format!("no answer within {PUSH_TIMEOUT:?}")))),
         }
         state.outward_forwards.insert(forward.id.clone(), (forward, host));
         Ok(())
     }
 
-    pub async fn remove_outward_forward(&self, id: &str) -> Result<(), String> {
+    pub async fn remove_outward_forward(&self, id: &str) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         if !state.outward_forwards.contains_key(id) {
@@ -470,7 +397,7 @@ impl AgentRunner {
         }
         let current = state.client.clone().unwrap_or(client);
         match current.remove_outward_forward(id).await {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
         state.outward_forwards.remove(id);
@@ -478,8 +405,8 @@ impl AgentRunner {
     }
 
     /// The agent's latest sample of process activity.
-    pub async fn activity(&self) -> Result<client::Activity, String> {
-        self.client().await?.activity().await.map_err(|error| format!("read the vessel's process activity: {error}"))
+    pub async fn activity(&self) -> Result<client::Activity, VesselError> {
+        self.client().await?.activity().await.map_err(failed("read the vessel's process activity"))
     }
 
     /// Drop this handle's connection. The next use connects again and pushes
@@ -502,18 +429,34 @@ impl AgentRunner {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), String> {
+    async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), VesselError> {
         let exec = self.exec(cmd, args, cwd)?;
-        self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(|error| format!("`{cmd}`: {error}"))
+        self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(failed(format_args!("`{cmd}`")))
     }
 
-    async fn shell(&self, script: &str, args: &[&str]) -> Result<String, String> {
+    async fn shell(&self, script: &str, args: &[&str]) -> Result<String, VesselError> {
         let mut words = vec!["-c", script, "flotilla-agent"];
         words.extend_from_slice(args);
-        self.run("sh", &words, Path::new("/"), &ChannelLabel::Default).await
+        Ok(self.output("sh", &words, Path::new("/")).await?.into_result("sh")?)
     }
 
-    fn file_options(&self, path: &Path, mode: Option<u32>) -> Result<FileOptions, String> {
+    async fn output(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<CommandOutput, VesselError> {
+        let (stdout, stderr, status) = self.bytes(cmd, args, cwd).await?;
+        Ok(CommandOutput {
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            exit_code: status.code,
+        })
+    }
+
+    async fn config_base(&self) -> Result<PathBuf, VesselError> {
+        match self.bases {
+            WritableBases::Host => self.host_base().await,
+            WritableBases::Contained => Ok(super::runner::CONTAINED_WRITABLE_CONFIG_BASE.into()),
+        }
+    }
+
+    fn file_options(&self, path: &Path, mode: Option<u32>) -> Result<FileOptions, VesselError> {
         if !path.is_absolute() {
             return Err("agent file path must be absolute".into());
         }
@@ -525,98 +468,58 @@ impl AgentRunner {
         Ok(self.options(FileOptions { mode, parents: true, ..FileOptions::default() }))
     }
 
-    async fn publish(&self, path: &Path, bytes: Vec<u8>, mode: Option<u32>) -> Result<(), String> {
+    async fn publish(&self, path: &Path, bytes: Vec<u8>, mode: Option<u32>) -> Result<(), VesselError> {
         let options = self.file_options(path, mode)?;
-        self.client().await?.write_bytes(path, bytes, &options).await.map_err(|e| e.to_string())
+        self.client().await?.write_bytes(path, bytes, &options).await.map_err(VesselError::from)
     }
 
-    /// Bring the vessel's tool layer to `tools`, sending only what differs from what the vessel
-    /// records it has: files first, then the links that select them. Never follow a link on the
-    /// source host while traversing a tree.
-    pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
-        let assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount()).cloned().collect::<Vec<_>>();
-        let Some(record_path) = layer_record_path(&assets) else { return Ok(()) };
-        let mut layer = self.layer.lock().await;
-        let previous_sources = layer.as_ref().map(|layer| layer.sources.clone());
-        // Snapshot once off the async executor: identity and publication use
-        // exactly the same bytes even if a mutable source changes meanwhile.
-        let snapshot = tokio::task::spawn_blocking(move || {
-            let mut entries = Vec::new();
-            let mut links = Vec::new();
-            for asset in assets {
-                collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut entries, &mut links)?;
+    /// Give the vessel each of `tools` it lacks. One published as versions is sent only when the
+    /// vessel's `current` names another: that version's files straight from disk, and `current`
+    /// last, so a send that breaks off leaves the vessel on the version it had.
+    pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
+        for tool in tools {
+            let assets = tool.assets.iter().filter(|asset| !asset.requires_mount()).cloned().collect::<Vec<_>>();
+            if assets.is_empty() {
+                continue;
             }
-            entries.sort();
-            links.sort();
-            snapshot_layer(entries, links, previous_sources.as_ref(), |path| std::fs::read(path))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        let Some(LayerSnapshot { mut files, record, sources }) = snapshot else { return Ok(()) };
-        // Forgotten until the vessel has the whole layer, so a push that fails reads what it left.
-        let held = match layer.take() {
-            Some(layer) => layer.record,
-            None => self.recorded_layer(&record_path).await?,
-        };
-        if held != record {
-            let kept = held.iter().filter(|(path, entry)| record.get(*path) == Some(*entry));
-            let kept: LayerRecord = kept.map(|(path, entry)| (path.clone(), entry.clone())).collect();
-            // An interrupted push must not leave recorded what it was replacing.
-            if kept != held {
-                self.record_layer(&record_path, &kept).await?;
-            }
-            let mut links = Vec::new();
-            for (destination, entry) in record.iter().filter(|(path, _)| !kept.contains_key(*path)) {
-                match entry {
-                    LayerEntry::File { mode, .. } => {
-                        let bytes = files.remove(destination).expect("a recorded file has its bytes");
-                        self.publish(destination, bytes, Some(*mode)).await?;
+            let Sending { files, mut links, current } = tokio::task::spawn_blocking(move || {
+                let mut sending = Sending::default();
+                for asset in assets {
+                    collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut sending)?;
+                }
+                Ok::<_, String>(sending)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let client = self.client().await?;
+            if let Some((version, link)) = current {
+                match client.read_link(&link).await {
+                    Ok(held) if held == version => continue,
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(failed(format_args!("read the vessel's version of its tools {}", link.display()))(error));
                     }
-                    LayerEntry::Link { target } => links.push((target, destination)),
+                    _ => links.push((version, link)),
                 }
             }
-            // Flip current last, after every file and every stable entry point exists.
-            links.sort_by_key(|(_, destination)| destination.file_name().is_some_and(|n| n == "current"));
-            let client = self.client().await?;
+            for (source, destination, mode) in files {
+                let options = self.file_options(&destination, Some(mode))?;
+                let send = async { client.write(&destination, Box::new(tokio::fs::File::open(&source).await?), &options).await };
+                send.await.map_err(failed(format_args!("send {} to {}", source.display(), destination.display())))?;
+            }
             let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
             for (target, destination) in links {
-                client.symlink(destination, target, &options).await.map_err(|e| e.to_string())?;
+                client.symlink(&destination, &target, &options).await?;
             }
-            self.record_layer(&record_path, &record).await?;
         }
-        *layer = Some(PublishedLayer { sources, record });
         Ok(())
-    }
-
-    /// The files the vessel records its tool layer has; none for a vessel without a record it can
-    /// read. Its links are left out, so each new handle sends them: a daemon that keeps no record
-    /// may have selected another generation since.
-    async fn recorded_layer(&self, path: &Path) -> Result<LayerRecord, String> {
-        match self.client().await?.read_bytes(path, ENSURED_FILE_LIMIT).await {
-            Ok(bytes) => {
-                let mut recorded = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                    tracing::warn!(path = %path.display(), %error, "the vessel's record of its tools is unreadable; sending them all");
-                    LayerRecord::new()
-                });
-                recorded.retain(|_, entry| matches!(entry, LayerEntry::File { .. }));
-                Ok(recorded)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(LayerRecord::new()),
-            Err(error) => Err(format!("read the vessel's record of its tools {}: {error}", path.display())),
-        }
-    }
-
-    async fn record_layer(&self, path: &Path, record: &LayerRecord) -> Result<(), String> {
-        let bytes = serde_json::to_vec(record).map_err(|error| format!("record the vessel's tools: {error}"))?;
-        self.publish(path, bytes, Some(0o644)).await
     }
 }
 impl AgentRunner {
-    async fn host_base(&self) -> Result<PathBuf, String> {
+    async fn host_base(&self) -> Result<PathBuf, VesselError> {
         let base = self
             .shell(flotilla_provider_runtime::ssh_runner::REMOTE_WRITABLE_BASE_SCRIPT, &[])
             .await
-            .map_err(|error| format!("find writable directory on host: {error}"))?;
+            .map_err(|error| error.within("find writable directory on host"))?;
         let base = base.trim();
         if base.is_empty() {
             return Err("find writable directory on host: probe returned an empty path".into());
@@ -632,39 +535,37 @@ fn absolute_cwd(cwd: &Path) -> Result<PathBuf, String> {
     Ok(cwd.into())
 }
 
+/// A file here, where it goes, and its mode.
 type FileEntry = (PathBuf, PathBuf, u32);
-fn collect(source: &Path, destination: &Path, files: &mut Vec<FileEntry>, links: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+/// Never follows a link on this host.
+fn collect(source: &Path, destination: &Path, sending: &mut Sending) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = std::fs::symlink_metadata(source).map_err(|e| format!("tool asset {}: {e}", source.display()))?;
     if metadata.file_type().is_symlink() {
         let target = std::fs::read_link(source).map_err(|e| e.to_string())?;
-        // Fleet bin links intentionally use ../tools/current. These are trusted
-        // host assets, copied as links without ever following them on the host.
         if target.is_absolute() {
             return Err("tool links must be relative".into());
         }
-        links.push((target, destination.into()));
+        sending.links.push((target, destination.into()));
     } else if metadata.is_dir() {
-        // Snapshot the selected immutable fleet generation once. Enumerating
-        // every historical generation while current changes can miss the new
-        // directory and then publish a dangling current link in the guest.
+        // Of the published versions, only the one `current` names is sent. `current` is read
+        // once: it may move meanwhile.
         if source.file_name().is_some_and(|name| name == "tools") {
-            if let Ok(generation) = std::fs::read_link(source.join("current")) {
-                let name = generation.to_str().ok_or("tool generation must be UTF-8")?;
-                if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return Err("tool generation must be a single content digest".into());
+            if let Ok(version) = std::fs::read_link(source.join("current")) {
+                if version.components().count() != 1 || version.file_name().is_none() {
+                    return Err(format!("{} must name a version beside it", source.join("current").display()));
                 }
-                collect(&source.join(&generation), &destination.join(&generation), files, links)?;
-                links.push((generation, destination.join("current")));
+                collect(&source.join(&version), &destination.join(&version), sending)?;
+                sending.current = Some((version, destination.join("current")));
                 return Ok(());
             }
         }
         for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            collect(&entry.path(), &destination.join(entry.file_name()), files, links)?;
+            collect(&entry.path(), &destination.join(entry.file_name()), sending)?;
         }
     } else if metadata.is_file() {
-        files.push((source.into(), destination.into(), metadata.permissions().mode() & 0o777));
+        sending.files.push((source.into(), destination.into(), metadata.permissions().mode() & 0o777));
     } else {
         return Err("tool assets must be regular files, directories or relative links".into());
     }
@@ -685,109 +586,112 @@ impl VesselAgent for Arc<AgentRunner> {
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.clone()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
-        CommandRunner::writable_config_base(self.as_ref(), None, Path::new(super::runner::CONTAINED_WRITABLE_CONFIG_BASE)).await
+    async fn run_command(&self, program: &str, args: &[&str]) -> Result<CommandOutput, VesselError> {
+        self.output(program, args, Path::new("/")).await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
+        self.config_base().await
+    }
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         match self.client().await?.stat(path).await {
             Ok(kind) => Ok(Some(kind)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("stat {}: {error}", path.display())),
+            Err(error) => Err(failed(format_args!("stat {}", path.display()))(error)),
         }
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         // The agent applies exactly `mode`, keeps an existing directory's contents
         // and refuses anything else, a symbolic link included, at `path`.
         let options = self.options(FileOptions { mode: Some(mode), parents: true, ..FileOptions::default() });
-        self.client().await?.create_dir(path, &options).await.map_err(|error| format!("create {}: {error}", path.display()))
+        self.client().await?.create_dir(path, &options).await.map_err(failed(format_args!("create {}", path.display())))
     }
-    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+    async fn own_dir(&self, path: &Path) -> Result<(), VesselError> {
         match &self.owner {
-            Some(owner) => owner.own_dir(path).await,
+            Some(owner) => Ok(owner.own_dir(path).await?),
             None => super::vessel_ops::make_missing_dir(self, path).await,
         }
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         match self.client().await?.read_bytes(path, limit).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("read {}: {error}", path.display())),
+            Err(error) => Err(failed(format_args!("read {}", path.display()))(error)),
         }
     }
     fn follows_files(&self) -> Result<bool, String> {
         Ok(true)
     }
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
         match self.client().await?.list(path).await {
             Ok(entries) => Ok(Some(entries)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("list {}: {error}", path.display())),
+            Err(error) => Err(failed(format_args!("list {}", path.display()))(error)),
         }
     }
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
-        self.client().await?.follow_file(path, start).await.map_err(|error| format!("follow {}: {error}", path.display()))
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
+        self.client().await?.follow_file(path, start).await.map_err(failed(format_args!("follow {}", path.display())))
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.publish(path, bytes, Some(mode)).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
-        self.client()
-            .await?
-            .symlink(path, target, &options)
-            .await
-            .map_err(|error| format!("link {} to {}: {error}", path.display(), target.display()))
+        self.client().await?.symlink(path, target, &options).await.map_err(failed(format_args!(
+            "link {} to {}",
+            path.display(),
+            target.display()
+        )))
     }
-    async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), VesselError> {
         let rename = Rename { from: from.to_path_buf(), to: to.to_path_buf(), exclusive: true, parents: false };
-        self.client().await?.rename(&rename).await.map_err(|error| format!("rename {} to {}: {error}", from.display(), to.display()))
+        self.client().await?.rename(&rename).await.map_err(failed(format_args!("rename {} to {}", from.display(), to.display())))
     }
-    async fn architecture(&self) -> Result<String, String> {
+    async fn architecture(&self) -> Result<String, VesselError> {
         let platform = self.client().await?.platform();
-        platform.map(|platform| platform.architecture).ok_or_else(|| "the vessel agent predates platform reporting".to_string())
+        platform.map(|platform| platform.architecture).ok_or_else(|| "the vessel agent predates platform reporting".into())
     }
-    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: PinUnpack) -> Result<(), String> {
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: PinUnpack) -> Result<(), VesselError> {
         let sources = urls.iter().map(|url| ArtifactSource::Upstream { url: url.clone() }).collect();
         let fetch = Fetch { sources, unpack: store_unpack(unpack)? };
-        self.client().await?.fetch_artifact(sha256, &fetch).await.map_err(|error| format!("fetch artifact {sha256}: {error}"))
+        self.client().await?.fetch_artifact(sha256, &fetch).await.map_err(failed(format_args!("fetch artifact {sha256}")))
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: PinUnpack) -> Result<(), String> {
+    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: PinUnpack) -> Result<(), VesselError> {
         let fetch = Fetch { sources: vec![ArtifactSource::Push], unpack: store_unpack(unpack)? };
-        let content = tokio::fs::File::open(file).await.map_err(|error| format!("open {}: {error}", file.display()))?;
-        let length = content.metadata().await.map_err(|error| format!("stat {}: {error}", file.display()))?.len();
+        let content = tokio::fs::File::open(file).await.map_err(failed(format_args!("open {}", file.display())))?;
+        let length = content.metadata().await.map_err(failed(format_args!("stat {}", file.display())))?.len();
         self.client()
             .await?
             .fetch_artifact_or_push(sha256, &fetch, length, content)
             .await
-            .map_err(|error| format!("push artifact {sha256}: {error}"))
+            .map_err(failed(format_args!("push artifact {sha256}")))
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
         let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
         self.client()
             .await?
             .link_artifact(path, sha256, member, &options)
             .await
-            .map_err(|error| format!("link {} to artifact {sha256}: {error}", path.display()))
+            .map_err(failed(format_args!("link {} to artifact {sha256}", path.display())))
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
-        self.client().await?.has_artifact(sha256).await.map_err(|error| format!("look up artifact {sha256}: {error}"))
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
+        self.client().await?.has_artifact(sha256).await.map_err(failed(format_args!("look up artifact {sha256}")))
     }
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         let Err(unhealthy) = self.healthy().await else { return Ok(()) };
-        self.client().await.map(|_| ()).map_err(|error| format!("{unhealthy}; reconnecting: {error}"))
+        self.client().await.map(|_| ()).map_err(|error| error.within(format_args!("{unhealthy}; reconnecting")))
     }
-    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         AgentRunner::push_tools(self, tools).await
     }
-    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
+    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), VesselError> {
         let id = format!("socket-{}", &format!("{:x}", Sha256::digest(guest.as_os_str().as_encoded_bytes()))[..16]);
         let forward = OutwardForward { id, unix: guest.into(), tcp, user: self.user() };
-        self.put_outward_forward(forward, Endpoint::Unix(controller.into())).await.map_err(|failure| failure.to_string())
+        self.put_outward_forward(forward, Endpoint::Unix(controller.into())).await.map_err(VesselError::from)
     }
-    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         AgentRunner::extend_environment(self, environment).await
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         if !guest.is_absolute() {
             return Err("guest socket path must be absolute".into());
         }
@@ -805,19 +709,16 @@ impl VesselAgent for Arc<AgentRunner> {
             }
             match UnixStream::connect(&path).await {
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                    std::fs::remove_file(&path)?;
                 }
                 _ => return Err("attach forward path is already live or inaccessible".into()),
             }
         }
-        let listener = UnixListener::bind(&path).map_err(|e| format!("bind attach forward {}: {e}", path.display()))?;
+        let listener = UnixListener::bind(&path).map_err(failed(format_args!("bind attach forward {}", path.display())))?;
         let mut cleanup = SocketCleanup(Some(path.clone()));
-        client::protect_socket(&path).map_err(|e| e.to_string())?;
+        client::protect_socket(&path)?;
         let client = self.client().await?;
-        client
-            .put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(guest.into()) })
-            .await
-            .map_err(|e| e.to_string())?;
+        client.put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(guest.into()) }).await?;
         self.state.lock().await.targets.insert(id.clone(), guest.into());
         let weak = Arc::downgrade(self);
         let task = tokio::spawn(async move {
@@ -865,12 +766,7 @@ impl CommandRunner for AgentRunner {
         self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
     }
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
-        let (stdout, stderr, status) = self.bytes(cmd, args, cwd).await?;
-        Ok(CommandOutput {
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            exit_code: status.code,
-        })
+        Ok(self.output(cmd, args, cwd).await?)
     }
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
         self.run(cmd, args, Path::new("/"), &ChannelLabel::Default).await.is_ok()
@@ -880,10 +776,10 @@ impl CommandRunner for AgentRunner {
     // runs the container as one user, and crews start through the agent);
     // a reader under another uid needs `write_file_with_mode`.
     async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
-        self.publish(path, content.as_bytes().to_vec(), None).await
+        Ok(self.publish(path, content.as_bytes().to_vec(), None).await?)
     }
     async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
-        self.publish(path, content.as_bytes().to_vec(), Some(mode)).await
+        Ok(self.publish(path, content.as_bytes().to_vec(), Some(mode)).await?)
     }
     async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
         let client = self.client().await?;
@@ -928,7 +824,7 @@ impl CommandRunner for AgentRunner {
     }
     async fn writable_scratch_base(&self, _: Option<&Path>, _: &Path) -> Result<PathBuf, String> {
         if self.bases == WritableBases::Host {
-            return self.host_base().await;
+            return Ok(self.host_base().await?);
         }
         let base = self
             .shell("if [ -n \"${HOME:-}\" ] && [ -d \"$HOME\" ] && [ -w \"$HOME\" ]; then printf '%s' \"$HOME\"; else printf /tmp; fi", &[])
@@ -936,10 +832,7 @@ impl CommandRunner for AgentRunner {
         Ok(Path::new(base.trim()).join("flotilla"))
     }
     async fn writable_config_base(&self, _: Option<&Path>, _: &Path) -> Result<PathBuf, String> {
-        if self.bases == WritableBases::Host {
-            return self.host_base().await;
-        }
-        Ok(super::runner::CONTAINED_WRITABLE_CONFIG_BASE.into())
+        Ok(self.config_base().await?)
     }
     async fn ensure_file(&self, path: &Path, content: &str) -> Result<String, String> {
         let options = FileOptions { exclusive: true, ..self.file_options(path, None)? };

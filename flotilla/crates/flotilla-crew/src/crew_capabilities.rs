@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_agent::adapter::{CAPABILITIES_HEADING, KEPT_PROMISES_HEADING};
+use flotilla_agent::adapter::{CAPABILITIES_HEADING, KEPT_PROMISES_HEADING, LOST_VESSELS_HEADING};
 use flotilla_capability_contract::{credential_card, CredentialCapability, SessionCapabilitySource};
 use flotilla_resources::account_access::AccountRecords;
 use flotilla_resources::convoy::engine::{recorded, EngineConvoyPath};
@@ -14,6 +14,7 @@ use flotilla_resources::convoy::promises::{self, PromiseState};
 use flotilla_resources::convoy_reads::{self, ConvoyRead};
 use flotilla_resources::crew_sessions::{self, CrewLaunch, CrewSession, CrewState};
 use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::relaunches;
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_resources::{
     message_record_name, vessel_placement_pin, vessel_reads, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec, FulfilmentKind,
@@ -100,6 +101,25 @@ pub fn kept_promises(
         .then(|| format!("{KEPT_PROMISES_HEADING}\n\nA crew in your role kept these before you. Do not deliver them again.\n\n{kept}")))
 }
 
+/// What a crew launched aboard vessel `vessel` is told of the vessels its own replaces: when each
+/// stopped and why, as its host recorded it. `None` for a vessel that replaces no lost one.
+pub fn lost_vessels(reads: &dyn LifecycleReads, vessel: &VesselRecord) -> Result<Option<String>, String> {
+    let told = relaunches::losses_before(reads, vessel)?
+        .iter()
+        .map(|loss| {
+            let reason = loss.reason.as_deref().unwrap_or("cause unknown, its host recorded none");
+            format!("- {}: {reason}\n", loss.at.to_rfc3339())
+        })
+        .collect::<String>();
+    Ok((!told.is_empty()).then(|| {
+        format!(
+            "{LOST_VESSELS_HEADING}\n\nThis vessel replaces one that was lost, whether or not a crew had started in it. When each was lost, and why:\n\n{told}\n\
+             Work that was not pushed may be gone with it: look in your checkout and at its branch's remote. Where memory ran out, do not run the command that was running again as it was: \
+             run it narrower (fewer jobs, fewer test threads, named tests), and one at a time.\n"
+        )
+    }))
+}
+
 /// What a card is read from besides its session: the session's convoy and, for a crew, the work
 /// its vessel serves in it.
 #[derive(Clone, Copy)]
@@ -139,7 +159,7 @@ async fn render_card(
         spec.role,
         convoy.launch.project
     );
-    for repository in &convoy.launch.admission.repositories {
+    for repository in convoy.launch.repositories() {
         text.push_str(&format!("- {} ({})\n", repository.url, repository.repo_ref));
     }
     let repository_scope = match work {
@@ -168,10 +188,10 @@ async fn render_card(
         None => None,
     };
     let checkouts = flotilla_agent::adapter::multi_repository_checkouts(
-        &convoy.launch.admission,
-        &repository_scope.clone().unwrap_or_else(|| {
-            convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()
-        }),
+        convoy.launch.repositories(),
+        &repository_scope
+            .clone()
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()),
         spec.cwd,
     );
     if let Some(scope) = repository_scope {
@@ -187,7 +207,7 @@ async fn render_card(
     if !checkouts.is_empty() {
         text.push_str("The work directory is the common parent of one checkout per repository; it is not itself a git repository:\n");
         for (repository, path) in &checkouts {
-            let branch = convoy.launch.admission.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
+            let branch = convoy.launch.branch().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
             text.push_str(&format!("- `{path}` — {}{branch}, remote {}\n", repository.repo_ref, repository.url));
         }
     }
@@ -236,10 +256,7 @@ async fn render_card(
 /// decision chose (the vessel's pin, else the convoy's). Always a live kind, never admission's
 /// placement snapshot: a snapshot is never a candidate, so no decision names one.
 pub(crate) fn placement_kind(convoy: &ConvoyRead, work: &str) -> Option<String> {
-    vessel_placement_pin(convoy, work)
-        .map(|pin| &pin.decision)
-        .or(convoy.launch.admission.placement_decision.as_ref())
-        .map(|decision| decision.kind.clone())
+    vessel_placement_pin(convoy, work).map(|pin| &pin.decision).or(convoy.launch.placement()).map(|decision| decision.kind.clone())
 }
 
 /// The requester's open account bindings (#3907): which managed credential and account its

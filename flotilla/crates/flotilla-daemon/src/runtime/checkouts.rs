@@ -48,7 +48,14 @@ pub(super) struct EngineCheckoutProvider {
 impl CheckoutProvider for EngineCheckoutProvider {
     fn waits_for(&self, environment: &str) -> Option<String> {
         let registered = self.routing.state.daemon.resolve_environment_ref(environment).is_some();
-        (!registered).then(|| format!("environment {environment} is not registered on this host yet"))
+        if !registered {
+            return Some(format!("environment {environment} is not registered on this host yet"));
+        }
+        self.routing.state.waits_for_agent(environment)
+    }
+
+    async fn gone_or_silent(&self, environment: &str) -> Option<String> {
+        super::environments::gone_or_silent(&self.routing.state, environment).await
     }
 
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String> {
@@ -155,6 +162,10 @@ impl BranchValidation for ForgeBranchValidation {
     ) -> Result<Option<String>, BranchLookupError> {
         self.daemon.validate_new_branch(&RepositoryKey(repository.to_owned()), branch, continuing, asking).await
     }
+
+    async fn looked_up_elsewhere(&self, repository: &str, home: &str) {
+        self.daemon.change_requests_observed_elsewhere(&RepositoryKey(repository.to_owned()), home).await
+    }
 }
 
 /// A checkout's inputs from its holder convoy: whether it continues the
@@ -206,13 +217,12 @@ impl HolderInputs for ConvoyHolderInputs {
             CheckoutSpec::Worktree(_) | CheckoutSpec::Observed(_) => CloneCredentials::default(),
         };
         Ok(CheckoutInputs {
-            continuing: convoy.launch.admission.continuation.as_ref() == Some(repo_ref),
+            continuing: convoy.launch.admission.as_ref().and_then(|admission| admission.continuation.as_ref()) == Some(repo_ref),
             credentials,
             owner,
             repository_url: convoy
                 .launch
-                .admission
-                .repositories
+                .repositories()
                 .iter()
                 .find(|repository| repository.repo_ref == *repo_ref)
                 .map(|repository| repository.url.clone()),
@@ -253,7 +263,7 @@ pub(super) async fn recheck_on_discovered_refresh(state: Arc<super::state::Contr
 }
 
 /// Names the checkout launches in each environment this daemon takes up to the Checkout controller,
-/// which could neither make nor observe them before.
+/// or whose agent answers again, which could neither make nor observe them before.
 pub(super) async fn recheck_on_take_up(
     state: Arc<super::state::ControllerRuntimeState>,
     mut taken_up: tokio::sync::broadcast::Receiver<flotilla_protocol::EnvironmentId>,
@@ -285,7 +295,11 @@ pub(super) async fn recheck_on_take_up(
                 continue;
             }
         };
-        for launch in held.into_iter().filter(|checkout| !checkout.reading.ended()) {
+        // The controller reads one that does not decode at its next entry, not before.
+        for unread in &held.unreadable {
+            warn!(%environment, checkout = %unread, "a checkout in an environment taken up is not rechecked");
+        }
+        for launch in held.found.into_iter().filter(|checkout| !checkout.reading.ended()) {
             if state.checkout_rechecks.send(launch.name).await.is_err() {
                 return;
             }

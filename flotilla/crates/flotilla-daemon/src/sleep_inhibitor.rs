@@ -9,9 +9,10 @@ use async_trait::async_trait;
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
+    convoy_records::Over,
     crew_changes::{self, CrewChange},
     lifecycle_reads::LifecycleReads,
-    vessel_reads, Host, HostStatusPatch, ResourceError,
+    Host, HostStatusPatch, ResourceError,
 };
 use flotilla_store::{apply_status_patch, kind_ports::KindKeyed};
 use futures::StreamExt;
@@ -94,7 +95,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     // The changes are followed before the first read, so none between the two is missed.
     let mut changes = crew_changes::changes(Arc::clone(&lifecycles)).ready_chunks(64);
     let mut active_convoys = ActiveConvoys::listed(lifecycles.as_ref(), &canonical_host_id).map_err(ResourceError::other)?;
-    let mut vessels_held = holds_vessels(lifecycles.as_ref()).map_err(ResourceError::other)?;
+    let mut vessels_held = convoy_reads::holds_vessel(lifecycles.as_ref()).map_err(ResourceError::other)?;
     maintain_and_publish(
         &mut inhibitor,
         effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
@@ -113,7 +114,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                     // A lost vessel is held until its convoy is over, so either's change reads both.
                     Some(changed) => active_convoys
                         .apply(&changed, lifecycles.as_ref(), &canonical_host_id)
-                        .and_then(|()| holds_vessels(lifecycles.as_ref())),
+                        .and_then(|()| convoy_reads::holds_vessel(lifecycles.as_ref())),
                     None => Err("the changes the sleep inhibitor follows ended".to_owned()),
                 };
                 match held {
@@ -144,14 +145,6 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
             }
         }
     }
-}
-
-/// Whether this home holds a vessel: only its own hold its host awake. One that does not read
-/// counts (#5339): it is there, and its crew may be at work.
-fn holds_vessels(lifecycles: &dyn LifecycleReads) -> Result<bool, String> {
-    let home = lifecycles.home()?;
-    let unread = lifecycles.unreadable(&lifecycles.vessels()?.codes())?;
-    Ok(unread.iter().any(|vessel| vessel.home == home) || !vessel_reads::listed_launches_here(lifecycles)?.is_empty())
 }
 
 /// The Host record the inhibitor reports its health on.
@@ -282,6 +275,16 @@ impl ActiveConvoys {
             return Ok(());
         }
         for name in changes.iter().filter_map(CrewChange::convoy).collect::<BTreeSet<_>>() {
+            // How it is placed is fixed at its admission: it is read whole only where it newly
+            // holds this host, or its works decide whether it is over.
+            let copies = reads.convoys()?.copies(name)?;
+            if copies.iter().all(|copy| copy.read.as_ref().is_some_and(|record| !record.open)) {
+                self.0.remove(name);
+                continue;
+            }
+            if copies.len() == 1 && self.0.contains(name) && matches!(reads.convoys()?.over(name)?, Some((_, Over::Open))) {
+                continue;
+            }
             let ConvoyReads { convoys, unreadable } = convoy_reads::named(reads, name, None)?;
             if !unreadable.is_empty() || convoys.iter().any(|convoy| requires_inhibitor(convoy, host_id)) {
                 self.0.insert(name.to_owned());
@@ -298,7 +301,7 @@ impl ActiveConvoys {
 }
 
 fn requires_inhibitor(convoy: &ConvoyRead, host_id: &flotilla_protocol::CanonicalHostId) -> bool {
-    let placement = convoy.launch.admission.placement_decision.as_ref();
+    let placement = convoy.launch.placement();
     !convoy.is_over() && placement.is_none_or(|decision| &decision.target_host.reference == host_id)
 }
 
@@ -643,7 +646,7 @@ mod tests {
     /// `phase` is Landed; returns the launch.
     async fn create_convoy(home: &EngineHome, name: &str, phase: ConvoyPhase, target_host: Option<&str>) -> String {
         let mut draft = convoy(name, convoy_spec(), single_agent("coder"));
-        Arc::make_mut(&mut draft.admission).placement_decision = target_host.map(placed_on);
+        draft.admission_mut().expect("started").placement_decision = target_host.map(placed_on);
         let launch = home.launch(draft).await;
         if phase == ConvoyPhase::Landed {
             land_convoy(home, &launch).await;

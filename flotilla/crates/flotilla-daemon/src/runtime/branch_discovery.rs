@@ -13,6 +13,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{Relationship, RepositoryKey, SubjectKind};
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
+    convoy_records::ListedConvoy,
     crew_changes::{self, CrewChange},
     lifecycle_reads::LifecycleReads,
     ConvoyPhase,
@@ -30,10 +31,9 @@ struct Searched {
 
 impl Searched {
     fn of(convoy: &ConvoyRead) -> Self {
-        let admission = &convoy.launch.admission;
         Self {
-            branch: admission.r#ref.clone(),
-            repositories: admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect(),
+            branch: convoy.launch.branch().map(str::to_owned),
+            repositories: convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect(),
             phase: convoy.phase,
         }
     }
@@ -64,12 +64,9 @@ pub(super) async fn discover_branches(daemon: Arc<InProcessDaemon>, namespace: S
     let mut searches = Searches::default();
     let mut changed = Changed::Every;
     loop {
-        match changed.read(reads.as_ref()) {
-            Ok(read) => searches.changed(&daemon, &namespace, changed, read).await,
-            Err(error) => {
-                warn!(%error, "branch discovery stopped: the convoys did not read");
-                return;
-            }
+        if let Err(error) = searches.changed(&daemon, &namespace, reads.as_ref(), changed).await {
+            warn!(%error, "branch discovery stopped: the convoys did not read");
+            return;
         }
         changed = loop {
             tokio::select! {
@@ -80,7 +77,11 @@ pub(super) async fn discover_branches(daemon: Arc<InProcessDaemon>, namespace: S
                 tick = next_change(&mut records) => match tick {
                     Some(()) => {
                         for (convoy, branch) in &searches.producing_none {
-                            search(&daemon, &namespace, convoy, branch).await;
+                            match convoy_reads::here(reads.as_ref(), convoy) {
+                                Ok(Some(read)) => search(&daemon, &namespace, &read, branch).await,
+                                Ok(None) => {}
+                                Err(error) => warn!(%convoy, %branch, %error, "a convoy's branch search failed"),
+                            }
                         }
                     }
                     None => {
@@ -107,21 +108,15 @@ impl Changed {
         Self::Named(changes.iter().filter_map(CrewChange::convoy).map(str::to_owned).collect())
     }
 
-    /// Those of this home, as they read now; one it holds no longer is left out, and one that
-    /// cannot be read has no branch to search.
-    fn read(&self, reads: &dyn LifecycleReads) -> Result<Vec<ConvoyRead>, String> {
+    /// Those of this home that have not ended, as their records alone say.
+    fn open(&self, reads: &dyn LifecycleReads) -> Result<BTreeSet<String>, String> {
         let convoys = reads.convoys()?;
-        let home = convoys.home();
-        match self {
-            Self::Every => Ok(convoy_reads::of(reads, convoys.at(home)?)?.convoys),
-            Self::Named(names) => {
-                let mut read = Vec::new();
-                for name in names {
-                    read.extend(convoy_reads::named(reads, name, Some(home))?.convoys);
-                }
-                Ok(read)
-            }
-        }
+        let copies = match self {
+            Self::Every => convoys.unretired()?,
+            Self::Named(names) => names.iter().map(|name| convoys.copies(name)).collect::<Result<Vec<_>, _>>()?.concat(),
+        };
+        let open = |copy: &ListedConvoy| copy.home == convoys.home() && copy.read.as_ref().is_none_or(|record| record.open);
+        Ok(copies.into_iter().filter(open).map(|copy| copy.name).collect())
     }
 }
 
@@ -133,42 +128,57 @@ async fn next_change(records: &mut Option<BoxStream<'static, ()>>) -> Option<()>
 }
 
 impl Searches {
-    /// Searches the branch of each convoy in `read`, what `changed` names, that has not ended and
-    /// whose last search was made for something else.
-    async fn changed(&mut self, daemon: &InProcessDaemon, namespace: &str, changed: Changed, read: Vec<ConvoyRead>) {
-        let open: HashMap<_, _> = read.iter().filter(|convoy| !convoy.is_over()).map(|convoy| (convoy.name(), convoy)).collect();
+    /// Searches the branch of each convoy `changed` names that has not ended and whose last search
+    /// was made for something else. Each is read once, just before its search; one that cannot be
+    /// read has no branch to search.
+    async fn changed(
+        &mut self,
+        daemon: &InProcessDaemon,
+        namespace: &str,
+        reads: &dyn LifecycleReads,
+        changed: Changed,
+    ) -> Result<(), String> {
+        let open = changed.open(reads)?;
         let left = |name: &String| match &changed {
-            Changed::Every => !open.contains_key(name.as_str()),
-            Changed::Named(names) => names.contains(name) && !open.contains_key(name.as_str()),
+            Changed::Every => !open.contains(name),
+            Changed::Named(names) => names.contains(name) && !open.contains(name),
         };
         self.searched.retain(|name, _| !left(name));
         self.producing_none.retain(|name, _| !left(name));
-        for (name, convoy) in open {
-            let branch = convoy.launch.admission.r#ref.as_ref().filter(|_| !convoy.launch.admission.repositories.is_empty());
+        let home = reads.convoys()?.home();
+        for name in &open {
+            let read = convoy_reads::named(reads, name, Some(home))?.convoys.pop();
+            let Some(convoy) = read.filter(|convoy| !convoy.is_over()) else {
+                self.searched.remove(name);
+                self.producing_none.remove(name);
+                continue;
+            };
+            let branch = convoy.launch.branch().filter(|_| !convoy.launch.repositories().is_empty());
             let produces = convoy
                 .launch
                 .subjects
                 .iter()
                 .any(|entry| entry.subject.kind == SubjectKind::ChangeRequest && entry.relationship == Relationship::Produces);
             match branch.filter(|_| convoy.phase == ConvoyPhase::Active && !produces) {
-                Some(branch) => self.producing_none.insert(name.to_owned(), branch.clone()),
+                Some(branch) => self.producing_none.insert(name.to_owned(), branch.to_owned()),
                 None => self.producing_none.remove(name),
             };
-            let now = Searched::of(convoy);
+            let now = Searched::of(&convoy);
             if self.searched.get(name) == Some(&now) {
                 continue;
             }
             self.searched.insert(name.to_owned(), now);
             if let Some(branch) = branch {
-                search(daemon, namespace, name, branch).await;
+                search(daemon, namespace, &convoy, branch).await;
             }
         }
+        Ok(())
     }
 }
 
-async fn search(daemon: &InProcessDaemon, namespace: &str, convoy: &str, branch: &str) {
-    if let Err(error) = daemon.discover_convoy_branch_subjects(namespace, convoy, branch).await {
+async fn search(daemon: &InProcessDaemon, namespace: &str, convoy: &ConvoyRead, branch: &str) {
+    if let Err(error) = daemon.discover_branch_subjects_of(namespace, convoy, branch).await {
         // The convoy notes the failure; it is searched again when it or the records change.
-        warn!(%convoy, %branch, %error, "a convoy's branch search failed");
+        warn!(convoy = %convoy.name(), %branch, %error, "a convoy's branch search failed");
     }
 }

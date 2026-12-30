@@ -568,7 +568,7 @@ class FeedMasker:
 
 # `capture-store-feeds`, built from this checkout with optimisation: the replay check runs it
 # once per trial masking.
-STORE_FEEDS = ["cargo", "run", "--locked", "--quiet", "--release", "--jobs", "8", "-p", "flotilla-provisioning-testkit", "--bin", "capture-store-feeds", "--"]
+STORE_FEEDS = ["buck2", "run", "-c", "flotilla.release=true", "//flotilla:flotilla-provisioning-testkit-bin-capture-store-feeds", "--"]
 
 
 def store_feeds(store, root):

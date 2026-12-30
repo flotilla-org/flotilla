@@ -9,7 +9,7 @@ use std::{
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     builtins,
-    engine_records::{IndexCover, KindRecords, PatchStatus, Record, WriteError},
+    engine_records::{Change, IndexCover, KindRecords, PatchStatus, Record, WriteError},
     unreadable::{self, UnreadableRecord},
     FleetDesignation, InputMeta, ObjectMeta, Project, ProjectHierarchy, ReadResourceObject, ReplicationClass, Resource, ResourceError,
     ResourceObject, ResourceProvenance, FLEET_DESIGNATION_NAME,
@@ -146,9 +146,10 @@ impl<R: Resource> KindReads<R> {
         counted::<R, _>(ReadShape::WholeKind, self.records.sources().await)
     }
 
-    /// Every home's record `name`, as a listing holds them.
-    pub(crate) async fn listed_copies(&self, name: &str) -> Result<Vec<Record<R>>, ResourceError> {
-        counted::<R, _>(ReadShape::Keyed, self.records.sources_named(name).await)
+    /// The record `change` is of, as a listing holds it.
+    pub(crate) async fn listed_change(&self, change: &Change) -> Result<Option<Record<R>>, ResourceError> {
+        let copies = counted::<R, _>(ReadShape::Keyed, self.records.sources_changed(change).await)?;
+        Ok(copies.into_iter().find(|copy| copy.home == change.home))
     }
 
     /// This home's own records: no built-in and no other home's.
@@ -785,11 +786,11 @@ impl<R: Resource> KindQueried<R> for KindReads<R> {
         KindReads::watch_caught(self, namespace).await
     }
 
-    async fn changed_names(
+    async fn record_changes(
         &self,
         namespace: &str,
-    ) -> Result<futures::stream::BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
-        KindReads::changed_names(self, namespace).await
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
+        KindReads::record_changes(self, namespace).await
     }
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {

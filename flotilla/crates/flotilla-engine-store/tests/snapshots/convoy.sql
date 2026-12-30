@@ -134,11 +134,14 @@ CREATE TABLE "convoy" (
   "launch_of" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "launch" INTEGER NOT NULL,
   "role" INTEGER REFERENCES "strings" ("id"),
-  "workflow_ref" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "admission" BLOB NOT NULL REFERENCES "objects" ("hash"),
+  "workflow_ref" INTEGER REFERENCES "strings" ("id"),
+  "admission" BLOB REFERENCES "objects" ("hash"),
   "project" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "priority" INTEGER NOT NULL,
-  "kinds" BLOB NOT NULL REFERENCES "objects" ("hash"),
+  "kinds" BLOB REFERENCES "objects" ("hash"),
+  "wanted" BLOB REFERENCES "objects" ("hash"),
+  "failures" INTEGER NOT NULL DEFAULT 0,
+  "last_failure_at" INTEGER,
   "title" TEXT,
   "started_by_harness" INTEGER REFERENCES "strings" ("id"),
   "started_by_thread" TEXT,
@@ -173,9 +176,11 @@ CREATE TABLE "convoy" (
       END),
   CHECK (CASE WHEN "state" = 're'
       THEN "disposition" IS NULL
-      AND "cause" IS NULL
       AND "reason" IS NULL
-      END)
+      END),
+  CHECK (("admission" IS NULL) = ("workflow_ref" IS NULL) AND ("admission" IS NULL) = ("kinds" IS NULL)),
+  CHECK ("admission" IS NOT NULL OR "wanted" IS NOT NULL),
+  CHECK ("failures" = 0 OR "last_failure_at" IS NOT NULL)
 ) STRICT;
 CREATE TABLE "convoy_subjects" (
   "convoy" INTEGER NOT NULL,
@@ -287,6 +292,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'state', 'op', 'Open'),
   ('cv', 'state', 're', 'Retired'),
   ('cv', 'cause', 'fa', 'Failed'),
+  ('cv', 'cause', 'nd', 'NotDeclared'),
   ('cv', 'cause', 'op', 'Operator'),
   ('cv', 'subjects.source', 'br', 'Branch'),
   ('cv', 'subjects.source', 'cl', 'Claim'),
@@ -305,6 +311,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'features.value', 'lb', 'Label'),
   ('cv', 'log:edge', 'ab', 'Abandon'),
   ('cv', 'log:edge', 'as', 'AddSeat'),
+  ('cv', 'log:edge', 'cf', 'CountFailures'),
   ('cv', 'log:edge', 'dc', 'Declare'),
   ('cv', 'log:edge', 'de', 'Deliver'),
   ('cv', 'log:edge', 'fs', 'FailSeat'),
@@ -319,9 +326,11 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'log:edge', 'rs', 'Reassign'),
   ('cv', 'log:edge', 'rt', 'Retract'),
   ('cv', 'log:edge', 'sr', 'RetireSeat'),
+  ('cv', 'log:edge', 'st', 'Start'),
   ('cv', 'log:edge', 'su', 'Submit'),
   ('cv', 'log:edge', 'sv', 'Resupervise'),
   ('cv', 'log:edge', 'ul', 'Unlink'),
+  ('cv', 'log:edge', 'wt', 'Want'),
   ('cv', 'log:label', 'ab', 'Abandoned'),
   ('cv', 'log:label', 'de', 'Delivered'),
   ('cv', 'log:label', 'op', 'Open'),
@@ -337,6 +346,9 @@ CREATE VIEW "convoy_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "convoy"."project") AS "project",
   "convoy"."priority",
   "convoy"."kinds",
+  "convoy"."wanted",
+  "convoy"."failures",
+  "convoy"."last_failure_at",
   "convoy"."title",
   (SELECT "s" FROM "strings" WHERE "id" = "convoy"."started_by_harness") AS "started_by_harness",
   "convoy"."started_by_thread",

@@ -11,7 +11,7 @@ pub const CONVOY_ASSOCIATION_UNAVAILABLE: &str = "no change request exists for t
 /// checkout there was labelled with when it was made: the one it is bound to there, else the one
 /// active subject it has in that repository.
 pub fn convoy_change_request_id(convoy: &ConvoyRead, repo_ref: &crate::RepositoryKey, forges: &[crate::ForgeSpec]) -> Option<String> {
-    if let Some(bound) = convoy.launch.admission.change_request().filter(|bound| bound.repository_ref == *repo_ref) {
+    if let Some(bound) = convoy.launch.change_request().filter(|bound| bound.repository_ref == *repo_ref) {
         return Some(bound.id.clone());
     }
     subject_change_request_id(convoy, repo_ref, forges)
@@ -19,7 +19,7 @@ pub fn convoy_change_request_id(convoy: &ConvoyRead, repo_ref: &crate::Repositor
 
 /// The one active change request subject a convoy has in repository `repo_ref`.
 fn subject_change_request_id(convoy: &ConvoyRead, repo_ref: &crate::RepositoryKey, forges: &[crate::ForgeSpec]) -> Option<String> {
-    let repository = convoy.launch.admission.repositories.iter().find(|repository| repository.repo_ref == *repo_ref)?;
+    let repository = convoy.launch.repositories().iter().find(|repository| repository.repo_ref == *repo_ref)?;
     let repository = crate::address::repository_address(&repository.url, forges).ok()?;
     // Subjects keep the spelling they were recorded with; compare the
     // repositories they name.
@@ -80,8 +80,6 @@ mod tests {
         convoy_reads::{sample, sample_workflow},
         ConvoyRepositorySpec, DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
     };
-    use std::sync::Arc;
-
     fn lab_forge() -> crate::ForgeSpec {
         crate::ForgeSpec::builder()
             .forge_id("lab".into())
@@ -128,7 +126,7 @@ mod tests {
             subpaths: Vec::new(),
         };
         let mut convoy = sample("convoy#1", sample_workflow(&["coder"]));
-        Arc::make_mut(&mut convoy.launch.admission).repositories = vec![repository];
+        convoy.launch.admission_mut().expect("started").repositories = vec![repository];
         convoy.launch.subjects = vec![DiscoveredSubject {
             subject: flotilla_protocol::Subject {
                 kind: flotilla_protocol::SubjectKind::ChangeRequest,

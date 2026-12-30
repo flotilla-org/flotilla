@@ -17,6 +17,8 @@ pub trait EventSink: Send + Sync {
 /// Keeps the daemon's existing broadcast delivery and receiver semantics.
 pub struct BroadcastEventSink {
     sender: broadcast::Sender<DaemonEvent>,
+    /// What `sender` holds, where it was made here.
+    _sender_held: Option<rigging_alloc::held::Claim>,
     watches: Mutex<Vec<mpsc::UnboundedSender<DaemonEvent>>>,
     captures: Arc<Mutex<Captures>>,
     /// This daemon's node and host: a command it finished ran at that host.
@@ -52,7 +54,13 @@ impl Captures {
 
 impl BroadcastEventSink {
     pub fn new(sender: broadcast::Sender<DaemonEvent>) -> Self {
-        Self { sender, watches: Mutex::new(Vec::new()), captures: Arc::default(), here: std::sync::OnceLock::new() }
+        Self { sender, _sender_held: None, watches: Mutex::new(Vec::new()), captures: Arc::default(), here: std::sync::OnceLock::new() }
+    }
+
+    /// A sink whose followers may fall `events` behind.
+    pub fn with_capacity(events: usize) -> Self {
+        let (sender, held) = rigging_alloc::held::made("daemon events being told", || broadcast::channel(events).0);
+        Self { _sender_held: Some(held), ..Self::new(sender) }
     }
 
     /// Names the node and host this daemon is, which its finished commands ran at.

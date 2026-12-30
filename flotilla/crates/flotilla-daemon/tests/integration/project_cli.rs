@@ -1908,7 +1908,6 @@ async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project()
         default_workflow_ref: "custom-workflow".to_string(),
         supervision: None,
         issue_source_bindings: Vec::new(),
-        dispatch_policy: None,
         repositories: vec![flotilla_resources::ProjectRepositorySpec {
             charter_store: None,
             repo: RepositoryKey("other-repository".to_string()),
@@ -1951,7 +1950,6 @@ async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide(
                     default_workflow_ref: "custom-workflow".to_string(),
                     supervision: None,
                     issue_source_bindings: Vec::new(),
-                    dispatch_policy: None,
                     repositories: vec![flotilla_resources::ProjectRepositorySpec {
                         charter_store: None,
                         repo: RepositoryKey(repo_ref.to_string()),
@@ -2335,9 +2333,9 @@ async fn convoy_create_carries_project_ref() {
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
     assert_eq!(convoy.launch.project, "my-project");
-    assert_eq!(convoy.launch.admission.repositories.len(), 1);
-    assert_eq!(convoy.launch.admission.repositories[0].source_ref, "main");
-    assert_eq!(convoy.launch.admission.repositories[0].target_ref, "main");
+    assert_eq!(convoy.launch.repositories().len(), 1);
+    assert_eq!(convoy.launch.repositories()[0].source_ref, "main");
+    assert_eq!(convoy.launch.repositories()[0].target_ref, "main");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2665,7 +2663,7 @@ async fn moved_project_scenario() {
     let second = role().await.convoy_ref.expect("the role's convoy");
     assert_eq!(second, first, "{rolled}");
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &second).expect("the rolled convoy");
-    assert_eq!(convoy.launch.admission.repositories.iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
+    assert_eq!(convoy.launch.repositories().iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
     assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
 }
 

@@ -2,6 +2,11 @@
 // Remove when async_trait or Clippy stops producing this warning.
 #![allow(clippy::double_must_use)]
 
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 mod account_usage;
 mod agent_attention;
 pub mod artifact;
@@ -9,7 +14,6 @@ pub mod blobs;
 mod cbor_json;
 mod charter_delegation;
 pub mod cli;
-mod dispatch_reconciler;
 pub mod dummy_fleet;
 mod environment_tools;
 mod event_relay;
@@ -17,6 +21,8 @@ pub mod fleet_members;
 mod fulfilment_probe;
 mod image_build;
 mod kind_reads;
+#[cfg(unix)]
+pub mod load_only;
 mod notify;
 mod resource_limits;
 pub mod resource_manifest;

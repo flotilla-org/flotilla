@@ -62,7 +62,8 @@ prefix(
     name = "cleat-prefix",
     files = {
         "bin/cleat": "$(location //cleat:cleat-bin-cleat)",
-        "include/cleat_provider.h": "$(location //cleat:cleat[sources])/crates/cleat/include/cleat_provider.h",
+        "include/cleat_client.h": "$(location //cleat:cleat-client[sources])/crates/cleat-client/include/cleat_client.h",
+        "include/cleat_host.h": "$(location //cleat:cleat[sources])/crates/cleat/include/cleat_host.h",
         "lib/libcleat.so": "$(location //cleat:cleat[cdylib])",
     },
     sonames = ["lib/libcleat.so"],

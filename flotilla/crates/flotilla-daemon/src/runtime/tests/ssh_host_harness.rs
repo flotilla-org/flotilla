@@ -393,6 +393,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         accounts: flotilla_discovery::FactoryRegistry::default_all().account_variables(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
+        occupancy: Default::default(),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
@@ -495,7 +496,7 @@ impl SshHostRuntime {
     async fn launch(&self) -> Result<LaunchedSession, String> {
         let SshHostRuntime { state, pool, agents, vessel, spec, .. } = self;
         let before = pool.ensured.lock().await.len();
-        let launched = TerminalControllerRuntime { state: Arc::clone(state) }.ensure_session(&requested(spec), &[]).await;
+        let launched = TerminalControllerRuntime { state: Arc::clone(state) }.ensure_session(&requested(spec), &starting(spec), &[]).await;
         let ensured = pool.ensured.lock().await;
         if let Err(error) = launched {
             assert_eq!(ensured.len(), before, "a refused launch started a session");

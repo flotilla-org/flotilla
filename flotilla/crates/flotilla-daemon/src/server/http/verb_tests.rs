@@ -130,8 +130,8 @@ struct Rows(BTreeMap<String, Row>);
 
 #[async_trait]
 impl Subjects for Rows {
-    fn table(&self, kind: Kind) -> Option<Table> {
-        (kind == Kind::Convoy).then(convoys_table)
+    fn table(&self, kind: flotilla_verbs::Kind<'static>) -> Option<Table> {
+        (kind == Kind::Convoy.token()).then(convoys_table)
     }
 
     async fn held(&self, _namespace: &str, address: &Address) -> Result<Held, String> {
@@ -677,9 +677,9 @@ const CODER: &str = "project:flotilla/convoy:fix/role:coder";
 /// the session of `CODER` its record names.
 fn sessions_of_coder() -> flotilla_verbs::SubjectTable {
     flotilla_verbs::SubjectTable {
-        kind: Kind::Session,
+        kind: Kind::Session.token(),
         table: "agent_session",
-        address: |row| CODER.parse::<Address>().ok()?.child(Kind::Session, row["resource.name"].as_str()?).ok(),
+        address: |row| CODER.parse::<Address>().ok()?.child(Kind::Session, &row("resource.name")?).ok(),
         described: &[],
         parent: None,
     }

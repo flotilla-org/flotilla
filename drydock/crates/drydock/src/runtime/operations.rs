@@ -34,11 +34,14 @@ fn normal(egress: &EgressRequest) -> EgressRequest {
 
 impl Runtime {
     fn declaration(&self, name: &str, i: &Instance, masker: &DiagnosticMasker) -> ProviderDeclaration {
+        // Readiness first: a refresh in between then never shows a provider
+        // ready with the capabilities it had before.
+        let readiness = mask_readiness(i.readiness(&i.auth.recover()), masker);
         ProviderDeclaration {
             provider: name.to_owned(),
             module: i.config.module.clone(),
-            capabilities: i.capabilities.clone(),
-            readiness: mask_readiness(i.readiness(&i.auth.recover()), masker),
+            capabilities: i.provider.capabilities(),
+            readiness,
             rate_limits: i.rate_limits.clone(),
             time_limits: i.time_limits(),
             ports: i.provider.operations().into(),
@@ -107,8 +110,9 @@ impl ProviderApi for Runtime {
             return Err(refused("invalid size, label or prepared provider").into());
         }
         let instance = self.instance(p).await?;
+        let capabilities = instance.provider.capabilities();
         for (n, mount) in r.mounts.iter().enumerate() {
-            check_mount(&instance.capabilities, mount, Attach::Provision)?;
+            check_mount(&capabilities, mount, Attach::Provision)?;
             if r.mounts[..n].iter().any(|m| m.target == mount.target) {
                 return Err(refused(format!("two mounts at {}", mount.target)).into());
             }
@@ -227,7 +231,7 @@ impl ProviderApi for Runtime {
     }
     async fn attach(&self, p: &str, id: &str, mount: &Mount) -> ApiResult<Provisioned<Mount>> {
         let instance = self.instance(p).await?;
-        check_mount(&instance.capabilities, mount, Attach::Running)?;
+        check_mount(&instance.provider.capabilities(), mount, Attach::Running)?;
         let (id, asked) = (id.to_owned(), mount.clone());
         let attached = instance
             .call(Gate::Mounts, self.credential.clone(), |p, c| async move {
@@ -241,7 +245,7 @@ impl ProviderApi for Runtime {
         if !is_normal_path(target) {
             return Err(refused(format!("a mount's target is an absolute, normal path, not {target:?}")).into());
         }
-        if !instance.capabilities.attaches_running() {
+        if !instance.provider.capabilities().attaches_running() {
             return Err(refused(format!("{p} attaches and detaches storage only when it makes an environment")).into());
         }
         let (id, target) = (id.to_owned(), target.to_owned());
@@ -253,7 +257,7 @@ impl ProviderApi for Runtime {
     }
     async fn stream(&self, p: &str, endpoint: &Carried) -> ApiResult<ByteStream> {
         let instance = self.instance(p).await?;
-        if !instance.capabilities.carries.contains(&endpoint.kind()) {
+        if !instance.provider.capabilities().carries.contains(&endpoint.kind()) {
             return Err(refused(format!("{p} carries no {} endpoints", endpoint.kind())).into());
         }
         let endpoint = endpoint.clone();
@@ -271,6 +275,15 @@ impl ProviderApi for Runtime {
         Ok(instance
             .call(Gate::Files, self.credential.clone(), |p, c| async move {
                 operation_port(p.operations().files)?.put(&id, file, bytes, &c).await
+            })
+            .await?)
+    }
+    async fn oomd_kill(&self, p: &str, ended: &EndedUnit) -> ApiResult<Option<String>> {
+        let instance = self.instance(p).await?;
+        let ended = ended.clone();
+        Ok(instance
+            .call(Gate::Journal, self.credential.clone(), |p, c| async move {
+                operation_port(p.operations().journal)?.oomd_kill(&ended, &c).await
             })
             .await?)
     }

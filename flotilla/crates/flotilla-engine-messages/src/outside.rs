@@ -92,9 +92,13 @@ impl Sessions {
     }
 
     /// The live sessions flotilla did not start that have no connection.
-    pub fn disconnected(&self) -> Result<Vec<Resource<AgentSession>>, String> {
+    pub fn disconnected(&self) -> Result<Vec<String>, String> {
         let live = self.live_outside()?;
-        Ok(live.into_iter().filter(|session| session.state().channel() == Some(Channel::Detached)).collect())
+        Ok(live
+            .into_iter()
+            .filter(|session| session.state().channel() == Some(Channel::Detached))
+            .map(|session| session.name().to_owned())
+            .collect())
     }
 
     /// Ends disconnected session `name` as completed when `holds`, read once it cannot come back,

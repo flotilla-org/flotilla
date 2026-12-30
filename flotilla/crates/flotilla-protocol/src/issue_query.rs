@@ -1,5 +1,6 @@
 //! Issue query service types shared between core and protocol.
 
+use rigging_alloc::held::HeapBytes;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use crate::provider_data::Issue;
 pub const READY_ISSUE_LABEL: &str = "ready";
 
 /// Parameters for an issue query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
 pub struct IssueQuery {
     pub search: Option<String>,
     pub label: Option<String>,
@@ -19,7 +20,7 @@ pub struct IssueQuery {
 }
 
 /// A single page of query results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct IssueResultPage {
     pub items: Vec<Issue>,
     pub total: Option<u32>,

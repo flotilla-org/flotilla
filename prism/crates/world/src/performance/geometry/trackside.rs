@@ -87,12 +87,44 @@ fn fastener(m: &mut Model, p: Vec3) {
     }
 }
 
+// The road varies from -190 to +40 mm underneath a fixed crash beam.
+// Roll the kerb up under the lower lip, with a continuous buried toe.
+fn kerb(m: &mut Model, s: f32, z: f32, pale: bool) {
+    let section = |dz: f32| {
+        let mut points = [
+            v(-0.404 * s, -0.22, z + dz),
+            v(0.085 * s, -0.22, z + dz),
+            v(0.085 * s, 0.119, z + dz),
+            v(-0.208 * s, 0.119, z + dz),
+            v(-0.404 * s, 0.048, z + dz),
+        ];
+        if s < 0. {
+            points.reverse();
+        }
+        points
+    };
+    let stone = Shading::Plain.finish(v(0.072, 0.087, 0.102), 0.88, 0.);
+    let paint = Shading::Plain.finish(v(0.45, 0.42, 0.37), 0.67, 0.);
+    let top = if pale { paint } else { stone };
+    let a = section(-0.25);
+    let b = section(0.25);
+    // Adjacent stations share the same end profile, even through a bend.
+    let mut finishes = [stone; 5];
+    if s > 0. {
+        finishes[2..4].fill(top);
+    } else {
+        finishes[0..2].fill(top);
+    }
+    m.loft(a, b, finishes);
+}
+
 fn barrier(m: &mut Model, s: f32, light: Finish, mark: bool) {
     m.origin = v(s * 4.42, 0., 0.);
     // Divide the beam along the curve so the face, lips and inset signals
     // follow the same stations even at the inside of a tight bend.
     for k in 0..6 {
         let z = -1.25 + 0.5 * k as f32;
+        kerb(m, s, z, k < 3);
         m.block(v(0., 0.29, z), v(0.162, 0.315, 0.5), CARBON);
         for sign in [-1., 1.] {
             let y = 0.29 + sign * 0.158;
@@ -173,6 +205,25 @@ pub(super) fn fixture(m: &mut Model, light: Finish) {
 
 // A ribbed lens under a rolled rim, with two protective uprights.
 fn marker(m: &mut Model, s: f32, light: Finish) {
+    // The downhill half of each marker projects clear of the slope.
+    // Seat both light arms on a steel sill and a stepped concrete plinth.
+    let bed = Shading::Plain.finish(v(0.16, 0.18, 0.206), 0.82, 0.);
+    // Tie the uphill sill into the beam at x=4.46, inside the rail's
+    // outer face at 4.501. The toe stays buried at peak bank height.
+    m.block(v(-0.136 * s, -0.605, 0.), v(0.624, 1.17, 1.30), bed);
+    m.block(v(-0.139 * s, -0.004, 0.), v(0.676, 0.056, 1.35), STEEL);
+    for sign in [-1., 1.] {
+        m.block(
+            v(-0.454 * s, -0.539, sign * 0.509),
+            v(0.082, 1.10, 0.12),
+            CARBON,
+        );
+        m.block(
+            v(-0.496 * s, -0.083, sign * 0.509),
+            v(0.012, 0.10, 0.081),
+            METAL,
+        );
+    }
     let profile = [
         (-0.12, 0.113, STEEL),
         (0.09, 0.113, CARBON),

@@ -31,6 +31,8 @@ struct Interleaved {
     inner: EngineConvoyPath,
     /// Each launch written, as its write returned.
     written: tokio::sync::mpsc::UnboundedSender<String>,
+    /// Whether it refuses to admit, as an engine whose store fails does.
+    refuses: bool,
     /// Lets the held write return.
     release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
@@ -54,6 +56,9 @@ impl EngineConvoys for Interleaved {
         self.inner.reserve(launch_of).await
     }
     async fn admit_reserved(&self, convoy: &ConvoyRecord, bindings: &[PendingBinding]) -> Result<(), String> {
+        if self.refuses {
+            return Err("the store is full".into());
+        }
         self.inner.admit_reserved(convoy, bindings).await?;
         self.hold(&convoy.name).await;
         Ok(())
@@ -139,9 +144,6 @@ impl EngineConvoys for Interleaved {
     fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {
         self.inner.relaunches(convoy)
     }
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
-        self.inner.changes()
-    }
     fn memory(&self) -> &ConvoyMemory {
         self.inner.memory()
     }
@@ -154,10 +156,12 @@ pub(crate) async fn fixture(
     written: tokio::sync::mpsc::UnboundedSender<String>,
     release: tokio::sync::oneshot::Receiver<()>,
 ) -> HandlerContractFixture {
-    let fixture = handler_contract_fixture_with(|inner| {
-        Arc::new(Interleaved { inner, written, release: Mutex::new(Some(release)) }) as EngineConvoyPath
-    })
-    .await;
+    fixture_over(|inner| Interleaved { inner, written, refuses: false, release: Mutex::new(Some(release)) }).await
+}
+
+/// [`fixture`], over the convoy path `path` makes.
+async fn fixture_over(path: impl FnOnce(EngineConvoyPath) -> Interleaved) -> HandlerContractFixture {
+    let fixture = handler_contract_fixture_with(|inner| Arc::new(path(inner)) as EngineConvoyPath).await;
     flotilla_engine_messages_testkit::designate_fleet(fixture.engine.reads(), "flotilla").await;
     register_host_direct_kind_with(&fixture.engine.engine, "host", BTreeSet::new(), |status| {
         status.capabilities.insert(flotilla_resources::AGENT_ADAPTERS_CAPABILITY.into(), serde_json::json!(["claude-code"]));
@@ -252,4 +256,25 @@ async fn a_pinned_account_is_bound_whenever_the_binding_pass_runs() {
         assert_eq!(open[0].spec.credential.0, *pinned, "seed {seed}: the pinned account is bound");
         assert!(matches!(open[0].spec.selection, Selection::Pin { .. }), "seed {seed}: {:?}", open[0].spec.selection);
     }
+}
+
+// Behaviour: a start the engine refuses leaves none of the snapshots written for its launch: no
+// convoy's teardown would release them.
+#[tokio::test(start_paused = true)]
+async fn a_refused_start_leaves_no_prepared_snapshot() {
+    let (written, _launches) = tokio::sync::mpsc::unbounded_channel();
+    let fixture = fixture_over(|inner| Interleaved { inner, written, refuses: true, release: Mutex::new(None) }).await;
+    let reads = fixture.engine.reads();
+    let held = async || {
+        let workflows = reads.listed::<WorkflowTemplate>().local("flotilla").await.expect("workflows");
+        let kinds = reads.listed::<flotilla_resources::FulfilmentKind>().local("flotilla").await.expect("kinds");
+        let names = workflows.into_iter().map(|held| held.metadata.name).chain(kinds.into_iter().map(|held| held.metadata.name));
+        names.collect::<BTreeSet<_>>()
+    };
+    let before = held().await;
+    let intent = ConvoyStartIntent::builder().project_ref("project".into()).name("refused".into()).branch("refused".into()).build();
+    let principal = PrincipalRef::implicit_for_namespace("flotilla");
+    let refused = fixture.owner.admit_convoy_start("flotilla", &intent, &principal).await.expect_err("the engine refuses it");
+    assert!(refused.contains("the store is full"), "{refused}");
+    assert_eq!(held().await, before);
 }

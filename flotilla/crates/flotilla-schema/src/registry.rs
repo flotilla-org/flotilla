@@ -1,6 +1,12 @@
 //! The kind registry: which kinds a store holds, keyed by their stable codes.
 
-use std::{any::Any, collections::BTreeMap, sync::Arc};
+use std::{
+    any::Any,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+use rigging_alloc::held::{nodes, HeapBytes};
 
 use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
@@ -25,6 +31,10 @@ pub struct Typed {
     pub arguments: Option<DecodeArguments>,
 }
 
+fn typed_bytes(typed: &BTreeMap<KindCode, Typed>) -> usize {
+    nodes::<KindCode, Typed>(typed.len())
+}
+
 impl std::fmt::Debug for Typed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Typed")
@@ -44,6 +54,8 @@ fn encode_as<K: Kind + Send + Sync + 'static>(value: &(dyn Any + Send + Sync)) -
 pub enum RegistryError {
     #[error("kind code {code} is taken by {existing}; {kind} cannot reuse it")]
     DuplicateCode { code: KindCode, existing: String, kind: String },
+    #[error("kind code {code} is retired; {kind} cannot reuse it")]
+    RetiredCode { code: KindCode, kind: String },
     #[error("kind name {kind} is registered twice")]
     DuplicateName { kind: String },
     #[error("schema object {name} of kind {kind} is already declared by kind {existing}")]
@@ -54,11 +66,14 @@ pub enum RegistryError {
 
 /// Registered kinds and their validated descriptors. Codes, kind names and schema object names
 /// (tables and indexes) are unique across the registry.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, HeapBytes)]
 pub struct KindRegistry {
     kinds: BTreeMap<KindCode, TableSet>,
     /// The kinds registered by their type.
+    #[heap(with = typed_bytes)]
     typed: BTreeMap<KindCode, Typed>,
+    /// The kinds earlier builds wrote that this one drops as it reads them.
+    retired: BTreeSet<KindCode>,
 }
 
 impl KindRegistry {
@@ -67,7 +82,10 @@ impl KindRegistry {
     }
 
     pub fn register<K: Kind + Send + Sync + 'static>(&mut self) -> Result<(), RegistryError> {
-        self.register_table_set(K::table_set())?;
+        let set = K::table_set();
+        // Reads in place find a column by it.
+        debug_assert_eq!(set.tables[0].columns.len(), K::COLUMNS, "`COLUMNS` counts the columns `{}` lays out", K::KIND);
+        self.register_table_set(set)?;
         self.typed.insert(K::CODE, Typed { decode: decode_as::<K>, encode: encode_as::<K>, arguments: K::ARGUMENTS });
         Ok(())
     }
@@ -83,6 +101,9 @@ impl KindRegistry {
         if let Some(existing) = self.kinds.get(&set.code) {
             return Err(RegistryError::DuplicateCode { code: set.code, existing: existing.kind.clone(), kind: set.kind });
         }
+        if self.retired.contains(&set.code) {
+            return Err(RegistryError::RetiredCode { code: set.code, kind: set.kind });
+        }
         if self.kinds.values().any(|existing| existing.kind == set.kind) {
             return Err(RegistryError::DuplicateName { kind: set.kind });
         }
@@ -93,6 +114,22 @@ impl KindRegistry {
         }
         self.kinds.insert(set.code, set);
         Ok(())
+    }
+
+    /// Declares kind `code`, which this build no longer has, retired: its records and deleted
+    /// records are dropped as they are read, from a snapshot, an entry or another home's copy,
+    /// rather than kept for a later build as an unknown kind's are. Its code is never used again.
+    pub fn retire_kind(&mut self, code: KindCode) -> Result<(), RegistryError> {
+        if let Some(existing) = self.kinds.get(&code) {
+            return Err(RegistryError::RetiredCode { code, kind: existing.kind.clone() });
+        }
+        self.retired.insert(code);
+        Ok(())
+    }
+
+    /// The kinds retired ([`KindRegistry::retire_kind`]).
+    pub fn retired(&self) -> &BTreeSet<KindCode> {
+        &self.retired
     }
 
     /// Declares `columns` of `table`, a table of kind `code`, retired (ADR 0047 N→N+1): a store
@@ -155,6 +192,18 @@ mod tests {
         assert!(matches!(registry.register_table_set(kind("Objects", "k3")), Err(RegistryError::Descriptor(_))));
         registry.register_table_set(kind("Convoy", "k2")).expect("distinct kind");
         assert_eq!(registry.iter().count(), 2);
+    }
+
+    // Behaviour (#5633): a retired kind's code is never registered again, nor a registered one
+    // retired.
+    #[test]
+    fn a_retired_code_is_not_reused() {
+        let mut registry = KindRegistry::new();
+        registry.retire_kind(KindCode::new("k1")).expect("retired");
+        let refused = |code| RegistryError::RetiredCode { code: KindCode::new(code), kind: "Message".into() };
+        assert_eq!(registry.register_table_set(kind("Message", "k1")), Err(refused("k1")));
+        registry.register_table_set(kind("Message", "k2")).expect("another code");
+        assert_eq!(registry.retire_kind(KindCode::new("k2")), Err(refused("k2")));
     }
 
     #[test]

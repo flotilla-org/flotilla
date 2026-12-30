@@ -12,7 +12,7 @@
 //!   nothing else and closes the window on exit.
 //!
 //! ```text
-//! cargo run -p jackstay --features backend-windows --example d3d11_source -- --endpoint jackstay-d3d11-demo
+//! buck2 run //jackstay:jackstay-example-d3d11_source -- --endpoint jackstay-d3d11-demo
 //! ```
 //!
 //! Options: `--session-scope`, `--adapter default|warp|<LUID hex>`,

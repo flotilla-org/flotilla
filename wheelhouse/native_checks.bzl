@@ -118,7 +118,7 @@ def native_checks(build):
         UNIX + WINDOWS,
         srcs = ui_srcs,
         # The macOS list's remote- and shared-terminal checks drive a Cleat
-        # daemon (tools/cargo_target.py --cleat-bin).
+        # daemon.
         env = select({
             "DEFAULT": SOFTWARE_GL,
             "prelude//os:linux": SOFTWARE_GL | {"WHEELHOUSE_X11_DRIVER": "$(location :x11-popup-driver)"},
@@ -185,7 +185,7 @@ def native_checks(build):
                                                    "--d3d11-source", "$(location //jackstay:d3d11-source)"],
         }),
         UNIX + WINDOWS,
-        srcs = ["tools/test-jackstay.py", "tools/cargo_target.py"],
+        srcs = ["tools/test-jackstay.py"],
         env = SOFTWARE_GL,
     )
 
@@ -216,8 +216,7 @@ def native_checks(build):
     )
 
     # The docking validity, restore and drag query, the arrangement module, the
-    # popup slot assignment and the glass quality cap, on the core's rules
-    # (tools/test-docking.py builds the same after native/build.sh).
+    # popup slot assignment and the glass quality cap, on the core's rules.
     for name, source in [("docking-validity", "docking"), ("arrangement", "arrangement"), ("popup-slots", "popup_slots"), ("glass", "glass")]:
         _harness(
             build,
@@ -231,7 +230,7 @@ def native_checks(build):
     # The production amalgamation with a test's entry point, headless (WM,
     # renderer and fonts stubbed), against the real core and Cleat:
     # tools/shell_harness.py writes its source.
-    for name, script_name in [("docking-integration", "docking_integration"), ("state-behaviour", "state_behaviour")]:
+    for name, script_name in [("docking-integration", "docking_integration"), ("state-behaviour", "state_behaviour"), ("frame-loop", "frame_loop")]:
         native.genrule(
             name = name + "-source",
             srcs = ["tools/shell_harness.py", "native/src/uishell/uishell_main.c"],
@@ -272,6 +271,13 @@ def native_checks(build):
         LINUX,
         srcs = native.glob(["native/src/shell/tests/**"]),
     )
+    # When a frame builds, with a fake clock and events.
+    _run(
+        "frame-loop",
+        ["$(location :frame-loop-harness)", "--async_thread_count:1"],
+        LINUX,
+        srcs = native.glob(["native/src/shell/tests/**"]),
+    )
     _run(
         "state-behaviour",
         ["{python}", "tools/test-state-behaviour.py", "--binary", "$(location :state-behaviour-harness)",
@@ -280,10 +286,9 @@ def native_checks(build):
         srcs = native.glob(["native/src/uishell/tests/**"]) + ["tools/test-state-behaviour.py"],
     )
 
-    # fontique's font picks beside fontconfig's or CoreText's (#560), which
-    # native/build.sh ran with CI set: the tables it prints are
-    # docs/research/fontique-parity.md's evidence.
-    _run("fontique-parity", ["$(location :wheelhouse-text-test-parity)", "--ignored", "--nocapture"], UNIX)
+    # fontique's font picks beside fontconfig's or CoreText's (#560): the
+    # tables it prints are docs/research/fontique-parity.md's evidence.
+    _run("fontique-parity", ["$(location //rigging:rigging-text-test-parity)", "--ignored", "--nocapture"], UNIX)
 
     # --- macOS ----------------------------------------------------------------------
     # CoreText and the real font cache and draw runs, without a window or GPU.
@@ -295,9 +300,9 @@ def native_checks(build):
         oses = MACOS,
     )
 
-    # The window manager's key, scroll and touch event translation; they need a
+    # The window manager's key, text input, scroll and touch event translation; they need a
     # graphical login, which GitHub's macOS runners have.
-    for name, source in [("mac-key-events", "key_events"), ("mac-scroll-events", "scroll_events"), ("mac-touch-events", "touch_events")]:
+    for name, source in [("mac-key-events", "key_events"), ("mac-text-input", "text_input"), ("mac-scroll-events", "scroll_events"), ("mac-touch-events", "touch_events")]:
         _harness(
             build,
             name = name,

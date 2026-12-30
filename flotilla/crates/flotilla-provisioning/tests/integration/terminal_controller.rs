@@ -45,6 +45,8 @@ struct Asked {
     killed: Vec<String>,
     receipts_removed: Vec<String>,
     cleaned: Vec<String>,
+    /// The launches whose hook state was dropped.
+    forgotten: Vec<String>,
     /// Why a launch fails to start, when it does.
     launch_error: Option<LaunchFailure>,
     /// What a launch waits for, such as its environment's adoption.
@@ -78,6 +80,8 @@ impl RecordingProvider {
 
 #[async_trait]
 impl TerminalProvider for RecordingProvider {
+    type Listings = ();
+
     async fn launch_waits_for(&self, _: &TerminalRecord) -> Result<Option<String>, String> {
         let asked = self.asked();
         Ok(asked.waits_for.clone())
@@ -95,7 +99,7 @@ impl TerminalProvider for RecordingProvider {
         })
     }
 
-    async fn liveness(&self, _: &TerminalRecord, _: &str) -> Result<TerminalLiveness, String> {
+    async fn liveness(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<TerminalLiveness, String> {
         Ok(self.asked().liveness.clone().unwrap_or(TerminalLiveness::Running))
     }
 
@@ -107,7 +111,7 @@ impl TerminalProvider for RecordingProvider {
         Ok(self.asked().exit_failure.clone())
     }
 
-    async fn screen_failure(&self, _: &TerminalRecord, _: &str) -> Result<Option<String>, String> {
+    async fn screen_failure(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<Option<String>, String> {
         Ok(self.asked().screen_failure.clone())
     }
 
@@ -115,7 +119,7 @@ impl TerminalProvider for RecordingProvider {
         Ok(self.asked().unreachable.clone())
     }
 
-    async fn read_screen(&self, _: &TerminalRecord, _: &str) -> Result<Option<ScreenReading>, String> {
+    async fn read_screen(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<Option<ScreenReading>, String> {
         Ok(Some(ScreenReading { output_digest: None, attention: None, obstruction: None, occupancy: TerminalOccupancy::default() }))
     }
 
@@ -137,6 +141,10 @@ impl TerminalProvider for RecordingProvider {
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
         self.asked().cleaned.push(launch.name.clone());
         Ok(())
+    }
+
+    fn forget(&self, name: &str) {
+        self.asked().forgotten.push(name.to_owned());
     }
 
     async fn pool_sessions(&self, _: &TerminalRecord) -> Result<Vec<String>, String> {
@@ -206,7 +214,11 @@ impl World {
 
     /// As [`World::start`], with the environment sessions run in made from `environment`.
     fn start_in(provider: RecordingProvider, ready: bool, environment: &EnvironmentSpec) -> Self {
-        let directory = tempfile::tempdir().expect("directory");
+        Self::over(tempfile::tempdir().expect("directory"), provider, ready, environment)
+    }
+
+    /// As [`World::start_in`], over the store in `directory`.
+    fn over(directory: tempfile::TempDir, provider: RecordingProvider, ready: bool, environment: &EnvironmentSpec) -> Self {
         let service =
             Arc::new(Service::open(&directory.path().join("decided.sqlite"), HOME, decided_registry().expect("registry")).expect("store"));
         let commits = Arc::new(Notify::new());
@@ -340,6 +352,107 @@ async fn a_session_waits_untried_for_its_brief_artifacts_upload_then_starts() {
     assert_eq!(world.provider.asked().launches, vec![launch]);
 }
 
+// Behaviour (#5736): a crew's session is not tried while its convoy does not read, whatever of the
+// convoy does: what launches it reads more of the convoy, and a launch refused there gives up for good.
+#[tokio::test(start_paused = true)]
+async fn a_session_waits_untried_while_its_convoy_does_not_read() {
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let registry = || decided_registry().expect("registry");
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("decided.sqlite");
+    let (read, unread) = {
+        let service = Service::open(&path, HOME, registry()).expect("store");
+        let convoys = flotilla_provisioning_testkit::CheckoutFixture::over(HOME, service.store());
+        (convoys.open_convoy("read"), convoys.open_convoy("unread"))
+    };
+    let mut later = LaterBuild::over(&path, registry());
+    let convoy = later.record("convoy", &unread);
+    let started_by = [
+        ("started_by_harness", Cell::Text("claude-code")),
+        ("started_by_thread", Cell::Text("t1")),
+        ("started_by_session", Cell::Text("berth:later/session:s1")),
+    ];
+    later.write("convoy", &convoy, &started_by);
+    drop(later);
+
+    let world = World::over(directory, RecordingProvider::default(), true, &host_direct());
+    let agent = |convoy: &str| {
+        let lease = world.vessels.vessels.request(convoy, "v1", HOME);
+        world.terminals.request(&TerminalsFixture::agent(&lease, "lead", ENVIRONMENT))
+    };
+    let (waiting, started) = (agent(&unread), agent(&read));
+    world.until("the other's session", |world| world.ready(&started)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(world.provider.asked().launches, [started]);
+    assert_eq!(world.reading(&waiting), LifecycleReading::InProgress, "waiting spends no try");
+}
+
+// Behaviour (#5736): nor while its environment does not read, though its state says it is realised.
+#[tokio::test(start_paused = true)]
+async fn a_session_waits_untried_while_its_environment_does_not_read() {
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let registry = || decided_registry().expect("registry");
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("decided.sqlite");
+    {
+        let service = Service::open(&path, HOME, registry()).expect("store");
+        let fixture = EngineFixture::over(HOME, service.store());
+        fixture.environments.request("later", &host_direct(), None);
+        fixture.environments.ready("later", "/work", LaunchFacts::default());
+    }
+    let mut later = LaterBuild::over(&path, registry());
+    let environment = later.record("environment", "later");
+    later.write("environment", &environment, &[("provider", Cell::Text("a later form"))]);
+    drop(later);
+
+    let world = World::over(directory, RecordingProvider::default(), false, &host_direct());
+    let launch = world.terminals.request(&TerminalLaunchRequest { environment: "later".into(), ..tool("shell") });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(world.provider.asked().launches.is_empty(), "not tried");
+    assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "waiting spends no try");
+}
+
+// Behaviour: a launch or its facts lacking a part every build stores is refused as unreadable, never
+// read with the part empty: an empty command would be started.
+#[tokio::test(start_paused = true)]
+async fn a_launch_lacking_a_part_it_always_has_is_refused() {
+    use flotilla_resources::terminal_records::AgentLaunch;
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let registry = || decided_registry().expect("registry");
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("decided.sqlite");
+    let (commandless, stanceless, daemonless) = {
+        let service = Service::open(&path, HOME, registry()).expect("store");
+        let terminals = TerminalsFixture::over(HOME, service.store());
+        let ready = |role: &str, facts: TerminalLaunchFacts| {
+            let launch = terminals.request(&TerminalsFixture::agent("v1", role, ENVIRONMENT));
+            terminals.ready(&launch, role, &facts);
+            launch
+        };
+        let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "ask".into(), home: None, version: None };
+        (
+            terminals.request(&tool("shell")),
+            ready("lead", TerminalLaunchFacts { agent: Some(agent), ..Default::default() }),
+            ready("mate", TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "d1".into())), ..Default::default() }),
+        )
+    };
+    let mut later = LaterBuild::over(&path, registry());
+    for (table, launch, column) in [
+        ("terminal_session", &commandless, "source_command"),
+        ("terminal_launch_facts", &stanceless, "agent_stance"),
+        ("terminal_launch_facts", &daemonless, "endpoint_daemon"),
+    ] {
+        let record = later.record(table, launch);
+        later.write(table, &record, &[(column, Cell::Null)]);
+    }
+    drop(later);
+
+    let service = Service::open(&path, HOME, registry()).expect("store");
+    let terminals = TerminalsFixture::over(HOME, service.store());
+    let read: Vec<_> = [commandless, stanceless, daemonless].iter().map(|launch| terminals.terminals.get(launch, None)).collect();
+    assert!(read.iter().all(|read| read.as_ref().is_err_and(|error| error.contains("cannot read it"))), "{read:#?}");
+}
+
 const UNREGISTERED: &str = "environment host-direct-home is not registered on this host yet";
 
 // Behaviour: a launch that reaches its pool before its environment is registered here, as after a
@@ -444,7 +557,8 @@ async fn a_refused_credential_on_screen_fails_a_running_agent() {
 }
 
 // Behaviour: a pool that cannot be asked is no evidence the session is gone: the launch holds,
-// not started again. A pool that says the session is gone ends it lost, not exited.
+// not started again. A pool that says the session is gone ends it lost, not exited, and what its
+// hooks reported is dropped then: no release follows.
 #[tokio::test(start_paused = true)]
 async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     let world = World::start(RecordingProvider::default(), true);
@@ -453,11 +567,13 @@ async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     assert!(world.probe.pass().await);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(world.ready(&launch), "held while the pool cannot be asked");
+    assert!(world.provider.asked().forgotten.is_empty(), "it may still report");
     assert_eq!(world.provider.asked().launches.len(), 1);
     world.provider.asked().liveness = Some(TerminalLiveness::Lost("session gone from the pool".into()));
     assert!(world.probe.pass().await);
     world.until("lost", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
     assert!(!world.terminals.record(&launch).exited());
+    world.until("its hook state dropped", |world| world.provider.asked().forgotten == [launch.clone()]).await;
 }
 
 // Behaviour: the probe records, in memory, why a running crew cannot reach the daemon.

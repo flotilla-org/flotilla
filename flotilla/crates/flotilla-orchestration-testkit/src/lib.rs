@@ -15,6 +15,7 @@ use flotilla_resources::{
     ResourceObject, WorkflowTemplate,
 };
 use flotilla_store::kind_ports::ApplyMeta;
+use flotilla_store::{PreparedSnapshotGarbageCollector, PreparedSnapshots};
 use std::{sync::Arc, time::Duration};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,16 +144,18 @@ async fn assert_independent_placement_snapshots(replica_before_admission: bool) 
     // A remote reference may still be in flight when the first origin releases
     // its convoy. The second admission must retain its own frozen placement.
     let first_convoy = generations(&first).remove(0);
-    flotilla_store::PreparedSnapshotGarbageCollector::new(first.lifecycle_reads(), first_reads.listed(), first_reads.listed(), "flotilla")
-        .collect(&first_convoy.launch.name)
+    let snapshots = PreparedSnapshots::of(first_convoy.launch.admission.as_ref().expect("started"));
+    PreparedSnapshotGarbageCollector::new(first_reads.keyed(), first_reads.keyed(), "flotilla")
+        .release(&first_convoy.launch.name, &snapshots)
         .await
         .expect("collect first origin snapshots");
     let second_convoy = generations(&second).remove(0);
     assert_ne!(
-        first_convoy.launch.admission.placement_snapshot, second_convoy.launch.admission.placement_snapshot,
+        first_convoy.launch.admission.as_ref().expect("started").placement_snapshot,
+        second_convoy.launch.admission.as_ref().expect("started").placement_snapshot,
         "origins must own distinct snapshot identities even when replicas are visible"
     );
-    let snapshot = second_convoy.launch.admission.placement_snapshot.as_deref().expect("a frozen placement");
+    let snapshot = second_convoy.launch.admission.as_ref().expect("started").placement_snapshot.as_deref().expect("a frozen placement");
     second_reads.keyed::<FulfilmentKind>().get("flotilla", snapshot).await.expect("second origin retains its placement");
 }
 
@@ -545,7 +548,7 @@ async fn admitted_standing_workflow(daemon: &InProcessDaemon) -> WorkflowTemplat
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing convoy");
     let reads = daemon.resource_reads();
     let convoy = generations(daemon).into_iter().next().expect("admitted convoy");
-    let snapshot = convoy.launch.admission.workflow_template.as_deref().expect("a frozen workflow template");
+    let snapshot = convoy.launch.admission.as_ref().expect("started").workflow_template.as_deref().expect("a frozen workflow template");
     reads.keyed::<WorkflowTemplate>().get("flotilla", snapshot).await.expect("workflow snapshot").spec
 }
 

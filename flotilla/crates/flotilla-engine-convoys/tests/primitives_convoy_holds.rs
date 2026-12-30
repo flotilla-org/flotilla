@@ -22,11 +22,13 @@ use flotilla_engine_messages::{
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
 use flotilla_engine_store::stream::{Service, Watermark};
 use flotilla_engine_store::{
+    archive::{ArchiveKinds, Archiver, Prepared},
     plain::{PendingChange, PlainLog},
     views::Views,
     watch::EngineWatch,
     StoreLog,
 };
+use flotilla_log_testkit::{capture, Logs};
 use flotilla_messaging::IntentExpectation;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
@@ -38,6 +40,7 @@ use flotilla_provisioning::{
         self,
         checkout::{CheckoutKind, CheckoutRequest, Source},
         definition::ConvoyEnsureDefinition,
+        process::{ProcessKind, ProcessKindTag, ProcessRequest},
         Holder,
     },
 };
@@ -59,20 +62,23 @@ use flotilla_resources::{
     convoy_records::ConvoyRecords,
     convoy_records::{ConvoyEnd, Ending},
     engine_records::KindRecords,
+    terminal_session::TerminalBrief,
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
     ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
-use flotilla_schema::{Address, Frozen, Kind, NewChange, Records, State, Timestamp};
+use flotilla_schema::{read::EngineRead, Address, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
+use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
         agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason, StartedBy},
         awaiting_reply::{Awaited, AwaitingReplySpec},
         convoy::{
-            Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, Deliver, Keep,
-            Link, LinkSource, Priority, Progress, PromiseId, PromiseSource, Reject, Seat, SeatName, Submit, VesselClass,
+            Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, ConvoySpec,
+            ConvoyState, Deliver, Keep, Link, LinkSource, Priority, Progress, PromiseId, PromiseSource, Reject, Seat, SeatName, Submit,
+            VesselClass,
         },
         message::{DropReason, MessageRef, MessageState},
         vessel::{VesselKind, VesselSpec},
@@ -109,7 +115,7 @@ fn document() -> AdmissionDocument {
         role: "fixer".into(),
         ensure_admission: None,
         naming: None,
-        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "robert".into() },
+        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
         continuation: None,
         inputs: BTreeMap::new(),
         repositories: Vec::new(),
@@ -140,13 +146,14 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
     let ledger = (PromiseId(0), promise("template/coder/decision-ledger".into(), "decision-ledger"));
     let prs = PRS.map(|id| (PromiseId(id), promise(format!("pr-{id}"), "pr")));
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
-        workflow_ref: "single".into(),
-        admission: Frozen::new(AdmissionBytes::new(document.encode().expect("encode"))).expect("freeze"),
+        workflow_ref: Some("single".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(document.encode().expect("encode"))).expect("freeze")),
         project: project(),
         promises: [ledger].into_iter().chain(prs).collect(),
         duties: Default::default(),
@@ -160,7 +167,7 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
             supervised_by: operator(),
         }],
         priority: Priority(1),
-        kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger", "pr"]).expect("freeze"),
+        kinds: Some(Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger", "pr"]).expect("freeze")),
         features: Default::default(),
     }
 }
@@ -218,7 +225,8 @@ impl Fixture {
             world.projects.put(&Ref::new(project().as_str()), ());
             world.authority.put(&Ref::new("granted"), true);
         });
-        let launch = admit(&convoys, request(document), Timestamp(1_000_000));
+        let role = document.ensure_admission.as_ref().map_or_else(String::new, |ensure| ensure.role.clone());
+        let launch = admit(&convoys, ConvoyRequest { role, ..request(document) }, Timestamp(1_000_000));
         Fixture { service, convoys, launch }
     }
 
@@ -227,9 +235,15 @@ impl Fixture {
     }
 
     fn holds_of(&self, launch: &str) -> BTreeSet<String> {
-        let convoy = self.convoys.launch(launch).expect("the log reads").expect("launch");
-        let read = Views::of(&self.service.store()).and_then(|views| views.read()).expect("views");
-        holds(&read, &convoy, HOME).expect("holds")
+        let registry = stored::decided_registry().expect("registry");
+        let mut states = self.service.with_reader(|store| Ok(BothStates::of(store, &registry))).expect("the store reads");
+        let mut answers = Vec::new();
+        on_both_states!(&mut states, |_backend, read| {
+            let convoy = read.get::<ConvoySpec>(launch, HOME).expect("the convoy reads").expect("launch");
+            answers.push(holds(read, &convoy).expect("holds"));
+        });
+        assert_eq!(answers[0], answers[1], "both states answer alike");
+        answers.remove(0)
     }
 
     fn seat(&self) -> Address {
@@ -238,8 +252,12 @@ impl Fixture {
 
     fn link(&self, number: u64) -> Address {
         let change = stored_change_request_address("github.com", "flotilla-org/flotilla", number, &[]).expect("change request");
-        let link =
-            Link { subject: change.clone(), source: LinkSource::Claim, by: SeatName::new("coder", ""), authority: Ref::new("granted") };
+        let link = Link {
+            subject: change.clone(),
+            source: LinkSource::Claim,
+            by: Some(SeatName::new("coder", "")),
+            authority: Ref::new("granted"),
+        };
         self.convoys.apply("fix-it", link, Timestamp(3_000_000)).expect("linked");
         change
     }
@@ -461,7 +479,7 @@ impl Fixture {
 
     fn abandon(&self) {
         let abandon = Abandon {
-            by: SeatName::new("coder", ""),
+            by: Some(SeatName::new("coder", "")),
             cause: AbandonCause::Operator,
             reason: "stopped".into(),
             authority: Ref::new("granted"),
@@ -733,6 +751,202 @@ async fn a_session_retires_once_another_home_drops_the_message_it_received() {
     follower.abort();
 }
 
+/// The archive's two writes over `service`: its delete of retired resource `name` of kind `K`, and the
+/// expunge that follows it.
+struct Archive<'s> {
+    service: &'s Service,
+    archiver: Archiver,
+    identity: Identity,
+}
+
+impl<'s> Archive<'s> {
+    fn of<K: Kind>(service: &'s Service, name: &str) -> Self {
+        let archiver = Archiver::new(HOME, ArchiveKinds::new().with::<Convoy>().with::<AgentSession>());
+        Self { service, archiver, identity: Identity { kind: K::CODE, name: name.to_owned(), home: HOME.to_owned() } }
+    }
+
+    fn delete(&mut self) {
+        let Self { service, archiver, identity } = self;
+        let deleted = service.with_store(|store| {
+            archiver.refresh(store).expect("refresh");
+            let Prepared::Ready { version, .. } = archiver.prepare(store, identity).expect("prepare") else {
+                panic!("{identity:?} is not at its end")
+            };
+            archiver.delete(store, identity, version, Timestamp(8_000_000)).expect("delete");
+            Ok(())
+        });
+        deleted.expect("the store opens");
+    }
+
+    fn expunge(&mut self) {
+        let Self { service, archiver, identity } = self;
+        let expunged = service.with_store(|store| Ok(archiver.expunge(store, identity, Timestamp(9_000_000)).expect("expunge")));
+        assert!(expunged.expect("the store opens"));
+    }
+}
+
+/// Lets a follower take what `service`'s views hold and finish what that wakes. The clock is paused, so
+/// the sleep ends only once every task and blocking call is done.
+async fn settled(service: &Service) {
+    Views::of(&service.store()).expect("views").caught_up().await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+}
+
+/// Each try of `name` that `logs` tells.
+fn tries(logs: &Logs, name: &str) -> Vec<String> {
+    logs.lines().into_iter().filter(|line| line.contains("trying ended") && line.contains(name)).collect()
+}
+
+/// Writes and deletes an access delivery that names no convoy here: a dependent gone without a trace, as
+/// a follower sees it, for which it tries every convoy it holds.
+async fn delete_a_dependent(service: &Arc<Service>) {
+    let deliveries = EngineAccessDeliveries::open(Arc::clone(service), clock()).expect("deliveries");
+    let delivery = AccessDeliverySpec {
+        access: access_key("fleet", "other#1", "work", "coder").into(),
+        place: "env".into(),
+        harness: "claude-code".into(),
+        home: "/home/coder".into(),
+        needs: BTreeMap::new(),
+        retry: None,
+    };
+    let (none, noted) = (BTreeMap::new(), BTreeMap::new());
+    KindRecords::<AccessDelivery>::apply(&deliveries, "access-other", None, &none, &noted, &delivery).await.expect("delivered");
+    settled(service).await;
+    KindRecords::<AccessDelivery>::delete(&deliveries, "access-other").await.expect("deleted");
+    settled(service).await;
+}
+
+// Behaviour (#4691): a convoy the archive removed is forgotten at its removal, by a follower that held
+// it and saw it retire and by one that started between the archive's delete and its expunge. Neither
+// write is complained of, and a dependent deleted outright, which tries every held convoy, does not
+// try it.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_the_archive_removed_is_not_tried_again() {
+    for starts_after_the_delete in [false, true] {
+        let (dispatch, logs) = capture(tracing::Level::DEBUG);
+        let _logged = tracing::dispatcher::set_default(&dispatch);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::new(&dir);
+        let checkouts = fixture.checkouts();
+        let checkout = fixture.checkout(&checkouts, "ck");
+        fixture.abandon();
+        let follow = || retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
+        let release = || checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
+        let mut archive = Archive::of::<Resource<Convoy>>(&fixture.service, &fixture.launch);
+        let follower = if starts_after_the_delete {
+            release();
+            assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000)), Ok(Retirement::Retired));
+            archive.delete();
+            settled(&fixture.service).await;
+            follow()
+        } else {
+            let follower = follow();
+            delete_a_dependent(&fixture.service).await;
+            assert_eq!(tries(&logs, &fixture.launch).len(), 1, "a held convoy is tried as a dependent goes: {}", logs.text());
+            release();
+            settled(&fixture.service).await;
+            assert_eq!(fixture.label(), ConvoyLabel::Retired);
+            follower
+        };
+        if !starts_after_the_delete {
+            archive.delete();
+            settled(&fixture.service).await;
+        }
+        archive.expunge();
+        settled(&fixture.service).await;
+        assert!(!logs.text().contains("could not be retired"), "{}", logs.text());
+        let before = tries(&logs, &fixture.launch);
+        delete_a_dependent(&fixture.service).await;
+        assert_eq!(tries(&logs, &fixture.launch), before, "started after the delete: {starts_after_the_delete}");
+        assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(9_500_000)), Ok(Retirement::Gone));
+        follower.abort();
+    }
+}
+
+// Behaviour (#4691): once the archive removed its convoy, an ended session's seat holds it no longer and
+// its teardown still does: it retires when its process is released, whether the follower saw the convoy
+// go or started after.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_convoy_the_archive_removed_retires() {
+    for starts_after_the_delete in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::new(&dir);
+        let definitions = EngineReads::open_in(HOME, NAMESPACE);
+        designate_fleet(&definitions, NAMESPACE).await;
+        let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
+        let convoy = flotilla_schema::Ref::new(fixture.launch.as_str(), HOME);
+        let request = AgentSessionRequest { started_by: None, convoy, role: "coder".into(), vessel: None };
+        let processes: Arc<dyn Lifecycles<ProcessKind>> =
+            Arc::new(LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(fixture.service.store())).expect("home")));
+        let session = processes.request("feeder", feeder(), Timestamp(0)).expect("requested").name().to_owned();
+        messages.primitives().register(&session, request, Timestamp(0)).await.expect("session");
+        let sessions = messages.primitives().sessions();
+        sessions.end(&session, EndReason::Completed, Timestamp(1)).expect("ended");
+        // It awaits a reply no one will give its seat any more, which held it past its convoy's end.
+        let awaited = AwaitingReplySpec {
+            message: MessageRef::new(format!("{}/message:m1", operator()), HOME),
+            sender: fixture.seat(),
+            recipient: operator(),
+            subject: None,
+            kind: "reply".into(),
+            awaited: Awaited::Reply,
+            deadline: None,
+            report: None,
+            stall_reason: None,
+            proposed_disposition: None,
+        };
+        assert!(AwaitingReplies::open(HOME, &fixture.service).expect("awaiting").record(awaited, Timestamp(2_000_000)).expect("recorded"));
+        fixture.abandon();
+        assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000)), Ok(Retirement::Retired));
+        let label = || sessions.get(&session).expect("read").expect("the session").label();
+        let (_fleet, unknown) = tokio::sync::watch::channel(None);
+        let follow = || {
+            let (sessions, service) = (Arc::clone(sessions), Arc::clone(&fixture.service));
+            session_retire::follow(sessions, service, clock(), unknown.clone()).expect("follow")
+        };
+        let mut archive = Archive::of::<Resource<Convoy>>(&fixture.service, &fixture.launch);
+        let follower = if starts_after_the_delete {
+            archive.delete();
+            follow()
+        } else {
+            let follower = follow();
+            settled(&fixture.service).await;
+            archive.delete();
+            follower
+        };
+        settled(&fixture.service).await;
+        assert_eq!(label(), AgentSessionLabel::Ended, "held by its process");
+        processes.step(&session, &Step::Released, Timestamp(8_500_000)).expect("released");
+        settled(&fixture.service).await;
+        assert_eq!(label(), AgentSessionLabel::Retired, "started after the delete: {starts_after_the_delete}");
+        follower.abort();
+    }
+}
+
+/// A feeder's launch, whose AgentSession is named as it is.
+fn feeder() -> ProcessRequest {
+    ProcessRequest {
+        launch_of: "feeder".into(),
+        launch: 0,
+        kind: ProcessKindTag::Feeder,
+        environment: flotilla_schema::Ref::new("env", HOME),
+        holder: Holder::vessel("vessel"),
+        cwd: "/workspace".into(),
+        agent_session: None,
+        harness: "claude-code".into(),
+        model: None,
+        shape: "sdk".into(),
+        effort: None,
+        brief: Frozen::new(TerminalBrief {
+            path: "CLAUDE.md".into(),
+            content: "the brief".into(),
+            artifact_digest: None,
+            copies: Vec::new(),
+        })
+        .expect("freeze"),
+    }
+}
+
 /// Sweeps the home's open messages now; how many an ended convoy withdrew.
 async fn sweep(primitives: &MessagePrimitives, open: &mut OpenMessages) -> usize {
     let now = Timestamp::from_datetime(&fixed_now());
@@ -756,8 +970,12 @@ async fn the_home_retires_a_standing_run_once_a_newer_one_replaces_it() {
     assert_eq!(fixture.holds(), held);
 
     let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
-    let ad_hoc =
-        Abandon { by: SeatName::new("coder", ""), cause: AbandonCause::Operator, reason: "stopped".into(), authority: Ref::new("granted") };
+    let ad_hoc = Abandon {
+        by: Some(SeatName::new("coder", "")),
+        cause: AbandonCause::Operator,
+        reason: "stopped".into(),
+        authority: Ref::new("granted"),
+    };
     fixture.convoys.apply("ad-hoc", ad_hoc, Timestamp(6_000_000)).expect("abandoned");
     let newer = admit(&fixture.convoys, of_role(&standing, Fixture::ensured("ensure-coder")), Timestamp(7_000_000));
     let retired = async {
@@ -783,7 +1001,7 @@ async fn a_role_with_no_open_run_holds_only_its_newest() {
         let run = ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), ..request(Fixture::ensured("ensure-coder")) };
         runs.push(admit(&fixture.convoys, run, Timestamp(at)));
         let stopped = Abandon {
-            by: SeatName::new("coder", ""),
+            by: Some(SeatName::new("coder", "")),
             cause: AbandonCause::Failed,
             reason: "failed".into(),
             authority: Ref::new("granted"),
@@ -792,6 +1010,39 @@ async fn a_role_with_no_open_run_holds_only_its_newest() {
     }
     let held: Vec<bool> = runs.iter().map(|run| fixture.holds_of(run).contains("standing-role:ensure-coder")).collect();
     assert_eq!(held, [false, false, true]);
+}
+
+// Behaviour: a standing role's open run replaces its ended one before its crew has started; until
+// then nothing holds it that its crew would.
+#[tokio::test]
+async fn an_open_run_whose_crew_has_not_started_replaces_the_ended_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::standing(&dir, "ensure-coder");
+    fixture.abandon();
+    assert_eq!(fixture.holds(), BTreeSet::from(["standing-role:ensure-coder".to_owned()]));
+
+    let ended = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch");
+    let spec = ConvoySpec {
+        launch_of: "convoy-waiting".into(),
+        role: Some("coder".into()),
+        workflow_ref: None,
+        kinds: None,
+        wanted: ended.spec().admission.clone(),
+        admission: None,
+        seats: Records::new(),
+        promises: Records::new(),
+        ..ended.spec().clone()
+    };
+    let waiting: Resource<Convoy> =
+        resource(spec, State::new(ConvoyState::Open { retired_duties: Default::default() }, Timestamp(5_000_000)));
+    let written = fixture.service.with_store(|store| {
+        let mut write = store.write()?;
+        write.insert("convoy-waiting#9", &waiting, &NewChange::new("test", Timestamp(5_000_000)))?;
+        write.commit()
+    });
+    written.expect("written");
+    assert_eq!(fixture.holds(), BTreeSet::new());
+    assert_eq!(fixture.holds_of("convoy-waiting#9"), BTreeSet::new());
 }
 
 // Behaviour (#5459, #5361): an ended standing run that owes its starter's session the news of its end
@@ -819,7 +1070,7 @@ async fn a_standing_run_is_held_until_it_is_replaced_and_its_news_is_sent() {
         let starter = StartedBy { harness: "claude".into(), thread: "thread".into(), call: None, session: session.clone() };
         let ended = admit(&fixture.convoys, run(Some(starter)), Timestamp(5_000_000));
         let stop = Abandon {
-            by: SeatName::new("coder", ""),
+            by: Some(SeatName::new("coder", "")),
             cause: AbandonCause::Operator,
             reason: "stopped".into(),
             authority: Ref::new("granted"),

@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use flotilla_environment::environment::{vessel_ops::RunnerVesselAgent, EntryKind, EnvironmentTool};
+use flotilla_environment::environment::{vessel_ops::RunnerVesselAgent, EntryKind, EnvironmentTool, VesselError};
 use flotilla_provider_runtime::{CommandRunner, ProcessCommandRunner};
 
 use super::*;
@@ -28,52 +28,52 @@ struct LocalVessel {
 
 #[async_trait]
 impl VesselAgent for LocalVessel {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Ok(())
     }
-    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
         Err("delivery forwards no sockets".into())
     }
-    async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), VesselError> {
         Err("delivery pushes no tools".into())
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         Arc::new(ProcessCommandRunner)
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         Ok(self.runtime.path().to_path_buf())
     }
-    async fn home_base(&self) -> Result<PathBuf, String> {
+    async fn home_base(&self) -> Result<PathBuf, VesselError> {
         Ok(self.base.path().to_path_buf())
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         self.local().stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         self.local().create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.local().read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.local().write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.local().symlink(path, target).await
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, _: flotilla_resources::PinUnpack) -> Result<(), String> {
-        std::fs::copy(file, self.store.path().join(sha256)).map(drop).map_err(|error| error.to_string())
+    async fn push_artifact(&self, sha256: &str, file: &Path, _: flotilla_resources::PinUnpack) -> Result<(), VesselError> {
+        Ok(std::fs::copy(file, self.store.path().join(sha256)).map(drop)?)
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         if self.lookup_fails.load(Ordering::SeqCst) {
             return Err("the agent cannot be reached".into());
         }
         Ok(self.store.path().join(sha256).is_file())
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, _: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, _: &Path) -> Result<(), VesselError> {
         let entry = self.store.path().join(sha256);
         if !entry.is_file() {
-            return Err(format!("no stored artifact {sha256}"));
+            return Err(format!("no stored artifact {sha256}").into());
         }
         self.local().create_dir(path.parent().ok_or("a link needs a directory")?, 0o755).await?;
         self.local().symlink(path, &entry).await?;

@@ -189,7 +189,7 @@ impl BuildKitStandIn {
                 "--tag".into(),
                 format!("{REPOSITORY}:{}", self.tag()),
                 "--cache-to".into(),
-                format!("type=registry,ref={CACHE},mode=max"),
+                format!("type=registry,ref={CACHE},mode=max,ignore-error=true"),
                 "--cache-from".into(),
                 format!("type=registry,ref={CACHE}"),
             ]),
@@ -511,6 +511,12 @@ async fn build_failures_are_classified_and_redacted() {
         (Some(1), "ERROR: failed to push: connection reset by peer", ImageBuildFailureClass::Infrastructure),
         (Some(1), "ERROR: write /var/lib/buildkit: no space left on device", ImageBuildFailureClass::Infrastructure),
         (Some(1), "Cannot connect to the Docker daemon at unix:///var/run/docker.sock", ImageBuildFailureClass::Infrastructure),
+        // The lab's Forgejo on 2026-12-28 (flotilla-org/flotilla#5655).
+        (
+            Some(1),
+            "ERROR: failed to solve: error writing manifest blob: unexpected status from PUT request to https://forgejo.lab.flotilla.work/v2/flotilla/crew-images/buildcache/manifests/amd64: 500 Internal Server Error",
+            ImageBuildFailureClass::Infrastructure,
+        ),
         (Some(137), "killed", ImageBuildFailureClass::Infrastructure),
         (None, "", ImageBuildFailureClass::Infrastructure),
         (Some(1), "ERROR: dockerfile parse error on line 3: unknown instruction: RUNN", ImageBuildFailureClass::Recipe),
@@ -604,6 +610,44 @@ fn fetch_http_status_controls_retry_class(tc: hegel::TestCase) {
     let expected =
         if status == 429 || (500..600).contains(&status) { ImageBuildFailureClass::Infrastructure } else { ImageBuildFailureClass::Recipe };
     assert_eq!(super::docker_image::classify_build_failure(Some(1), &output), expected, "{output}");
+}
+
+// A registry's 429 and every 5xx are transient on a push, a pull and a token request, in each
+// form BuildKit reports them, with or without the registry's own message on the lines after it; any
+// other status is final. Ports and tags in the URL are not statuses.
+#[hegel::test]
+fn registry_http_status_controls_retry_class(tc: hegel::TestCase) {
+    let status = tc.draw(gs::integers::<u16>().min_value(400).max_value(599));
+    let digits = tc.draw(gs::integers::<u16>().min_value(400).max_value(599));
+    let url = format!("https://registry.example:{digits}/v2/flotilla/crew-images/manifests/{digits}");
+    let answer = match tc.draw(gs::integers::<u8>().max_value(4)) {
+        0 => format!("failed to push registry.example/image:{digits}: unexpected status from PUT request to {url}: {status} Answer"),
+        1 => format!("base:{digits}: failed to resolve source metadata for base:{digits}: unexpected status from HEAD request to {url}: {status} Answer"),
+        2 => format!("failed to authorize: failed to fetch oauth token: unexpected status from GET request to {url}?service={digits}: {status} Answer"),
+        3 => format!("failed to copy: httpReadSeeker: failed open: unexpected status code {url}: {status} Answer"),
+        _ => format!("failed to copy: unexpected status: {status} Answer"),
+    };
+    let message = match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => "",
+        1 => "unknown: unknown error\n",
+        _ => "errors:\ndenied: refused\nunknown: unknown error\n",
+    };
+    let output = format!("#9 ERROR: {answer}\n{message}------\nERROR: failed to solve: {answer}\n{message}");
+    let expected =
+        if status == 429 || (500..600).contains(&status) { ImageBuildFailureClass::Infrastructure } else { ImageBuildFailureClass::Recipe };
+    assert_eq!(super::docker_image::classify_build_failure(Some(1), &output), expected, "{output}");
+    let reason = super::docker_image::failure_summary(&output, Some(1));
+    assert!(reason.starts_with("ERROR: failed to solve: ") && reason.contains(&format!("{status} Answer")), "{reason}");
+}
+
+// A failing RUN step whose own command or output quotes a registry's answer stays a recipe failure.
+#[test]
+fn a_run_step_quoting_a_registry_answer_is_a_recipe_failure() {
+    let answer = "unexpected status from PUT request to https://registry.example/v2/x: 500 Internal Server Error";
+    let output = format!(
+        "#8 1.2 {answer}\nERROR: failed to solve: process \"/bin/sh -c echo '{answer}'; false\" did not complete successfully: exit code: 1\n"
+    );
+    assert_eq!(super::docker_image::classify_build_failure(Some(1), &output), ImageBuildFailureClass::Recipe);
 }
 
 // Deadlines are infrastructure failures. A timed-out probe's container is

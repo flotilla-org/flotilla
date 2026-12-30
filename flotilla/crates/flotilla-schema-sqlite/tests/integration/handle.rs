@@ -4,15 +4,19 @@
 
 use std::{
     sync::{mpsc, Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flotilla_schema::reads::{within, CallerReads, UNATTRIBUTED};
-use flotilla_schema::{Kind, KindRegistry, NewChange, State, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Hold, Store, StoreError, StoreHandle};
+use flotilla_schema::{read::EngineRead, Kind, KindRegistry, NewChange, State, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, Hold, Store, StoreError, StoreHandle, Write};
+use flotilla_state_machines::{
+    machines::message::{Message, MessageLabel, MessageSpec},
+    Resource,
+};
 use rusqlite::Connection;
 
-use crate::fixtures::{store, ticket::TicketState, Ticket, LOCAL};
+use crate::fixtures::{addr, message, origin, store, ticket::TicketState, Ticket, LOCAL};
 
 fn timed() -> (Arc<StoreHandle>, Arc<Mutex<Vec<Hold>>>) {
     let handle = Arc::new(StoreHandle::new(store()));
@@ -46,27 +50,26 @@ fn each_hold_is_named_for_its_caller() {
     assert_eq!(holds.iter().map(|hold| &*hold.caller).collect::<Vec<_>>(), ["controller Checkout", UNATTRIBUTED]);
 }
 
-// The handle times real lock holds, so the hold is a real thread's real sleep.
 #[test]
 fn a_hold_behind_another_reports_its_wait() {
     let (handle, holds) = timed();
-    let (taken, waiting) = mpsc::channel();
-    let holder = {
+    let held = handle.lock().expect("lock");
+    let since = Instant::now();
+    let waiter = {
         let handle = Arc::clone(&handle);
-        std::thread::spawn(move || {
-            let held = handle.lock().expect("lock");
-            taken.send(()).expect("taken");
-            std::thread::sleep(Duration::from_millis(20));
-            drop(held);
-        })
+        std::thread::spawn(move || drop(handle.lock().expect("lock")))
     };
-    waiting.recv().expect("the holder has the store");
-    drop(handle.lock().expect("lock"));
-    holder.join().expect("holder");
+    while handle.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    let at_least = since.elapsed();
+    drop(held);
+    waiter.join().expect("waiter");
     let holds = holds.lock().expect("holds");
-    assert_eq!(holds.len(), 2);
-    assert!(holds[0].held >= Duration::from_millis(20), "{holds:?}");
-    assert!(holds[1].wait > Duration::ZERO, "the second hold waited for the first: {holds:?}");
+    // A hold frees the lock before it reports, so either may report first.
+    let (free, waited): (Vec<_>, Vec<_>) = holds.iter().partition(|hold| hold.wait == Duration::ZERO);
+    assert_eq!((free.len(), waited.len()), (1, 1), "only the hold behind another waited: {holds:?}");
+    assert!(free[0].held >= at_least, "it was held for {at_least:?}: {holds:?}");
     assert!(handle.time_holds(Arc::new(|_| {})).is_err(), "a handle takes one timer");
 }
 
@@ -203,4 +206,47 @@ fn a_write_the_disk_refuses_takes_those_decided_on_it_with_it() {
     let mut reader = handle.reader().expect("reader");
     assert!(shown(&mut reader, "behind it") && !shown(&mut reader, "refused"));
     assert!(reader.replayed().expect("replayed").iter().all(|log| log.differ.is_empty()), "the log holds the same");
+}
+
+// Behaviour: a moment reads the store as of the last commit before it was taken: what is written or
+// deleted later moves none of its reads, by name, by prefix, through an index or in place, and its
+// documents still read.
+#[test]
+fn a_moment_is_moved_by_no_later_write() {
+    let handle = StoreHandle::new(store());
+    let inbox = addr("inbox");
+    let kind = Resource::<Message>::CODE;
+    let write = |act: &dyn Fn(&mut Write<'_>)| {
+        let mut store = handle.lock().expect("lock");
+        let mut write = store.write().expect("write");
+        act(&mut write);
+        write.commit().expect("commit");
+    };
+    write(&|write| {
+        write.insert("m1", &message::sample_in(inbox.clone()), &origin()).expect("insert");
+    });
+    let before = handle.moment();
+    write(&|write| {
+        write.insert("m2", &message::sample_in(inbox.clone()), &origin()).expect("insert");
+        let id = write.resolve(kind, "m1", LOCAL).expect("resolve").expect("held");
+        let held = write.load::<Resource<Message>>(id).expect("load").expect("held");
+        write.delete::<Resource<Message>>(held.stamp(), &origin()).expect("delete");
+    });
+    for (moment, name, other) in [(&before, "m1", "m2"), (&handle.moment(), "m2", "m1")] {
+        let packed = moment.packed(kind, name, LOCAL).expect("held");
+        assert_eq!(packed.name(), name);
+        assert!(moment.packed(kind, other, LOCAL).is_none());
+        assert_eq!(moment.prefixed(kind, "m", LOCAL).map(|(name, _)| name).collect::<Vec<_>>(), [name]);
+        let query = MessageSpec::by_inbox(&inbox, &MessageLabel::Pending);
+        let selected = moment.selected(&query, None).expect("the index");
+        assert_eq!(selected.iter().map(|(record, _)| record.name).collect::<Vec<_>>(), [name]);
+        let read = moment.in_place();
+        let record = read.get::<MessageSpec>(name, LOCAL).expect("it reads").expect("held");
+        let body = read.document(record.get(MessageSpec::BODY).expect("it reads")).expect("the log reads");
+        assert!(body.is_some(), "{name}'s body reads");
+        assert_eq!(moment.rows(&packed).expect("the log reads").objects.len(), 1);
+        assert!(moment.selected(&query, Some("elsewhere")).expect("the index").is_empty());
+    }
+    let written = before.packed(kind, "m1", LOCAL).expect("held").version();
+    assert!(handle.moment().written(kind, "m1", LOCAL).expect("it was deleted, not expunged").1 > written);
 }

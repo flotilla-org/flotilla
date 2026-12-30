@@ -13,14 +13,13 @@ use flotilla_discovery::{rerun_unanswered_detectors, run_provisioned_host_detect
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool,
-    EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, DAEMON_SOCKET_ENV,
+    EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, VesselError, DAEMON_SOCKET_ENV,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provisioning::reconcilers::{EnvironmentProvisioning, EnvironmentRuntime, LocalProvisioning};
 use flotilla_resources::{EnvironmentSpec, ResourceError, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV};
-use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
@@ -154,18 +153,9 @@ pub(super) async fn composed_image_pull_auth(
         .map_err(|error| format!("pull credential `{}` for composed image: {error}", cache.pull_credential))
 }
 
-pub(super) struct DockerToolContext<'a> {
-    pub(super) state: &'a ControllerRuntimeState,
-    pub(super) host_ref: &'a str,
-    pub(super) jobs: OnceCell<usize>,
-}
+pub(super) struct DockerToolContext;
 
-#[async_trait]
-impl EnvironmentToolContext for DockerToolContext<'_> {
-    async fn rust_build_jobs(&self) -> Result<usize, String> {
-        self.jobs.get_or_try_init(|| self.state.rust_build_jobs(self.host_ref)).await.copied()
-    }
-}
+impl EnvironmentToolContext for DockerToolContext {}
 
 impl DockerControllerRuntime {
     async fn provision_contained(
@@ -180,7 +170,7 @@ impl DockerControllerRuntime {
         environment_spec.docker = Some(spec.clone());
         let address = self.state.provider_address(name, &environment_spec, None).await?;
         let provider = self.state.environment_providers().get(&address)?;
-        let context = DockerToolContext { state: &self.state, host_ref: &spec.host_ref, jobs: OnceCell::new() };
+        let context = DockerToolContext;
         let mut tools = if provider.receives_host_tools() {
             self.state.environment_tools.prepare(DOCKER_PROVIDER_KIND, name, &context).await?
         } else {
@@ -387,7 +377,6 @@ impl DockerControllerRuntime {
         provisioned_mounts.extend(spec.mounts.iter().map(flotilla_environment::environment::ProvisionedMount::from));
         let capabilities = provider.capabilities().ok_or("environment provider has not declared its capabilities")?;
         deliver_agent_material(&capabilities, &material_deliveries, &mut tools, &mut provisioned_mounts).await?;
-        let jobs = context.rust_build_jobs().await?;
         let opts = CreateOpts {
             tokens: environment_variables,
             working_directory: None,
@@ -564,8 +553,8 @@ impl DockerControllerRuntime {
             configured_limits: Some(ConfiguredResourceLimits {
                 cpus: None,
                 cpu_shares: Some(flotilla_environment::environment::docker::CREW_CPU_SHARES),
-                build_jobs: Some(jobs),
-                linker_threads: Some(jobs),
+                build_jobs: None,
+                linker_threads: None,
             }),
         }))
     }
@@ -749,8 +738,9 @@ pub(super) async fn discard_failed_environment(
     credential_store: Option<&CredentialStore>,
     agent_material: Option<&AgentMaterialRegistry>,
     environment_ref: &str,
-    error: String,
+    error: impl Into<String>,
 ) -> EnvironmentProvisionError {
+    let error = error.into();
     if !handle.created_for_setup() {
         return EnvironmentProvisionError::RetryAdoption(error);
     }
@@ -818,13 +808,22 @@ impl ProbedEnvironment {
         }
     }
 
-    /// `missing`, what a new environment lacks, with the commands that gave no answer.
-    pub(super) fn lacking(&self, missing: String) -> String {
-        if self.unanswered.is_empty() {
-            missing
-        } else {
-            format!("{missing}; no answer from {}", self.unanswered.join("; "))
+    /// As [`lacking`], of what this probe found.
+    pub(super) fn lacking(&self, missing: impl Into<VesselError>) -> VesselError {
+        match missing.into() {
+            VesselError::Refused(missing) => lacking(missing, &self.unanswered),
+            unanswered => unanswered,
         }
+    }
+}
+
+/// `missing`, what a new environment was found to lack where the commands `unanswered` gave no
+/// answer: with any, whether it lacks it is not known.
+pub(super) fn lacking(missing: String, unanswered: &[String]) -> VesselError {
+    if unanswered.is_empty() {
+        VesselError::Refused(missing)
+    } else {
+        VesselError::Unanswered(format!("{missing}; no answer from {}", unanswered.join("; ")))
     }
 }
 
@@ -832,7 +831,7 @@ pub(super) async fn probe_provisioned_environment(
     state: &ControllerRuntimeState,
     env_id: &EnvironmentId,
     handle: &EnvironmentHandle,
-) -> Result<ProbedEnvironment, String> {
+) -> Result<ProbedEnvironment, VesselError> {
     let env_vars = handle.env_vars().await?;
     let discovery = state.daemon.discovery_runtime();
     let ProvisionedDetection { bag, unanswered } =

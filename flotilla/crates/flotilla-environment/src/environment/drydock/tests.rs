@@ -382,6 +382,7 @@ fn stated_resources_are_observed_and_unstated_ones_stay_absent(tc: hegel::TestCa
         cpu_shares: tc.draw(gs::optional(gs::integers::<u64>())),
         out_of_memory: tc.draw(gs::optional(gs::booleans())),
         exit_code: tc.draw(gs::optional(gs::integers::<i64>())),
+        oomd_kill: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (observed, unreported) = runtime.block_on(async {
@@ -407,6 +408,28 @@ fn stated_resources_are_observed_and_unstated_ones_stay_absent(tc: hegel::TestCa
     assert_eq!(observed.memory_observed_at.is_some(), stated.memory_bytes.is_some());
     assert_eq!(observed.configured_limits.and_then(|limits| limits.cpu_shares), stated.cpu_shares.map(|shares| shares as usize));
     assert_eq!((observed.out_of_memory, observed.exit_code, observed.termination), (stated.out_of_memory, stated.exit_code, None));
+}
+
+// #5669: a vessel systemd-oomd killed ended for that, with the journal's words and the time its
+// engine states, whatever the engine itself makes of the exit.
+#[tokio::test]
+async fn a_kill_by_systemd_oomd_is_how_the_vessel_ended() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let handle = provider.provision(EnvironmentId::new("killed"), &prepared, Default::default()).await.unwrap();
+    let mut backing = fixture.api.inspect("memory", handle.backing_id()).await.unwrap();
+    let said = "Killed /crews.slice/docker-c0.scope due to memory pressure for /crews.slice being 60.51% > 50.00%";
+    backing.state = wire::Observation::Stopped { cause: None };
+    backing.timestamp = Some("2026-12-22T10:00:00Z".into());
+    backing.resources = Some(wire::Resources { exit_code: Some(137), oomd_kill: Some(said.into()), ..Default::default() });
+    fixture.api.environments.lock().unwrap().insert(backing.id.clone(), backing);
+    let observed = handle.observe().await;
+    assert_eq!(observed.state, ObservationState::Stopped { cause: None });
+    let runtime = observed.runtime.expect("a runtime observation");
+    assert_eq!(runtime.ending().as_deref(), Some("killed: out of memory (systemd-oomd on its host); exit code 137; signal 9"));
+    let termination = runtime.termination.expect("its termination");
+    assert_eq!((termination.finished_at.as_str(), termination.evidence.as_deref()), ("2026-12-22T10:00:00Z", Some(said)));
 }
 
 // Every terminal provider cause maps to Gone; a lifetime cap must never look
@@ -653,4 +676,109 @@ async fn a_lost_answer_in_set_up_keeps_the_new_vessel_for_the_next_try() {
     let handle = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
     assert_eq!(handle.backing_id(), kept[0].id);
     assert_eq!(fixture.api.list("memory").await.unwrap().len(), 1);
+}
+
+// #5672: a new vessel whose agent stops answering during set-up is kept, and the next try sets it up.
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_gives_no_answer_in_set_up_keeps_the_new_vessel() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let id = EnvironmentId::new("vessel");
+    fixture.agent.stop();
+    let lost = provider.provision(id.clone(), &prepared, Default::default()).await.err().expect("no agent answers");
+    assert!(matches!(&lost, EnvironmentProvisionError::Unanswered(_)), "{lost:?}");
+    let kept = fixture.api.list("memory").await.unwrap();
+    assert_eq!(kept.len(), 1, "the new vessel is kept");
+    fixture.agent.restart();
+    let handle = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
+    assert_eq!(handle.backing_id(), kept[0].id);
+}
+
+/// Provisions a vessel asking for its checkout as `owner`'s, the answer to its making lost, and
+/// asks again: what the second answer says is mounted, and every vessel drydock then holds.
+async fn made_with_its_answer_lost(fixture: &Fixture, owner: flotilla_resources::EnvironmentUser) -> (Vec<String>, Vec<wire::Environment>) {
+    let provider = fixture.provider();
+    let mut input = spec();
+    let sandbox = input.cloud_sandbox.as_mut().expect("cloud sandbox");
+    sandbox.user = Some(owner);
+    sandbox.mounts = vec![checkout()];
+    let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+    *fixture.api.lost_provisions.lock().unwrap() = 1;
+    let id = EnvironmentId::new("crew");
+    let lost = provider.provision(id.clone(), &prepared, Default::default()).await.err().expect("no answer");
+    assert!(matches!(lost, EnvironmentProvisionError::Unanswered(_)), "{lost:?}");
+    let vessel = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
+    vessel.agent().run_command("true", &[]).await.expect("a process in the vessel");
+    let held = fixture.api.environments.lock().unwrap().values().cloned().collect();
+    (vessel.provider_descriptor().expect("descriptor").mounted, held)
+}
+
+// #5673: a vessel found again after its answer was lost, whose crew could not work in its mounts, is
+// made without them as one just made is: it holds no mount its record leaves out.
+#[tokio::test]
+async fn a_vessel_found_again_with_mounts_no_crew_could_use_is_made_without_them() {
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
+    let (mounted, held) = made_with_its_answer_lost(&fixture, user(0, 0)).await;
+    assert_eq!(mounted, Vec::<String>::new());
+    assert_eq!(held.iter().map(|vessel| vessel.mounts.clone()).collect::<Vec<_>>(), [Some(Vec::new())]);
+}
+
+// #5673: a vessel found again by its label is listed without its mounts. On an engine that remaps
+// users only an inspect says who owns them, and usable ones are kept.
+#[tokio::test]
+async fn a_vessel_found_again_keeps_the_mounts_its_crew_can_use() {
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(true);
+    *fixture.api.mounts_owner.lock().unwrap() = Some(user(501, 20));
+    let (mounted, held) = made_with_its_answer_lost(&fixture, user(1000, 1000)).await;
+    assert_eq!(mounted, [checkout().target_path]);
+    assert_eq!((held.len(), held[0].id.as_str()), (1, "backing-1"), "the vessel first made");
+    assert_eq!(ran_as(&fixture), user(501, 20));
+}
+
+// #5673: a vessel an earlier try made without mounts holds none, whatever the engine says of its
+// users by the next try.
+#[tokio::test]
+async fn a_vessel_made_without_its_mounts_is_not_recorded_with_them() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let mut input = spec();
+    let cloud = input.cloud_sandbox.as_mut().unwrap();
+    cloud.mounts = vec![checkout()];
+    cloud.user = Some(user(501, 20));
+    let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+    for remaps_users in [None, Some(false)] {
+        fixture.api.declaration.lock().unwrap().capabilities.remaps_users = remaps_users;
+        let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+        assert_eq!(vessel.provider_descriptor().unwrap().mounted, Vec::<String>::new(), "{remaps_users:?}");
+    }
+}
+
+// #5672: drydock keeps trying what it cannot set up in a vessel it does not reach, so only what the
+// vessel refused is a refusal.
+#[tokio::test]
+async fn a_vessel_drydock_cannot_reach_yet_refuses_nothing() {
+    use wire::ExposureErrorCode::{NotRunning, Refused, Unresolved, VesselUnreachable};
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.egress =
+        Some(wire::EgressCapability { routes: vec![wire::EgressRoute::TransparentProxy] });
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+    let capture = EgressCapture {
+        upstream: PathBuf::from("/run/purser/proxy.sock"),
+        ca_pem: "-----BEGIN CERTIFICATE-----".into(),
+        proxy_authorization: "client:secret".into(),
+    };
+    for (code, refused) in [(NotRunning, false), (VesselUnreachable, false), (Refused, true), (Unresolved, true)] {
+        *fixture.api.unready.lock().unwrap() = Some(wire::ExposureError { code, reason: "not set up".into() });
+        let captured = vessel.capture_egress(&capture).await.unwrap_err();
+        let socket = Path::new("/run/crew.sock");
+        let exposed = vessel.agent().forward_controller_socket(socket, None, socket).await.unwrap_err();
+        for error in [captured, exposed] {
+            assert_eq!(matches!(error, VesselError::Refused(_)), refused, "{code:?}: {error:?}");
+        }
+    }
 }

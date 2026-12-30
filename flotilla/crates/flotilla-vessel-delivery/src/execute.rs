@@ -23,7 +23,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_environment::environment::VesselAgent;
+use flotilla_environment::environment::{VesselAgent, VesselError};
 
 use crate::{
     plan::{plan, Action, CostTable, Landed, Plan, PlanError, Step},
@@ -118,6 +118,12 @@ impl From<String> for StepFailure {
     }
 }
 
+impl From<VesselError> for StepFailure {
+    fn from(error: VesselError) -> Self {
+        String::from(error).into()
+    }
+}
+
 impl From<&str> for StepFailure {
     fn from(error: &str) -> Self {
         error.to_string().into()
@@ -200,7 +206,7 @@ pub async fn deliver(
                     HomeBase::Durable => agent.home_base().await,
                     HomeBase::Runtime => agent.writable_base().await,
                 }
-                .map_err(DeliveryError::Agent)?;
+                .map_err(|error| DeliveryError::Agent(error.into()))?;
                 bases.entry(*base).or_insert(resolved)
             }
         };
@@ -210,7 +216,7 @@ pub async fn deliver(
     for (name, home) in &homes {
         let record = agent.read(&home.join(DELIVERY_RECORD), RECORD_LIMIT).await.map_err(|error| DeliveryError::Step {
             need: name.clone(),
-            error,
+            error: error.to_string(),
             permanent: false,
         })?;
         read.insert(name.clone(), record.map(|bytes| decode_record(&String::from_utf8_lossy(&bytes))).unwrap_or_default());
@@ -226,7 +232,7 @@ pub async fn deliver(
             let held = match &recorded.stored {
                 Some(entry) => agent.has_artifact(entry.sha256.as_str()).await.map_err(|error| DeliveryError::Step {
                     need: name.clone(),
-                    error,
+                    error: error.to_string(),
                     permanent: false,
                 })?,
                 None => false,
@@ -263,7 +269,7 @@ pub async fn deliver(
         if let (Some(entry), Item::Tree { home, path, .. }) = (&stored, &need.item) {
             link(entry, &path.under(&homes[home]), agent).await.map_err(|error| DeliveryError::Step {
                 need: need.name.clone(),
-                error,
+                error: error.to_string(),
                 permanent: false,
             })?;
         }
@@ -274,7 +280,7 @@ pub async fn deliver(
     for step in plan.steps.iter().filter(|step| step.action == Action::Deliver) {
         let need = by_name[&step.need];
         let home = home_of(need);
-        let failed = |error| DeliveryError::Step { need: need.name.clone(), error, permanent: false };
+        let failed = |error: VesselError| DeliveryError::Step { need: need.name.clone(), error: error.into(), permanent: false };
         let refused = |StepFailure { error, permanent }| DeliveryError::Step { need: need.name.clone(), error, permanent };
         let mut stored = None;
         match &need.item {
@@ -317,7 +323,7 @@ pub async fn deliver(
             agent
                 .write(&homes[home].join(DELIVERY_RECORD), encode_record(record).into_bytes(), RECORD_MODE)
                 .await
-                .map_err(|error| DeliveryError::Step { need: home.clone(), error, permanent: false })?;
+                .map_err(|error| DeliveryError::Step { need: home.clone(), error: error.to_string(), permanent: false })?;
         }
     }
     Ok(Delivered { homes, plan })
@@ -325,7 +331,7 @@ pub async fn deliver(
 
 /// Point the tree placed at `target` to its store entry, recording the use under this
 /// vessel's agent.
-async fn link(entry: &StoreEntry, target: &Path, agent: &dyn VesselAgent) -> Result<(), String> {
+async fn link(entry: &StoreEntry, target: &Path, agent: &dyn VesselAgent) -> Result<(), VesselError> {
     agent.link_artifact(&entry.link_at(target), entry.sha256.as_str(), Path::new("")).await
 }
 

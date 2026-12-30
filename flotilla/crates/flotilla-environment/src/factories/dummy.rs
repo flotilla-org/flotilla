@@ -99,6 +99,17 @@ impl DummyEnvironmentFactory {
         self.provider.silence_agent(environment, silent)
     }
 
+    /// See [`DummyEnvironmentProvider::end_forwards`].
+    #[cfg(unix)]
+    pub fn end_forwards(&self) {
+        self.provider.end_forwards();
+    }
+
+    /// See [`DummyEnvironmentProvider::drop_link`].
+    pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
+        self.provider.drop_link(environment, dropped)
+    }
+
     /// Act as the vendor: see [`DummyEnvironmentProvider::refuse_provisioning`].
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.provider.refuse_provisioning(refuse);

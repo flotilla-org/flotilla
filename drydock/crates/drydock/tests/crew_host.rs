@@ -19,7 +19,12 @@ use drydockd::Drydock;
 use engine::Engine;
 use futures::StreamExt;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tender_support::{eventually, private_dir};
 use tokio::sync::Semaphore;
 
@@ -61,6 +66,7 @@ async fn a_crew_runs_as_its_instance_says_and_reports_its_memory() {
         slice: Some("crews.slice".into()),
         out_of_memory: None,
         exit_code: None,
+        ..Default::default()
     };
     for (state, killed, code) in [
         (json!({"Status": "running"}), None, None),
@@ -80,6 +86,63 @@ async fn a_crew_runs_as_its_instance_says_and_reports_its_memory() {
     assert!(make(&drydock.local(), "crew", json!([])).await.is_none());
     let limits = Resources { memory_limit_bytes: Some(3 * GIB), swap_limit_bytes: Some(0), ..Default::default() };
     assert_eq!(drydock.local().inspect("engine", "c0").await.unwrap().resources, Some(limits));
+}
+
+/// A `journalctl` that says `said` of the unit `docker-c0.scope`.
+fn journalctl(dir: &Path, said: &str) -> PathBuf {
+    let program = dir.join("journalctl");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' UNIT=docker-c0.scope '*) ;; *) exit 1;; esac\n\
+         echo '{said}'\n"
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+// #5669: systemd-oomd kills a container without its engine knowing why, so
+// inspect says what the journal of the engine's machine does. That machine is this one, or the parent's,
+// which is asked in the engine's place. Another container's kill is not this one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crew_killed_by_systemd_oomd_says_so() {
+    let killed = |unit: &str| format!("Killed /crews.slice/{unit} due to memory pressure for /crews.slice being 60.51% > 50.00%");
+    for (on_a_parent, unit) in [(false, "docker-c0.scope"), (true, "docker-c0.scope"), (false, "docker-c1.scope")] {
+        let engine = Engine::default();
+        let dir = private_dir();
+        let socket = dir.path().join("engine.sock");
+        engine.serve(&socket);
+        let program = journalctl(dir.path(), &killed(unit));
+        // Each module's own reader is given only where it is the one to be asked.
+        let (box_reader, engine_reader) = if on_a_parent { (Some(program.clone()), None) } else { (None, Some(program.clone())) };
+        let modules: drydock_host::module::Registry = [
+            (
+                "local".to_owned(),
+                Arc::new(drydock_host::local::LocalModule { journalctl: box_reader }) as Arc<dyn drydock_host::module::Module>,
+            ),
+            ("docker_engine".to_owned(), Arc::new(drydock_host::docker_engine::DockerEngineModule { journalctl: engine_reader })),
+        ]
+        .into();
+        let config = if on_a_parent {
+            format!(
+                "[providers.box]\nmodule='local'\nsettings={{root='{}', agent='{}'}}\n\
+                 [providers.engine]\nmodule='docker_engine'\nparent={{instance='box', endpoint={{unix='{}'}}}}\n",
+                dir.path().join("box").display(),
+                program.display(),
+                socket.display()
+            )
+        } else {
+            format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n", socket.display())
+        };
+        let drydock = Drydock::start_with(&config, None, modules).await;
+        assert!(make(&drydock.local(), "crew", json!([])).await.is_none());
+        let ended = json!({"Status": "exited", "OOMKilled": false, "ExitCode": 137, "FinishedAt": chrono::Utc::now().to_rfc3339()});
+        engine.becomes(0, ended);
+        let stated = drydock.local().inspect("engine", "c0").await.unwrap().resources.unwrap();
+        let expected = (unit == "docker-c0.scope").then(|| killed(unit));
+        assert_eq!(stated.killed_unit.as_deref(), Some("docker-c0.scope"));
+        assert_eq!((stated.out_of_memory, stated.exit_code), (Some(false), Some(137)), "on a parent: {on_a_parent}");
+        assert_eq!(stated.oomd_kill, expected);
+    }
 }
 
 // #5158: an engine whose cgroup driver is not systemd has no slices, so an
@@ -116,6 +179,67 @@ async fn a_remapping_engine_says_who_owns_a_mount() {
         let mounts = drydock.local().inspect("engine", "c0").await.unwrap().mounts.unwrap();
         assert_eq!(mounts.iter().map(|m| m.owner).collect::<Vec<_>>(), [seen], "{option} {stated:?}");
     }
+}
+
+// #5802: drydockd says of an engine only what the engine says now. One that
+// starts after drydockd, or takes another's place, is ready together with its
+// platform and its user mapping, and never before it has stated both. Until
+// then a prepare is refused as one to try again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_starts_after_drydockd_is_declared_as_it_is() {
+    let dir = private_dir();
+    let socket = dir.path().join("engine.sock");
+    let config = format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n", socket.display());
+    let drydock = Drydock::start(&config, None).await;
+    let client = drydock.local();
+    let pinned = |name: &str| format!("{name}@sha256:{}", "0".repeat(64));
+    let request: PrepareRequest = serde_json::from_value(json!({"image_digest": pinned("i"), "tools_digest": pinned("t"),
+        "size": {"cpus": 1.0, "memory_bytes": GIB}}))
+    .unwrap();
+    let options = |option: &str| json!({"SecurityOptions": [option], "CgroupDriver": "systemd"});
+    for (arch, option, remaps) in [("arm64", "name=rootless", true), ("amd64", "name=seccomp", false)] {
+        // The engine's socket answers before the engine can say everything.
+        let starting = Engine { arch, info: Value::Null, ..Default::default() }.serve(&socket);
+        eventually("the provider is not ready", || async {
+            (client.provider("engine").await.unwrap().readiness != Readiness::Ready).then_some(())
+        })
+        .await;
+        let refused = ProviderApi::prepare(&client, "engine", &request).await;
+        assert!(matches!(refused, Err(Error::Protocol(ProtocolError::Unavailable { .. }))), "{refused:?}");
+        starting.abort();
+        std::fs::remove_file(&socket).unwrap();
+        let refused = ProviderApi::prepare(&client, "engine", &request).await;
+        assert!(matches!(refused, Err(Error::Protocol(ProtocolError::Unavailable { .. }))), "{refused:?}");
+
+        let serving = Engine { arch, info: options(option), ..Default::default() }.serve(&socket);
+        // At once, whatever drydockd last knew.
+        let platform = Platform::new("linux", arch);
+        assert_eq!(ProviderApi::prepare(&client, "engine", &request).await.unwrap().platform, platform);
+        let now = (vec![platform], Some(remaps));
+        eventually("the provider is ready", || async {
+            let declared = client.provider("engine").await.unwrap();
+            let stated = (declared.capabilities.platforms, declared.capabilities.remaps_users);
+            (declared.readiness == Readiness::Ready).then(|| assert_eq!(stated, now))
+        })
+        .await;
+        serving.abort();
+        std::fs::remove_file(&socket).unwrap();
+    }
+
+    // One engine for another between two looks: ready throughout.
+    let first = Engine::default().serve(&socket);
+    eventually("the first engine is ready", || async {
+        (client.provider("engine").await.unwrap().readiness == Readiness::Ready).then_some(())
+    })
+    .await;
+    first.abort();
+    std::fs::remove_file(&socket).unwrap();
+    let _second = Engine { arch: "arm64", info: options("name=userns"), ..Default::default() }.serve(&socket);
+    eventually("the second engine is declared", || async {
+        let c = client.provider("engine").await.unwrap().capabilities;
+        (c.platforms == [Platform::new("linux", "arm64")] && c.remaps_users == Some(true)).then_some(())
+    })
+    .await;
 }
 
 /// The next event `wanted` picks, and those before it.
@@ -254,4 +378,25 @@ async fn conformance_checks_who_owns_a_mount() {
         let options = json!({"storage": storage, "storage_owner": {"uid": uid, "gid": 0}});
         assert_eq!(failing(&drydock.vendor(), "engine", &[Scenario::Storage], options).await, expected);
     }
+}
+
+// flotilla#5673: a provision that ends between making its container and starting it leaves one that
+// never ran. The next provision of its label starts that container, and makes no second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_container_made_and_never_started_is_started_by_the_next_provision() {
+    let engine = Engine { failed_starts: Arc::new(Mutex::new(1)), ..Default::default() };
+    let (drydock, _dir) = over(&engine, "").await;
+    let client = drydock.local();
+    let status = || engine.containers.lock().unwrap().iter().map(|c| c["State"]["Status"].clone()).collect::<Vec<_>>();
+    make(&client, "crew", json!([])).await;
+    assert_eq!(status(), ["created"]);
+    make(&client, "crew", json!([])).await;
+    assert_eq!(status(), ["running"], "the container it had made");
+
+    // One the engine did not give its limits was refused by its maker, and stays unstarted.
+    engine.becomes(0, json!({"Status": "created"}));
+    engine.containers.lock().unwrap()[0]["HostConfig"]["Memory"] = json!(0);
+    let refused = make(&client, "crew", json!([])).await;
+    assert!(refused.is_none(), "its container is left: {refused:?}");
+    assert_eq!(status(), ["created"], "and not started");
 }

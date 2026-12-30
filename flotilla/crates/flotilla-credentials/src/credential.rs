@@ -30,6 +30,7 @@ use flotilla_resources::{
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use futures::future::BoxFuture;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use rigging_alloc::held::{HeapBytes, Holds, Parts};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OnceCell};
 use url::Url;
@@ -126,16 +127,24 @@ struct GithubAppToken {
 
 /// Who signs for a GitHub App token: this host's App key, or flotilla.work for this host's relay
 /// install (`[relay]` in `daemon.toml`), whose consumer token file is read on every request.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 enum GithubAppSigner {
     LocalKey { app_id_path: String, private_key_path: String },
-    FlotillaWork(RelayConfig),
+    FlotillaWork(#[heap(with = relay_bytes)] RelayConfig),
 }
 
 /// How long a request to flotilla.work may take before it counts as a failed refresh.
 const FLOTILLA_WORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[derive(Clone, Debug)]
+fn relay_bytes(relay: &RelayConfig) -> usize {
+    relay.endpoint.heap_bytes() + relay.install_id.heap_bytes() + relay.consumer_token_file.heap_bytes()
+}
+
+fn capability_bytes(capability: &flotilla_capability_contract::CredentialCapability) -> usize {
+    capability.name.heap_bytes() + capability.repositories.heap_bytes() + capability.permissions.heap_bytes()
+}
+
+#[derive(Clone, Debug, HeapBytes)]
 struct GithubAppMintRequest {
     installation_id: u64,
     signer: GithubAppSigner,
@@ -143,7 +152,7 @@ struct GithubAppMintRequest {
     permissions: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 struct GithubAppInstallationRequest {
     repository: String,
     signer: GithubAppSigner,
@@ -479,8 +488,38 @@ pub struct CredentialStore {
     read_tokens: github_reads::ReadTokens,
 }
 
-#[derive(Clone)]
+/// The maps hold a few entries for each environment delivered to, so they are walked. Nothing is
+/// said while one of them is being written.
+impl Holds for CredentialStore {
+    fn held(&self, parts: &mut Parts) {
+        fn bytes<T: HeapBytes>(map: &Mutex<T>) -> Option<usize> {
+            map.try_lock().ok().map(|map| map.heap_bytes())
+        }
+        let read = || {
+            let delivered = self.delivered_capabilities.try_lock().ok()?;
+            let bytes = delivered.heap_bytes()
+                + bytes(&self.prepared)?
+                + bytes(&self.work_deliveries)?
+                + bytes(&self.capability_scopes)?
+                + bytes(&self.capability_endpoints)?
+                + bytes(&self.ledger_delivery_environment)?
+                + bytes(&self.materials)?
+                + bytes(&self.git_config_fragments)?
+                + bytes(&self.github_app_deliveries)?
+                + bytes(&self.github_app_adoption_failures)?
+                + bytes(&self.github_app_installations)?;
+            let environments: BTreeSet<&str> = delivered.keys().map(|(environment, _)| environment.as_str()).collect();
+            Some((bytes, environments.len()))
+        };
+        if let Some((bytes, environments)) = read() {
+            parts.add("credential delivery", bytes, environments);
+        }
+    }
+}
+
+#[derive(Clone, HeapBytes)]
 struct DeliveredCapability {
+    #[heap(with = capability_bytes)]
     capability: flotilla_capability_contract::CredentialCapability,
     expires_at: Option<DateTime<Utc>>,
 }
@@ -600,11 +639,13 @@ exec {gh} "$@"
     )
 }
 
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 struct GithubAppDelivery {
+    #[heap(skip)]
     generation: uuid::Uuid,
     request: GithubAppMintRequest,
     effective_permissions: Option<BTreeMap<String, String>>,
+    #[heap(skip)]
     runner: Arc<dyn CommandRunner>,
     token_file: PathBuf,
     issued_at: DateTime<Utc>,
@@ -668,7 +709,7 @@ type GithubAppKey = (String, String);
 /// The registered GitHub App deliveries, keyed by environment and credential, with the
 /// indexes a refresh pass reads instead of walking every delivery: when each falls due, which
 /// scopes changed, which are failing, and which projects scope which.
-#[derive(Default)]
+#[derive(Default, HeapBytes)]
 struct GithubAppDeliveries {
     deliveries: BTreeMap<GithubAppKey, GithubAppDelivery>,
     due: BTreeSet<(DateTime<Utc>, GithubAppKey)>,
@@ -813,7 +854,7 @@ pub struct GithubAppRefresh {
     pub environments: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, HeapBytes)]
 pub struct GithubAppScope {
     pub fixed_repositories: BTreeSet<RepositoryKey>,
     pub projects: BTreeSet<String>,
@@ -1243,8 +1284,8 @@ impl CredentialStore {
             if never_session_delivered(&spec.consumer) {
                 // Recorded as an intentional absence so it cannot be confused with a
                 // reconstruction gap.
-                if matches!(spec.consumer, CredentialConsumer::ClaudeOauth { .. }) {
-                    tracing::debug!(environment = environment_ref, credential = %name, "subscription credential reaches requesters only through bindings");
+                if matches!(spec.consumer, CredentialConsumer::ClaudeOauth { .. } | CredentialConsumer::AgentServiceKey { .. }) {
+                    tracing::debug!(environment = environment_ref, credential = %name, "account credential reaches requesters only through bindings");
                 }
                 self.record_host_only_reference(environment_ref, name).await;
                 continue;
@@ -2860,7 +2901,9 @@ impl CredentialStore {
                 env.insert("FLOTILLA_REVIEW_STORE_VIRTUAL_HOSTED_STYLE".to_string(), virtual_hosted_style.to_string());
                 env.insert("FLOTILLA_REVIEW_STORE_PREFIX".to_string(), format!("{}/", flotilla_resources::REVIEW_BUNDLE_ROOT));
             }
-            CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. } => {}
+            CredentialConsumer::DockerRegistry { .. }
+            | CredentialConsumer::ClaudeOauth { .. }
+            | CredentialConsumer::AgentServiceKey { .. } => {}
         }
         Ok(AdapterDelivery { env, git_credential })
     }
@@ -2931,10 +2974,13 @@ impl CredentialStore {
 // without replacing existing state. Expected collisions succeed; other IO errors
 // fail the batched find command before the import marker or auth links publish.
 /// Credentials a session's delivery never carries. Registry auth serves host image actions. A
-/// Claude subscription reaches a requester only through its account binding (#3907); a
-/// vessel-wide reference to one, from a workflow admitted before bindings, is left alone.
+/// Claude subscription or an agent service's key reaches a requester only through its account
+/// binding (#3907); a vessel-wide reference to one, from a workflow admitted before bindings, is left alone.
 fn never_session_delivered(consumer: &CredentialConsumer) -> bool {
-    matches!(consumer, CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. })
+    matches!(
+        consumer,
+        CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. } | CredentialConsumer::AgentServiceKey { .. }
+    )
 }
 
 async fn prepare_harness_home(

@@ -60,7 +60,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         });
         let repositories = requirement
             .and_then(|requirement| requirement.repository_refs.clone())
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
         let empty_scopes = Default::default();
         let scopes = requirement.map(|requirement| &requirement.credential_scopes).unwrap_or(&empty_scopes);
         let address = flotilla_resources::crew_role_address(&input.project.metadata.name, convoy.name(), vessel, input.role);
@@ -89,10 +89,11 @@ mod tests {
 
     use flotilla_engine_messages::{view::body_text, EngineCharterNotices};
     use flotilla_engine_messages_testkit::designate_fleet;
-    use flotilla_messaging::{reconcile_charter_notifications_with_receivers, MessageReceiverSnapshot};
+    use flotilla_messaging::reconcile_charter_notifications;
     use flotilla_resources::definition_provenance::{BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION};
     use flotilla_resources::{
-        ConvoySpec, CrewSpec, InputMeta, Project, ProjectSpec, ReadResourceList, RoleDefinition, Selector, VesselRequirement,
+        convoy_reads, crew_sessions, ConvoySpec, CrewSpec, InputMeta, Project, ProjectSpec, ReadResourceList, RoleDefinition, Selector,
+        VesselRequirement,
     };
     use flotilla_store::kind_ports::ApplyMeta;
 
@@ -152,9 +153,11 @@ mod tests {
                 ]))
                 .build();
             projects.apply("flotilla", ApplyMeta::of(&meta), spec).await.expect("applied revision");
-            let receivers = MessageReceiverSnapshot::load(renderer.reads.as_ref()).expect("receivers");
+            let reads = renderer.reads.as_ref();
+            let convoys: Vec<_> = convoy_reads::listed(reads).expect("convoys").convoys.into_iter().map(Arc::new).collect();
+            let sessions = crew_sessions::listed(reads).expect("sessions");
             let listed = ReadResourceList { items: home.listed::<Project>().listed("flotilla").await.expect("projects") };
-            reconcile_charter_notifications_with_receivers(&notices, &renderer, &renderer.cascades.sources(), &receivers, &listed)
+            reconcile_charter_notifications(&notices, &renderer, &renderer.cascades.sources(), &convoys, &sessions, &listed)
                 .await
                 .expect("render notification");
         }

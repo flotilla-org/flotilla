@@ -23,9 +23,9 @@ use flotilla_state_machines::{
 use crate::{dummy_fleet::apply_annotated, later_build::store_file};
 
 const ENSURE: &str = "standing-governor";
-const WORKFLOW: &str = "governor-workflow";
+pub(crate) const WORKFLOW: &str = "governor-workflow";
 
-async fn host(name: &str) -> TestDaemon {
+pub(crate) async fn host(name: &str) -> TestDaemon {
     let daemon = TestDaemon::builder().settings(&format!("host_name = \"{name}\"\n")).tender(true).start().await;
     declare_workflow(&daemon, WORKFLOW).await;
     daemon
@@ -38,7 +38,7 @@ async fn declare_workflow(daemon: &TestDaemon, name: &str) {
 }
 
 /// Declares the fleet project's governor at `daemon`, running `workflow`, as project operations do.
-async fn declare(daemon: &TestDaemon, workflow: &str) {
+pub(crate) async fn declare(daemon: &TestDaemon, workflow: &str) {
     let forge = catalog::forge(&daemon.get::<Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url);
     let repository = catalog::repository(&forge).expect("repository").key();
     let mut project = daemon.get::<Project>("fleet").await.expect("project").spec;
@@ -61,7 +61,7 @@ async fn declare(daemon: &TestDaemon, workflow: &str) {
 }
 
 /// The role's run `daemon` holds in `phase` at `home`.
-async fn run_at(daemon: &TestDaemon, home: &str, phase: ConvoyPhase) -> String {
+pub(crate) async fn run_at(daemon: &TestDaemon, home: &str, phase: ConvoyPhase) -> String {
     let run = daemon.wait_convoy("the role's run", |run: &ConvoyRead| {
         run.launch.ensured_from() == Some(ENSURE) && run.launch.home == home && run.phase == phase
     });
@@ -107,7 +107,7 @@ async fn failed_while_stopped(daemon: TestDaemon, name: &str) -> TestDaemon {
         |_, world| {
             world.authority.put(&Ref::new("fail"), true);
             let (by, reason) = (SeatName::new("operator", "controller"), "work failed".into());
-            Ok((vec![Abandon { by, cause: AbandonCause::Failed, reason, authority: Ref::new("fail") }.into()], ()))
+            Ok((vec![Abandon { by: Some(by), cause: AbandonCause::Failed, reason, authority: Ref::new("fail") }.into()], ()))
         },
     );
     ended.expect("the run ends Failed");

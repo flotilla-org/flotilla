@@ -30,6 +30,11 @@
 //! first start. [`SqliteState`] keeps those kind tables as the engine state's second backend, in a
 //! file of its own; only the shared contract tests run on it.
 
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 mod ddl;
 pub use ddl::{
     code_field, code_literal, quote_ident, render_ddl, render_ddl_with, render_indexes, render_views, ConditionSql, DdlMode, GuardSql,
@@ -45,8 +50,11 @@ mod handle;
 mod index;
 mod line;
 mod memory;
+mod moment;
 pub mod moving;
+pub mod nodes;
 pub use memory::{Lowered, Lowering};
+pub use moment::{Moment, Packed};
 mod query;
 mod record;
 mod shared;
@@ -55,14 +63,16 @@ mod store;
 mod table_store;
 
 mod engine_state;
-pub use engine_state::{MemoryState, SqliteState, STATE_HOME};
+pub use engine_state::{
+    Earlier, FlatRow as MemoryRow, MemoryHeld, MemoryReading, MemoryState, SqliteHeld, SqliteReading, SqliteState, STATE_HOME,
+};
 mod entry_log;
-pub use entry_log::{LogOptions, LogReading, LogStats, SqliteLog, WriterHold, ENGINE_LOG_DDL, ENGINE_LOG_FORMAT};
+pub use entry_log::{SqliteLog, ENGINE_LOG_DDL, ENGINE_LOG_FORMAT};
 
 pub mod stream;
 
 pub use error::{Malformed, StoreError, StreamResourceLimit};
-pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle, WaitingFor};
+pub use handle::{Hold, HoldTimer, Kept, Reader, StoreGuard, StoreHandle, WaitingFor};
 pub use index::{Keys, Plan, Plans};
 pub use line::{LogCheck, Replayed, StoreOptions};
 pub use query::{Cursor, Page, MAX_PAGE};
@@ -74,7 +84,6 @@ pub use shared::schema_ddl;
 pub use store::{LogReads, Read, Store, Write, MAX_CHANGES_PAGE_BYTES};
 
 mod table_read;
-pub use table_read::TableRead;
+pub use table_read::{LogOrder, LogSince, Positions, TableRead};
 
-mod wal;
-pub use wal::{WalCheckpoints, WalPolicy, WalReading};
+pub use rigging_sqlite::file::{SharedOptions, WalCheckpoints, WalPolicy, WalReading};

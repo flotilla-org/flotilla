@@ -135,9 +135,48 @@ async fn a_host_that_comes_back_finishes_its_convoys_and_every_host_agrees() {
     agree(&[&first, &second, &third]).await;
 }
 
+// The host that observes the repository's change requests leaves another host's lookup unanswered,
+// dies, and is back before its Tender finds its front door gone, so no Binding of the door changes.
+// The other host's convoy, which waits on that home, still finishes.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_left_unanswered_by_a_host_that_restarts_unseen_by_its_tender_finishes() {
+    let [observer, second, third] = three_hosts().await;
+    observer.stop_answering();
+    let name = dispatch(&third, "asks").await;
+    third.wait_row("its lookup unanswered", "checkout", "", |row| text(row, "last_failure_cause_detail").contains("is unreachable")).await;
+    // Tender marks a door gone once its connections to the socket fail for long enough. From before
+    // the daemon dies until it is back, this takes them, and leaves them unanswered as it did.
+    let socket = observer.main_socket();
+    std::fs::remove_file(&socket).expect("the daemon's socket");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("hold the socket");
+    let unseen = tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    let observer = observer.crash().await.start().await;
+    unseen.abort();
+    worked_once(&third, &name).await;
+    agree(&[&observer, &second, &third]).await;
+}
+
 /// The part of launch `name` its records' names hold.
 fn convoy(name: &str) -> &str {
     name.split('#').next().expect("a launch's name")
+}
+
+// #5497: a host is cut off from the one that observes the repository's change requests, and starts a
+// convoy at once, while it still counts that one as the observer. It learns by silence alone that it
+// is the observer now, and its convoy finishes though neither link heals.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_started_just_after_its_observer_is_cut_off_finishes_without_it() {
+    let [first, second, third] = three_hosts().await;
+    TestDaemon::cut(&first, &second).await;
+    TestDaemon::cut(&second, &third).await;
+    let alone = dispatch(&second, "alone").await;
+    second.wait_row("its lookup unanswered", "checkout", "", |row| text(row, "last_failure_cause_detail").contains("is unreachable")).await;
+    worked_once(&second, &alone).await;
+    assert!(first.convoy(&alone).is_none() && third.convoy(&alone).is_none(), "it finished alone");
+
+    TestDaemon::heal(&first, &second).await;
+    TestDaemon::heal(&second, &third).await;
+    agree(&[&first, &second, &third]).await;
 }
 
 // Two of the links break in turn. With one gone the two hosts it joined still hold each other's

@@ -67,6 +67,9 @@ pub(super) struct Stage {
     platforms: Vec<cast::Platform>,
     #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
     rehearsal: Option<Rehearsal<Accent>>,
+    #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
+    cue: Option<u64>,
+    pub(super) accent_pose: Option<u64>,
     recolor: bool,
     fixed_layout: bool,
     resident_backdrop: bool,
@@ -92,6 +95,13 @@ impl Stage {
     pub fn start_rehearsal(&mut self) {
         #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
         if let Some(path) = std::env::var_os("WH_PRISM_RECIPE") {
+            if let Some(raw) = std::env::var_os("WH_PRISM_RECIPE_POSE") {
+                let Some(pose) = raw.to_str().and_then(|s| s.parse().ok()).filter(|&n| n > 0) else {
+                    eprintln!("Invalid WH_PRISM_RECIPE_POSE, expected a positive pose number");
+                    return;
+                };
+                self.cue = Some(pose);
+            }
             self.rehearsal =
                 Rehearsal::watch(path.into(), Accent::compile).map_err(|e| eprintln!("Overview recipe worker unavailable: {e}")).ok();
         }
@@ -376,22 +386,28 @@ impl SharedPose {
         let p = s.pose;
         // Revision and generation belong to a window. Verify actual
         // content and all simulation inputs before reusing a pose.
+        let same = self.last.as_ref().is_some_and(|f| {
+            let old = f.pose;
+            old.mode == p.mode
+                && old.target == p.target
+                && old.branch == p.branch
+                && old.previous == p.previous
+                && old.blend == p.blend
+                && f.departure == s.departure
+                && stage.tiles == s.spatial()
+                && stage.branches == s.branches
+        });
         #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
         if let Some(source) = &stage.rehearsal {
-            stage.recolor |= source.adopt(&mut stage.scratch.accent);
+            // The first preparation owns the decision, including a missed cue.
+            // Camera-only projections of the same pose cannot retry it.
+            let next = self.advances + 1;
+            if stage.cue.is_none_or(|at| !same && at == next) && source.adopt(&mut stage.scratch.accent) {
+                stage.recolor = true;
+                stage.accent_pose = Some(next);
+            }
         }
-        let reuse = !stage.recolor
-            && self.last.as_ref().is_some_and(|f| {
-                let old = f.pose;
-                old.mode == p.mode
-                    && old.target == p.target
-                    && old.branch == p.branch
-                    && old.previous == p.previous
-                    && old.blend == p.blend
-                    && f.departure == s.departure
-                    && stage.tiles == s.spatial()
-                    && stage.branches == s.branches
-            });
+        let reuse = same && !stage.recolor;
         if !reuse {
             self.last = Some(stage.advance(mesh, s));
             self.advances += 1;
@@ -510,8 +526,9 @@ fn marker(m: &mut Mesh, p: Vec3, placed: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
+    use crate::testing::{on_each_host, Headless, TestHost, PATIENCE};
     use crate::{scene::MotionProvider, tiles::Batch, Layer};
+    use rigging_alloc::allocations;
     use wheelhouse_core::overview::spatial::SpatialInputs;
     fn cargo() -> (wheelhouse_core::overview::OverviewWindow, SpatialInputs) {
         use crate::{OverviewEntry, Presented, WorkspaceId};
@@ -588,16 +605,16 @@ mod tests {
             assert_eq!(layer.submit_to(&source, [256, 160], window, (pose, None), revision), Step::Waiting);
         };
         request(&mut layer, 0., None);
-        ALLOCS.set(0);
-        for _ in 0..1000 {
-            request(&mut layer, 0., None);
-        }
-        let idle = ALLOCS.get();
-        ALLOCS.set(0);
-        for i in 1..=1000 {
-            request(&mut layer, i as f32 / 1000., None);
-        }
-        let busy = ALLOCS.get();
+        let idle = allocations(|| {
+            for _ in 0..1000 {
+                request(&mut layer, 0., None);
+            }
+        });
+        let busy = allocations(|| {
+            for i in 1..=1000 {
+                request(&mut layer, i as f32 / 1000., None);
+            }
+        });
         eprintln!("1000 calls without a drawable: idle {idle} busy {busy}");
         assert_eq!((idle, busy), (0, 0));
         assert!(worker.try_recv().is_err());
@@ -611,15 +628,23 @@ mod tests {
 
     on_each_host!(one_projection_survives_pressure_resize_and_held_input);
     fn one_projection_survives_pressure_resize_and_held_input<H: TestHost>() {
-        use crate::layer::{LayerOptions, Step};
+        exercise_held_input::<H>(false);
+        exercise_held_input::<H>(true);
+    }
+    fn exercise_held_input<H: TestHost>(shared: bool) {
+        use crate::layer::{LayerOptions, ObserverGroup, Step};
         use std::time::{Duration, Instant};
         use wheelhouse_core::overview::navigation::{Navigation, SpatialPick};
 
-        fn view<H: TestHost>() -> Layer<H> {
-            let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap();
+        let group = Arc::new(ObserverGroup::default());
+        let view = || {
+            let options = LayerOptions { pooled: true, models: false };
+            let mut layer =
+                if shared { Layer::observe(H::host(), options, None, group.clone()) } else { Layer::open(H::host(), options, None) }
+                    .unwrap();
             assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
             layer
-        }
+        };
         fn present<H: TestHost>(layer: &mut Layer<H>, source: &SpatialInputs, width: u32, yaw: f32) {
             let start = Instant::now();
             let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
@@ -643,7 +668,7 @@ mod tests {
 
         let (mut window, mut source) = cargo();
         let id = window.current().unwrap();
-        let (mut a, mut b) = (view::<H>(), view::<H>());
+        let (mut a, mut b) = (view(), view());
         let mut held = Vec::new();
         for i in 0..6 {
             present(&mut a, &source, 256, i as f32 * 0.01);
@@ -927,13 +952,14 @@ mod tests {
         assert_eq!(rebuilt.draw(&mut full, &scene).0.boxes, edited.boxes);
         assert!(full == mesh);
         drop(deep);
-        ALLOCS.set(0);
-        for i in 0..100 {
-            scene.pose.blend = (i % 10) as f32 * 0.1;
-            let (frame, _) = stage.draw(&mut mesh, &scene);
-            assert_eq!(find(&frame, 2, 0), parent);
-        }
-        assert_eq!(ALLOCS.get(), 0);
+        let drawn = allocations(|| {
+            for i in 0..100 {
+                scene.pose.blend = (i % 10) as f32 * 0.1;
+                let (frame, _) = stage.draw(&mut mesh, &scene);
+                assert_eq!(find(&frame, 2, 0), parent);
+            }
+        });
+        assert_eq!(drawn, 0);
         scene.pose.previous = 0;
         scene.pose.branch = 0;
         let restored = stage.draw(&mut mesh, &scene).0;
@@ -1033,17 +1059,17 @@ mod tests {
         }
         assert_eq!(stage.beacons.len(), 2);
         assert_eq!((stage.builds, stage.terrain_builds), (1, 1));
-        ALLOCS.set(0);
-        for _ in 0..100 {
-            assert!(!pose.draw(&mut stage, &mut mesh, &scene).1);
-        }
-        let idle = ALLOCS.get();
-        ALLOCS.set(0);
-        for i in 0..100 {
-            scene.spatial_mut()[0].attention = (i + 1) % 2;
-            assert!(pose.draw(&mut stage, &mut mesh, &scene).1);
-        }
-        let busy = ALLOCS.get();
+        let idle = allocations(|| {
+            for _ in 0..100 {
+                assert!(!pose.draw(&mut stage, &mut mesh, &scene).1);
+            }
+        });
+        let busy = allocations(|| {
+            for i in 0..100 {
+                scene.spatial_mut()[0].attention = (i + 1) % 2;
+                assert!(pose.draw(&mut stage, &mut mesh, &scene).1);
+            }
+        });
         assert_eq!((idle, busy), (0, 0));
         assert_eq!(colors(&mesh), after);
         stage.scratch.accent = None;
@@ -1086,20 +1112,22 @@ mod tests {
         assert!(mesh == full);
         assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (1, 1, 2));
         drop(updated);
-        ALLOCS.set(0);
-        for i in 0..100 {
-            scene.spatial_mut()[0].status = i % 3;
-            stage.draw(&mut mesh, &scene);
-        }
-        assert_eq!(ALLOCS.get(), 0);
+        let drawn = allocations(|| {
+            for i in 0..100 {
+                scene.spatial_mut()[0].status = i % 3;
+                stage.draw(&mut mesh, &scene);
+            }
+        });
+        assert_eq!(drawn, 0);
         assert_eq!((stage.terrain_builds, stage.refreshed), (1, 102));
         let snapshot = stage.draw(&mut mesh, &scene).0;
-        ALLOCS.set(0);
-        for _ in 0..101 {
-            scene.spatial_mut().swap(0, 1);
-            assert!(!stage.draw(&mut mesh, &scene).1);
-        }
-        assert_eq!(ALLOCS.get(), 0);
+        let drawn = allocations(|| {
+            for _ in 0..101 {
+                scene.spatial_mut().swap(0, 1);
+                assert!(!stage.draw(&mut mesh, &scene).1);
+            }
+        });
+        assert_eq!(drawn, 0);
         assert_eq!((stage.builds, stage.refreshed), (1, 102));
         // Update the other occurrence after the permutation.
         scene.spatial_mut()[0].status = 1;
@@ -1189,15 +1217,16 @@ mod tests {
         assert_eq!(chart.boxes.len(), 7);
         assert!(chart.boxes.iter().map(|b| (b.group, b.cluster, b.item)).eq(land.boxes.iter().map(|b| (b.group, b.cluster, b.item))));
         assert_ne!(chart.boxes[0].min, land.boxes[0].min);
-        ALLOCS.set(0);
-        for step in 0..100 {
-            scene.pose.yaw = step as f32 / 100.;
-            scene.pose.focus = scene.pose.yaw;
-            let (new, changed) = stage.draw(&mut mesh, &scene);
-            assert!(!changed);
-            assert!(Arc::ptr_eq(&land.boxes, &new.boxes));
-        }
-        assert_eq!(ALLOCS.get(), 0);
+        let drawn = allocations(|| {
+            for step in 0..100 {
+                scene.pose.yaw = step as f32 / 100.;
+                scene.pose.focus = scene.pose.yaw;
+                let (new, changed) = stage.draw(&mut mesh, &scene);
+                assert!(!changed);
+                assert!(Arc::ptr_eq(&land.boxes, &new.boxes));
+            }
+        });
+        assert_eq!(drawn, 0);
         let before = land.boxes.to_vec();
         for (i, status) in [(0, 2), (1, 1), (2, 3), (1, 0)] {
             scene.spatial_mut()[i].status = status;

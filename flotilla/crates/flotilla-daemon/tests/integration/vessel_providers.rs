@@ -106,8 +106,8 @@ async fn an_environment_still_being_provisioned_is_not_reclaimed() {
 }
 
 async fn landed(daemon: &TestDaemon, convoy: &str) {
-    let in_phase = |found: &ConvoyRead| found.launch.name == convoy && found.phase == ConvoyPhase::Landed;
-    daemon.wait_convoy("Landed", in_phase).await;
+    let in_phase = |found: &ConvoyRead| found.phase == ConvoyPhase::Landed;
+    daemon.wait_convoy_named(convoy, "Landed", in_phase).await;
 }
 
 // A restarted daemon finds its running vessels again: the vendor's backings and
@@ -297,13 +297,19 @@ async fn a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing(kind: &st
 // launch stays requested, the vessel is kept, and the crew starts there, once, when the agent answers.
 async fn a_crew_still_being_seated_as_the_daemon_restarts_waits_for_its_silent_vessel(kind: &str) {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    // A daemon goes on seating a crew while it stops, so the crew is kept out until it has (#5787).
+    daemon.vendor().hold_launches(true);
     daemon.dispatch(CrewMix::Coder, kind).await;
     let environment = realised(&daemon).await;
-    assert_eq!(daemon.counts().sessions_launched, 0, "its crew is not seated yet");
-    assert!(daemon.vendor().silence_agent(&environment, true));
-    let mut daemon = daemon;
-    for silent_for in [AGENT_HELLO / 2, AGENT_HELLO * 20, AGENT_HELLO * 4, AGENT_HELLO * 4] {
-        daemon = daemon.restart().await;
+    daemon.wait_row("its crew's launch", "terminal_session", "", |row| text(row, "state") == "Requested").await;
+    let stopped = daemon.stop().await;
+    assert!(stopped.vendor().silence_agent(&environment, true));
+    stopped.vendor().hold_launches(false);
+    let mut daemon = stopped.start().await;
+    for (restarts, silent_for) in [AGENT_HELLO / 2, AGENT_HELLO * 20, AGENT_HELLO * 4, AGENT_HELLO * 4].into_iter().enumerate() {
+        if restarts > 0 {
+            daemon = daemon.restart().await;
+        }
         tokio::time::sleep(silent_for).await;
         let counts = daemon.counts();
         assert_eq!((counts.sessions_launched, counts.environments_destroyed), (0, 0), "silent for {silent_for:?}: {counts:?}");
@@ -359,8 +365,28 @@ async fn a_vessels_memory_and_its_kill_for_it_are_explained(kind: &str) {
 
     assert!(daemon.vendor().kill_for_memory(&name));
     daemon.wait_row("its vessel Lost", "vessel", "", |row| text(row, "ending") == "Lost").await;
+    // #5638: until its next launch, the convoy itself says why, not only that its crew is gone.
+    let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
+    let message = read.work["coder"].message.as_deref().unwrap_or_default();
+    assert_eq!(read.phase, ConvoyPhase::Interrupted);
+    assert!(message.contains("memory") && message.contains("exit code 137"), "{message}");
+    // A drydock's engine says a process was killed for memory, not that the vessel ended for it.
+    assert_eq!(message.contains("did not say whether that stopped it"), kind == DUMMY_CLOUD_FULFILMENT_KIND, "{message}");
     let ended = explained(&daemon, &convoy).await.and_then(|observed| observed.ending()).unwrap_or_default();
     assert!(ended.contains("memory") && ended.contains("exit code 137"), "{ended}");
+
+    // #5669: its crew comes back in a new launch, and the convoy says when and why it stopped, from
+    // the record, so a restarted daemon says it too.
+    daemon.wait_convoy("its crew relaunched", |_| daemon.counts().sessions_launched == 2).await;
+    let daemon = daemon.restart().await;
+    let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.clone() };
+    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("no explanation of {convoy}") };
+    let [loss] = explanation.vessel_losses.as_slice() else { panic!("one loss: {:?}", explanation.vessel_losses) };
+    let reason = loss.reason.as_deref().unwrap_or_default();
+    assert_eq!(loss.vessel, "coder");
+    assert!(reason.starts_with(&format!("environment {name} ")) || reason.starts_with("Docker container "), "{reason}");
+    assert!(reason.contains("memory") && reason.contains("exit code 137") && !reason.contains("cloud sandbox"), "{reason}");
+    assert!(loss.relaunched_at.is_some_and(|at| at > loss.lost_at), "{loss:?}");
 }
 
 // Abandoning a convoy loses no work and pushes nothing (#5106): commits its crew never pushed are

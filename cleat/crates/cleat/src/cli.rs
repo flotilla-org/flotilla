@@ -15,7 +15,7 @@ use crate::{
     http_uds,
     keys::encode_send_keys,
     protocol::{WaitCondition, WaitStatus},
-    runtime::{validate_runtime_name, RuntimeLayout, TerminalSize, AMBIENT_DAEMON_ENV, DEFAULT_DAEMON_NAME},
+    runtime::{validate_runtime_name, RuntimeLayout, TerminalSize, AMBIENT_DAEMON_ENV},
     server::{AttachOptions, DaemonInstance, EndBound, FallbackReason, SessionService, StartBound},
 };
 
@@ -192,18 +192,11 @@ fn parse_boolish(value: &str) -> Option<bool> {
 
 #[derive(Debug, Subcommand, PartialEq)]
 pub enum ServerCommand {
-    /// Upgrade the daemon and move every live session to the successor (Unix)
+    /// Update the running daemon to this Cleat: a new process takes its address and moves every session over
     Handover {
+        /// Detach viewers that a previous release says cannot follow a session, instead of leaving it behind
         #[arg(long)]
         drop_incompatible: bool,
-        /// Per-session transfer deadline (default 10s)
-        #[arg(long, value_parser = crate::duration_parser::parse_humantime_or_seconds)]
-        timeout: Option<Duration>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Start this binary's generation and let the old daemon's sessions finish
-    Drain {
         #[arg(long)]
         json: bool,
     },
@@ -242,8 +235,10 @@ pub enum Command {
                            Press Ctrl-] then d to detach this attachment. Ctrl-] shows other commands.\n\
                            \n\
                            Exit status: 0 for detach or a clean session end; 75 (EX_TEMPFAIL) when\n\
-                           the session may still be live and a fresh connect could recover it;\n\
-                           1 for refusals, connection failures, unknown sessions, or other errors.")]
+                           the session may still be live and a fresh connect could recover it, as when\n\
+                           nothing answers at --socket;\n\
+                           1 for refusals, unknown sessions, a daemon that isn't running here,\n\
+                           or other errors.")]
     Attach {
         /// Outer terminal status support: auto probes once (200 ms; late replies discarded for 3 s).
         #[arg(long, value_enum, default_value = "auto")]
@@ -271,8 +266,10 @@ pub enum Command {
     #[command(after_long_help = "Attaches as a read-only watcher. The session keeps its existing\n\
                            controllers; watcher typing is discarded and its size does not affect the PTY.\n\
                            Exit status: 0 for detach or a clean session end; 75 (EX_TEMPFAIL) when\n\
-                           the session may still be live and a fresh connect could recover it;\n\
-                           1 for refusals, connection failures, unknown sessions, or other errors.")]
+                           the session may still be live and a fresh connect could recover it, as when\n\
+                           nothing answers at --socket;\n\
+                           1 for refusals, unknown sessions, a daemon that isn't running here,\n\
+                           or other errors.")]
     Watch {
         #[arg(long, value_enum, default_value = "auto")]
         program_status: crate::attach_status::ProgramStatusMode,
@@ -361,7 +358,7 @@ pub enum Command {
         #[arg(long = "selector", value_name = "TAG", allow_hyphen_values = true, help = "Require an exact opaque tag match; repeatable")]
         selectors: Vec<String>,
     },
-    /// Manage daemon generations
+    /// Manage the running daemon
     Server {
         #[command(subcommand)]
         command: ServerCommand,
@@ -709,22 +706,17 @@ resolved through the live daemon socket. \n\
     /// Move a live session to another daemon without interrupting it (Unix)
     #[command(after_long_help = "The session keeps running: its PTY, child process, and recording move\n\
                            to the target daemon, and its hosting epoch advances by one. Attached\n\
-                           clients follow the move; `cleat attach` and `cleat watch` print a notice.\n\
+                           viewers are detached, with a message that names the new daemon.\n\
                            \n\
-                           A transfer that would strand attached clients on a daemon speaking an\n\
-                           incompatible protocol is refused unless --drop-incompatible is given.\n\
                            If the target does not become ready in time, nothing moves.")]
     Transfer {
         id: String,
-        /// Target daemon, by name or explicit generation (`name@N`)
+        /// Target daemon
         #[arg(long, value_parser = parse_daemon_name)]
         to: String,
         /// Runtime root of the target daemon, when it differs from this one
         #[arg(long, hide = true)]
         to_runtime_root: Option<PathBuf>,
-        /// Drop attached clients that cannot follow instead of refusing
-        #[arg(long)]
-        drop_incompatible: bool,
         /// Give up if the target is not ready within this time (default 10s)
         #[arg(long, value_parser = crate::duration_parser::parse_humantime_or_seconds)]
         timeout: Option<std::time::Duration>,
@@ -732,7 +724,11 @@ resolved through the live daemon socket. \n\
         json: bool,
     },
     #[command(hide = true)]
-    Serve,
+    Serve {
+        /// Take over from the process that serves the daemon now
+        #[arg(long)]
+        replace: bool,
+    },
 }
 
 /// Uses `command()` instead of `Cli::parse()` so --help renders the workflow
@@ -800,13 +796,46 @@ fn check_foreground_nesting(
     let source = format!("{} / {}", ambient.daemon_name(), ambient.session_id());
     if id == Some(ambient.session_id())
         && absolute(&RuntimeLayout::new(absolute(root)?).with_daemon(daemon.to_owned())?.daemon_dir())?
-            == absolute(
-                &RuntimeLayout::new(absolute(ambient.runtime_root())?).with_daemon(ambient.output_daemon_name().to_owned())?.daemon_dir(),
-            )?
+            == absolute(&RuntimeLayout::new(absolute(ambient.runtime_root())?).with_daemon(ambient.daemon_name().to_owned())?.daemon_dir())?
     {
         return Err(format!("cannot attach to {source} from inside itself: this would create an output loop. Detach with Ctrl-] then d, or use a fresh terminal tab."));
     }
     Ok(())
+}
+
+fn format_handover(report: &crate::server::HandoverReport) -> String {
+    if !report.changed && report.stayed.is_empty() {
+        return "nothing to hand over".into();
+    }
+    let build = |process: &crate::server::HandoverProcess| match &process.build {
+        Some(build) => build.to_string(),
+        None => "unknown build".into(),
+    };
+    let detached: usize = report.moved.iter().map(|session| session.dropped_clients.len()).sum();
+    let mut output = format!(
+        "{}: {} -> {}: {} sessions moved, {} stayed, {detached} viewers detached",
+        report.current.name,
+        build(&report.old),
+        build(&report.current),
+        report.moved.len(),
+        report.stayed.len(),
+    );
+    for session in &report.moved {
+        output.push_str(&format!("\n{}: moved (hosting epoch {})", session.session_id, session.hosting_epoch));
+        for client in &session.dropped_clients {
+            output.push_str(&format!("\n  detached: {client}"));
+        }
+        if let Some(warning) = &session.warning {
+            output.push_str(&format!("\n  warning: {warning}"));
+        }
+    }
+    for session in &report.stayed {
+        output.push_str(&format!("\n{}: stayed with the earlier process: {}", session.session_id, session.reason));
+    }
+    if let Some(warning) = &report.warning {
+        output.push_str(&format!("\nwarning: {warning}"));
+    }
+    output
 }
 
 fn attach_error_result(error: crate::session::AttachError) -> ExecResult {
@@ -871,7 +900,8 @@ fn execute_socket(cli: &Cli) -> Option<ExecResult> {
                 };
                 let ambient = std::env::var_os(AMBIENT_DAEMON_ENV)
                     .map(|name| name.into_string().map_err(|_| format!("{AMBIENT_DAEMON_ENV} must be valid UTF-8")))
-                    .transpose()?;
+                    .transpose()?
+                    .map(|name| crate::runtime::ambient_daemon_name(Some(name)));
                 let layout = match daemon.clone().or_else(|| cli.server.clone()).or(ambient) {
                     Some(name) => layout.with_daemon(name)?,
                     None => layout,
@@ -922,13 +952,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
         Ok(daemon_target) => daemon_target,
         Err(err) => return ExecResult::Err(err),
     };
-    let service = match service.with_daemon(
-        match &daemon_target {
-            DaemonTarget::Running(daemon) => daemon.address(),
-            _ => daemon_target.name(),
-        }
-        .to_string(),
-    ) {
+    let service = match service.with_daemon(daemon_target.name().to_string()) {
         Ok(service) => service,
         Err(err) => return ExecResult::Err(err),
     };
@@ -960,7 +984,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
     let service = match session_id
         .map(|id| {
             if matches!(&cli.command, Command::Attach { connection: ConnectionOptions { no_create: false, .. }, .. }) {
-                service.for_recreation(id)
+                service.for_attach(id)
             } else {
                 service.for_session(id)
             }
@@ -1122,83 +1146,23 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 ExecResult::Ok(Some(sessions.iter().map(format_session_human).collect::<Vec<_>>().join("\n")))
             }
         }
-        #[cfg(unix)]
-        Command::Server { command: ServerCommand::Handover { drop_incompatible, timeout, json } } => {
-            let options = crate::server::TransferOptions { drop_incompatible, timeout };
-            match service.handover(options) {
-                Err(err) => ExecResult::Err(err),
-                Ok(report) => {
-                    let output = if json {
-                        match serde_json::to_string(&report) {
-                            Ok(output) => output,
-                            Err(err) => return ExecResult::Err(format!("serialize handover report: {err}")),
-                        }
-                    } else if !report.drain.changed {
-                        "nothing to hand over".into()
-                    } else {
-                        let dropped: usize = report.moved.iter().map(|session| session.dropped_clients.len()).sum();
-                        let mut output = format!(
-                            "{} -> {}: {} sessions moved, {} stayed, {} clients dropped",
-                            report.drain.old.name,
-                            report.drain.current.name,
-                            report.moved.len(),
-                            report.stayed.len(),
-                            dropped
-                        );
-                        for session in &report.moved {
-                            output.push_str(&format!("\n{}: moved (hosting epoch {})", session.session_id, session.hosting_epoch));
-                            for client in &session.dropped_clients {
-                                output.push_str(&format!("\n  dropped: {client}"));
-                            }
-                            if let Some(warning) = &session.warning {
-                                output.push_str(&format!("\n  warning: {warning}"));
-                            }
-                        }
-                        for session in &report.stayed {
-                            output.push_str(&format!("\n{}: stayed: {}", session.session_id, session.reason));
-                        }
-                        if let Some(warning) = &report.drain.warning {
-                            output.push_str(&format!("\nwarning: {warning}"));
-                        }
-                        output
-                    };
-                    if report.stayed.is_empty() {
-                        ExecResult::Ok(Some(output))
-                    } else {
-                        ExecResult::Exit { code: 1, message: None, output: Some(output) }
-                    }
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        Command::Server { command: ServerCommand::Handover { .. } } => ExecResult::Err("server handover is only supported on Unix".into()),
-        Command::Server { command: ServerCommand::Drain { json } } => match service.drain() {
-            Ok(report) if json => match serde_json::to_string(&report) {
-                Ok(output) => ExecResult::Ok(Some(output)),
-                Err(err) => ExecResult::Err(format!("serialize drain report: {err}")),
-            },
-            Ok(report) => {
-                if !report.changed {
-                    ExecResult::Ok(Some("nothing to drain".into()))
-                } else {
-                    let build = |generation: &crate::server::DrainGeneration| {
-                        generation.build.as_ref().map(ToString::to_string).unwrap_or_else(|| "unknown build".into())
-                    };
-                    let mut output = format!(
-                        "{}: {} ({} sessions remaining)\n{}: {}",
-                        report.old.name,
-                        build(&report.old),
-                        report.old.session_count,
-                        report.current.name,
-                        build(&report.current)
-                    );
-                    if let Some(warning) = report.warning {
-                        output.push_str(&format!("\nwarning: {warning}"));
-                    }
-                    ExecResult::Ok(Some(output))
-                }
-            }
+        Command::Server { command: ServerCommand::Handover { drop_incompatible, json } } => match service.handover(drop_incompatible) {
             Err(err) => ExecResult::Err(err),
+            Ok(report) => {
+                let output = if json {
+                    match serde_json::to_string(&report) {
+                        Ok(output) => output,
+                        Err(err) => return ExecResult::Err(format!("serialize handover report: {err}")),
+                    }
+                } else {
+                    format_handover(&report)
+                };
+                if report.stayed.is_empty() {
+                    ExecResult::Ok(Some(output))
+                } else {
+                    ExecResult::Exit { code: 1, message: None, output: Some(output) }
+                }
+            }
         },
         Command::Version { daemon, json } => {
             let client = crate::build_info::current();
@@ -1210,19 +1174,16 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
             } else {
                 None
             };
-            let generation = daemon_status.as_ref().and_then(|status| status.generation);
             let daemon_build = daemon_status.and_then(|status| status.build);
             let output = if json {
                 let mut report = serde_json::json!({ "client": client });
                 if daemon {
                     report["daemon"] = serde_json::json!(daemon_build);
-                    report["generation"] = serde_json::json!(generation);
                 }
                 report.to_string()
             } else if daemon {
                 format!(
-                    "client: {client}\ngeneration: {}\ndaemon: {}",
-                    generation.map(|n| n.to_string()).unwrap_or_else(|| "legacy".into()),
+                    "client: {client}\ndaemon: {}",
                     daemon_build.map(|build| build.to_string()).unwrap_or_else(|| "unknown (daemon does not report build metadata)".into())
                 )
             } else {
@@ -1245,10 +1206,9 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                         .iter()
                         .map(|daemon| {
                             format!(
-                                "{}\t{}\tgeneration {}\t{}\t{}\t{}",
+                                "{}\t{}\t{}\t{}\t{}",
                                 daemon.name,
                                 daemon.runtime_root.display(),
-                                daemon.generation.map(|n| n.to_string()).unwrap_or_else(|| "legacy".into()),
                                 if daemon.alive { "alive" } else { "dead" },
                                 daemon.drain_state,
                                 daemon.build.as_ref().map(|b| b.to_string()).unwrap_or_else(|| "unknown build".into())
@@ -1527,13 +1487,13 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
             execute_expect(service, id, text, since, since_marker, timeout, json)
         }
         #[cfg(unix)]
-        Command::Transfer { id, to, to_runtime_root, drop_incompatible, timeout, json } => {
+        Command::Transfer { id, to, to_runtime_root, timeout, json } => {
             let root = to_runtime_root.unwrap_or_else(|| service.layout_root().to_path_buf());
             let target = match crate::server::SessionService::new(crate::runtime::RuntimeLayout::new(root)).with_daemon(to) {
                 Ok(target) => target,
                 Err(err) => return ExecResult::Err(err),
             };
-            match service.transfer(&id, &target, crate::server::TransferOptions { drop_incompatible, timeout }) {
+            match service.transfer(&id, &target, timeout) {
                 Ok(result) if json => match serde_json::to_string_pretty(&result) {
                     Ok(json) => ExecResult::Ok(Some(json)),
                     Err(err) => ExecResult::Err(format!("serialize transfer result: {err}")),
@@ -1545,7 +1505,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                         message.push_str(&format!("\nwarning: {warning}"));
                     }
                     if !result.dropped_clients.is_empty() {
-                        message.push_str(&format!("\ndropped incompatible clients: {}", result.dropped_clients.join(", ")));
+                        message.push_str(&format!("\ndetached viewers: {}", result.dropped_clients.join(", ")));
                     }
                     ExecResult::Ok(Some(message))
                 }
@@ -1554,7 +1514,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
         }
         #[cfg(not(unix))]
         Command::Transfer { .. } => ExecResult::Err("session transfer is only supported on Unix".to_string()),
-        Command::Serve => match service.serve() {
+        Command::Serve { replace } => match service.serve(replace) {
             Ok(()) => ExecResult::Ok(None),
             Err(e) => ExecResult::Err(e),
         },
@@ -1592,9 +1552,10 @@ pub fn resolve_daemon_target(
     }
 
     let daemon_name = match ambient {
-        Some(ambient) => ambient.into_string().map_err(|_| format!("{AMBIENT_DAEMON_ENV} must be valid UTF-8"))?,
-        None => DEFAULT_DAEMON_NAME.to_string(),
+        Some(ambient) => Some(ambient.into_string().map_err(|_| format!("{AMBIENT_DAEMON_ENV} must be valid UTF-8"))?),
+        None => None,
     };
+    let daemon_name = crate::runtime::ambient_daemon_name(daemon_name);
     validate_runtime_name(&daemon_name)?;
     Ok(DaemonTarget::AutoStart(daemon_name))
 }
@@ -1994,7 +1955,6 @@ fn format_inspect_human(result: &cleat_protocol::protocol::InspectResult) -> Str
     table.load_preset(NOTHING);
 
     table.add_row(vec!["session", &result.session.id]);
-    table.add_row(vec!["generation", &result.generation.map(|n| n.to_string()).unwrap_or_else(|| "legacy".into())]);
     table.add_row(vec!["hosting_epoch", &result.hosting_epoch.to_string()]);
     table.add_row(vec!["state", &result.session.state]);
     table.add_row(vec!["vt_engine", &format!("{} ({})", result.session.vt_engine, result.session.vt_engine_status)]);
@@ -2143,8 +2103,6 @@ mod nesting_tests {
         let source = RuntimeLayout::new(root.clone()).with_daemon("work".into()).unwrap().session_coordinates("alpha").unwrap();
         let check = |root: &std::path::Path, daemon, id| check_foreground_nesting(root, daemon, id, Some(&source));
         assert!(check(&root, "work", Some("alpha")).unwrap_err().contains("output loop"));
-        assert!(check(&root, "work@2", Some("alpha")).is_ok(), "another physical daemon is not self-attachment");
-        assert!(check(&root, "work@2", Some("beta")).is_ok());
         assert!(check(&root, "work", Some("beta")).is_ok());
         assert!(check(&root, "other", Some("alpha")).is_ok());
         assert!(check(&root.join("other"), "work", Some("alpha")).is_ok());

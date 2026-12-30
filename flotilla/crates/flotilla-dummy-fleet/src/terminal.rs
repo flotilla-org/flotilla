@@ -22,7 +22,8 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_terminal::{
-    ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSubmission,
+    ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag,
+    TerminalSubmission,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -219,9 +220,9 @@ impl DummySessions {
         self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name);
     }
 
-    /// Whether the pool lost `name`.
-    fn is_lost(&self, name: &str) -> bool {
-        self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
+    /// The names of the sessions their pool lost.
+    fn lost(&self) -> Vec<String> {
+        self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
     }
 
     /// Whether `environment`'s backing was destroyed.
@@ -455,14 +456,9 @@ impl TerminalPool for DummyTerminalPool {
 
     /// A session that ended reads as stopped, as an exited process does; one its pool lost reads
     /// as absent, as cleat reports a session its daemon no longer has.
-    async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        Ok(if self.own(session_id).is_some() {
-            TerminalSessionLiveness::Running
-        } else if self.fleet.sessions.is_lost(session_id) {
-            TerminalSessionLiveness::Absent
-        } else {
-            TerminalSessionLiveness::Stopped
-        })
+    async fn listing(&self) -> Result<SessionListing, String> {
+        let ended = self.fleet.sessions.lost().into_iter().map(|name| (name, TerminalSessionLiveness::Absent)).collect();
+        Ok(SessionListing { sessions: self.list_sessions().await?, ended, unlisted: TerminalSessionLiveness::Stopped })
     }
 
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
@@ -476,7 +472,6 @@ impl TerminalPool for DummyTerminalPool {
                 TerminalSession::builder()
                     .session_name(name.clone())
                     .status(TerminalStatus::Running)
-                    .command(session.command.clone())
                     .working_directory(session.cwd.clone())
                     .screen_activity(if session.working() { ScreenActivity::Active } else { ScreenActivity::Stable })
                     .build()
@@ -500,6 +495,7 @@ impl TerminalPool for DummyTerminalPool {
             runner.run("true", &[], cwd.as_path(), &ChannelLabel::Default).await?;
         }
         let account = self.account(session_name, env_vars).await?;
+        self.fleet.vendor.launches_released().await;
         self.launch(session_name, command, cwd, env_vars, account)
     }
 
@@ -548,6 +544,10 @@ impl TerminalPool for DummyTerminalPool {
         };
         self.accept(session_name, text, Some(key), queued_at)?;
         Ok(TerminalSubmission::Submitted { keyed: true })
+    }
+
+    async fn accepted(&self, session_name: &str, key: &str) -> Result<bool, String> {
+        Ok(self.own(session_name).is_some_and(|session| session.accepted(key).is_some()))
     }
 }
 

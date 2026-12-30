@@ -2,19 +2,23 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Address, IndexQuery, Kind, Labelled, Ref, State, Timestamp};
+use flotilla_schema::{Address, Cell, IndexQuery, Kind, Labelled, RecordName, Ref, State, Timestamp};
 use flotilla_schema_sqlite::{Cursor, Page, ResourceId, Store, StoreError, MAX_PAGE};
-use flotilla_state_machines::machines::{
-    awaiting_reply::{AwaitingReplySpec, AwaitingReplyState},
-    convoy::{ConvoySpec, ConvoyState},
-    lifecycle::LifecycleState,
-    message::{MessageLabel, MessageSpec, MessageState},
+use flotilla_state_machines::{
+    machines::{
+        awaiting_reply::{AwaitingReplySpec, AwaitingReplyState},
+        convoy::{ConvoySpec, ConvoyState, Priority, VesselClass},
+        lifecycle::LifecycleState,
+        message::{MessageLabel, MessageSpec, MessageState},
+        vessel::VesselSpec,
+    },
+    placement::Host,
 };
 use hegel::{generators as gs, TestCase};
 
 use crate::fixtures::{
-    awaiting_reply, convoy, message, origin, registry, store, terminal, terminal::TerminalRequest, AgentSession, AwaitingReply, Convoy,
-    Fixture, Message, Pick, Referral, Resource, TerminalSession, Vessel, LOCAL,
+    awaiting_reply, convoy, engine, message, origin, registry, restarted, store, terminal, terminal::TerminalRequest, AgentSession,
+    AwaitingReply, Convoy, Fixture, Message, Pick, Referral, Resource, TerminalSession, Vessel, LOCAL,
 };
 
 /// Every id of `query`, page by page with `limit`. Each page holds at most `limit` ids, a page
@@ -187,7 +191,8 @@ fn pending_admission_order_survives_replica_local_ids(tc: TestCase) {
         // The key-only lower-bound route returns the same home order without bodies,
         // excluding tied admissions at other homes before applying each page limit.
         for home in ["sender-a", "sender-b"] {
-            let query = MessageSpec::by_inbox(&project("inbox"), &MessageLabel::Pending);
+            let to = project("inbox");
+            let query = MessageSpec::by_inbox(&to, &MessageLabel::Pending);
             let mut after = 0;
             let mut keys = Vec::new();
             loop {
@@ -477,6 +482,54 @@ fn rows_tied_on_delivered_at_page_across_the_boundary_pages_match() {
     }
 }
 
+// Behaviour (DESIGN queries): an index read by its first `eq` column alone gives its rows in the order
+// of the values after it, whatever those hold: text orders by its bytes, a text before any that
+// continues it, a zero byte included; and `eq` selects its own rows, not those of a longer value
+// that begins with it. Pages of every size continue one another.
+#[test]
+fn text_orders_by_its_bytes_and_eq_matches_whole_values() {
+    let mut store = store();
+    let names = ["b", "a\0b", "ab", "", "a", "\0", "a\0", "a\u{1}", "é", "a\0\0", "a\u{ff}"];
+    let (mut model, mut n) = (BTreeMap::new(), 0);
+    let mut write = store.write().expect("write");
+    for convoy in ["c", "c\0", "c\0c", ""] {
+        for launch_of in names {
+            for launch in [300, 2] {
+                let spec = VesselSpec {
+                    launch_of: launch_of.into(),
+                    launch,
+                    convoy: Ref::new(convoy, LOCAL),
+                    class: VesselClass::new("crew"),
+                    units: BTreeMap::new(),
+                    priority: Priority(0),
+                    host: Host::new("h"),
+                    realisation: None,
+                };
+                let vessel = engine::resource(spec, State::new(LifecycleState::requested(), Timestamp(0)));
+                let id = write.insert::<Resource<Vessel>>(&format!("v{n}"), &vessel, &origin()).expect("insert").id;
+                model.insert(id, (convoy, launch_of, launch));
+                n += 1;
+            }
+        }
+    }
+    write.commit().expect("commit");
+    let mut store = restarted(store);
+    let stored: BTreeMap<ResourceId, _> = {
+        // A restart numbers the records again.
+        let mut read = store.read().expect("read");
+        let ids = read.scan::<Resource<Vessel>>(LOCAL, None, MAX_PAGE).expect("scan").ids;
+        ids.into_iter().zip(model.into_values()).collect()
+    };
+    for convoy in ["c", "c\0", "c\0c", "", "c\0\0"] {
+        let want = expected(&stored, |(of, ..)| *of == convoy, |(_, launch_of, launch)| (*launch_of, *launch));
+        let reference = Cell::Ref(RecordName { kind: <Resource<Convoy> as Kind>::CODE, name: convoy, home: LOCAL });
+        let query = IndexQuery::<VesselSpec>::new(<Resource<Vessel> as Kind>::CODE, "by_launch", Ok([reference].into()));
+        for limit in [1, 2, 7, 100] {
+            pages_match(&mut store, &query, limit, want.clone(), &format!("by_launch of {convoy:?} by {limit}"));
+        }
+    }
+}
+
 // Behaviour (DESIGN queries): an `eq` argument this store has never seen (an unknown inbox, an
 // unknown session reference, an unknown pool) matches nothing, and running the query creates no
 // identity or string.
@@ -510,10 +563,12 @@ fn cursors_are_bound_to_their_query() {
     write.commit().expect("commit");
 
     let mut read = store.read().expect("read");
-    let inbox = MessageSpec::by_inbox(&project("inbox"), &MessageLabel::Pending);
+    let to = project("inbox");
+    let inbox = MessageSpec::by_inbox(&to, &MessageLabel::Pending);
     let cursor = read.page(&inbox, None, 1).expect("page").next.expect("more follow");
     assert_eq!(read.page(&inbox, Some(&cursor), 5).expect("continue").ids.len(), 2);
-    let other_inbox = MessageSpec::by_inbox(&project("other"), &MessageLabel::Pending);
+    let other = project("other");
+    let other_inbox = MessageSpec::by_inbox(&other, &MessageLabel::Pending);
     assert!(matches!(read.page(&other_inbox, Some(&cursor), 5), Err(StoreError::CursorMismatch { .. })));
     let deadline = MessageSpec::deadline();
     assert!(matches!(read.page(&deadline, Some(&cursor), 5), Err(StoreError::CursorMismatch { .. })));
@@ -528,7 +583,8 @@ fn limits_are_required_and_capped() {
     let mut store = store();
     insert_messages(&mut store, MAX_PAGE as usize + 1, |_| message::sample());
     let mut read = store.read().expect("read");
-    let inbox = MessageSpec::by_inbox(&project("inbox"), &MessageLabel::Pending);
+    let to = project("inbox");
+    let inbox = MessageSpec::by_inbox(&to, &MessageLabel::Pending);
     assert!(matches!(read.page(&inbox, None, 0), Err(StoreError::ZeroLimit)));
     assert!(matches!(read.scan::<Resource<Message>>(LOCAL, None, 0), Err(StoreError::ZeroLimit)));
     let page = read.page(&inbox, None, u32::MAX).expect("page");
@@ -554,7 +610,8 @@ fn page_boundaries_inside_a_run_of_equal_order_values() {
     write.commit().expect("commit");
     ids.sort();
     let want: Vec<ResourceId> = ids.into_iter().map(|(_, id)| id).collect();
-    let query = Referral::by_session(&Ref::new("session", LOCAL));
+    let session = Ref::new("session", LOCAL);
+    let query = Referral::by_session(&session);
     for limit in 1..=4 {
         let mut read = store.read().expect("read");
         let first = read.page(&query, None, limit).expect("page");

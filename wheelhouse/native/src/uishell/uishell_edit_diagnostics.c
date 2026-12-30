@@ -47,35 +47,29 @@ uishell_edit_transport_state(void *user, U32 *connection, U32 *role)
   *role = transport->role;
 }
 
+// The shipped shortcuts, with copy moved to Alt+K where `rebound`, and one
+// more command where `extra` names it.
 internal void
-uishell_edit_bindings(Arena *arena, CFG_State *cfg, CFG_Node *user, B32 rebound)
+uishell_edit_bindings(Arena *arena, B32 rebound, CFG_NamedBinding extra)
 {
-  CFG_Node *old = cfg_node_child_from_string(user, str8_lit("keybindings"));
-  if(old != &cfg_nil_node) { cfg_node_release(cfg, old); }
-  CFG_Node *bindings = cfg_node_new(cfg, user, str8_lit("keybindings"));
-  for(U64 i = 0; i < ArrayCount(uishell_shell_ui_event_default_binding_table); i++)
-  {
-    UIShell_DefaultBinding b = uishell_shell_ui_event_default_binding_table[i];
-    if(rebound && str8_match(b.string, str8_lit("copy"), 0)) { continue; }
-    CFG_Node *binding = cfg_node_new(cfg, bindings, str8_zero());
-    cfg_node_new(cfg, binding, b.string);
-    cfg_node_new(cfg, binding, wm_key_cfg_name_table[b.binding.key]);
-    if(b.binding.modifiers & WM_Modifier_Ctrl) { cfg_node_new(cfg, binding, str8_lit("ctrl")); }
-    if(b.binding.modifiers & WM_Modifier_Super) { cfg_node_new(cfg, binding, str8_lit("super")); }
-    if(b.binding.modifiers & WM_Modifier_Shift) { cfg_node_new(cfg, binding, str8_lit("shift")); }
-    if(b.binding.modifiers & WM_Modifier_Alt) { cfg_node_new(cfg, binding, str8_lit("alt")); }
-  }
+  CFG_Binding none = {0};
+  WheelhouseSettings *saved = rd_state->settings;
+  rd_state->settings = wheelhouse_settings_new();
+  rd_state->key_map = 0;
+  rd_key_map_refresh();
   if(rebound)
   {
-    CFG_Node *binding = cfg_node_new(cfg, bindings, str8_zero());
-    cfg_node_new(cfg, binding, str8_lit("copy"));
-    cfg_node_new(cfg, binding, str8_lit("k"));
-    cfg_node_new(cfg, binding, str8_lit("alt"));
+    CFG_KeyMapNodePtrList copies = cfg_key_map_node_ptr_list_from_name(arena, rd_state->key_map, str8_lit("copy"));
+    for(CFG_KeyMapNodePtr *n = copies.first; n != 0; n = n->next) { rd_shortcut_change(str8_lit("copy"), n->v->binding, none); }
+    rd_shortcut_change(str8_lit("copy"), none, (CFG_Binding){WM_Key_K, WM_Modifier_Alt});
   }
-  rd_state->key_map = cfg_key_map_from_cfg(arena);
+  if(extra.name.size != 0) { rd_shortcut_change(extra.name, none, extra.binding); }
+  rd_key_map_refresh();
+  wheelhouse_settings_free(rd_state->settings);
+  rd_state->settings = saved;
 }
 
-// Drive the same registry loop as rd_frame, including run_command expansion.
+// Drive the same registry loop as rd_frame_build, including run_command expansion.
 internal U64
 uishell_edit_drain_commands(void)
 {
@@ -125,8 +119,7 @@ internal B32
 uishell_edit_command_diagnostics(B32 native)
 {
 #if OS_MAC
-  B32 saved_reentrant = mac_wm_state ? mac_wm_state->suppress_reentrant_frame : 0;
-  if(native) { mac_wm_state->suppress_reentrant_frame = 1; }
+  B32 saved_reentrant = native ? mac_wm_test_suppress_reentrant_frame(1) : 0;
 #endif
   RD_State *saved_rd = rd_state;
   CFG_Ctx *saved_cfg = cfg_ctx;
@@ -292,13 +285,7 @@ uishell_edit_command_diagnostics(B32 native)
   // #152 latch and text consumer. Only activation text belongs to the shortcut.
   for(U64 w = 0; w < 2; w++)
   {
-    uishell_edit_bindings(arena, state.cfg, user, 0);
-    CFG_Node *bindings = cfg_node_child_from_string(user, str8_lit("keybindings"));
-    CFG_Node *binding = cfg_node_new(state.cfg, bindings, str8_zero());
-    cfg_node_new(state.cfg, binding, str8_lit("search"));
-    cfg_node_new(state.cfg, binding, str8_lit("k"));
-    cfg_node_new(state.cfg, binding, str8_lit("alt"));
-    state.key_map = cfg_key_map_from_cfg(arena);
+    uishell_edit_bindings(arena, 0, (CFG_NamedBinding){str8_lit("search"), {WM_Key_K, WM_Modifier_Alt}});
     RD_WindowState *ws = &windows[w];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[w][0]));
     RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[w][0]));
@@ -389,13 +376,7 @@ uishell_edit_command_diagnostics(B32 native)
   {
     RD_WindowState *ws = &windows[0];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[0][0]));
-    uishell_edit_bindings(arena, state.cfg, user, 0);
-    CFG_Node *bindings = cfg_node_child_from_string(user, str8_lit("keybindings"));
-    CFG_Node *binding = cfg_node_new(state.cfg, bindings, str8_zero());
-    cfg_node_new(state.cfg, binding, str8_lit("terminal_scroll_page_up"));
-    cfg_node_new(state.cfg, binding, wm_key_cfg_name_table[WM_Key_PageUp]);
-    cfg_node_new(state.cfg, binding, str8_lit("super"));
-    state.key_map = cfg_key_map_from_cfg(arena);
+    uishell_edit_bindings(arena, 0, (CFG_NamedBinding){str8_lit("terminal_scroll_page_up"), {WM_Key_PageUp, WM_Modifier_Super}});
     WM_Event press = {.kind = WM_EventKind_Press, .window = ws->os, .key = WM_Key_PageUp, .modifiers = WM_Modifier_Super};
     EditCheck(!uishell_route_edit_activation(arena, ws, &press, 1));
     EditCheck(uishell_route_command_activation(arena, ws, &press, 1, 1));
@@ -426,7 +407,7 @@ uishell_edit_command_diagnostics(B32 native)
   for(U64 w = 0; w < 2; w++)
   for(U64 p = 0; p < 2; p++)
   {
-    uishell_edit_bindings(arena, state.cfg, user, rebound);
+    uishell_edit_bindings(arena, rebound, (CFG_NamedBinding){0});
     RD_WindowState *ws = &windows[w];
     UIShell_EditTransport *t = &terminals[w][p];
     UI_Key key = ui_key_make(100+w*2+p);
@@ -541,13 +522,7 @@ uishell_edit_command_diagnostics(B32 native)
   // Kitty event-types can encode named-key releases. A rebound host F5 must
   // never reach that real terminal key consumer, while an independent F6 does.
   {
-    uishell_edit_bindings(arena, state.cfg, user, 0);
-    CFG_Node *bindings = cfg_node_child_from_string(user, str8_lit("keybindings"));
-    CFG_Node *binding = cfg_node_new(state.cfg, bindings, str8_zero());
-    cfg_node_new(state.cfg, binding, str8_lit("copy"));
-    cfg_node_new(state.cfg, binding, str8_lit("f5"));
-    cfg_node_new(state.cfg, binding, str8_lit("alt"));
-    state.key_map = cfg_key_map_from_cfg(arena);
+    uishell_edit_bindings(arena, 0, (CFG_NamedBinding){str8_lit("copy"), {WM_Key_F5, WM_Modifier_Alt}});
     RD_WindowState *ws = &windows[0];
     UIShell_EditTransport *t = &terminals[0][0];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[0][0]));
@@ -648,8 +623,8 @@ uishell_edit_command_diagnostics(B32 native)
 
 #if OS_WINDOWS
   // Zero-scan IME/synthetic WM_CHAR must not acquire a physical chord owner.
-  EditCheck(w32_wm_source_key_from_char_lparam(0) == WM_Key_Null);
-  EditCheck(w32_wm_source_key_from_char_lparam(bit24|bit29|1) == WM_Key_Null);
+  EditCheck(w32_wm_test_source_key(0) == WM_Key_Null);
+  EditCheck(w32_wm_test_source_key(bit24|bit29|1) == WM_Key_Null);
 #endif
 
   // All menu representations read the same command metadata and disabled-state model.
@@ -669,7 +644,7 @@ uishell_edit_command_diagnostics(B32 native)
     for(U64 rebound = 0; rebound < 2; rebound++)
     for(U64 editor = 0; editor < 2; editor++)
     {
-      uishell_edit_bindings(arena, state.cfg, user, rebound);
+      uishell_edit_bindings(arena, rebound, (CFG_NamedBinding){0});
       RD_WindowState *ws = &windows[0];
       UIShell_EditTransport *t = &terminals[0][0];
       UI_Key key = ui_key_make(700+editor);
@@ -682,10 +657,10 @@ uishell_edit_command_diagnostics(B32 native)
         uishell_terminal_register_edit_owner(key, &t->fixture.tv, rd_view_address_from_cfg(views[0][0]));
         uishell_cmd("select_all"); uishell_edit_drain_commands();
       }
-      MAC_WM_Window *target = mac_wm_window_from_handle(ws->os);
-      [target->ns_window makeKeyAndOrderFront:0];
-      mac_wm_set_focused_window(target);
-      wm_get_events(arena, 0);
+      NSWindow *target = mac_wm_test_ns_window(ws->os);
+      [target makeKeyAndOrderFront:0];
+      mac_wm_test_focus(ws->os);
+      wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       WM_MenuItem items[9] = {0};
       for(U64 i = 0; i < edit_spec->item_count; i++)
       { items[i] = uishell_menu_item_from_spec(&edit_spec->items[i], ws); }
@@ -696,26 +671,26 @@ uishell_edit_command_diagnostics(B32 native)
       EditCheck([copy isEnabled] && ![[edit_menu itemAtIndex:0] isEnabled]);
       // A disabled native item is ineffective even when its target is called directly.
       U64 writes = clip.writes;
-      [mac_wm_state->menu_target menuItemSelected:[edit_menu itemAtIndex:0]];
-      WM_EventList disabled_events = wm_get_events(arena, 0);
+      [mac_wm_test_menu_target() menuItemSelected:[edit_menu itemAtIndex:0]];
+      WM_EventList disabled_events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       for(WM_Event *e = disabled_events.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_MenuCommand); }
       NSEvent *press = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:rebound ? NSEventModifierFlagOption : NSEventModifierFlagCommand
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target->ns_window windowNumber]
+        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:rebound ? @"k" : @"c" charactersIgnoringModifiers:rebound ? @"k" : @"c"
         isARepeat:NO keyCode:rebound ? 40 : 8];
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
-      [mac_wm_state->menu_target menuWillOpen:edit_menu];
+      [mac_wm_test_menu_target() menuWillOpen:edit_menu];
       // Tracking snapshots the invoking window, so another focused window cannot steal Copy.
-      mac_wm_set_focused_window(mac_wm_window_from_handle(windows[1].os));
+      mac_wm_test_focus(windows[1].os);
       [NSApp postEvent:press atStart:NO];
       NSEvent *repeat = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:[press modifierFlags] timestamp:[[NSProcessInfo processInfo] systemUptime]
-        windowNumber:[target->ns_window windowNumber] context:0 characters:[press characters]
+        windowNumber:[target windowNumber] context:0 characters:[press characters]
         charactersIgnoringModifiers:[press charactersIgnoringModifiers] isARepeat:YES keyCode:[press keyCode]];
       [NSApp postEvent:repeat atStart:NO];
-      WM_EventList tracked = wm_get_events(arena, 0);
+      WM_EventList tracked = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       U64 activations = 0;
       for(WM_Event *e = tracked.first; e; e = e->next)
       {
@@ -733,20 +708,20 @@ uishell_edit_command_diagnostics(B32 native)
       EditCheck(str8_match(str8(clip.bytes, clip.size), editor ? str8_lit("native field") : str8_lit("abcdef\nghijkl\nmnopqr"), 0));
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:[NSApp mainMenu]];
       NSEvent *release = [NSEvent keyEventWithType:NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target->ns_window windowNumber]
+        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:rebound ? @"k" : @"c" charactersIgnoringModifiers:rebound ? @"k" : @"c"
         isARepeat:NO keyCode:rebound ? 40 : 8];
       [NSApp postEvent:release atStart:NO];
-      WM_EventList released = wm_get_events(arena, 0);
+      WM_EventList released = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       for(WM_Event *e = released.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_Release && e->kind != WM_EventKind_Text); }
       // Clicking the item reaches the same semantic consumer and writes once.
-      mac_wm_set_focused_window(target);
+      mac_wm_test_focus(ws->os);
       writes = clip.writes;
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
       [edit_menu performActionForItemAtIndex:4];
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:[NSApp mainMenu]];
-      tracked = wm_get_events(arena, 0);
+      tracked = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       activations = 0;
       for(WM_Event *e = tracked.first; e; e = e->next)
       {
@@ -759,18 +734,18 @@ uishell_edit_command_diagnostics(B32 native)
     }
     // A missed tracking key-up cannot swallow a fresh press after focus loss.
     {
-      MAC_WM_Window *target = mac_wm_window_from_handle(windows[0].os);
-      mac_wm_state->menu_key_held[WM_Key_K] = 1;
-      [target->delegate windowDidResignKey:0];
+      NSWindow *target = mac_wm_test_ns_window(windows[0].os);
+      *mac_wm_test_menu_key_held(WM_Key_K) = 1;
+      [(MAC_WM_WindowDelegate *)target.delegate windowDidResignKey:0];
       NSEvent *fresh = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target->ns_window windowNumber]
+        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
       [NSApp postEvent:fresh atStart:NO];
-      WM_EventList events = wm_get_events(arena, 0);
+      WM_EventList events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       U64 presses = 0;
       for(WM_Event *event = events.first; event; event = event->next)
       { if(event->kind == WM_EventKind_Press && event->key == WM_Key_K) { presses++; } }
-      EditCheck(presses == 1 && !mac_wm_state->menu_key_held[WM_Key_K]);
+      EditCheck(presses == 1 && !*mac_wm_test_menu_key_held(WM_Key_K));
     }
     // Real Cocoa clipboard bytes go through the structured paste consumer too.
     RD_WindowState *ws = &windows[0];
@@ -803,7 +778,7 @@ uishell_edit_command_diagnostics(B32 native)
   arena_release(arena);
   rd_state = saved_rd; cfg_ctx_select(saved_cfg); ui_select_state(saved_ui); wm_clipboard_io = saved_clip;
 #if OS_MAC
-  if(native) { mac_wm_state->suppress_reentrant_frame = saved_reentrant; }
+  if(native) { mac_wm_test_suppress_reentrant_frame(saved_reentrant); }
 #endif
   fprintf(stderr, "semantic Edit command/focus/clipboard traces %s\n", ok ? "passed" : "failed");
 #undef EditCheck
@@ -856,7 +831,8 @@ uishell_edit_menu_ui_diagnostics(RD_WindowState *ws)
           UI_Box *button = ui_box_from_key(button_key);
           MenuEditCheck(!ui_box_is_nil(button));
           if(ui_box_is_nil(button)) { break; }
-          mouse = center_2f32(button->rect);
+          // Its name: a shortcut beside that would start being recorded.
+          mouse = v2f32(button->rect.x0+40, center_2f32(button->rect).y);
           UI_Event press = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = mouse, .timestamp_us = 9000000};
           UI_Event release = {.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = mouse, .timestamp_us = 9000010};
           ui_event_list_push(arena, &events, &press); ui_event_list_push(arena, &events, &release);
@@ -908,8 +884,10 @@ internal B32
 uishell_edit_x11_text_diagnostics(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
-  wm_get_events(scratch.arena, 0);
-  LNX_WM_Window *window = (LNX_WM_Window *)ws->os.u64[0];
+  wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
+  WM_NativeSurface native = wm_native_surface(ws->os);
+  Display *display = (Display *)native.x11.display;
+  Window window = (Window)native.x11.window;
   KeySym symbols[] = {XK_a, XK_b};
   unsigned int modifiers[] = {0, ShiftMask};
   for(U64 i = 0; i < ArrayCount(symbols); i++)
@@ -917,16 +895,16 @@ uishell_edit_x11_text_diagnostics(RD_WindowState *ws)
   {
     XEvent event = {0};
     event.xkey.type = release ? KeyRelease : KeyPress;
-    event.xkey.display = lnx_wm_state->display;
-    event.xkey.window = window->window;
-    event.xkey.root = DefaultRootWindow(lnx_wm_state->display);
+    event.xkey.display = display;
+    event.xkey.window = window;
+    event.xkey.root = DefaultRootWindow(display);
     event.xkey.same_screen = True;
-    event.xkey.keycode = XKeysymToKeycode(lnx_wm_state->display, symbols[i]);
+    event.xkey.keycode = XKeysymToKeycode(display, symbols[i]);
     event.xkey.state = modifiers[i];
-    XSendEvent(lnx_wm_state->display, window->window, False, release ? KeyReleaseMask : KeyPressMask, &event);
+    XSendEvent(display, window, False, release ? KeyReleaseMask : KeyPressMask, &event);
   }
-  XSync(lnx_wm_state->display, False);
-  WM_EventList events = wm_get_events(scratch.arena, 0);
+  XSync(display, False);
+  WM_EventList events = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   UI_State *saved_ui = ui_state, *test = ui_state_alloc();
   ui_select_state(test); UI_InitStacks(test);
   UI_EventList text_events = {0}; test->events = &text_events;

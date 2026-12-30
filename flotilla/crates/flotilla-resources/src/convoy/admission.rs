@@ -38,7 +38,10 @@ pub struct AdmissionDocument {
     /// How the convoy's name was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naming: Option<ConvoyNaming>,
-    pub dispatching_principal_ref: PrincipalRef,
+    /// Who asked for it. Shim `admission-dispatching-principal`: absent where a later build admitted
+    /// it, whose record says who made it (#5696).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatching_principal_ref: Option<PrincipalRef>,
     /// The repository continued at admission; the others start fresh branches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<RepositoryKey>,
@@ -92,7 +95,7 @@ impl AdmissionDocument {
             role: if spec.role.is_empty() { name.to_owned() } else { spec.role.clone() },
             ensure_admission: None,
             naming: None,
-            dispatching_principal_ref: spec.dispatching_principal_ref.clone(),
+            dispatching_principal_ref: Some(spec.dispatching_principal_ref.clone()),
             continuation: spec.continuation.clone(),
             inputs: spec.inputs.clone(),
             repositories: spec.repositories.clone(),
@@ -126,6 +129,59 @@ impl AdmissionDocument {
             [repository] => Some(repository),
             _ => None,
         }
+    }
+}
+
+/// What an admission document says of the standing role its convoy is a run of. The rest is passed
+/// over.
+#[derive(Deserialize)]
+struct Ensured {
+    #[serde(default)]
+    ensure_admission: Option<EnsuredRole>,
+    #[serde(default)]
+    provenance: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct EnsuredRole {
+    project_ref: String,
+    role: String,
+}
+
+/// The role admission `document` says its convoy was admitted for: its ensure's, where one admitted
+/// or adopted it. `None` when it does not decode.
+pub fn admitted_role(document: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Admitted {
+        role: String,
+        #[serde(default)]
+        ensure_admission: Option<EnsuredRole>,
+    }
+    let read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
+    Some(read.ensure_admission.map_or(read.role, |ensure| ensure.role))
+}
+
+/// The standing role a convoy is a run of, and the ConvoyEnsure that admitted or adopted it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StandingRun {
+    pub ensure: String,
+    /// The project and role it was admitted for; an ensure's own record always says them.
+    pub role: Option<(String, String)>,
+}
+
+impl StandingRun {
+    /// Whether `stored`, an admission document or bytes holding one, may be a standing run's: its key
+    /// is written as its own bytes, so one without them is not, and need not be decoded.
+    pub fn may_be_in(stored: &[u8]) -> bool {
+        memchr::memmem::find(stored, super::ENSURED_FROM_ANNOTATION.as_bytes()).is_some()
+    }
+
+    /// Reads it from `convoy`'s admission `document`; `None` when no ensure admitted it.
+    pub fn of(convoy: &str, document: &[u8]) -> Result<Option<StandingRun>, AdmissionDocumentError> {
+        let mut read: Ensured = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS)
+            .map_err(|error| AdmissionDocumentError::Decode { convoy: convoy.to_owned(), reason: error.to_string() })?;
+        let ensure = read.provenance.remove(super::ENSURED_FROM_ANNOTATION);
+        Ok(ensure.map(|ensure| StandingRun { ensure, role: read.ensure_admission.map(|admitted| (admitted.project_ref, admitted.role)) }))
     }
 }
 
@@ -200,7 +256,7 @@ mod tests {
             role: String::new(),
             ensure_admission: None,
             naming: None,
-            dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "robert".into() },
+            dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
             continuation: Some(repo.clone()),
             inputs: BTreeMap::from([("goal".into(), InputValue::String("fix it".into()))]),
             repositories: vec![ConvoyRepositorySpec {
@@ -263,6 +319,17 @@ mod tests {
         let earlier = Earlier { document: document(), admitted_from: "convoy-1".into() };
         let bytes = flotilla_cbor::to_vec(&earlier, &flotilla_cbor::DEFAULT_LIMITS).expect("encodes");
         assert_eq!(AdmissionDocument::decode("c", &bytes).expect("decodes"), document());
+    }
+
+    // Behaviour (#5696): a later build's document names no dispatching principal. It reads with none,
+    // and encodes again without one.
+    #[test]
+    fn a_document_without_its_dispatching_principal_decodes() {
+        let later = AdmissionDocument { dispatching_principal_ref: None, ..document() };
+        let bytes = later.encode().expect("encodes");
+        let fields: serde_json::Value = flotilla_cbor::from_slice(&bytes, &flotilla_cbor::DEFAULT_LIMITS).expect("reads");
+        assert!(fields.get("dispatching_principal_ref").is_none(), "{fields}");
+        assert_eq!(AdmissionDocument::decode("c", &bytes).expect("decodes"), later);
     }
 
     // Behaviour (ADR 0047): bytes the first generation wrote still decode to the same document

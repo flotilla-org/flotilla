@@ -389,7 +389,7 @@ impl VtEngine for GhosttyVtEngine {
         true
     }
 
-    fn drain_clipboard(&mut self) -> (Vec<crate::clipboard::ClipboardEvent>, u64) {
+    fn drain_clipboard(&mut self) -> (Vec<cleat_protocol::clipboard::ClipboardEvent>, u64) {
         self.terminal.drain_clipboard()
     }
 
@@ -1769,7 +1769,7 @@ mod clipboard_contract {
     use super::*;
     use cleat_protocol::packet::*;
 
-    use crate::clipboard::*;
+    use cleat_protocol::clipboard::*;
     fn engine() -> GhosttyVtEngine {
         GhosttyVtEngine::new(80, 24)
     }

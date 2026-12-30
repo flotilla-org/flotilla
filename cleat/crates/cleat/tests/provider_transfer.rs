@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{provider_ffi::*, runtime::RuntimeLayout, server::SessionService};
+use cleat::{host_ffi::*, runtime::RuntimeLayout, server::SessionService};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -14,6 +14,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(refuse: bool) -> Self {
+        Self::with_environment(if refuse { &[("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "provider NACK")] } else { &[] })
+    }
+    fn with_environment(environment: &[(&str, &str)]) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_str().unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_cleat"));
@@ -23,12 +26,10 @@ impl Fixture {
             .env_remove("CLEAT_SESSION")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
-        if refuse {
-            command.env("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "provider NACK");
-        }
+            .stderr(Stdio::inherit())
+            .envs(environment.iter().copied());
         let daemon = command.spawn().unwrap();
-        wait(|| temp.path().join("default@1/socket").exists());
+        wait(|| temp.path().join("default/socket").exists());
         let (provider, session) = unsafe {
             let provider = cleat_provider_open(&CleatProviderDesc {
                 abi_version: CLEAT_PROVIDER_ABI_VERSION,
@@ -127,11 +128,11 @@ fn same_handle_round_trips_and_preserves_input_rendering_recording_and_epoch() {
     unsafe {
         assert!(cleat_session_transfer(fixture.session, b"default".as_ptr(), 7), "{}", fixture.error());
     }
-    assert_eq!(fixture.hosting(), "daemon:default@1");
+    assert_eq!(fixture.hosting(), "daemon:default");
     wait(|| unsafe { cleat_session_role(fixture.session) == CLEAT_ROLE_CONTROLLER });
     fixture.text("after_transfer");
     assert_eq!(fixture.service().inspect("moving").unwrap().hosting_epoch, 2);
-    let cast = fixture.temp.path().join("default@1/sessions/moving/session.cast");
+    let cast = fixture.temp.path().join("default/sessions/moving/session.cast");
     assert!(std::fs::read_to_string(&cast).unwrap().contains("before_transfer"));
     unsafe {
         assert!(cleat_session_adopt(fixture.session), "{}", fixture.error());
@@ -172,7 +173,7 @@ fn manifest_nack_leaves_original_handle_and_input_usable() {
     assert!(fixture.error().contains("provider NACK"), "{}", fixture.error());
     assert_eq!(fixture.hosting(), "in_process");
     fixture.text("after_nack");
-    assert!(!fixture.temp.path().join("default@1/sessions/moving").exists());
+    assert!(!fixture.temp.path().join("default/sessions/moving").exists());
 }
 
 #[test]
@@ -187,7 +188,7 @@ fn destroying_adopted_handle_leaves_a_recreatable_husk() {
         cleat_session_destroy(fixture.session);
     }
     fixture.session = std::ptr::null_mut();
-    let dir = fixture.temp.path().join("default@1/sessions/moving");
+    let dir = fixture.temp.path().join("default/sessions/moving");
     wait(|| cleat::recreate::session_is_recreatable(&dir));
     wait(|| fixture.service().inspect("moving").is_err());
     assert!(std::fs::read_to_string(dir.join("session.cast")).unwrap().contains("recorded_embedded_output"));
@@ -209,7 +210,7 @@ fn embedded_holder_child() {
         });
         let session = cleat_session_attach(
             provider,
-            &CleatSessionDesc { cols: 80, rows: 24, id: b"moving".as_ptr(), id_len: 6, ..Default::default() },
+            &CleatAttachDesc { cols: 80, rows: 24, id: b"moving".as_ptr(), id_len: 6, ..Default::default() },
         );
         assert!(!session.is_null());
         assert!(cleat_session_adopt(session));
@@ -236,7 +237,7 @@ fn killed_embedded_process_releases_lease_and_leaves_recreatable_recording() {
         .spawn()
         .unwrap();
     wait(|| fixture.temp.path().join("holder-ready").exists());
-    let dir = fixture.temp.path().join("default@1/sessions/moving");
+    let dir = fixture.temp.path().join("default/sessions/moving");
     assert!(!cleat::recreate::session_is_recreatable(&dir));
     // Observe publication before killing the adopter: COMMITTED reaches the
     // process before the source daemon publishes its hosted-elsewhere entry.
@@ -253,6 +254,52 @@ fn killed_embedded_process_releases_lease_and_leaves_recreatable_recording() {
         .unwrap();
     fixture.service().inspect("moving").expect("inspect recreated session");
     assert!(std::fs::read_to_string(dir.join("session.cast")).unwrap().contains("survives_holder_death"));
+}
+
+// The process that lent the session can be replaced meanwhile. The new one
+// knows who holds it, and takes it back at the same address.
+#[test]
+fn a_held_session_returns_to_the_same_address_after_an_update() {
+    let mut fixture = Fixture::with_environment(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
+    unsafe {
+        assert!(cleat_session_transfer(fixture.session, b"default".as_ptr(), 7), "{}", fixture.error());
+        assert!(cleat_session_adopt(fixture.session), "{}", fixture.error());
+    }
+    fixture.text("held_text");
+    let held = || fixture.service().inspect("moving").is_ok_and(|inspect| inspect.session.state == "hosted-elsewhere");
+    wait(held);
+    let attach = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_cleat"))
+            .arg("--runtime-root")
+            .arg(fixture.temp.path())
+            .args(["attach", "moving", "--no-create"])
+            .env_remove("CLEAT_DAEMON")
+            .env_remove("CLEAT_SESSION")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let before = attach();
+    assert!(before.contains(&std::process::id().to_string()), "says who holds it: {before}");
+
+    assert!(fixture.service().handover(false).unwrap().stayed.is_empty());
+    wait(held);
+    assert_eq!(attach(), before);
+    fixture.text("held_through_the_update");
+    unsafe {
+        assert!(cleat_session_transfer(fixture.session, b"default".as_ptr(), 7), "{}", fixture.error());
+    }
+    wait(|| unsafe { cleat_session_role(fixture.session) == CLEAT_ROLE_CONTROLLER });
+    fixture.text("returned");
+    assert_eq!(fixture.hosting(), "daemon:default");
+    let cast = fixture.temp.path().join("default/sessions/moving/session.cast");
+    assert!(std::fs::read_to_string(cast).unwrap().contains("held_through_the_update"));
+    wait(|| fixture.daemon.try_wait().unwrap().is_some());
+    if let Ok(pid) = std::fs::read_to_string(fixture.temp.path().join("default/daemon.pid")) {
+        fixture.daemon = Command::new("true").spawn().unwrap();
+        unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGTERM) };
+    }
 }
 
 struct DaemonGuard(Child);
@@ -286,15 +333,15 @@ fn adopted_holder_can_return_to_another_daemon_with_one_recording() {
             .spawn()
             .unwrap(),
     );
-    wait(|| fixture.temp.path().join("other@1/socket").exists());
+    wait(|| fixture.temp.path().join("other/socket").exists());
     unsafe {
         assert!(cleat_session_transfer(fixture.session, b"other".as_ptr(), 5), "{}", fixture.error());
     }
     wait(|| unsafe { cleat_session_role(fixture.session) == CLEAT_ROLE_CONTROLLER });
     fixture.text("new_daemon");
-    assert_eq!(fixture.hosting(), "daemon:other@1");
-    assert!(!fixture.temp.path().join("default@1/sessions/moving").exists());
-    let cast = std::fs::read_to_string(fixture.temp.path().join("other@1/sessions/moving/session.cast")).unwrap();
+    assert_eq!(fixture.hosting(), "daemon:other");
+    assert!(!fixture.temp.path().join("default/sessions/moving").exists());
+    let cast = std::fs::read_to_string(fixture.temp.path().join("other/sessions/moving/session.cast")).unwrap();
     assert!(cast.contains("original_history"));
     assert!(cast.contains("embedded_history"));
     assert_eq!(cast.lines().filter(|line| line.contains("\"version\":3")).count(), 1);

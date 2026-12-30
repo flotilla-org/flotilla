@@ -74,7 +74,7 @@ fn empty_admission() -> Vec<u8> {
         role: String::new(),
         ensure_admission: None,
         naming: None,
-        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
+        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }),
         continuation: None,
         inputs: Default::default(),
         repositories: Vec::new(),
@@ -176,19 +176,22 @@ impl CheckoutFixture {
             replacements: 0,
         };
         let request = ConvoyRequest {
+            wanted: None,
             started_by: None,
             title: None,
             branches: Vec::new(),
             role: String::new(),
             launch_of: name.into(),
-            workflow_ref: "w".into(),
-            admission: Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(empty_admission())).expect("freeze"),
+            workflow_ref: Some("w".into()),
+            admission: Some(
+                Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(empty_admission())).expect("freeze"),
+            ),
             project: Address::project(PROJECT).expect("project"),
             promises: Default::default(),
             duties: [(DUTY, Duty { owner: lead(), scope: DutyScope::Lifetime, terms: Terms::default() })].into_iter().collect(),
             seats: vec![seat],
             priority: Priority(1),
-            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            kinds: Some(Frozen::new(PromiseKinds::default()).expect("freeze")),
             features: Default::default(),
         };
         self.convoys.create(name, request, &convoy_world(), Self::now()).expect("convoy admitted").resource.name().to_owned()
@@ -235,7 +238,7 @@ impl CheckoutFixture {
 
     /// Ends the newest launch of engine Convoy `name` as abandoned by the operator, for `reason`.
     pub fn abandon_convoy(&self, name: &str, reason: &str) {
-        let abandon = Abandon { by: lead(), cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
+        let abandon = Abandon { by: Some(lead()), cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
         let launch = self.launch(name);
         self.convoys.apply(&launch, abandon, &convoy_world(), Self::now()).expect("convoy abandoned");
     }

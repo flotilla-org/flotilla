@@ -15,7 +15,7 @@ crate. `corpus.json` is plain JSON with one case per line.
   bound variables, hostile identifiers and query plans.
 - `cel_spec`: cases generated from cel-spec at
   `21ec6f4e52e8d694687ff9ed7408d3eccbb955d7` by
-  `cargo run -p rigging-condition --example cel_spec_slice -- <cel-spec checkout>`.
+  `buck2 run //rigging:rigging-condition-example-cel_spec_slice -- <cel-spec checkout>`.
   The generator reads `tests/simple/testdata/{logic,comparisons,fields,lists,timestamps}.textproto`
   and makes parts of each expression into fields: a literal on the left of
   a comparison or `in`, a binding and a bound map's entries, a selected map
@@ -37,12 +37,9 @@ crate. `corpus.json` is plain JSON with one case per line.
 
 - `fields`: canonical path text to `{"type": T, "nullable": bool}`. Types are
   `"bool"`, `"int"`, `"number"`, `"string"`, `"address"`, `"timestamp"`,
-  `"duration"`, `{"enum": [values]}`, `{"map": T}` and `{"list": T}`.
+  `"duration"`, `{"enum": [values]}`, `{"map": T}` and `{"list": T}`. An
+  `"address"` literal or bound value must be canonical text (`rigging-address`).
 - `variables`: canonical variable text to a type.
-- `addresses`: `"canonical"` installs the corpus's address check: `/`-separated
-  `kind:value` segments, the kind starting with a lowercase letter and holding
-  only lowercase letters, digits and `-`, the value non-empty. It stands in for
-  flotilla's canonical-address validation.
 - `storage`: for SQL cases, per field: `"interned"` (the cell holds an id in
   `strings(id, domain, s)` with `UNIQUE(domain, s)`, domain `ad`), `{"codes":
   {value: code}}` for an enum, `"none"` (the store has no column for it), or

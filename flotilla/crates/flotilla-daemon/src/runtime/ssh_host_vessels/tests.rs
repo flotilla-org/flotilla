@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_drydock::agent::{connect_current, DrydockClient};
-use flotilla_environment::environment::agent::{client::AgentClient, AgentConnector};
+use flotilla_environment::environment::{
+    agent::{client::AgentClient, AgentConnector},
+    VesselError,
+};
 use flotilla_provider_runtime::{
     host_environment::{HostEnvironment, HostSupply},
     ProcessCommandRunner,
@@ -192,7 +195,7 @@ struct LocalConnector {
 
 #[async_trait]
 impl AgentConnector for LocalConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         connect_current(
             || async {
                 let stream = UnixStream::connect(&self.socket).await?;
@@ -208,7 +211,7 @@ impl AgentConnector for LocalConnector {
         )
         .await
         .map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>)
-        .map_err(|error| error.to_string())
+        .map_err(VesselError::from)
     }
 }
 
@@ -313,6 +316,7 @@ fn host(runner: Arc<dyn CommandRunner>) -> Host {
         host_environment: Default::default(),
         accounts: flotilla_discovery::FactoryRegistry::default_all().account_variables(),
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::<String, FulfilmentFacts>::new())),
+        occupancy: Default::default(),
         vessel_agent: Err("vessel agents are reached directly in this test".into()),
         single_tenant: false,
     };

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -14,6 +15,7 @@ use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
     history::Labelled,
     layout::Layout,
+    read::STATE_COLUMNS,
     time::Timestamp,
     traits::{Columns, StateData},
     value::{Hash, Row, Value},
@@ -22,7 +24,7 @@ use crate::{
 /// A state column under `#[store(state)]`: column `<field>` holds the label's code and
 /// `<field>_since` the time the label was entered, then come the value's data columns and tables.
 /// The writer sets `since`; an edge (`Edge::transition`) moves it only when the label changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 pub struct State<E> {
     pub value: E,
     pub since: Timestamp,
@@ -49,6 +51,7 @@ impl<E: Labelled> Labelled for State<E> {
 /// each column datum as a state field of its own whose `datum_of` is the label field.
 impl<E: StateData> Columns for State<E> {
     const TABLES: usize = E::TABLES;
+    const COLUMNS: usize = STATE_COLUMNS + E::COLUMNS;
 
     fn layout(layout: &mut Layout, name: &str, required: bool) {
         layout.field(name, true, |layout| {

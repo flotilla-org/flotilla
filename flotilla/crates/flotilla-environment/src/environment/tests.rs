@@ -1275,7 +1275,7 @@ impl CommandRunner for SlowDocker {
 async fn a_hung_read_of_a_containers_variables_names_its_command() {
     let listed = DockerEnvironmentProvider::new(Arc::new(SlowDocker)).list().await.expect("a slow inventory");
     let error = listed[0].env_vars().await.expect_err("the exec never answers");
-    assert!(error.contains("docker exec box sh") && error.contains("timed out after 30s"), "{error}");
+    assert!(error.to_string().contains("docker exec box sh") && error.to_string().contains("timed out after 30s"), "{error}");
 }
 
 // #2790: read the container configuration, without login-shell mutations or
@@ -1959,4 +1959,114 @@ fn a_spec_mount_becomes_the_provisioned_mount_of_the_same_paths_and_mode() {
         let mount = EnvironmentMount { source_path: "/host/source".into(), target_path: "/guest/target".into(), mode: spec_mode };
         assert_eq!(ProvisionedMount::from(&mount), ProvisionedMount::new("/host/source", "/guest/target", mode));
     }
+}
+
+/// One Docker shared by several daemons, as far as observation containers go: `run` leaves its
+/// container created and never answers, as when the daemon asking is stopped just then.
+#[derive(Default)]
+struct SharedDocker {
+    /// Each container's name and labels.
+    containers: Mutex<Vec<(String, Vec<String>)>>,
+    created: tokio::sync::Notify,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl SharedDocker {
+    fn names(&self) -> Vec<String> {
+        self.containers.lock().expect("containers").iter().map(|(name, _)| name.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl CommandRunner for SharedDocker {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        assert_eq!(cmd, "docker");
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("Cannot connect to the Docker daemon".into());
+        }
+        let after = |flag: &str| args.windows(2).filter(|pair| pair[0] == flag).map(|pair| pair[1].to_string()).collect::<Vec<_>>();
+        let stdout = match args {
+            ["image", "inspect", ..] => "[]".to_string(),
+            ["run", ..] => {
+                self.containers.lock().expect("containers").push((after("--name").remove(0), after("--label")));
+                self.created.notify_one();
+                std::future::pending().await
+            }
+            ["ps", "-a", "--no-trunc", "--filter", filter, "--format", format] => {
+                assert_eq!(*format, r#"{{.ID}}\t{{.Label "flotilla.observation.run"}}"#);
+                let wanted = filter.strip_prefix("label=").expect("a label filter");
+                let containers = self.containers.lock().expect("containers");
+                let found = containers.iter().filter(|(_, labels)| labels.iter().any(|label| label == wanted));
+                let run = |labels: &[String]| {
+                    labels.iter().find_map(|label| label.strip_prefix("flotilla.observation.run=").map(str::to_string)).unwrap_or_default()
+                };
+                found.map(|(name, labels)| format!("{name}\t{}\n", run(labels))).collect()
+            }
+            ["rm", "--force", removed @ ..] => {
+                self.containers.lock().expect("containers").retain(|(name, _)| !removed.contains(&name.as_str()));
+                String::new()
+            }
+            _ => panic!("unexpected docker {args:?}"),
+        };
+        Ok(CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+    }
+
+    async fn exists(&self, _: &str, _: &[&str]) -> bool {
+        false
+    }
+}
+
+/// A run of `owner`'s daemon that starts one observation and ends, whatever it was doing, as
+/// `during` returns. The container it left.
+fn observing_run(docker: &Arc<SharedDocker>, owner: Option<&str>, during: impl AsyncFnOnce(&dyn super::EnvironmentDetection)) -> String {
+    use super::EnvironmentDetection as _;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let provider = Arc::new(DockerEnvironmentProvider::new(docker.clone()));
+    runtime.block_on(async {
+        if let Some(owner) = owner {
+            provider.clear_earlier_runs(owner).await.expect("clear");
+        }
+        let observing = Arc::clone(&provider);
+        tokio::spawn(async move {
+            observing.detect(Some("crew:test"), &[], &Default::default(), "codex", &["--version"], Path::new("/")).await
+        });
+        docker.created.notified().await;
+        let left = docker.names().pop().expect("a container");
+        during(provider.as_ref()).await;
+        left
+    })
+}
+
+// Behaviour: a start clears the observation containers that earlier runs of the same host's daemon
+// left when they were stopped, and only those: not another host's on the same Docker, not one that
+// carries no owner, and not one the present run started. A Docker that gives no answer is asked again.
+#[test]
+fn a_start_clears_only_the_observation_containers_its_own_earlier_runs_left() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let docker = Arc::new(SharedDocker::default());
+    let mine = observing_run(&docker, Some("host-a"), async |_| {});
+    let unowned = observing_run(&docker, None, async |_| {});
+    let theirs = observing_run(&docker, Some("host-b"), async |_| {});
+    assert_eq!(docker.names(), [mine.clone(), unowned.clone(), theirs.clone()], "another host's start leaves them all");
+
+    let present = observing_run(&docker, Some("host-a"), async |detection| {
+        assert!(!docker.names().contains(&mine), "cleared by the start");
+        detection.clear_earlier_runs("host-a").await.expect("nothing left to do");
+    });
+    assert_eq!(docker.names(), [unowned.clone(), theirs.clone(), present]);
+
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    runtime.block_on(async {
+        let provider = DockerEnvironmentProvider::new(docker.clone());
+        let detection: &dyn super::EnvironmentDetection = &provider;
+        docker.down.store(true, SeqCst);
+        detection.clear_earlier_runs("host-a").await.expect_err("Docker gives no answer");
+        docker.down.store(false, SeqCst);
+        detection.clear_earlier_runs("host-a").await.expect("asked again");
+    });
+    assert_eq!(docker.names(), [unowned, theirs]);
 }

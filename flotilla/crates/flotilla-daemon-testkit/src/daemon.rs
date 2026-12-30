@@ -56,7 +56,7 @@ use tender_types::api::{Instance, PublicationEntry};
 use super::{
     disk::{Disk, Ending, Held},
     dummy_crew::DummyCrewInstalled,
-    fearnought::{claude_feeder, OnPath, PathProbe, ProbeAnswer},
+    fearnought::{claude_feeder, opencode_feeder, OnPath, PathProbe, ProbeAnswer},
     process::Process,
     tender::TestTender,
 };
@@ -135,6 +135,7 @@ struct Composition {
     fearnought_server: Option<std::path::PathBuf>,
     test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
     claude_code: Option<watch::Receiver<ProbeAnswer>>,
+    opencode: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
     session_logs: Option<Arc<dyn object_store::ObjectStore>>,
@@ -149,6 +150,21 @@ pub struct ForgeTransport {
     pub commands: Arc<dyn CommandRunner>,
 }
 
+/// The daemon's sockets, served until this is dropped, as they are while its process runs.
+struct FrontDoor {
+    stopping: watch::Sender<bool>,
+    environments: Box<EnvironmentFrontDoor>,
+}
+
+impl FrontDoor {
+    /// Stop serving as flotillad's graceful stop does, what had reached the environment sockets
+    /// answered first.
+    async fn stop(self) {
+        self.stopping.send_replace(true);
+        self.environments.drained().await;
+    }
+}
+
 pub struct TestDaemon {
     /// First, so that the check it ends with runs before anything below it goes.
     ending: Ending,
@@ -156,8 +172,7 @@ pub struct TestDaemon {
     daemon: Arc<InProcessDaemon>,
     fleet: Arc<DummyFleet>,
     runtime: Option<DaemonRuntime>,
-    /// Ends the environment sockets' connections, as the daemon process's end does.
-    front_door: watch::Sender<bool>,
+    front_door: FrontDoor,
     /// Closes the main socket's connections unanswered while set.
     unanswering: watch::Sender<bool>,
     /// The main socket's HTTP router, built before the runtime started, as flotillad builds it.
@@ -224,6 +239,9 @@ impl TestDaemon {
         /// Probe the host's PATH for Claude Code, whose roles can be placed there once it is found;
         /// nothing runs it.
         claude_code: Option<watch::Receiver<ProbeAnswer>>,
+        /// With `fearnought`, put OpenCode on the host's PATH, its feeder a stand-in.
+        #[builder(default)]
+        opencode: bool,
         /// Run the account's Tender beside the daemon, which publishes its endpoints there.
         #[builder(default)]
         tender: bool,
@@ -271,6 +289,7 @@ impl TestDaemon {
             fearnought_server,
             test_feeder_probe,
             claude_code,
+            opencode,
             tender: match tender_of {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
                 None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
@@ -388,12 +407,16 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         let late = composition.test_feeder_probe.clone();
         let claude_feeder = composition.claude_code.as_ref().map(|_| claude_feeder(dir.path()));
+        let opencode_feeder = composition.opencode.then(|| opencode_feeder(dir.path()));
         let server = composition.fearnought_server.clone();
-        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder, server }));
+        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder, opencode_feeder, server }));
         detectors.extend(late.map(|answer| Box::new(PathProbe::test_feeder(answer)) as _));
     }
     if let Some(answer) = composition.claude_code.clone() {
         Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::claude(answer)));
+    }
+    if composition.opencode {
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::opencode()));
     }
     let mut env = vec![
         ("FLOTILLA_PROBE_MODELS", String::new()),
@@ -453,7 +476,7 @@ async fn compose(
     config: Arc<ConfigStore>,
     mut discovery: flotilla_discovery::DiscoveryRuntime,
     dir: &HostDir,
-) -> (Process, Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>, MainHttp) {
+) -> (Process, Arc<InProcessDaemon>, DaemonRuntime, FrontDoor, watch::Sender<bool>, MainHttp) {
     let process = Process::start(&mut discovery.factories);
     let engine = engine_opener(&config);
     let state_dir = config.state_dir();
@@ -506,7 +529,7 @@ async fn compose(
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
     main_http.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the main socket's blob store");
-    (process, daemon, runtime, shutdown, unanswering, main_http)
+    (process, daemon, runtime, FrontDoor { stopping: shutdown, environments: Box::new(front_door) }, unanswering, main_http)
 }
 
 impl TestDaemon {
@@ -629,7 +652,7 @@ impl TestDaemon {
         let Self { ending, process, daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
         ending.not_yet();
         drop(operator);
-        let _ = front_door.send(true);
+        front_door.stop().await;
         let node = daemon.node_id().clone();
         if let Some(runtime) = runtime {
             runtime.shutdown().await;
@@ -637,6 +660,7 @@ impl TestDaemon {
         let store = daemon.decided_store();
         drop(daemon);
         process.end();
+        fleet.vendor().end_forwards();
         run_out(&store).await;
         StoppedDaemon { fleet, composition, dispatched, dir, node }
     }
@@ -658,10 +682,10 @@ impl TestDaemon {
         let Self { ending, process, daemon, fleet, runtime, front_door, unanswering, main_http, operator, composition, dispatched, dir } =
             self;
         process.end();
+        fleet.vendor().end_forwards();
         ending.not_yet();
         let node = daemon.node_id().clone();
-        front_door.send_replace(true);
-        drop((runtime, operator, unanswering, main_http, daemon));
+        drop((front_door, runtime, operator, unanswering, main_http, daemon));
         // The clock moves only once nothing runs, on a blocking thread either: whatever the daemon
         // was still doing there has by then run out over the old files.
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -711,6 +735,7 @@ impl TestDaemon {
         ending.not_yet();
         drop(operator);
         let node = daemon.node_id().clone();
+        front_door.stop().await;
         // The fleet stops with the runtime, as flotillad's graceful stop stops it.
         if let Some(mut runtime) = runtime {
             runtime.stop_with_runtime(dummy_fleet_component(&fleet));
@@ -718,7 +743,6 @@ impl TestDaemon {
         } else {
             fleet.stop();
         }
-        let _ = front_door.send(true);
         let ended = fleet.snapshot();
         let store = daemon.decided_store();
         drop(daemon);
@@ -914,6 +938,28 @@ impl TestDaemon {
                 match changed.iter().map(CrewChange::convoy).collect::<Option<BTreeSet<&str>>>() {
                     Some(names) => convoys.extend(names.into_iter().map(|name| (name.to_owned(), self.convoys_named(name)))),
                     None => convoys = self.convoys_by_name().await,
+                }
+            }
+        })
+    }
+
+    /// [`Self::wait_convoy`] for launch `name` alone: no other convoy is read, however many there are.
+    pub fn wait_convoy_named<'a>(&'a self, name: &'a str, what: &'a str, done: impl Fn(&ConvoyRead) -> bool + 'a) -> Wait<'a, ConvoyRead> {
+        Wait::new(async move |deadline| {
+            let mut changes = self.changes().convoys();
+            loop {
+                let mut launches = self.convoys_named(name);
+                if let Some(found) = launches.iter().position(&done) {
+                    return launches.swap_remove(found);
+                }
+                // A change naming no convoy may be of this one, and `done` may read what the fleet records.
+                loop {
+                    let Some(changed) = changes.next(deadline).await else {
+                        panic!("convoy {name} never reached {what}; last state: {launches:#?}; fleet: {:?}", self.counts());
+                    };
+                    if changed.is_empty() || changed.iter().any(|change| change.convoy().is_none_or(|convoy| convoy == name)) {
+                        break;
+                    }
                 }
             }
         })

@@ -14,7 +14,10 @@ pub(super) struct Instance {
     pub(super) provider: Arc<dyn Provider>,
     // Synchronous metadata access only; never hold this guard across await.
     pub(super) auth: Arc<Mutex<Authentication>>,
-    pub(super) capabilities: Capabilities,
+    /// The declaration checked against the module's ports when it was
+    /// configured, for [`Gate::supported`] alone. Anything else reads the
+    /// provider's own, which changes with what its engine states.
+    pub(super) gated: Capabilities,
     pub(super) rate_limits: Vec<RateLimit>,
     pub(super) poll_waiting: Mutex<BTreeSet<String>>,
     pub(super) budget: Mutex<BTreeMap<String, VecDeque<tokio::time::Instant>>>,
@@ -101,6 +104,7 @@ pub(super) enum Gate {
     Stream,
     Mounts,
     Feed,
+    Journal,
 }
 impl Gate {
     pub(super) fn name(self) -> &'static str {
@@ -124,6 +128,7 @@ impl Gate {
             Self::Stream => "stream",
             Self::Mounts => "mounts",
             Self::Feed => "feed",
+            Self::Journal => "journal",
         }
     }
     /// Calls whose interruption can leave vendor side effects.
@@ -150,7 +155,7 @@ impl Gate {
             Self::Export => c.export,
             Self::Exec => c.fallback_runner,
             // The port itself is the declaration.
-            Self::Files | Self::PushAccess | Self::Feed => true,
+            Self::Files | Self::PushAccess | Self::Feed | Self::Journal => true,
             Self::Usage => c.usage,
             Self::Quota => c.quota,
             Self::Stream => !c.carries.is_empty(),
@@ -286,7 +291,7 @@ impl Instance {
                 (auth.credentials.clone(), Some(auth.generation))
             }
         };
-        if !gate.supported(&self.capabilities) {
+        if !gate.supported(&self.gated) {
             return Err(refused("operation capability not declared").into());
         }
         self.reserve(gate.name(), poll)?;

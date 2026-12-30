@@ -9,9 +9,10 @@ use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
-    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec, ResourceObject,
-    WorkflowTemplate,
+    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec,
+    WorkflowTemplate, CONVOY_LABEL,
 };
+use flotilla_store::PreparedSnapshots;
 
 use crate::{
     host_direct_kind,
@@ -114,9 +115,7 @@ impl Standing {
     /// Waits until the role's crew has kept its promises, its convoy `convoy` Landing.
     pub(crate) async fn finished(&self, convoy: &str) {
         self.fleet
-            .wait_convoy("the role's convoy Landing", |landing: &ConvoyRead| {
-                landing.launch.name == convoy && landing.phase == ConvoyPhase::Landing
-            })
+            .wait_convoy_named(convoy, "the role's convoy Landing", |landing: &ConvoyRead| landing.phase == ConvoyPhase::Landing)
             .await;
     }
 
@@ -128,18 +127,12 @@ impl Standing {
         added.key()
     }
 
-    /// A second repository of the forge, once its default branch is read: a roll on one whose
-    /// branch is not known yet is refused.
+    /// A second repository of the forge, just added: a roll onto it waits for its default branch.
     pub(crate) async fn second_repository(&self) -> RepositorySpec {
         let added = RepositorySpec::remote(format!("{}/dummy/second.git", self.forge.https_url.trim_end_matches('/')))
             .and_then(|spec| spec.on_forge(&self.forge))
             .expect("the added repository");
-        let key = added.key().to_string();
-        self.fleet.apply::<Repository>(&key, added.clone()).await;
-        let resolved = |repository: &ResourceObject<Repository>| {
-            repository.metadata.name == key && repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())
-        };
-        self.fleet.wait("the second repository's default branch", resolved).await;
+        self.fleet.apply::<Repository>(&added.key().to_string(), added.clone()).await;
         added
     }
 
@@ -164,8 +157,13 @@ impl Standing {
         (launch, text(&identified, "thread_id").to_owned())
     }
 
+    /// The command that rolls the role.
+    pub(crate) fn rolling(&self) -> CommandAction {
+        CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ENSURE.into() }
+    }
+
     pub(crate) async fn roll(&self) -> String {
-        let rolled = self.fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ENSURE.into() }).await;
+        let rolled = self.fleet.execute(self.rolling()).await;
         let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
         message
     }
@@ -238,6 +236,17 @@ impl Standing {
         self.one_open_convoy(convoy).await;
     }
 
+    /// The prepared snapshots held that are `convoy`'s own.
+    async fn snapshots_of(&self, convoy: &str) -> PreparedSnapshots {
+        let own = |labels: &std::collections::BTreeMap<String, String>| labels.get(CONVOY_LABEL).is_some_and(|owner| owner == convoy);
+        let workflows = self.fleet.list::<WorkflowTemplate>().await.into_iter().map(|held| held.metadata);
+        let placements = self.fleet.list::<FulfilmentKind>().await.into_iter().map(|held| held.metadata);
+        PreparedSnapshots {
+            workflows: workflows.filter(|held| own(&held.labels)).map(|held| held.name).collect(),
+            placements: placements.filter(|held| own(&held.labels)).map(|held| held.name).collect(),
+        }
+    }
+
     /// Asserts the role is still the one convoy `convoy`, open.
     async fn one_open_convoy(&self, convoy: &str) {
         let convoys = self.convoys().await;
@@ -266,7 +275,7 @@ async fn a_roll_onto_an_added_repository_keeps_the_convoy_and_resumes_the_crews_
     assert_eq!(continued, thread, "{relaunched} continues the crew's thread");
     standing.one_open_convoy(&convoy).await;
     let convoy = standing.fleet.convoy(&convoy).expect("the rolled convoy");
-    let repositories: Vec<_> = convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect();
+    let repositories: Vec<_> = convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect();
     assert_eq!(repositories, [standing.repository.key(), added], "the convoy works on the added repository");
 }
 
@@ -292,6 +301,40 @@ async fn a_roll_of_a_finished_crew_launches_it_again_in_its_convoy() {
     };
     standing.fleet.wait_row("the crew launched again", "agent_session", "", relaunched).await;
     standing.one_open_convoy(&convoy).await;
+}
+
+// Behaviour: a roll releases the snapshots it replaces and keeps those the convoy now runs by, which
+// the convoy's end releases.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_keeps_only_the_snapshots_it_runs_by() {
+    let fleet = TestDaemon::builder().tender(true).start().await;
+    let standing = Standing::over(fleet, catalog::DUMMY_FULFILMENT_KIND.to_owned()).await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
+    let convoy = standing.active_convoy().await;
+    let runs_by = || {
+        let convoy = standing.fleet.convoy(&convoy).expect("the convoy");
+        PreparedSnapshots::of(convoy.launch.admission.as_ref().expect("admitted"))
+    };
+    let first = runs_by();
+    assert_eq!(standing.snapshots_of(&convoy).await, first);
+    assert!(!first.workflows.is_empty() && !first.placements.is_empty(), "{first:?}");
+
+    // Its crew's harness choice is frozen in its workflow snapshot.
+    standing.declare(vec![standing.repository.key()], "coding=dummy:tui").await;
+    standing.roll().await;
+    let second = runs_by();
+    assert_ne!(second.workflows, first.workflows, "the roll froze another workflow");
+    assert_eq!(standing.snapshots_of(&convoy).await, second);
+
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
+    let abandoned = standing.fleet.execute(abandon).await;
+    assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
+    for name in &second.workflows {
+        standing.fleet.wait_gone::<WorkflowTemplate>(name).await;
+    }
+    for name in &second.placements {
+        standing.fleet.wait_gone::<FulfilmentKind>(name).await;
+    }
 }
 
 // Behaviour: a crew with no repository starts on a host that never held a checkout.
@@ -322,6 +365,45 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
         }
         let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
         assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
+    }
+}
+
+// Behaviour (#5638): a vessel that stops answering while its crew is launched in it leaves the launch
+// waiting, terminal or feeder. Once its vendor says it was killed for memory, the crew starts in a new
+// vessel; if it answers again, the crew starts in the one it had. Neither is a failure of the role.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_that_stops_answering_as_its_crew_launches_is_waited_for() {
+    let ways =
+        [(catalog::DUMMY_CLOUD_FULFILMENT_KIND, TERMINAL, "terminal_session"), (catalog::DUMMY_FEEDER_FULFILMENT_KIND, FEEDER, "process")];
+    for ((kind, choice, table), killed) in ways.into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        let case = format!("{choice}, killed: {killed}");
+        let fleet = TestDaemon::builder().agent("turn_delay_ms = 86400000").tender(true).start().await;
+        let standing = Standing::over(fleet, kind.to_owned()).await;
+        standing.fleet.vendor().hold_directories(true);
+        standing.declare(Vec::new(), choice).await;
+        let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
+        let vessel = standing.fleet.wait_row("the crew's vessel", "environment", "", vessel).await;
+        let vessel = text(&vessel, "resource.name").to_owned();
+        standing.fleet.wait_row("the crew's launch", table, "", |row| text(row, "state") == "Requested").await;
+        // Under way, making the crew's directory, as the link drops.
+        tokio::time::sleep(AGENT_HELLO / 10).await;
+        assert!(standing.fleet.vendor().drop_link(&vessel, true));
+        standing.fleet.vendor().hold_directories(false);
+        tokio::time::sleep(AGENT_HELLO * 4).await;
+        let waiting = standing.fleet.rows(table, "").await;
+        let states: Vec<_> = waiting.iter().map(|row| text(row, "state")).collect();
+        assert_eq!(states, ["Requested"], "{case}: {waiting:?}");
+
+        if killed {
+            assert!(standing.fleet.vendor().kill_for_memory(&vessel));
+        } else {
+            assert!(standing.fleet.vendor().drop_link(&vessel, false));
+        }
+        standing.fleet.wait_row("the launch started", table, "", |row| text(row, "state") == "Realised").await;
+        assert_eq!(standing.fleet.counts().environments_provisioned, if killed { 2 } else { 1 }, "{case}");
+        let convoy = standing.active_convoy().await;
+        let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
+        assert_eq!((role.strikes, role.last_failure), (0, None), "{case}");
     }
 }
 
@@ -483,7 +565,7 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
             .and_then(|crew| crew.get("coder"))
             .is_some_and(|work| work.phase == flotilla_resources::CrewWorkPhase::Stalled)
     };
-    standing.fleet.wait_convoy("the coder stalled", |stalling: &ConvoyRead| stalling.launch.name == convoy && stalled(stalling)).await;
+    standing.fleet.wait_convoy_named(&convoy, "the coder stalled", |stalling: &ConvoyRead| stalled(stalling)).await;
     assert!(standing.fleet.rows("vessels", "").await.iter().any(crate::ready_vessel_of(&convoy)), "its vessel still runs");
 
     let failed = standing

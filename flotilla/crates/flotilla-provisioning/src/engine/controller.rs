@@ -122,7 +122,7 @@ pub struct ProviderFailure {
     pub retry_at: Option<Timestamp>,
     /// The home a request never reached, when that is why it failed: the failure says nothing
     /// about the resource, so it is not counted, and it is tried again once that home's front door
-    /// changes.
+    /// changes, or once another home is the one to ask ([`Actuator::asked_elsewhere`]).
     pub unreached: Option<String>,
     /// The record whose change could answer what the try waited on (#4800), such as a request to
     /// another role: the failure says nothing about the resource, so it is not counted, and it is
@@ -137,7 +137,7 @@ impl ProviderFailure {
     }
 
     /// A request to `home` that never reached it: not counted, and tried again once `home`'s front
-    /// door changes.
+    /// door changes, or once another home is the one to ask.
     pub fn unreached(cause: Cause, home: impl Into<String>) -> Self {
         Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()), awaiting: None }
     }
@@ -219,6 +219,16 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     /// One try at tearing `name`'s backing down; an absent backing is done. `identity` is the one
     /// it was realised under, if it was. A failure says why the thing is not gone.
     async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Cause>;
+    /// Returns once a try at `request` would ask another home than `home`, which a try never
+    /// reached. Never, for a kind whose requests are always asked of one home.
+    async fn asked_elsewhere(&self, _request: &K::Request, _home: &str)
+    where
+        K::Request: Sync,
+    {
+        std::future::pending().await
+    }
+    /// `name` ended with nothing left to tear down, so no release follows.
+    fn vanished(&self, _name: &str) {}
     /// The kinds of the records [`Actuator::dependencies`], [`Actuator::usability`] and
     /// [`Actuator::release_blockers`] name.
     fn followed(&self) -> Vec<KindCode>;
@@ -394,7 +404,12 @@ fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Tr
                 if usable
                     && (matches!(
                         trigger,
-                        Trigger::Dependency | Trigger::DoorChanged | Trigger::Retry | Trigger::Recheck | Trigger::Held
+                        Trigger::Dependency
+                            | Trigger::DoorChanged
+                            | Trigger::AskedElsewhere
+                            | Trigger::Retry
+                            | Trigger::Recheck
+                            | Trigger::Held
                     ) || usable_again) =>
             {
                 Action::Realise
@@ -1041,7 +1056,7 @@ where
                 self.holdings.insert(name.to_owned(), holdings);
             }
             (Done::Held(Err(failure)), LifecycleState::Requested { .. }) => {
-                waits = self.failed(runner, name, &state, failure, scheduled, kept).await;
+                waits = self.failed(runner, &resource, failure, scheduled, kept).await;
             }
             // A realised resource's holdings read again: its observation, not this read, ends it.
             (Done::Held(Err(failure)), _) => warn!(kind = K::NAME, name, cause = ?failure.cause, "holdings could not be read"),
@@ -1071,7 +1086,7 @@ where
                     }
                 }
             }
-            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled, kept).await,
+            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, &resource, failure, scheduled, kept).await,
             (Done::Released, state) if state.live() => {
                 self.write(runner, name, Step::Released).await;
                 self.withdraw_ended(name).await;
@@ -1133,7 +1148,10 @@ where
                 true
             }
             Ok(false) => {
-                self.write(runner, name, Step::Vanished { cause }).await;
+                // Told before this controller starts anything after `name`, so nothing newer is dropped.
+                if self.write(runner, name, Step::Vanished { cause }).await.is_none() {
+                    self.actuator.vanished(name);
+                }
                 false
             }
             // Observed again: the finding is found again.
@@ -1144,21 +1162,22 @@ where
         }
     }
 
-    /// Records a try at `name`, made in `state`, that failed so, and schedules the next. A try
+    /// Records a try at `resource`, made in its state here, that failed so, and schedules the next. A try
     /// made before the pending retry was due, as a wake makes, is not counted and leaves that
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
     /// how often something woke the resource. True when the next try waits: a request that never
-    /// reached its home is tried again once that home's front door changes, not at once. A
-    /// request `kept`, for its release or because it stands, is not given up when its attempts are spent.
+    /// reached its home is tried again once that home's front door changes or another home is the
+    /// one to ask, not at once. A request `kept`, for its release or because it stands, is not given
+    /// up when its attempts are spent.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
-        name: &str,
-        state: &LifecycleState,
+        resource: &Controlled<K::Request>,
         failure: ProviderFailure,
         scheduled: Option<Timestamp>,
         kept: bool,
     ) -> bool {
+        let name = resource.name();
         let retry_at = failure.retry_at.filter(|_| failure.retryable);
         let (cause, retryable) = (failure.cause, failure.retryable);
         let now = runner.now();
@@ -1166,11 +1185,13 @@ where
             // Nothing is learned of the resource: the try is recorded with its cause and counts
             // none, and a retry a counted failure had stays due.
             self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
-            warn!(kind = K::NAME, name, %home, cause = %cause.detail, "a try never reached its home; tried again once its front door changes");
+            warn!(kind = K::NAME, name, %home, cause = %cause.detail, "a try never reached its home; tried again once its front door changes or another home is asked");
             if let Some(at) = scheduled {
                 runner.retry_at(name, at);
             }
-            runner.when_door_changes(name, &home);
+            let actuator = Arc::clone(&self.actuator);
+            let (request, asked) = (resource.spec().clone(), home.clone());
+            runner.when_door_changes(name, &home, async move { actuator.asked_elsewhere(&request, &asked).await });
             return true;
         }
         if let Some(record) = failure.awaiting {
@@ -1184,7 +1205,7 @@ where
             runner.when_record_changes(name, *record);
             return true;
         }
-        match judge::<K>(state) {
+        match judge::<K>(resource.state()) {
             Judgement::Retrying { next, .. } if now < next => {
                 self.write(runner, name, Step::FailedEarly { cause, retryable }).await;
                 self.schedule(runner, name, retry_at.or(scheduled));

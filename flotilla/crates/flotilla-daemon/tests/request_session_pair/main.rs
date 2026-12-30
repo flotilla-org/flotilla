@@ -35,6 +35,7 @@ use flotilla_discovery_testkit::FakeDiscoveryProviders;
 use flotilla_engine_convoys_testkit::single_agent;
 use flotilla_environment::environment::ProvisionedEnvironment;
 use flotilla_environment::environment::ProvisionedMount;
+use flotilla_environment::environment::VesselError;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_protocol::issue_query::IssueQuery;
 use flotilla_protocol::issue_query::IssueResultPage;
@@ -116,18 +117,6 @@ async fn abandoning_a_mis_homed_convoy_ends_it_at_its_home() {
 
 fn convoy_record_name(daemon: &InProcessDaemon, role: &str) -> String {
     convoys_at(daemon).into_iter().find(|convoy| convoy.role() == role).expect("convoy should exist").launch.name
-}
-
-/// Who `daemon` judges observes each forge source, as its observers do.
-fn source_ownership(daemon: &InProcessDaemon) -> flotilla_observation::forge_observation::SourceOwnership {
-    let reads = daemon.resource_reads();
-    flotilla_observation::forge_observation::SourceOwnership {
-        home: daemon.node_id().clone(),
-        forges: reads.listed(),
-        projects: reads.listed(),
-        repositories: reads.keyed(),
-        hosts: reads.listed(),
-    }
 }
 
 fn test_config_store(config_dir: std::path::PathBuf) -> Arc<ConfigStore> {
@@ -1327,7 +1316,11 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
         // from its replica of that home's engine.
         let mut convoy =
             flotilla_engine_convoys_testkit::convoy("remote-work", convoy_spec("scratch", "remote-work"), single_agent("coder"));
-        Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
+        convoy
+            .admission_mut()
+            .expect("started")
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
         let launch = admit_convoy(&topology.follower, convoy).await;
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk reads the remote launch", || async {
             convoy_seen(&topology.leader, &launch).is_some()
@@ -1460,7 +1453,7 @@ async fn convoy_creation_attribution_scenario() {
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
     let convoy = convoy_seen(&leader, &launch).expect("created convoy");
-    assert_eq!(convoy.launch.admission.dispatching_principal_ref, principal_ref);
+    assert_eq!(convoy.launch.dispatching_principal(), Some(&principal_ref));
 }
 
 /// A frozen workflow of one work, `implement`, crewed by an agent seat for `coder`.
@@ -2065,7 +2058,7 @@ impl ProvisionedEnvironment for ArtifactContractEnvironment {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         flotilla_environment::environment::ProviderObservation::new(flotilla_environment::environment::ObservationState::Running)
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         Ok(HashMap::new())
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -2205,8 +2198,7 @@ async fn fleet_post_install_target_scenario(remote: bool, background_events: usi
         assert!(!directory.path().join("diagnostics").exists());
     } else {
         let mut events = topology.client.subscribe();
-        // Execute returns only after diagnostics I/O and command completion.
-        // Drain concurrently: waiting for its response first lets unrelated
+        // Drain while dispatching: waiting for the response first lets unrelated
         // peer events overwrite the bounded subscription under workspace load.
         let completion = async {
             loop {
@@ -2225,6 +2217,36 @@ async fn fleet_post_install_target_scenario(remote: bool, background_events: usi
         let saved = std::fs::read_to_string(report["diagnostics_path"].as_str().expect("diagnostics path")).expect("retained report");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).expect("report JSON"), report);
     }
+}
+
+// A post-install lasts as long as its vessels take, here longer than a client waits for the answer
+// to one request. Its caller still gets the report.
+#[tokio::test(start_paused = true)]
+async fn a_post_install_longer_than_a_request_reaches_its_caller() {
+    const LONGER_THAN_A_REQUEST: Duration = Duration::from_secs(90);
+
+    let topology = spawn_in_memory_request_topology_stateful(empty_daemon_named("leader").await, empty_daemon_named("follower").await)
+        .await
+        .expect("topology");
+    let directory = tempfile::tempdir().expect("diagnostics directory");
+    let command = Command::builder()
+        .node_id(topology.leader.node_id().clone())
+        .action(CommandAction::FleetPostInstall {
+            cleat_bin: directory.path().join("cleat"),
+            generation: "new-gen".into(),
+            diagnostics_dir: directory.path().join("diagnostics"),
+        })
+        .build();
+    topology.leader.begin_environment_adoption();
+    let started = tokio::time::Instant::now();
+    let adopt = async {
+        tokio::time::sleep(LONGER_THAN_A_REQUEST).await;
+        topology.leader.finish_environment_adoption();
+    };
+    let (result, ()) = tokio::join!(flotilla_client::wait_for_command(topology.client.as_ref(), command, |_| {}), adopt);
+    let CommandValue::FleetPostInstall { report, .. } = result.expect("post-install result") else { panic!("expected a report") };
+    assert_eq!(report["generation"], "new-gen");
+    assert!(started.elapsed() >= LONGER_THAN_A_REQUEST);
 }
 
 #[tokio::test]
@@ -2726,7 +2748,8 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     assert_eq!(convoys.len(), 1, "one Convoy is homed on feta");
     let convoy = &convoys[0];
     assert_eq!(
-        convoy.launch.admission.dispatching_principal_ref, expected_principal,
+        convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
+        Some(expected_principal),
         "crew caller reaches admission across the front door"
     );
 
@@ -3158,7 +3181,9 @@ async fn seed_supervision_crew(daemon: &InProcessDaemon, name: &str, vessel: &st
     let mut convoy = flotilla_engine_convoys_testkit::convoy(if role == "governor" { &standing } else { name }, spec, snapshot);
     if role == "governor" {
         // The governor is the current generation of the standing role `seed_governor_subscription` declares.
-        Arc::make_mut(&mut convoy.admission)
+        convoy
+            .admission_mut()
+            .expect("started")
             .provenance
             .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
     }
@@ -3745,7 +3770,9 @@ async fn run_message_role_waiting_home_case(remote: bool, admitted: bool) {
             ConvoySpec::builder().workflow_ref("standing".into()).project_ref("flotilla".into()).role("governor".into()).build(),
             single_agent("coder"),
         );
-        Arc::make_mut(&mut standing.admission)
+        standing
+            .admission_mut()
+            .expect("started")
             .provenance
             .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
         admit_convoy(home, standing).await;

@@ -67,6 +67,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, and takes the keyboard through them |
 | Card | `uishell_card` | Filled, rounded and padded, with a subtle edge; no focus ring around it |
 | Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
+| Text field | `uishell_text_field_keys`, `uishell_text_field_build` | The text box to come, over `rigging-text-field`: the same to look at, and the system's text input writes in it on macOS (input methods, dictation, held accents, the emoji panel), with undo and up to 256 KB. The picker's message uses it; the other boxes move next, and then the text box goes |
 | Primary button | `uishell_button_primary` | A pill with a label, or round with an arrow |
 | Plain button | `uishell_button_plain` | A pill in the pointer's wash, for what stands beside the primary one; ringed when it is chosen |
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
@@ -79,7 +80,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
-| List row | `uishell_list_row` | One row of a list a person searches ([lists.md](lists.md)): an icon, a label with what the query found marked, a line about it where the row is tall enough, and for a setting its value with what changes it: a field, a switch, a slider or a button. Unlike the other parts it fills the width and height set for it, as the list's row height is a setting |
+| List row | `uishell_list_row` | One row of a list a person searches ([lists.md](lists.md)): an icon, a label with what the query found marked, a line about it where the row is tall enough, and for a setting its value, where that comes from, and what changes it: a field, a switch, a slider or a button. A selected row offers "Only on this device"; one that differs always offers "Same as everywhere". Unlike the other parts it fills the width and height set for it, as the list's row height is a setting |
 
 A text box is placed in two steps, because its height depends on the keys
 it takes this frame: `uishell_text_box_keys` takes them and says how tall it

@@ -51,6 +51,7 @@ use flotilla_environment::environment::EnvironmentVariableUpdate;
 use flotilla_environment::environment::PreparedEnvironmentAuth;
 use flotilla_environment::environment::ProvisionedEnvironment;
 use flotilla_environment::environment::ProvisionedMount;
+use flotilla_environment::environment::VesselError;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::ChangeRequest as ProviderChangeRequest;
@@ -74,7 +75,7 @@ use flotilla_replay_testkit::ReplayHttpClient;
 use flotilla_replay_testkit::Session;
 use flotilla_resources::crew_sessions::{self, CrewSession};
 use flotilla_resources::environment_records::EnvironmentRecords;
-use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord};
+use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalProgram, TerminalRecord, TerminalStart};
 use flotilla_resources::{
     clone_key, Checkout, CheckoutSpec, CheckoutSpec as ResourceCheckoutSpec, CloneSpec, ConditionValue, ConvoyEnsure, ConvoyEnsureSpec,
     ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialLifecycle, CredentialPlacementRequirements,
@@ -100,9 +101,8 @@ use super::{
 };
 use crate::{
     environment_tools::{
-        tests::with_fourth_tool, EnvironmentToolProvisioner, CONTAINED_CARGO_SHIM_DIRECTORY, CONTAINED_CARGO_SHIM_PATH,
-        CONTAINED_RUSTC_WRAPPER_PATH, ENVIRONMENT_CLEAT_GHOSTTY_LIBRARY_PATH, ENVIRONMENT_CLEAT_LIBRARY_DIR, ENVIRONMENT_CLEAT_PATH,
-        ENVIRONMENT_CLEAT_RUNTIME_DIR, ENVIRONMENT_FLOTILLA_PATH, RUSTC_LINKER_WRAPPER,
+        tests::{release_tools, with_fourth_tool},
+        EnvironmentToolProvisioner, ENVIRONMENT_CLEAT_RUNTIME_DIR,
     },
     resource_manifest::materialize_manifest_root,
     startup::{phase, test_support::GatedCredentialPreflight, PENDING_WARNING_THRESHOLD},
@@ -142,6 +142,7 @@ mod late_hosts;
 mod memory_tests;
 mod message;
 mod periodic;
+mod released;
 mod retention;
 mod seed;
 mod ssh_host_harness;

@@ -519,6 +519,8 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
   UIShell_TextLines lines = uishell_text_lines(scratch, uishell_text_box_text(t), font, size, p->width);
   if(active)
   {
+    // A command's events (Paste, Undo) are for this box alone.
+    ui_state->edit_consumer_key = key;
     for(UI_Event *evt = 0; ui_next_event(&evt);)
     {
       String8 text = uishell_text_box_text(t);
@@ -603,6 +605,7 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
         lines = uishell_text_lines(scratch, uishell_text_box_text(t), font, size, p->width);
       }
     }
+    ui_state->edit_consumer_key = ui_key_zero();
     ui_register_text_edit_owner(key, t->cursor, t->mark);
   }
   f.key = key;
@@ -651,7 +654,7 @@ uishell_text_box_build(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxFrame
   {
     if(text.size == 0 && (!f->active || p->page))
     {
-      UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TextColor(l->muted)
+      UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TextColor(l->waiting)
       {
         UI_Box *placeholder = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_text_placeholder", p->id);
         ui_box_equip_display_string(placeholder, p->placeholder);
@@ -741,8 +744,7 @@ uishell_button_width(UIShell_Look *l, String8 label)
   return label.size == 0 ? l->control_h : floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + l->px*1.8f);
 }
 
-// The primary button: a pill with `label`, or round with an up arrow when
-// it has none. Muted, it shows and does nothing.
+// The primary button: a pill with `label`. Muted, it shows and does nothing.
 internal B32
 uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 muted)
 {
@@ -753,14 +755,7 @@ uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id,
   UI_Rect(rect) UI_CornerRadius(l->radius_pill) UI_TextAlignment(UI_TextAlign_Center)
     UI_BackgroundColor(muted ? l->hover : l->primary) UI_TextColor(muted ? l->muted : l->on_primary)
   {
-    if(label.size == 0) RD_Font(RD_FontSlot_Icons)
-    {
-      button = ui_build_box_from_stringf(flags, "%S###%S_button", rd_icon_kind_text_table[RD_IconKind_UpArrow], id);
-    }
-    else
-    {
-      button = ui_build_box_from_stringf(flags, "%S###%S_button", label, id);
-    }
+    button = ui_build_box_from_stringf(flags, "%S###%S_button", label, id);
   }
   uishell_focus_ring(l, button);
   return ui_clicked(ui_signal_from_box(button)) && !muted;
@@ -857,7 +852,7 @@ uishell_button_icon(UIShell_Look *l, Rng2F32 rect, RD_IconKind icon, String8 tex
   }
   uishell_focus_ring(l, button);
   UI_Signal sig = ui_signal_from_box(button);
-  if(ui_hovering(sig) && about.size && !rd_drag_is_active()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(ui_pointed_at(button) && about.size) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = button->key;
     ui_label(about);
@@ -1444,6 +1439,36 @@ uishell_list_row_button(RD_IconKind icon, String8 id, String8 tip)
   return pressed;
 }
 
+// Where the row's value comes from, and on a row in use, the button that
+// changes that: below it where the row is tall enough. A device that differs
+// always has the way back.
+internal B32
+uishell_list_row_offers_here(UIShell_ListRow *row)
+{ return row->here == UIShell_ListHere_Differs || (row->here == UIShell_ListHere_CanDiffer && row->selected); }
+
+internal B32
+uishell_list_row_from(UIShell_ListRow *row, B32 tall)
+{
+  B32 pressed = 0;
+  F32 size = ui_top_font_size();
+  String8 from = push_str8f(ui_build_arena(), "%S###from", row->from);
+  UI_TagF("weak") UI_FontSize(size*0.85f) UI_TextAlignment(UI_TextAlign_Center)
+  {
+    if(!uishell_list_row_offers_here(row)) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f)) { ui_build_box_from_string(UI_BoxFlag_DrawText, from); }
+    else
+    {
+      if(!tall) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f)) { ui_build_box_from_string(UI_BoxFlag_DrawText, from); }
+      UI_PrefWidth(ui_children_sum(1.f)) UI_Column UI_Padding(ui_pct(1, 0)) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f))
+      {
+        if(tall) UI_PrefHeight(ui_px(floor_f32(size*1.25f), 1.f)) { ui_build_box_from_string(UI_BoxFlag_DrawText, from); }
+        UI_PrefHeight(ui_px(floor_f32(size*1.6f), 1.f)) UI_CornerRadius(size*0.5f)
+        { pressed = ui_clicked(ui_button(row->here == UIShell_ListHere_Differs ? str8_lit("Same as everywhere###here") : str8_lit("Only on this device###here"))); }
+      }
+    }
+  }
+  return pressed;
+}
+
 // The round handle of a switch or a slider.
 internal void
 uishell_list_row_handle(F32 height)
@@ -1543,7 +1568,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
   UI_Box *outer = ui_build_box_from_stringf(UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_Clickable|(!!row->shaded*UI_BoxFlag_DrawBackground)|
                                             (!!row->last*UI_BoxFlag_DrawSideBottom), "%S", id);
   UI_Parent(outer) UI_FocusHot(row->selected ? UI_FocusKind_On : UI_FocusKind_Off) UI_FocusActive(editing ? UI_FocusKind_On : UI_FocusKind_Off)
-    UI_TagF(row->depth ? "weak" : "") UI_TextAlignment(UI_TextAlign_Left)
+    UI_TagF(row->bad ? "bad" : row->depth ? "weak" : "") UI_TextAlignment(UI_TextAlign_Left)
   {
     if(editing) { ui_set_next_hover_cursor(WM_Cursor_IBar); }
     UI_Box *box = &ui_nil_box;
@@ -1620,6 +1645,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
       }
       else if(sets) UI_FocusHot(UI_FocusKind_Off)
       {
+        if(row->from.size != 0) { result.here = uishell_list_row_from(row, height > size*3.5f); }
         if(row->value.size != 0)
         {
           DR_FStrList value = {0};
@@ -1646,7 +1672,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
               result.moves = uishell_list_row_switch(box->key, row->along != 0, control);
               if(result.moves) { result.along = row->along == 0; }
             }
-            else UI_PrefWidth(ui_px(floor_f32(dim_2f32(outer->rect).x*0.3f), 0.f))
+            else UI_PrefWidth(ui_px(floor_f32(dim_2f32(outer->rect).x*(uishell_list_row_offers_here(row) ? 0.2f : 0.3f)), 0.f))
             {
               result.along = uishell_list_row_slider(row->along, control);
               result.moves = result.along != row->along;

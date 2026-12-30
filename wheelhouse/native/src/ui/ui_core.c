@@ -1000,8 +1000,8 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     ui_state->theme = theme;
     ui_state->events = events;
     ui_state->window = window;
-    ui_state->mouse = (wm_window_is_focused(window) || ui_state->last_time_mousemoved_us+500000 >= now_time_us()) ? wm_mouse_from_window(window) : v2f32(-100, -100);
-    dr_set_raster_scale(wm_backing_scale_from_window(window));
+    ui_state->mouse = (wm_window_facts(window)->focused || ui_state->last_time_mousemoved_us+500000 >= now_time_us()) ? wm_mouse_from_window(window) : v2f32(-100, -100);
+    dr_set_raster_scale(wm_window_facts(window)->backing_scale);
     ui_state->animation_dt = animation_dt;
     MemoryZeroStruct(&ui_state->icon_info);
     ui_state->icon_info.icon_font = icon_info->icon_font;
@@ -1253,7 +1253,7 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
   
   //- rjf: build top-level root
   {
-    Rng2F32 window_rect = wm_client_rect_from_window(window);
+    Rng2F32 window_rect = wm_window_facts(window)->client_rect;
     Vec2F32 window_rect_size = dim_2f32(window_rect);
     ui_set_next_fixed_width(window_rect_size.x);
     ui_set_next_fixed_height(window_rect_size.y);
@@ -1438,7 +1438,7 @@ ui_end_build(void)
     UI_Box *root = floating_roots[idx];
     if(!ui_box_is_nil(root))
     {
-      Rng2F32 window_rect = wm_client_rect_from_window(ui_window());
+      Rng2F32 window_rect = wm_window_facts(ui_window())->client_rect;
       // A menu in a popup window may reach past the window, to the screen's edges.
       if(root == ui_state->ctx_menu_root && ui_state->ctx_menu_bounds.x1 > ui_state->ctx_menu_bounds.x0)
       {
@@ -1558,6 +1558,8 @@ ui_end_build(void)
     }
   }
   
+  ui_pointer_holder_update();
+
   //- rjf: animate
   ProfScope("animate")
   {
@@ -1737,7 +1739,7 @@ ui_end_build(void)
     {
       cursor = WM_Cursor_Disabled;
     }
-    if(wm_window_is_focused(ui_state->window) || !ui_box_is_nil(active))
+    if(wm_window_facts(ui_state->window)->focused || !ui_box_is_nil(active))
     {
       wm_set_cursor(cursor);
     }
@@ -2715,6 +2717,9 @@ ui_build_box_from_key(UI_BoxFlags flags, UI_Key key)
   //- rjf: zero out per-frame state
   {
     box->first = box->last = box->next = box->prev = box->parent = &ui_nil_box;
+    box->ancestor_key = ui_key_zero();
+    box->last_build_order = box->build_order;
+    box->build_order = ui_state->build_box_count;
     box->child_count = 0;
     box->flags = 0;
     box->hover_cursor = WM_Cursor_Pointer;
@@ -2739,6 +2744,7 @@ ui_build_box_from_key(UI_BoxFlags flags, UI_Key key)
     DLLPushBack_NPZ(&ui_nil_box, parent->first, parent->last, box, next, prev);
     parent->child_count += 1;
     box->parent = parent;
+    box->ancestor_key = ui_key_match(parent->key, ui_key_zero()) ? parent->ancestor_key : parent->key;
   }
   
   //- rjf: fill box
@@ -3183,29 +3189,113 @@ ui_box_char_pos_from_xy(UI_Box *box, Vec2F32 xy)
 ////////////////////////////////
 //~ rjf: Box Interaction
 
+// The hover card on top at `pos`, or zero.
+internal UI_Key
+ui_hover_card_at(Vec2F32 pos)
+{
+  for(UI_HoverCardMask *m = ui_state->hover_card_extra; m; m = m->next)
+  { if(contains_2f32(m->rect, pos)) { return m->key; } }
+  // The last card is painted on top. Only its ancestry owns this position;
+  // lower cards and the workspace underneath cannot claim the same event.
+  for(U64 i = ArrayCount(ui_state->hover_card_keys); i-- > 0;)
+  {
+    if(!ui_key_match(ui_state->hover_card_keys[i], ui_key_zero()) && contains_2f32(ui_state->hover_card_rects[i], pos))
+    { return ui_state->hover_card_keys[i]; }
+  }
+  return ui_key_zero();
+}
+
 // Test each event position, rather than only the frame's final mouse position.
 // This also excludes a lower card when a second card overlaps it.
 internal B32
 ui_hover_card_blocks_pointer(UI_Box *box, Vec2F32 pos)
 {
-  for(UI_HoverCardMask *m = ui_state->hover_card_extra; m; m = m->next)
-  {
-    if(!contains_2f32(m->rect, pos)) { continue; }
-    for(UI_Box *p = box; !ui_box_is_nil(p); p = p->parent)
-    { if(ui_key_match(p->key, m->key)) { return 0; } }
-    return 1;
-  }
-  // The last card is painted on top. Only its ancestry owns this position;
-  // lower cards and the workspace underneath cannot claim the same event.
-  for(U64 i = ArrayCount(ui_state->hover_card_keys); i-- > 0;)
-  {
-    if(ui_key_match(ui_state->hover_card_keys[i], ui_key_zero()) ||
-       !contains_2f32(ui_state->hover_card_rects[i], pos)) { continue; }
-    for(UI_Box *p = box; !ui_box_is_nil(p); p = p->parent)
-    { if(ui_key_match(p->key, ui_state->hover_card_keys[i])) { return 0; } }
-    return 1;
-  }
+  UI_Key card = ui_hover_card_at(pos);
+  if(ui_key_match(card, ui_key_zero())) { return 0; }
+  for(UI_Box *p = box; !ui_box_is_nil(p); p = p->parent) { if(ui_key_match(p->key, card)) { return 0; } }
+  return 1;
+}
+
+// Notes what has the pointer as a build ends: the box pressed on, else the
+// hot one. The build has already asked ui_pointed_at, so a change needs
+// another.
+internal void
+ui_pointer_holder_update(void)
+{
+  UI_Key holder = ui_key_zero();
+  for EachEnumVal(UI_MouseButtonKind, k)
+  { if(ui_key_match(holder, ui_key_zero())) { holder = ui_state->active_box_key[k]; } }
+  B32 pressed = !ui_key_match(holder, ui_key_zero());
+  if(!pressed) { holder = ui_state->hot_box_key; }
+  ui_state->pointer_holder_order = ui_box_from_key(holder)->build_order;
+  if(ui_key_match(holder, ui_state->pointer_holder) && pressed == ui_state->pointer_is_pressed) { return; }
+  // A press on nothing that takes one has no box to note where it was.
+  if(ui_key_match(holder, ui_state->external_key)) { ui_state->drag_start_mouse = ui_state->mouse; }
+  ui_state->pointer_holder = holder;
+  ui_state->pointer_is_pressed = pressed;
+  ui_state->is_animating = 1;
+}
+
+// Whether what has the pointer is `box` or in it.
+internal B32
+ui_box_has_holder(UI_Box *box)
+{
+  if(ui_box_is_nil(box)) { return 0; }
+  for(UI_Box *b = ui_box_from_key(ui_state->pointer_holder); !ui_box_is_nil(b); b = ui_box_from_key(b->ancestor_key)) { if(b == box) { return 1; } }
   return 0;
+}
+
+// Whether the pointer is on `box`: over it, with nothing on top of it having
+// the pointer, and not held by anything outside it. This is what decides
+// whether something shows, or looks, hovered. A rect is a frame old, so one
+// that follows a drag has the pointer inside it and outside it in turn; what
+// is being dragged doesn't change. A press inside `box` leaves it pointed at,
+// so what was shown to be pressed stays to be released.
+//
+// `box` is a keyed one, built this frame or the last. For where something
+// would drop, test the rect: a drag has the pointer then.
+internal B32
+ui_pointed_at(UI_Box *box)
+{
+  Vec2F32 mouse = ui_state->mouse;
+  if(ui_box_is_nil(box) || ui_state->pointer_carries || !contains_2f32(box->rect, mouse)) { return 0; }
+  UI_Key holder = ui_state->pointer_holder, card = ui_hover_card_at(mouse);
+  B32 under_card = !ui_key_match(card, ui_key_zero());
+  B32 under_menu = ui_state->ctx_menu_open && contains_2f32(ui_state->ctx_menu_root->rect, mouse);
+  B32 on_holder = ui_key_match(holder, ui_state->external_key), was_pressed = 1;
+  // Ancestors go by key: until `box` is built, the box its parent was may be
+  // another's.
+  for(UI_Box *b = box; !ui_box_is_nil(b); b = ui_box_from_key(b->ancestor_key))
+  {
+    if(b->flags & UI_BoxFlag_IgnoreInteraction) { return 0; }
+    if(b == box || b->flags & UI_BoxFlag_Clip)
+    {
+      if(!contains_2f32(b->rect, mouse)) { return 0; }
+      was_pressed &= contains_2f32(b->rect, ui_state->drag_start_mouse);
+    }
+    under_card &= !ui_key_match(b->key, card);
+    under_menu &= b != ui_state->ctx_menu_root;
+    on_holder |= ui_key_match(b->key, holder);
+  }
+  if(under_card || under_menu) { return 0; }
+  if(ui_key_match(holder, ui_key_zero()) || ui_box_has_holder(box)) { return 1; }
+  // Something `box` is on was pressed: `box` has the pointer if it was over it.
+  if(ui_state->pointer_is_pressed) { return on_holder && was_pressed; }
+  UI_Box *held = ui_box_from_key(holder);
+  if(on_holder || ui_box_is_nil(held) || !contains_2f32(held->rect, mouse)) { return 1; }
+  // Of what overlaps, the first built is on top. The order is the last
+  // build's, which gave the holder the pointer.
+  U64 order = box->last_touched_build_index == ui_state->build_index ? box->last_build_order : box->build_order;
+  return order < ui_state->pointer_holder_order;
+}
+
+// Whether `box` shows the controls it has only while pointed at. A press
+// settles it: what showed as a drag began shows until it ends, wherever the
+// pointer goes and even if it carries something, and nothing else starts to.
+internal B32
+ui_engaged(UI_Box *box)
+{
+  return ui_pointed_at(box) || (ui_state->pointer_is_pressed && ui_box_has_holder(box));
 }
 
 //- Shift turns a vertical wheel sideways. macOS has already done so by
@@ -4063,6 +4153,8 @@ ui_clear_edit_owner(UI_State *state)
   state->edit_owner_key = ui_key_zero();
   state->edit_owner_build = 0;
   state->edit_owner_selection = 0;
+  state->edit_owner_undo = 0;
+  state->edit_owner_redo = 0;
   state->edit_owner_terminal = 0;
   state->edit_owner_user = 0;
   state->edit_owner_enabled = 0;
@@ -4075,6 +4167,8 @@ ui_register_text_edit_owner(UI_Key key, TxtPt cursor, TxtPt mark)
   ui_state->edit_owner_key = key;
   ui_state->edit_owner_build = ui_state->build_index;
   ui_state->edit_owner_selection = !txt_pt_match(cursor, mark);
+  ui_state->edit_owner_undo = 0;
+  ui_state->edit_owner_redo = 0;
   ui_state->edit_owner_terminal = 0;
   ui_state->edit_owner_user = 0;
   ui_state->edit_owner_enabled = 0;

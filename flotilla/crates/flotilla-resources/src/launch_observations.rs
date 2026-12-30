@@ -37,13 +37,20 @@ pub type DeliveryObservations = Observations<DeliveryObservation>;
 pub struct Observations<T> {
     held: Mutex<HashMap<String, T>>,
     changes: tokio::sync::broadcast::Sender<String>,
+    _changes_held: rigging_alloc::held::Claim,
     /// How many times an observation changed since this home started: told and counted together.
     changed: Mutex<u64>,
 }
 
+/// How many observations a slow follower may fall behind by. One that lags reads every crew again,
+/// and as sixty convoys start at once the slowest is this far behind.
+const CHANGES: usize = 256;
+
 impl<T> Default for Observations<T> {
     fn default() -> Self {
-        Self { held: Mutex::new(HashMap::new()), changes: tokio::sync::broadcast::channel(256).0, changed: Default::default() }
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("launch observations being told", || tokio::sync::broadcast::channel(CHANGES).0);
+        Self { held: Mutex::new(HashMap::new()), changes, _changes_held, changed: Default::default() }
     }
 }
 

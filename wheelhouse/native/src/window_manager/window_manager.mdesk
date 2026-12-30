@@ -170,61 +170,52 @@ WM_HookTable:
   {window_open                                  `WM_Window` `Rng2F32 rect, WM_WindowFlags flags, String8 title` `rect, flags, title`}
   {window_close                                 `void` `WM_Window window` `window`}
   {window_set_title                             `void` `WM_Window window, String8 title` `window, title`}
-  {set_application_icon                         `void` `Vec2S32 dim, U8 *rgba` `dim, rgba`}
+  {set_application_icon                         `B32` `Vec2S32 dim, U8 *rgba` `dim, rgba`}
   {window_first_paint                           `void` `WM_Window window` `window`}
-  {window_focus                                 `void` `WM_Window window` `window`}
-  {window_is_focused                            `B32` `WM_Window window` `window`}
-  {window_is_fullscreen                         `B32` `WM_Window window` `window`}
-  {window_set_fullscreen                        `void` `WM_Window window, B32 fullscreen` `window, fullscreen`}
-  {window_is_maximized                          `B32` `WM_Window window` `window`}
-  {window_set_maximized                         `void` `WM_Window window, B32 maximized` `window, maximized`}
-  {window_is_minimized                          `B32` `WM_Window window` `window`}
-  {window_set_minimized                         `void` `WM_Window window, B32 minimized` `window, minimized`}
-  {window_bring_to_front                        `void` `WM_Window window` `window`}
-  {window_set_monitor                           `void` `WM_Window window, WM_Monitor monitor` `window, monitor`}
+  {window_focus                                 `B32` `WM_Window window` `window`}
+  {window_set_fullscreen                        `B32` `WM_Window window, B32 fullscreen` `window, fullscreen`}
+  {window_set_maximized                         `B32` `WM_Window window, B32 maximized` `window, maximized`}
+  {window_set_minimized                         `B32` `WM_Window window, B32 minimized` `window, minimized`}
+  {window_set_monitor                           `B32` `WM_Window window, WM_Monitor monitor` `window, monitor`}
   {window_clear_custom_border_data              `void` `WM_Window handle` `handle`}
   {window_push_custom_title_bar                 `void` `WM_Window handle, F32 thickness` `handle, thickness`}
   {window_push_custom_edges                     `void` `WM_Window handle, F32 thickness` `handle, thickness`}
   {window_push_custom_title_bar_client_area     `void` `WM_Window handle, Rng2F32 rect` `handle, rect`}
-  {window_should_draw_custom_title_bar_controls `B32` `WM_Window window` `window`}
-  {window_native_title_bar_left_padding         `F32` `WM_Window window` `window`}
-  {rect_from_window                             `Rng2F32` `WM_Window window` `window`}
-  {client_rect_from_window                      `Rng2F32` `WM_Window window` `window`}
-  {dpi_from_window                              `F32` `WM_Window window` `window`}
-  {layout_scale_from_window                     `F32` `WM_Window window` `window`}
-  {backing_scale_from_window                    `F32` `WM_Window window` `window`}
+  {window_facts                                 `WM_WindowFacts *` `WM_Window window` `window`}
   {native_surface                               `WM_NativeSurface` `WM_Window window` `window`}
   {window_presented                             `void` `WM_Window window` `window`}
   {window_frame_ready                           `B32` `WM_Window window` `window`}
   {window_frame_pending                         `B32` `WM_Window window` `window`}
   {window_popup_open                            `WM_Window` `WM_Window owner, U32 layer` `owner, layer`}
-  {window_popup_place                           `void` `WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust` `popup, shown, rect, anchor, adjust`}
+  {window_popup_place                           `B32` `WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust` `popup, shown, rect, anchor, adjust`}
   {window_popup_rect                            `Rng2F32` `WM_Window popup` `popup`}
-  {window_popup_blur                            `void` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
-  {window_popup_input                           `void` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
+  {window_popup_blur                            `B32` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
+  {window_popup_input                           `B32` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
   {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
-  {focused_external_window                      `WM_ExtWindow` `void` ` `}
-  {focus_external_window                        `void` `WM_ExtWindow ext_window` `ext_window`}
+  {window_open_text_menu                        `void` `WM_Window window, WM_Menu *menu, Vec2F32 pos` `window, menu, pos`}
+  {window_set_text_input                        `void` `WM_Window window, WM_TextInput *input` `window, input`}
   {push_monitors_array                          `WM_MonitorArray` `Arena *arena` `arena`}
   {primary_monitor                              `WM_Monitor` `void` ` `}
-  {monitor_from_window                          `WM_Monitor` `WM_Window window` `window`}
   {name_from_monitor                            `String8` `Arena *arena, WM_Monitor monitor` `arena, monitor`}
   {dim_from_monitor                             `Vec2F32` `WM_Monitor monitor` `monitor`}
   {dpi_from_monitor                             `F32` `WM_Monitor monitor` `monitor`}
   {send_wakeup_event                            `void` `void` ` `}
+  {send_frame_ready_event                       `B32` `WM_Window window` `window`}
   {get_events                                   `WM_EventList` `Arena *arena, B32 wait` `arena, wait`}
   {get_modifiers                                `WM_Modifiers` `void` ` `}
   {key_is_down                                  `B32` `WM_Key key` `key`}
   {mouse_from_window                            `Vec2F32` `WM_Window window` `window`}
-  {set_main_menu                                `void` `WM_MenuArray menu_array` `menu_array`}
+  {set_main_menu                                `B32` `WM_MenuArray menu_array` `menu_array`}
   {application_menu_bar_is_native               `B32` `void` ` `}
-  {set_preferred_window_decorations             `void` `B32 enabled` `enabled`}
-  {set_preferred_native_menu_bar                `void` `B32 enabled` `enabled`}
+  {set_preferred_window_decorations             `B32` `B32 enabled` `enabled`}
+  {set_preferred_native_menu_bar                `B32` `B32 enabled` `enabled`}
   {set_cursor                                   `void` `WM_Cursor cursor` `cursor`}
   {graphical_message                            `void` `B32 error, String8 title, String8 message` `error, title, message`}
-  {graphical_pick_file                          `String8` `Arena *arena, String8 initial_path` `arena, initial_path`}
-  {show_in_filesystem_ui                        `void` `String8 path` `path`}
-  {open_in_browser                              `void` `String8 url` `url`}
+  {request_message                              `U64` `WM_Window window, B32 error, String8 title, String8 message` `window, error, title, message`}
+  {request_file                                 `U64` `WM_Window window, String8 initial_path` `window, initial_path`}
+  {show_in_filesystem_ui                        `B32` `String8 path` `path`}
+  {open_in_browser                              `B32` `String8 url` `url`}
+  {quit_finished                                `B32` `void` ` `}
   {reduce_motion                                `B32` `void` ` `}
   {reduce_transparency                          `B32` `void` ` `}
   {increase_contrast                            `B32` `void` ` `}

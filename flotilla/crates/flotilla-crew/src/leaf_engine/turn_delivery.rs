@@ -740,8 +740,7 @@ pub(super) fn compose_subject_turn_brief(
 ) -> String {
     let repositories = convoy
         .launch
-        .admission
-        .repositories
+        .repositories()
         .iter()
         .map(|repo| serde_json::json!({ "url": repo.url, "source_ref": repo.source_ref, "target_ref": repo.target_ref }))
         .collect::<Vec<_>>();

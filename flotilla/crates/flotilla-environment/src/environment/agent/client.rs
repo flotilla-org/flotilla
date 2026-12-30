@@ -125,7 +125,8 @@ pub struct InwardForward {
 }
 
 /// One live connection to a vessel's agent. Errors keep the agent's kind:
-/// `NotFound` and `AlreadyExists` mean what they say about the path.
+/// `NotFound` and `AlreadyExists` mean what they say about the path. One that is no answer of the
+/// agent's holds [`VesselError::Unanswered`](super::super::VesselError), as an [`AgentLink`]'s does.
 #[async_trait]
 pub trait AgentClient: Send + Sync {
     /// The platform the agent's executable was built for; absent from agents
@@ -143,6 +144,8 @@ pub trait AgentClient: Send + Sync {
     async fn run_with_input(&self, exec: Exec, input: Vec<u8>, limit: usize) -> io::Result<Output>;
     async fn exec(&self, exec: Exec) -> io::Result<ExecEvents>;
     async fn stat(&self, path: &Path) -> io::Result<EntryKind>;
+    /// What the link at `path` names; an error for anything else there.
+    async fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     async fn create_dir(&self, path: &Path, options: &FileOptions) -> io::Result<()>;
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>>;
     /// The entries of the directory at `path`.

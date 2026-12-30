@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{provider_ffi::*, proxy_command::shell_word, runtime::RuntimeLayout, server::SessionService};
-use cleat_protocol::{provider::ProviderFeatures, vt::VtEngineKind};
+use cleat::{host_ffi::*, proxy_command::shell_word, runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::vt::VtEngineKind;
 
 struct Daemon {
     root: tempfile::TempDir,
@@ -84,12 +84,7 @@ impl Provider {
                 transport.socket_path_len = path.len();
             }
         }
-        let desc = CleatProviderDesc {
-            abi_version: CLEAT_PROVIDER_ABI_VERSION,
-            requested_features: ProviderFeatures::CELL_SNAPSHOTS.bits(),
-            backend: CLEAT_PROVIDER_BACKEND_DAEMON,
-            ..CleatProviderDesc::default()
-        };
+        let desc = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION, ..Default::default() };
         let provider = unsafe { cleat_provider_open_transport(&desc, &transport) };
         assert!(!provider.is_null());
         Self(provider)
@@ -127,7 +122,7 @@ impl Provider {
         let session = unsafe {
             cleat_session_attach(
                 self.0,
-                &CleatSessionDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), ..CleatSessionDesc::default() },
+                &CleatAttachDesc { cols: 80, rows: 24, id: id.as_ptr(), id_len: id.len(), ..CleatAttachDesc::default() },
             )
         };
         assert!(!session.is_null());
@@ -248,6 +243,54 @@ fn unix_socket_transport_behaves_identically() {
     assert_eq!(provider.state()["kind"], "unix_socket");
 }
 
+// An update of the daemon ends the proxy's connection without an error, so the
+// command is started again and finds the session at the same address.
+#[test]
+fn command_and_socket_transports_stay_attached_across_an_update() {
+    let root = tempfile::Builder::new().prefix("cleat-remote-").tempdir_in("/tmp").unwrap();
+    let layout = RuntimeLayout::new(root.path().to_owned());
+    let mut old = Command::new(env!("CARGO_BIN_EXE_cleat"))
+        .arg("--runtime-root")
+        .arg(root.path())
+        .args(["--server", "default", "serve"])
+        .env("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")
+        .env_remove("CLEAT_DAEMON")
+        .env_remove("CLEAT_SESSION")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    eventually("the daemon", || std::os::unix::net::UnixStream::connect(layout.socket_path()).is_ok());
+    let service = SessionService::new(layout.clone());
+    service.create(Some("remote".into()), Some(VtEngineKind::Ghostty), None, Some("cat".into()), false).unwrap();
+    let daemon = Daemon { root, layout, service };
+
+    let argv = daemon.proxy_argv();
+    let providers = [Provider::open(Kind::Command(&argv)), Provider::open(Kind::Socket(&daemon.layout.socket_path()))];
+    let sessions = providers.each_ref().map(|provider| provider.attach("remote"));
+    let attached = || {
+        sessions.iter().for_each(Session::drain);
+        sessions.iter().all(|session| session.state() == CLEAT_SESSION_STREAMING)
+            && daemon.service.inspect("remote").unwrap().attachments.len() == 2
+    };
+    eventually("both streaming", attached);
+
+    assert_eq!(daemon.service.handover(false).unwrap().moved.len(), 1);
+    eventually("the old process to exit", || old.try_wait().unwrap().is_some());
+    eventually("both streaming again", attached);
+    for (session, text) in sessions.iter().zip(["through-the-command", "through-the-socket"]) {
+        eventually("the controller's seat", || {
+            session.drain();
+            unsafe { cleat_session_role(session.0) == CLEAT_ROLE_CONTROLLER || cleat_session_take_control(session.0) }
+        });
+        eventually("input reaches the PTY", || {
+            session.drain();
+            unsafe { cleat_session_write_bytes(session.0, format!("{text}\n").as_ptr(), text.len() + 1) };
+            thread::sleep(Duration::from_millis(50));
+            daemon.service.capture("remote").unwrap().contains(text)
+        });
+    }
+}
+
 // A transfer moves the session to a daemon the transport cannot reach, so the
 // channel closes rather than reconnecting at the target.
 #[test]
@@ -277,11 +320,7 @@ fn remote_transport_does_not_follow_transfer_redirect() {
 
 #[test]
 fn malformed_transports_are_rejected() {
-    let desc = CleatProviderDesc {
-        abi_version: CLEAT_PROVIDER_ABI_VERSION,
-        backend: CLEAT_PROVIDER_BACKEND_DAEMON,
-        ..CleatProviderDesc::default()
-    };
+    let desc = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION, ..Default::default() };
     let program = "cleat".to_string();
     let argv = [CleatStr { ptr: program.as_ptr(), len: program.len() }];
     let empty = [CleatStr { ptr: program.as_ptr(), len: 0 }];
@@ -297,14 +336,14 @@ fn malformed_transports_are_rejected() {
     for (what, transport) in cases {
         assert!(unsafe { cleat_provider_open_transport(&desc, &transport) }.is_null(), "{what}");
     }
-    let mock = CleatProviderDesc { backend: CLEAT_PROVIDER_BACKEND_MOCK, ..desc };
+    let old = CleatConnectionDesc { abi_version: CLEAT_PROVIDER_ABI_VERSION - 1, ..desc };
     let socket = CleatProviderTransport {
         kind: CLEAT_TRANSPORT_UNIX_SOCKET,
         socket_path: socket.as_ptr(),
         socket_path_len: socket.len(),
         ..Default::default()
     };
-    assert!(unsafe { cleat_provider_open_transport(&mock, &socket) }.is_null(), "only the daemon backend has transports");
+    assert!(unsafe { cleat_provider_open_transport(&old, &socket) }.is_null(), "another version of the interface");
 }
 
 // The command is the transport: when it dies, the view disconnects promptly,

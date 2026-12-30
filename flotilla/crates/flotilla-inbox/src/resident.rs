@@ -2,10 +2,7 @@
 //! store/log and caller-owned ports/evidence are not replica allocations.
 //! `tests/resident_allocations.rs` calibrates these heuristic charges against
 //! live Rust allocations; extend its shape coverage when accepted types change.
-use std::{
-    collections::BTreeMap,
-    mem::{size_of, size_of_val},
-};
+use std::{collections::BTreeMap, mem::size_of};
 
 use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{
@@ -42,12 +39,12 @@ pub struct Residency {
 }
 
 pub(crate) fn address(value: &Address) -> usize {
-    // Address clones allocate canonical text, segment Vec and decoded strings.
-    // Two segment slots per live segment cover Vec growth; canonical length
+    // Address clones allocate canonical text, the Vec of values and decoded strings.
+    // Two value slots per live segment cover Vec growth; canonical length
     // plus parse-time String growth bounds decoded values/optional subject.
     // A factor of two failed calibration for a 142-byte parsed address; four
     // covers that capacity. Calibration measures freshly parsed and cloned shapes.
-    size_of::<Address>() + value.as_str().len() * 4 + size_of_val(value.segments()) * 2
+    size_of::<Address>() + value.as_str().len() * 4 + value.segments().len() * size_of::<String>() * 2
 }
 
 pub(crate) fn receiver(value: &Receiver) -> usize {
@@ -106,6 +103,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     role,
                     workflow_ref,
                     admission,
+                    wanted,
                     project,
                     promises,
                     duties,
@@ -126,7 +124,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                 size_of::<ConvoyRequest>()
                     + launch_of.capacity()
                     + role.capacity()
-                    + workflow_ref.capacity()
+                    + workflow_ref.as_ref().map_or(0, String::capacity)
                     + heap_address(project)
                     + nodes(promises.len(), size_of::<(PromiseId, AdmittedPromise)>())
                     + promises.values().map(|p| p.kind.capacity() + heap_address(&p.target) + seat(&p.owner)).sum::<usize>()
@@ -153,12 +151,10 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                         .sum::<usize>()
                     // The frozen kinds keep their bytes and their value; a decoded
                     // document's heap is bounded by eight times its CBOR.
-                    + kinds.bytes().len() * 9
+                    + kinds.as_ref().map_or(0, |kinds| kinds.bytes().len() * 9)
                     + 64
-                    // The frozen admission document keeps its CBOR and the opaque bytes inside it.
-                    + admission.bytes().len()
-                    + admission.value().bytes().len()
-                    + 64
+                    // Each frozen document keeps its CBOR and the opaque bytes inside it.
+                    + admission.iter().chain(wanted).map(|frozen| frozen.bytes().len() + frozen.value().bytes().len() + 64).sum::<usize>()
             }
         };
     bytes += references.capacity() * size_of::<MessageReference>();

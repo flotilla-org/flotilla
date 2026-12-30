@@ -20,8 +20,13 @@
 //! A running crew whose session names its thread has a conversation. Where this host does not save
 //! it, a person is told (#5632): one attention about the host, from the fleet's `vessels` role,
 //! whose reason has a line a cause naming the crews it hits. It is raised as the shipper refuses
-//! or fails a log and withdrawn once every such crew is saved; no timer looks.
+//! or fails a log and withdrawn once every such crew is saved; no timer looks. It names a store only
+//! where that store failed. A transcript that cannot be read is looked into first ([`Unread`]): a
+//! vessel that does not answer is told of by the watch on its link, and one that is gone took its
+//! crew with it. A crew whose vessel was lost before its log was shipped to its end is told of
+//! once, by itself.
 
+use rigging_alloc::held::{Figure, HeapBytes, Tree};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -45,12 +50,15 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     terminal_records::AgentLaunch,
 };
-use flotilla_schema::{Describe, RowWriter, TableSet};
-use flotilla_session_log_shipper::{
-    read_page, spawn, ByteSource, Cursor, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError, Settings, Shipping,
-    Stream, StreamSummary, VesselFiles,
+use flotilla_schema::{
+    reads::{attributed, caller},
+    Describe, RowWriter, TableSet,
 };
-use flotilla_state_machines::machines::agent_session::Activity;
+use flotilla_session_log_shipper::{
+    read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError,
+    Settings, Shipping, Stream, StreamSummary, VesselFiles,
+};
+use flotilla_state_machines::machines::agent_session::{Activity, AgentSessionState};
 use futures::{future::join_all, StreamExt};
 use object_store::ObjectStore;
 use tokio::{
@@ -59,7 +67,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use self::unsaved::{By, Cause, NotSaved, Unsaved};
+use self::unsaved::{By, Cause, NotSaved, Saved, Unsaved};
 use super::{conversations::Reader, crew_launch::vessel_harness_version, state::ControllerRuntimeState};
 use crate::blobs::FleetStore;
 
@@ -100,7 +108,7 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Sto
     }
     let stores: Vec<&str> = logs.stores.iter().map(|(location, _)| location.as_str()).collect();
     info!(stores = %stores.join(", "), "session log shipper started");
-    Some(tokio::spawn(ship(logs)))
+    Some(tokio::spawn(attributed(caller("session log shipper"), ship(logs))))
 }
 
 async fn ship(mut logs: Shippers) {
@@ -114,6 +122,8 @@ async fn ship(mut logs: Shippers) {
     let mut observed = logs.state.daemon.message_primitives().sessions().observed();
     // An environment adopted after its crews started gives them an agent to follow them through.
     let mut registered = logs.state.environment_registered.subscribe();
+    // A transcript that could not be read is looked at again once its vessel's agent answers.
+    let mut answering = logs.state.agents_answering.subscribe();
     logs.follow_live().await;
     loop {
         tokio::select! {
@@ -125,6 +135,14 @@ async fn ship(mut logs: Shippers) {
             Ok(()) = registered.changed() => logs.follow_live().await,
             Some(answer) = logs.answers.1.recv() => logs.answered(answer).await,
             Some(flushed) = logs.flushes.1.recv() => logs.flushed(flushed).await,
+            Some(looked) = logs.looks.1.recv() => logs.looked(looked).await,
+            Some(cut) = logs.cut.1.recv() => logs.cut_short(cut),
+            Some(cut) = logs.untold.1.recv() => logs.waiting_cuts.push(cut),
+            answered = answering.recv() => match answered {
+                Ok(environment) => logs.look_again(Some(environment.as_str())),
+                Err(RecvError::Lagged(_)) => logs.look_again(None),
+                Err(RecvError::Closed) => return,
+            },
             session = observed.recv() => match session {
                 Ok(SessionObserved::Identified) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Ok(SessionObserved::Activity(session, activity)) => logs.observed(&session, activity).await,
@@ -257,6 +275,25 @@ struct Shipped {
     /// The streams of threads the session has left, closed at its next activity.
     left: Vec<Shipping>,
     memory: Vec<Arc<MemoryShipping>>,
+    ending: Ending,
+}
+
+/// Whose log a launch's streams are, and where it is said that they were cut short.
+#[derive(Clone)]
+struct Ending {
+    session: String,
+    convoy: String,
+    role: String,
+    cut: mpsc::UnboundedSender<Cut>,
+}
+
+/// A stopped crew's log whose last lines could not be read from its vessel.
+struct Cut {
+    ending: Ending,
+    environment: String,
+    /// The transcript was seen to hold lines that no store has.
+    behind: bool,
+    saved: Saved,
 }
 
 /// One crew's memory files being shipped to one store.
@@ -440,7 +477,8 @@ impl Shipments {
     fn close(self: &Arc<Self>, streams: &mut Streams, name: String) {
         let Some(stopped) = streams.shipped.remove(&name) else { return };
         let shipping = stopped.shipping.into_values().collect();
-        self.close_streams(Closing { launch: name, environment: stopped.environment }, stopped.left, shipping, stopped.memory);
+        let closing = Closing { launch: name, environment: stopped.environment };
+        self.close_streams(closing, stopped.left, shipping, stopped.memory, Some(stopped.ending));
     }
 
     /// Closes the streams of the threads launch `name`'s session has left.
@@ -448,21 +486,48 @@ impl Shipments {
         let Some(shipped) = streams.shipped.get_mut(name).filter(|shipped| !shipped.left.is_empty()) else { return };
         let left = std::mem::take(&mut shipped.left);
         let closing = Closing { launch: name.to_owned(), environment: shipped.environment.clone() };
-        self.close_streams(closing, left, Vec::new(), Vec::new());
+        self.close_streams(closing, left, Vec::new(), Vec::new(), None);
     }
 
     /// Closes the streams of threads the launch `left`, and those of its `last` one, which hold its
     /// log's end. Closing reads the transcripts' last lines and writes the close markers: not on
-    /// the caller's task.
-    fn close_streams(self: &Arc<Self>, closed: Closing, left: Vec<Shipping>, last: Vec<Shipping>, memory: Vec<Arc<MemoryShipping>>) {
+    /// the caller's task. `ending` hears of a log cut short.
+    fn close_streams(
+        self: &Arc<Self>,
+        closed: Closing,
+        left: Vec<Shipping>,
+        last: Vec<Shipping>,
+        memory: Vec<Arc<MemoryShipping>>,
+        ending_of: Option<Ending>,
+    ) {
         let (ending, ended) = watch::channel(());
-        let name = closed.launch.clone();
+        let (name, environment) = (closed.launch.clone(), closed.environment.clone());
         let shipments = Arc::clone(self);
         tokio::spawn(async move {
             let logs = async {
                 close_each(&name, left).await;
                 let ends = !last.is_empty();
-                (close_each(&name, last).await == 0 && ends).then(|| shipments.ends().unclosed.insert(name.clone()));
+                let standing: Vec<_> = last.iter().map(Shipping::progress).collect();
+                if close_each(&name, last).await > 0 || !ends {
+                    return;
+                }
+                shipments.ends().unclosed.insert(name.clone());
+                // No store closed it: cut short where none could read the transcript.
+                let standing: Vec<Progress> = standing.iter().map(|progress| progress.borrow().clone()).collect();
+                let unread = |progress: &Progress| progress.failure.as_ref().is_some_and(|failure| failure.at == FailedAt::Transcript);
+                if let Some(ending) = ending_of.filter(|_| standing.iter().all(unread)) {
+                    let cut = ending.cut.clone();
+                    // The shipping task has stopped, with the daemon.
+                    let _ = cut.send(Cut {
+                        ending,
+                        environment,
+                        behind: standing.iter().all(|progress| progress.unshipped > 0),
+                        saved: match standing.iter().any(|progress| progress.bytes > 0) {
+                            true => Saved::Start(standing.iter().filter_map(|progress| progress.flushed_at).max().map(Into::into)),
+                            false => Saved::Nothing,
+                        },
+                    });
+                }
             };
             tokio::join!(logs, ship_memory(memory));
             drop(ending);
@@ -535,6 +600,17 @@ pub(super) struct Shippers {
     answers: (mpsc::UnboundedSender<Answer>, mpsc::UnboundedReceiver<Answer>),
     /// Each open stream's flushes as they begin and stop failing.
     flushes: (mpsc::UnboundedSender<Flushed>, mpsc::UnboundedReceiver<Flushed>),
+    /// The streams whose transcripts were last unreadable, by launch name and what does not save it:
+    /// a person is told of one once its vessel answers and still cannot give it.
+    unread: BTreeMap<(String, By), Unread>,
+    looks: (mpsc::UnboundedSender<Looked>, mpsc::UnboundedReceiver<Looked>),
+    /// The stopped crews' logs whose last lines were not read, as each stops.
+    cut: (mpsc::UnboundedSender<Cut>, mpsc::UnboundedReceiver<Cut>),
+    /// Those whose vessels are not known to be gone, or whom a person could not be told of, as each
+    /// is found so.
+    untold: (mpsc::UnboundedSender<Cut>, mpsc::UnboundedReceiver<Cut>),
+    /// Those looked at, and to be looked at again as crews' launches change.
+    waiting_cuts: Vec<Cut>,
     /// Running crews, by launch name, whose logs neither ship nor are refused yet: while one
     /// waits, a person told before is not told it is over.
     undecided: BTreeSet<String>,
@@ -542,12 +618,25 @@ pub(super) struct Shippers {
     table: Arc<SessionLogTable>,
 }
 
-/// A stream of launch `launch`'s crew in `store`, whose flushes fail with `error` or work again.
+/// A stream of launch `launch`'s crew in `store`, whose flushes fail with `failure` or work again.
 struct Flushed {
-    launch: String,
+    launch: CrewLaunch,
     crew: NotSaved,
     store: String,
-    error: Option<String>,
+    failure: Option<Failure>,
+}
+
+/// A running crew whose transcript could not be read. Why is asked of its vessel: only one that
+/// answers, and still cannot give the transcript, is not saved for a reason of its own.
+struct Unread {
+    launch: CrewLaunch,
+    crew: NotSaved,
+}
+
+/// A look into an unread transcript found its vessel answering, and the read failing with `error`.
+struct Looked {
+    stream: (String, By),
+    error: String,
 }
 
 /// What a person is told of this host's unsaved conversations, as this daemon knows it.
@@ -597,14 +686,22 @@ impl Shippers {
             versions: BTreeMap::new(),
             answers: mpsc::unbounded_channel(),
             flushes: mpsc::unbounded_channel(),
+            unread: BTreeMap::new(),
+            looks: mpsc::unbounded_channel(),
+            cut: mpsc::unbounded_channel(),
+            untold: mpsc::unbounded_channel(),
+            waiting_cuts: Vec::new(),
             undecided: BTreeSet::new(),
             told: Told::Unknown,
             table,
         }
     }
 
-    /// Follows this home's running crews as they are now.
+    /// Follows this home's running crews as they are now, and looks again at the logs cut short.
     async fn follow_live(&mut self) {
+        for cut in std::mem::take(&mut self.waiting_cuts) {
+            self.cut_short(cut);
+        }
         self.look(true).await;
     }
 
@@ -749,6 +846,7 @@ impl Shippers {
         let live = |name: &str| running.iter().any(|launch| launch.name == name) || self.waiting.contains_key(name);
         self.shipments.unsaved.retain(live);
         self.undecided.retain(|name| live(name));
+        self.unread.retain(|(name, _), _| live(name));
         for launch in running {
             self.open(launch).await;
         }
@@ -804,16 +902,66 @@ impl Shippers {
 
     /// A stream's flushes began failing, or work again.
     async fn flushed(&mut self, flushed: Flushed) {
-        let Flushed { launch, crew, store, error } = flushed;
+        let Flushed { launch, crew, store, failure } = flushed;
         let by = By::Stream { store: store.clone(), thread: crew.thread.clone() };
-        match error {
-            // A launch that stopped has its log closed: how that went is its end's to say.
-            Some(error) if self.shipments.ends().running.contains(&launch) => {
-                self.shipments.unsaved.not_saved(&launch, crew, by, Cause::store(&store, error));
+        let name = launch.name.clone();
+        let stream = (name.clone(), by.clone());
+        self.unread.remove(&stream);
+        // A launch that stopped has its log closed: how that went is its end's to say.
+        let failure = failure.filter(|_| self.shipments.ends().running.contains(&name));
+        match failure {
+            Some(Failure { at: FailedAt::Store, said }) => {
+                self.shipments.unsaved.not_saved(&name, crew, by, Cause::store(&store, said));
             }
-            _ => self.shipments.unsaved.saved(&launch, &by),
+            Some(Failure { at: FailedAt::Transcript, .. }) => {
+                // Told of before for its store, it still is: this says nothing of the store.
+                let environment = launch.environment.clone();
+                self.unread.insert(stream, Unread { launch, crew });
+                self.look_again(Some(&environment));
+            }
+            None => self.shipments.unsaved.saved(&name, &by),
         }
         self.tell().await;
+    }
+
+    /// Asks the vessels of the unread transcripts, those in `environment` alone when given, why:
+    /// one that answers and still cannot be read is answered in [`Self::looked`].
+    fn look_again(&self, environment: Option<&str>) {
+        for (stream, unread) in &self.unread {
+            if environment.is_some_and(|environment| unread.launch.environment != environment) {
+                continue;
+            }
+            let (state, looks, stream, launch) = (Arc::clone(&self.state), self.looks.0.clone(), stream.clone(), unread.launch.clone());
+            let Ok(thread) = ThreadId::new(&unread.crew.thread) else { continue };
+            // Not on the shipping task: a vessel slow to answer holds up no other crew's log.
+            tokio::spawn(async move {
+                if let Some(error) = unreadable(&state, &launch, thread).await {
+                    // The shipping task has stopped.
+                    let _ = looks.send(Looked { stream, error });
+                }
+            });
+        }
+    }
+
+    /// A vessel that answers cannot give a crew's transcript: its crew is not saved.
+    async fn looked(&mut self, Looked { stream, error }: Looked) {
+        // Read again meanwhile, or its crew is gone.
+        let Some(unread) = self.unread.get(&stream) else { return };
+        let (name, by) = stream;
+        self.shipments.unsaved.not_saved(&name, unread.crew.clone(), by, Cause::unread(error));
+        self.tell().await;
+    }
+
+    /// Looks into a log cut short, and keeps it to look at again where a person may still have to
+    /// be told of it. Not on the shipping task: a provider slow to answer holds up no other crew's log.
+    fn cut_short(&self, cut: Cut) {
+        let (state, untold) = (Arc::clone(&self.state), self.untold.0.clone());
+        tokio::spawn(async move {
+            if !settle_cut(&state, &cut).await {
+                // The shipping task has stopped.
+                let _ = untold.send(cut);
+            }
+        });
     }
 
     /// Opens `launch`'s stream in each store it is not open in, keeping the one of a thread its
@@ -883,7 +1031,7 @@ impl Shippers {
                     self.table.shipping(&crew, &store, shipping.progress());
                     info!(launch = %launch.name, session = %crew.session, %store, "session log: shipping");
                     self.shipments.unsaved.saved(&launch.name, &by(&store, &crew));
-                    self.watch_flushes(&launch.name, &crew, &store, shipping.progress());
+                    self.watch_flushes(&launch, &crew, &store, shipping.progress());
                     opened.insert(store, shipping);
                 }
                 Err(error) => {
@@ -926,6 +1074,12 @@ impl Shippers {
                 shipping: BTreeMap::new(),
                 left: Vec::new(),
                 memory: memory(),
+                ending: Ending {
+                    session: crew.session.clone(),
+                    convoy: crew.convoy.clone(),
+                    role: crew.role.clone(),
+                    cut: self.cut.0.clone(),
+                },
             };
             first.clone_from(&shipped.memory);
             shipped
@@ -949,16 +1103,17 @@ impl Shippers {
     }
 
     /// Reports to the shipping task each time the flushes of launch `launch`'s stream in `store`
-    /// begin failing or work again, until its shipping ends.
-    fn watch_flushes(&self, launch: &str, crew: &Crew, store: &str, mut progress: watch::Receiver<Progress>) {
-        let (flushes, launch, crew, store) = (self.flushes.0.clone(), launch.to_owned(), crew.not_saved(), store.to_owned());
+    /// begin failing, fail at something else or work again, until its shipping ends.
+    fn watch_flushes(&self, launch: &CrewLaunch, crew: &Crew, store: &str, mut progress: watch::Receiver<Progress>) {
+        let (flushes, launch, crew, store) = (self.flushes.0.clone(), launch.clone(), crew.not_saved(), store.to_owned());
         tokio::spawn(async move {
-            let mut failing = false;
+            let mut failing = None;
             loop {
-                let error = progress.borrow_and_update().error.clone();
-                if error.is_some() != failing {
-                    failing = error.is_some();
-                    let flushed = Flushed { launch: launch.clone(), crew: crew.clone(), store: store.clone(), error };
+                let failure = progress.borrow_and_update().failure.clone();
+                let at = failure.as_ref().map(|failure| failure.at);
+                if at != failing {
+                    failing = at;
+                    let flushed = Flushed { launch: launch.clone(), crew: crew.clone(), store: store.clone(), failure };
                     if flushes.send(flushed).is_err() {
                         return;
                     }
@@ -968,8 +1123,8 @@ impl Shippers {
                 }
             }
             // Its shipping ended: this stream fails no longer.
-            if failing {
-                let _ = flushes.send(Flushed { launch, crew, store, error: None });
+            if failing.is_some() {
+                let _ = flushes.send(Flushed { launch, crew, store, failure: None });
             }
         });
     }
@@ -983,6 +1138,8 @@ impl Shippers {
                 streams.shipped.iter().filter(|(_, shipped)| shipped.session == session).map(|(name, _)| name.clone()).collect();
             for name in names {
                 self.shipments.close_left(&mut streams, &name);
+                // A turn begun after a revert is written to another transcript.
+                streams.shipped.get(&name).into_iter().flat_map(|shipped| shipped.shipping.values()).for_each(Shipping::acted);
             }
         }
         if matches!(activity, Activity::Idle | Activity::Interrupted | Activity::NeedsInput) {
@@ -1061,6 +1218,71 @@ pub(super) async fn transcript_source(state: &Arc<ControllerRuntimeState>, launc
     Ok(agent.follows_files()?.then(|| Source::of(launch, agent)))
 }
 
+/// Tells a person, once, of a stopped crew whose vessel was lost with the end of its conversation:
+/// lines no store has, or a turn it was in the middle of. False while its vessel is not known to be
+/// gone, or a person could not be told.
+async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { ending, environment, behind, saved }: &Cut) -> bool {
+    if *environment == state.host_direct_environment_name || state.ssh_host.contains_key(environment) {
+        // A host is no vessel to lose: the transcript is still there.
+        return true;
+    }
+    let Some(gone) = super::environments::backing_gone_now(state, environment).await else { return false };
+    let Ending { session, convoy, role, .. } = ending;
+    let working = match state.daemon.message_primitives().sessions().get(session) {
+        Ok(found) => found.is_some_and(|found| {
+            let (AgentSessionState::Live { activity, .. }
+            | AgentSessionState::Ended { activity, .. }
+            | AgentSessionState::Retired { activity, .. }) = found.state();
+            *activity == Some(Activity::Working)
+        }),
+        Err(error) => {
+            warn!(%session, %error, "session log: whether a lost crew was at work could not be read; tried again at the next change");
+            return false;
+        }
+    };
+    if !behind && !working {
+        return true;
+    }
+    let fact = Fact::ConversationEndLost { convoy: convoy.clone(), role: role.clone() };
+    let attention = Attention::new(fact, unsaved::end_lost(*saved, &gone), flotilla_resources::clock::now());
+    match state.daemon.attentions().raise(&state.namespace, &attention).await {
+        Ok(()) => {
+            info!(%convoy, %role, "session log: the end of a conversation was lost with its vessel; a person is told");
+            true
+        }
+        Err(error) => {
+            warn!(%convoy, %role, %error, "session log: the end of a conversation was lost, and a person could not be told; tried again at the next change");
+            false
+        }
+    }
+}
+
+/// Why `launch`'s transcript of `thread` cannot be read, as a vessel whose agent answers now says
+/// it; none where it can be again, or the vessel does not answer or is gone, which is no fault of
+/// the transcript's. A vessel found gone is judged lost here, and its crew with it.
+async fn unreadable(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch, thread: ThreadId) -> Option<String> {
+    let agent = match crew_agent(state, launch).await {
+        Ok(agent) => agent.ready().await.map(|()| agent).map_err(String::from),
+        Err(error) => Err(error),
+    };
+    let agent = match agent {
+        Ok(agent) => agent,
+        Err(silent) => {
+            let gone = super::environments::backing_gone_now(state, &launch.environment).await;
+            debug!(launch = %launch.name, %silent, ?gone, "session log: the transcript waits for its vessel");
+            return None;
+        }
+    };
+    let source = Source::of(launch, agent);
+    let follow = Follow::new(source.files, source.home, source.log.files(), thread);
+    let file = match follow.transcript().await {
+        Ok(file) => file?,
+        Err(error) => return Some(error.to_string()),
+    };
+    // Its first bytes: a listing alone does not say the file opens.
+    follow.read(&file, 0, 1).await.err().map(|error| error.to_string())
+}
+
 async fn crew_agent(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Arc<dyn VesselAgent>, String> {
     let access = match state.ssh_host.get(&launch.environment) {
         Some(profile) => Some(state.vessel_access(&profile, &launch.vessel).await?),
@@ -1096,25 +1318,46 @@ struct SessionLogs {
 }
 
 /// A stream in the table: shipping, or failed to open.
+#[derive(HeapBytes)]
 struct Listed {
     address: Address,
     harness: String,
     thread: String,
+    #[heap(with = progress_bytes)]
     progress: Result<watch::Receiver<Progress>, String>,
+}
+
+/// The channel holds the progress. An error the shipper puts there comes and goes unseen here, so
+/// it is not counted.
+fn progress_bytes(progress: &Result<watch::Receiver<Progress>, String>) -> usize {
+    match progress {
+        Ok(_) => size_of::<Progress>(),
+        Err(error) => error.heap_bytes(),
+    }
 }
 
 /// The streams this host ships, by session address and store, from its memory: a daemon
 /// restart starts it empty.
-#[derive(Default)]
 pub(super) struct SessionLogTable {
-    streams: Mutex<BTreeMap<(String, String), Listed>>,
+    streams: Mutex<Tree<(String, String), Listed>>,
     changes: watch::Sender<u64>,
+    held: Arc<Figure>,
+}
+
+impl Default for SessionLogTable {
+    fn default() -> Self {
+        Self { streams: Mutex::default(), changes: watch::Sender::default(), held: Figure::new("session logs") }
+    }
 }
 
 impl SessionLogTable {
     fn put(&self, crew: &Crew, store: &str, progress: Result<watch::Receiver<Progress>, String>) {
         let listed = Listed { address: crew.address.clone(), harness: crew.harness.clone(), thread: crew.thread.to_string(), progress };
-        self.streams.lock().unwrap_or_else(PoisonError::into_inner).insert((crew.address.to_string(), store.to_owned()), listed);
+        {
+            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+            streams.insert((crew.address.to_string(), store.to_owned()), listed);
+            self.held.set(streams.heap_bytes(), streams.len());
+        }
         self.changes.send_modify(|changes| *changes += 1);
     }
 
@@ -1138,7 +1381,7 @@ impl SessionLogTable {
 impl MemoryTable for SessionLogTable {
     fn description(&self) -> TableSet {
         let mut set = <SessionLogs as Describe>::table_set();
-        set.tables[0].declare_subject(Some(AddressKind::Session), "address");
+        set.tables[0].declare_subject(Some(AddressKind::Session.token()), "address");
         set
     }
 
@@ -1160,7 +1403,7 @@ impl MemoryTable for SessionLogTable {
                     bytes: shipped.map_or(0, |progress| progress.bytes),
                     flushed_at: shipped.and_then(|progress| progress.flushed_at).map(Into::into),
                     error: match &progress {
-                        Ok(progress) => progress.error.clone(),
+                        Ok(progress) => progress.failure.as_ref().map(|failure| failure.said.clone()),
                         Err(error) => Some((*error).clone()),
                     },
                     closed: shipped.is_some_and(|progress| progress.closed),
@@ -1223,7 +1466,7 @@ struct SeatThread {
     harness: String,
     thread: String,
     /// When the views first held the session: a seat's newest is its last.
-    arrival: u64,
+    arrival: i64,
 }
 
 /// Reads the session logs shipped to this host's fleet stores, and a seat's last turns from its
@@ -1233,6 +1476,29 @@ pub(super) struct SessionLogReader {
     /// Weak: the daemon holds its reader, and the runtime's state holds the daemon.
     state: std::sync::Weak<ControllerRuntimeState>,
     stores: Vec<(String, Arc<dyn ObjectStore>)>,
+}
+
+/// The seat of `session` and the thread it ran, where it is a crew's and names both.
+fn seat_thread(
+    session: &flotilla_schema::read::Record<
+        flotilla_state_machines::machines::agent_session::AgentSessionSpec,
+        impl flotilla_schema::read::HeldRecord,
+    >,
+) -> Result<Option<SeatThread>, flotilla_schema::ReadError> {
+    use flotilla_state_machines::machines::agent_session::{AgentSessionSpec, AgentSessionState};
+    let (Some(convoy), Some(role)) = (session.get(AgentSessionSpec::CONVOY)?, session.get(AgentSessionSpec::ROLE)?) else {
+        return Ok(None);
+    };
+    let harness = session.datum(AgentSessionSpec::STATE, AgentSessionState::HARNESS)?;
+    let thread = session.datum(AgentSessionSpec::STATE, AgentSessionState::THREAD_ID)?;
+    Ok(harness.zip(thread).map(|(harness, thread)| SeatThread {
+        session: session.name().to_owned(),
+        convoy: convoy.name.to_owned(),
+        role: role.to_owned(),
+        harness: harness.to_owned(),
+        thread: thread.to_owned(),
+        arrival: 0,
+    }))
 }
 
 impl SessionLogReader {
@@ -1246,24 +1512,28 @@ impl SessionLogReader {
 
     /// Every identified AgentSession at every home this host holds, its seat named.
     async fn seat_threads(&self) -> Result<Vec<SeatThread>, String> {
-        use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
+        use flotilla_schema::{read::EngineRead, Kind, ReadError};
+        use flotilla_state_machines::{
+            machines::agent_session::{AgentSession, AgentSessionSpec},
+            Resource,
+        };
         let daemon = Arc::clone(&self.state()?.daemon);
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let read = daemon.views().read().map_err(|error| error.to_string())?;
             let mut seats = Vec::new();
+            let in_place = read.in_place();
             for home in read.homes() {
-                for session in read.every::<Resource<AgentSession>>(home).found {
-                    let spec = session.value.spec();
-                    let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { continue };
-                    let Some((harness, thread)) = session.value.state().identity() else { continue };
-                    seats.push(SeatThread {
-                        session: session.name.clone(),
-                        convoy: convoy.name.to_string(),
-                        role: role.to_string(),
-                        harness: harness.to_owned(),
-                        thread: thread.to_owned(),
-                        arrival: session.arrival,
-                    });
+                for session in in_place.every_at::<AgentSessionSpec>(home).map_err(|error| error.to_string())? {
+                    let session = session.map_err(|error| error.to_string())?;
+                    match seat_thread(&session) {
+                        Ok(seat) => {
+                            let arrival = read.arrival(<Resource<AgentSession> as Kind>::CODE, session.name(), home).unwrap_or_default();
+                            seats.extend(seat.map(|seat| SeatThread { arrival, ..seat }));
+                        }
+                        // One that does not read names no seat.
+                        Err(ReadError::Unreadable { .. }) => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
             }
             Ok::<_, String>(seats)
@@ -1471,5 +1741,32 @@ impl SessionLogReader {
             }
         }
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    // Behaviour: a stream's row takes back what it gave when it is replaced, whatever the shipper
+    // reported through its progress meanwhile.
+    #[test]
+    fn a_row_replaced_after_an_error_counts_the_same() {
+        let (told, progress) = watch::channel(Progress::default());
+        let listed = |progress| Listed {
+            address: "convoy:one".parse().expect("an address"),
+            harness: "claude".into(),
+            thread: "a-thread".into(),
+            progress,
+        };
+        let key = || ("one".to_owned(), "store".to_owned());
+        let mut streams = Tree::default();
+        streams.insert(key(), listed(Ok(progress)));
+        let held = streams.heap_bytes();
+        let said = "the store refused the chunk".repeat(20);
+        told.send_modify(|progress| progress.failure = Some(Failure { at: FailedAt::Store, said }));
+        let (_told_again, reopened) = watch::channel(Progress::default());
+        streams.insert(key(), listed(Ok(reopened)));
+        assert_eq!(streams.heap_bytes(), held);
     }
 }

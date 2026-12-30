@@ -39,7 +39,7 @@ pub struct SessionInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The session's directory, absolute, as `list` reports it: live sessions and a dead
-    /// generation's retained ones alike. A client that keeps files beside a session's recording
+    /// daemon's retained ones alike. A client that keeps files beside a session's recording
     /// uses this path; how cleat spells a name on disk is its own business.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directory: Option<PathBuf>,
@@ -157,8 +157,6 @@ pub struct InspectResult {
     pub program_status_available: bool,
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
-    pub generation: Option<u64>,
     #[serde(default = "default_hosting_epoch")]
     pub hosting_epoch: u64,
     pub session: SessionInspect,
@@ -404,7 +402,7 @@ fn default_hosting_epoch() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TransferResult {
     pub session_id: String,
-    /// `daemon:<name@generation>` of the new host.
+    /// `daemon:<name>` of the new host.
     pub address: String,
     pub hosting_epoch: u64,
     /// Attached clients that could not follow the move (`--drop-incompatible`).
@@ -414,6 +412,25 @@ pub struct TransferResult {
     /// directory could not be moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+}
+
+/// How a session's child ended, as far as its host can honestly tell. A host
+/// that adopted a child from another host may observe the exit without its
+/// status; it records `Unknown` rather than fabricating a code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildExit {
+    Code(i32),
+    Unknown,
+}
+
+impl ChildExit {
+    /// The exit status, when the host observed one.
+    pub fn code(self) -> Option<i32> {
+        match self {
+            Self::Code(code) => Some(code),
+            Self::Unknown => None,
+        }
+    }
 }
 
 #[cfg(test)]

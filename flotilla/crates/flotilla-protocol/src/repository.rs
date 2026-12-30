@@ -1,5 +1,6 @@
 //! Portable repository identity types shared by resources and query scopes.
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 pub const UNKNOWN_REPOSITORY_LABEL: &str = "Unknown repository";
@@ -30,7 +31,7 @@ pub struct RepositoryUpstream {
 /// remain owned by `flotilla-resources`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-#[derive(flotilla_schema::Describe)]
+#[derive(flotilla_schema::Describe, HeapBytes)]
 pub struct RepositoryKey(pub String);
 
 impl std::fmt::Display for RepositoryKey {

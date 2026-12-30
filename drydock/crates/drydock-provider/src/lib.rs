@@ -147,8 +147,11 @@ impl<T> Provisioned<T> {
     }
 }
 /// No host-side provider lock. Implementations own any internal synchronization.
-/// Capability declarations are stable. The server gates optional calls in one place;
-/// optional ports are stable for the configured lifetime. Omit unsupported ports.
+/// Capability declarations are stable, but for what the provider's engine or
+/// machine states of itself (its platforms, its workspace root, whether it
+/// remaps users): the server reads those after each refresh of readiness, so a
+/// module that reports itself ready must state them as they are now. The
+/// server gates optional calls in one place; optional ports are stable for the configured lifetime. Omit unsupported ports.
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn operations(&self) -> Operations<'_> {
@@ -219,6 +222,15 @@ pub struct Operations<'a> {
     pub streams: Option<&'a dyn Streams>,
     /// Present exactly when some declared storage kind attaches while running.
     pub mounts: Option<&'a dyn Mounts>,
+    pub journal: Option<&'a dyn Journal>,
+}
+/// Reads the journal of the provider's machine, for its own environments and
+/// those of the instances it is the parent of.
+#[async_trait]
+pub trait Journal: Send + Sync {
+    /// The journal's words that systemd-oomd killed `ended`; none when it
+    /// says no such thing.
+    async fn oomd_kill(&self, ended: &EndedUnit, c: &Credentials) -> Result<Option<String>>;
 }
 /// Attaches storage to a running environment and detaches it. Detaching
 /// never deletes the storage.
@@ -317,6 +329,7 @@ impl From<Operations<'_>> for Ports {
             push_access: p.push_access.is_some(),
             feed: p.feed.is_some(),
             streams: p.streams.is_some(),
+            journal: p.journal.is_some(),
         }
     }
 }

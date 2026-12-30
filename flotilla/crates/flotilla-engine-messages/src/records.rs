@@ -9,16 +9,17 @@ use std::{
 };
 
 use flotilla_engine_store::{
+    store::StoreError,
     views::{ViewRead, Views},
     watch::EngineWatch,
 };
 use flotilla_resources::{
-    engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
+    engine_records::{Change, KindRecords, LogPosition, Record, Since, WriteError},
     ownership::{OwnerRule, Ownership},
     unreadable::UnreadableRecord,
     Message as OldMessage, MessageSpec, MessageStatus, ReadResourceObject, ResourceProvenance,
 };
-use flotilla_schema::Kind as _;
+use flotilla_schema::{reads::carry, Kind as _};
 use flotilla_state_machines::{machines::message::Message, Resource};
 use futures::stream::BoxStream;
 
@@ -45,10 +46,13 @@ impl MessageRecords {
         Self { primitives, namespace }
     }
 
+    fn views(&self) -> Result<Views, String> {
+        Views::of(&self.primitives.service().store()).map_err(|error| error.to_string())
+    }
+
     /// The store's views as of now, this home's writes in them.
     fn viewed(&self) -> Result<ViewRead, String> {
-        let views = Views::of(&self.primitives.service().store()).map_err(|error| error.to_string())?;
-        views.read().map_err(|error| error.to_string())
+        self.views()?.read().map_err(|error| error.to_string())
     }
 
     fn namespace(&self) -> String {
@@ -150,18 +154,32 @@ impl KindRecords<OldMessage> for MessageRecords {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(match self.viewed()?.changed_since(&[Resource::<Message>::CODE], &position.homes) {
-            Ok(since) => Since::Changed {
-                names: since.changed.iter().filter_map(|identity| record_name(&identity.name)).collect(),
-                through: LogPosition::logged(since.through),
-            },
-            Err(reason) => Since::Expired(reason),
-        })
+        let (views, homes) = (self.views()?, position.homes.clone());
+        let work = carry(move || {
+            let read = views.read()?;
+            let mut changes = Vec::new();
+            let reached = views.written_since(&read, &[Resource::<Message>::CODE], &homes, |home, entry| {
+                let what = entry.what.into();
+                changes.extend(record_name(&entry.name).map(|name| Change { name, home: home.to_owned(), what, stored: Some(entry.name) }));
+            })?;
+            Ok::<_, StoreError>(match reached {
+                Ok(()) => Since::Changed { changes, through: LogPosition::logged(read.watermarks()) },
+                Err(reason) => Since::Expired(reason),
+            })
+        });
+        let since = tokio::task::spawn_blocking(work).await.map_err(|error| format!("read what was written: {error}"))?;
+        since.map_err(|error| error.to_string())
     }
 
     /// The one record `name` names, its receiver's home's.
     async fn copies(&self, name: &str) -> Result<Vec<Record<OldMessage>>, String> {
         Ok(self.get(name).await?.into_iter().collect())
+    }
+
+    /// Read by its whole address: a bare record name is looked for among every message.
+    async fn sources_changed(&self, change: &Change) -> Result<Vec<Record<OldMessage>>, String> {
+        let view = self.primitives.verb_get_at(&self.namespace(), change.stored(), &change.home).map_err(|error| error.to_string())?;
+        view.map(|read| self.object(read)).transpose().map(|record| record.into_iter().collect())
     }
 
     /// Pending, then Awaiting, in the receiver's inbox: read down its index.

@@ -144,6 +144,16 @@ uishell_terminal_view_size(RD_ViewState *vs, U32 *cols, U32 *rows)
   return 1;
 }
 
+// The color to fill around a terminal's cells, once it has any.
+internal B32
+uishell_terminal_view_background(RD_ViewState *vs, Vec4F32 *color)
+{
+  UIShell_TerminalViewState *tv = (vs != 0 && vs != &rd_nil_view_state) ? vs->user_data : 0;
+  if(tv == 0 || tv->cell_cache.cells == 0) { return 0; }
+  *color = uishell_terminal_rgba_from_rgb(tv->cell_cache.edge_background);
+  return 1;
+}
+
 global UIShell_TerminalViewState *uishell_terminal_gestures;
 global UIShell_TerminalViewState *uishell_terminal_clipboard_views;
 internal void uishell_terminal_clipboard_unregister(UIShell_TerminalViewState *tv);
@@ -828,10 +838,10 @@ uishell_terminal_retire_gestures(B32 after_frame)
   for(UIShell_TerminalViewState *tv = uishell_terminal_gestures, *next; tv; tv = next)
   {
     next = tv->gesture_next;
-    // rd_frame increments frame_index after building all Views; input_frame
+    // rd_frame_build increments frame_index after building all Views; input_frame
     // records its value inside the build, so a live visit is exactly one behind.
     RD_WindowState *ws = rd_window_state_from_os_handle(tv->input_window);
-    if(ws == &rd_nil_window_state || !wm_window_is_focused(tv->input_window) ||
+    if(ws == &rd_nil_window_state || !wm_window_facts(tv->input_window)->focused ||
        (after_frame && tv->input_frame + 1 != rd_state->frame_index))
     { uishell_terminal_cancel_buttons(tv); }
   }
@@ -2602,7 +2612,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
         .runtime_root = endpoint_root,
         .daemon = daemon_name,
       };
-      tv->shared = uishell_cleat_view_acquire(route, endpoint_session, session_colors, cols, rows, cell_width_px, cell_height_px);
+      tv->shared = uishell_cleat_view_acquire(route, endpoint_session, cols, rows, cell_width_px, cell_height_px);
       tv->cols = cols;
       tv->rows = rows;
       uishell_terminal_automation_touch();
@@ -2643,9 +2653,16 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     };
     if(tv->provider != 0 && attach_session_id.size != 0 && endpoint_session.size == 0)
     {
-      session_desc.id = attach_session_id.str;
-      session_desc.id_len = attach_session_id.size;
-      tv->session = cleat_session_attach(tv->provider, &session_desc);
+      cleat_attach_desc attach_desc =
+      {
+        .id = attach_session_id.str,
+        .id_len = attach_session_id.size,
+        .cols = cols,
+        .rows = rows,
+        .cell_width_px = cell_width_px,
+        .cell_height_px = cell_height_px,
+      };
+      tv->session = cleat_session_attach(tv->provider, &attach_desc);
       uishell_terminal_automation_touch();
     }
     // An endpoint names a session that exists; it never creates one.
@@ -2857,8 +2874,9 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
   UI_Key canvas_key = ui_key_from_string(ui_active_seed_key(), str8_lit("terminal_canvas"));
   tv->input_canvas_key = canvas_key;
   UI_Box *canvas_box = &ui_nil_box;
+  Vec4F32 surround_color = tv->cell_cache.cells != 0 ? uishell_terminal_rgba_from_rgb(tv->cell_cache.edge_background) : terminal_background_color;
   UI_Parent(terminal_root_box)
-  UI_BackgroundColor(terminal_background_color)
+  UI_BackgroundColor(surround_color)
     UI_TextColor(v4f32(0.74f, 0.82f, 0.75f, 1.f))
     RD_Font(RD_FontSlot_Code)
     UI_FontSize(cell_font_size)
@@ -3118,11 +3136,12 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
       }
       if(tv->cell_cache.cells != 0)
       {
+        Vec4F32 canvas_background_color = uishell_terminal_rgba_from_rgb(tv->cell_cache.edge_background);
         UIShell_TerminalCellFeed feed = uishell_terminal_cell_feed_from_cache(&tv->cell_cache);
         UIShell_TerminalDrawParams draw_params =
         {
           .canvas_rect = canvas_box->rect,
-          .background_color = terminal_background_color,
+          .background_color = canvas_background_color,
           .cell_width_px = cell_width_px,
           .cell_height_px = cell_height_px,
           .image_cache = &tv->image_cache,
@@ -3161,7 +3180,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
         bucket_key_data.cell_height_px = cell_height_px;
         bucket_key_data.font_size = cell_font_size;
         bucket_key_data.raster_scale = dr_raster_scale();
-        bucket_key_data.background_color = terminal_background_color;
+        bucket_key_data.background_color = canvas_background_color;
         bucket_key_data.font = cell_font;
         bucket_key_data.raster_flags = cell_font_raster_flags;
         bucket_key_data.has_selection = tv->has_selection;

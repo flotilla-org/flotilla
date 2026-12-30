@@ -71,6 +71,8 @@ struct News<'a> {
     revision: String,
     headline: String,
     question: Option<&'a ChildQuestion>,
+    /// Why the child is not placed yet, when this says so.
+    refusal: Option<&'a str>,
 }
 
 fn question_source(name: &str, seat: &str) -> String {
@@ -91,7 +93,7 @@ fn news<'a>(child: &'a ChildState, name: &str, to: &To<'_>) -> Vec<News<'a>> {
             _ => format!("{called} ended"),
         };
         let revision = child.finished_at.map(|at| at.timestamp_micros().to_string());
-        let ended = revision.map(|revision| News { source: child_ended_source(name), revision, headline, question: None });
+        let ended = revision.map(|revision| News { source: child_ended_source(name), revision, headline, question: None, refusal: None });
         return ended.into_iter().collect();
     }
     let questions = child.questions.iter().take(if session { usize::MAX } else { 1 }).map(|question| News {
@@ -99,15 +101,17 @@ fn news<'a>(child: &'a ChildState, name: &str, to: &To<'_>) -> Vec<News<'a>> {
         revision: question.began_at.timestamp_micros().to_string(),
         headline: format!("{called} asks: {}", first_line(&question.text)),
         question: Some(question),
+        refusal: None,
     });
-    // One per reason: a refusal that comes back for the same reason names the same message.
-    let refusal = child.refusal.as_ref().map(|reason| News {
+    // One per reason, each a line: a refusal that comes back for the same reason names the same message.
+    let refusals = child.refusal.iter().flat_map(|reasons| reasons.lines()).map(|reason| News {
         source: format!("child-refused:{name}"),
         revision: hex::encode(&Sha256::digest(reason.as_bytes())[..16]),
         headline: format!("{called} can't be placed yet: {}", first_line(reason)),
         question: None,
+        refusal: Some(reason),
     });
-    questions.chain(refusal).collect()
+    questions.chain(refusals).collect()
 }
 
 /// Who `child`'s news goes to, as this pass reads them.
@@ -401,9 +405,41 @@ impl super::LeafSubscriptionTable {
                     state.convoy, question.role
                 ));
             }
-        } else if let Some(refusal) = &state.refusal {
+        } else if let Some(refusal) = news.refusal {
             brief.push_str(&format!("Why: {refusal}\nIt starts by itself once there is room.\n"));
         }
         brief
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour (#5506): each reason a convoy is not placed for is news of its own, the same whether
+    // or not another holds with it, so its starter is told each once.
+    #[test]
+    fn each_reason_a_child_waits_for_is_news_once() {
+        let session: Address = "fleet:lab/role:operator".parse().expect("an address");
+        let told = |refusal: &str| {
+            let child = ChildState {
+                convoy: "project:fleet/convoy:child".into(),
+                called: "child".into(),
+                phase: ConvoyPhase::Active,
+                ended: false,
+                message: None,
+                finished_at: None,
+                question: None,
+                questions: Vec::new(),
+                judged: None,
+                refusal: Some(refusal.into()),
+                report: None,
+            };
+            let news = news(&child, "child", &To::Session(&session));
+            news.iter().map(|news| (news.revision.clone(), news.refusal.map(str::to_owned))).collect::<Vec<_>>()
+        };
+        let (full, silent) = (told("feta is full"), told("brie is silent"));
+        assert_eq!((full.len(), silent.len()), (1, 1));
+        assert_eq!(told("feta is full\nbrie is silent"), [full, silent].concat());
     }
 }

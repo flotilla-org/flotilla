@@ -50,8 +50,10 @@ pub async fn post_json(daemon: &DaemonEndpoint, path: &str, body: &Json, what: &
     json(&send(daemon, request, what).await?, what)
 }
 
+/// Sends `method path` to `daemon` and returns its answer as it came; refused as
+/// [`request_json`] is.
 #[cfg(unix)]
-async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
+pub async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
     let mut request = to(method, path)?;
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
     send(daemon, request, what).await

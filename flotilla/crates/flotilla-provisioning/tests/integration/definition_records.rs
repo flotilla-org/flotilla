@@ -14,7 +14,7 @@ use flotilla_resources::{
 };
 use flotilla_store::{kind_ports::ApplyMeta, StoreQuery};
 use flotilla_store_testkit::PausedClock;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 
 const NS: &str = "flotilla";
 
@@ -397,8 +397,8 @@ async fn another_homes_definition_reads_as_that_homes_and_is_written_only_there(
     beta_reads.delete(NS, "WorkflowTemplate", "homed").await.expect("its home deletes it");
 }
 
-// Behaviour (#3108 item B): every watcher of the definitions on a daemon is woken by one shared
-// follower. Each watcher gets the tick for a write after it subscribed, and once every watcher has
+// Behaviour (#3108 item B): every watcher of one definition kind on a daemon is woken by one shared
+// follower, for that kind's writes alone. Each watcher gets the tick for a write after it subscribed, and once every watcher has
 // gone a new one is still woken.
 #[tokio::test(start_paused = true)]
 async fn watchers_of_the_definitions_share_one_follower_and_each_hears_a_write() {
@@ -431,6 +431,16 @@ async fn watchers_of_the_definitions_share_one_follower_and_each_hears_a_write()
     let mut later = changes().await.expect("a watcher after the others went");
     forges.apply(NS, meta("lab2", &DefinitionOrigin::Operator), forge("lab2")).await.expect("apply");
     tick(&mut later).await;
+
+    // Another kind's write wakes that kind's watchers alone.
+    let mut templates = KindRecords::<WorkflowTemplate>::changes(&*records).await.expect("templates watcher");
+    let template = flotilla_resources::workflow_template::single_agent_workflow_spec();
+    reads.keyed::<WorkflowTemplate>().apply(NS, meta("solo", &DefinitionOrigin::Operator), template).await.expect("apply");
+    tick(&mut templates).await;
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+    assert!(later.next().now_or_never().is_none(), "a template's write is no forge's");
 }
 
 // Behaviour: a later build at another home edits a grant so its selector names a list this build

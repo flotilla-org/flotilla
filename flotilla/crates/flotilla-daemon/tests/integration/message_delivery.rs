@@ -22,7 +22,7 @@ async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
     let agent = "stall_rate = 1.0\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
     let fleet = TestDaemon::builder().agent(agent).resync(RESYNC).start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a stalled crew", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     let turns = fleet.counts().turns_received;
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");
     let inbox = flotilla_resources::convoy::engine::seat_address(&project, &name, "coder").expect("the coder's seat");
@@ -80,7 +80,7 @@ pub(crate) fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
 /// Dispatches a coder that stalls at once, and waits for the stall: its convoy's name.
 async fn stalled_coder(fleet: &TestDaemon) -> String {
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a stalled crew", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     name
 }
 
@@ -303,4 +303,99 @@ async fn a_message_to_a_crew_whose_hooks_are_never_heard_is_typed_once_and_told_
     assert!(fleet.end_crew(&name, "coder"), "its launch ends");
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(told_of_held_turns(&fleet).await, 0, "nothing is held any more");
+}
+
+/// A Codex coder on a turn of ten minutes, with message `waiting` typed behind it, whose daemon is then
+/// restarted gracefully. It has no rollout, so its prompt hooks alone say what it takes up. Its change
+/// request stays open: the crew finishes its work in the turn that takes `waiting` up, and a convoy that
+/// landed then would withdraw a message still behind that turn (#5878). With its convoy, and its launch.
+async fn restarted_with_a_turn_waiting() -> (TestDaemon, String, String) {
+    let agent = "stall_rate = 1.0\nturn_delay_ms = 600_000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
+    let fleet = TestDaemon::builder().agent(agent).change_request("merge_after_ms = 86400000").resync(RESYNC).start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let session = fleet.wait_row("the crew at work", "agent_session", "", |row| crate::text(row, "activity") == "Working").await;
+    let launch = crate::text(&session, "resource.name").to_owned();
+    let (dir, stopped) = (fleet.config_dir(), fleet.stop().await);
+    crate::unreadable_records::ran_codex(&dir, &launch);
+    let fleet = stopped.start().await;
+    send_to_coder(&fleet, &name, "waiting").await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(fleet.counts().turns_received, 1, "it is typed behind the turn under way");
+    let fleet = fleet.restart().await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!received(&fleet, "waiting").await, "nothing shows it taken up");
+    (fleet, name, launch)
+}
+
+/// The launch that receives message `message`, however long its turn takes to come.
+async fn receiver(fleet: &TestDaemon, message: &str) -> String {
+    let ours = |row: &flotilla_protocol::table::Row| crate::text(row, "resource.name").ends_with(&format!("/message:{message}"));
+    for _ in 0..60 {
+        let row = fleet.rows("message", "").await.into_iter().find(ours).expect("the message");
+        if !crate::text(&row, "receiver_id").is_empty() {
+            return crate::text(&row, "receiver_id").to_owned();
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+    panic!("{message} is not received")
+}
+
+// Behaviour (#5496): a message waiting behind a turn as the daemon stops gracefully is not received by
+// that. Where its launch ends before taking it up, the next launch takes it up, once.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_at_a_graceful_stop_goes_to_the_next_launch_where_its_own_ends_without_it() {
+    let (fleet, name, launch) = restarted_with_a_turn_waiting().await;
+    assert!(fleet.end_crew(&name, "coder"), "its launch ends");
+    assert_ne!(receiver(&fleet, "waiting").await, launch);
+    assert_eq!(fleet.counts().turns_received, 2, "it is typed once to each launch");
+}
+
+// Behaviour (#5496): where its launch takes it up after the restart, it is typed once and received once,
+// and so is a message sent in between. Neither is typed again though it waits longer than a hold.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_at_a_graceful_stop_is_typed_once_and_received_as_it_is_taken_up() {
+    let (fleet, name, launch) = restarted_with_a_turn_waiting().await;
+    send_to_coder(&fleet, &name, "newer").await;
+    tokio::time::sleep(hold() + Duration::from_secs(60)).await;
+    assert!(!received(&fleet, "waiting").await && !received(&fleet, "newer").await);
+    assert_eq!(receiver(&fleet, "waiting").await, launch);
+    assert!(!received(&fleet, "newer").await, "each is received as it is taken up itself");
+    assert_eq!(receiver(&fleet, "newer").await, launch);
+    assert_eq!(fleet.counts().turns_received, 2, "each is typed once");
+}
+
+// Behaviour (#5496): the turn under way as the daemon starts again may be that of an earlier message, so
+// it does not confirm the one that waits behind it.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_behind_anothers_turn_at_a_graceful_stop_is_received_by_its_own_alone() {
+    let (fleet, name, launch) = restarted_with_a_turn_waiting().await;
+    send_to_coder(&fleet, &name, "newer").await;
+    assert_eq!(receiver(&fleet, "waiting").await, launch);
+    let fleet = fleet.restart().await;
+    tokio::time::sleep(hold() + Duration::from_secs(60)).await;
+    assert!(!received(&fleet, "newer").await, "nothing shows it taken up");
+    assert_eq!(receiver(&fleet, "newer").await, launch);
+    assert_eq!(fleet.counts().turns_received, 2, "each is typed once");
+}
+
+// Behaviour (#5496): the daemon that starts again cannot tell a turn its idle agent dropped from one that
+// waits, so it does not type it again there, however long it is held, and it is not received as that launch ends.
+#[tokio::test(start_paused = true)]
+async fn a_message_dropped_before_a_graceful_stop_is_not_typed_again_in_its_launch() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0\ndropped_turns = 1").resync(RESYNC).start().await;
+    let name = stalled_coder(&fleet).await;
+    let session = fleet.wait_row("the crew idle", "agent_session", "", |row| crate::text(row, "activity") == "Idle").await;
+    let (dir, stopped) = (fleet.config_dir(), fleet.stop().await);
+    crate::unreadable_records::ran_codex(&dir, crate::text(&session, "resource.name"));
+    let fleet = stopped.start().await;
+    let before = fleet.counts().turns_received;
+    send_to_coder(&fleet, &name, "dropped").await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let fleet = fleet.restart().await;
+    tokio::time::sleep(3 * hold()).await;
+    assert!(!received(&fleet, "dropped").await);
+    assert_eq!(fleet.counts().turns_received, before + 1, "it is not typed again");
+    assert!(fleet.end_crew(&name, "coder"), "its launch ends");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!received(&fleet, "dropped").await, "its launch never took it up");
 }

@@ -2,30 +2,23 @@
 
 ## Core commands
 
-Run these from `cleat/`, as CI does. The tree has one Cargo workspace at its root, so
-`--workspace` would cover every project in it; scope each command to cleat's packages:
+From the tree's root, as CI does:
 
 ```bash
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p cleat-protocol -p terminal-screen
-cargo build "${pkgs[@]}" --locked
-cargo fmt "${pkgs[@]}" --check
-cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
-cargo test "${pkgs[@]}" --locked
+buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"   # from the tree's root
+buck2 build //cleat:
+buck2/lint.py fmt
+buck2/lint.py clippy //cleat:
+buck2 test //cleat:
 ```
 
-CI's Linux Clippy and test jobs repeat the last two with `--features cleat/ghostty-vt`
-after preparing Ghostty; see `AGENTS.md` for those and the macOS and Windows jobs.
+`AGENTS.md` says what the targets cover, and the macOS and Windows jobs.
 
 ## Rust toolchain
 
-The tree's root `rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Run Cargo through rustup from
-this checkout to install the pinned toolchain and components automatically. GitHub
-and Forgejo CI use the same file. When updating it, run the commands above and
-require the platform CI jobs to pass. Rust build cache keys include the pin.
-
-If Clippy differs between a crew image and CI, check `rustup show active-toolchain`
-and `cargo clippy --version` first. An explicit `+toolchain`, `RUSTUP_TOOLCHAIN`,
-or a rustup directory override can take precedence over the file.
+The tree's root `rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Buck2 runs rustup's
+toolchain of that name. GitHub and Forgejo CI use the same file. When updating it, run the
+commands above and require the platform CI jobs to pass.
 
 ## Crew session environment
 
@@ -33,17 +26,17 @@ When testing from inside a Cleat session, isolate the tests from the enclosing
 session's routing metadata:
 
 ```bash
-env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR cargo test "${pkgs[@]}" --locked
+buck2 kill   # a running Buck daemon keeps the environment it started with
+env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test //cleat:
 ```
 
-An older enclosing daemon can otherwise cause attach tests to fail with
-`physical source daemon coordinate missing; restart the containing session with an upgraded daemon`.
+Otherwise a test's commands address the enclosing session's daemon and state root.
 This is inherited environment state, separate from the lifecycle failures below;
 the command still runs every test.
 
 ## Container lifecycle tests
 
-The unfiltered `cargo test "${pkgs[@]}" --locked` remains the CI gate. In crew
+The unfiltered `buck2 test //cleat:` remains the CI gate. In crew
 containers, PTY/session teardown and orphan reaping can differ from a normal
 runner: an exited process can remain a zombie if PID 1 does not reap it, and
 `kill(pid, 0)` still reports that PID as present. Allocating a PTY alone does not
@@ -51,15 +44,16 @@ provide an init process that reaps orphans.
 
 For Linux containers whose PID 1 does not reap orphans, install
 [Tini](https://github.com/krallin/tini#subreaping) (Debian/Ubuntu package `tini`)
-and wrap the entire Cargo invocation:
+and start Buck2's daemon, whose children the tests are, under it:
 
 ```bash
-tini -s -- env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR cargo test "${pkgs[@]}" --locked
+buck2 kill
+tini -s -- env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test //cleat:
 ```
 
 `-s` registers Tini with `PR_SET_CHILD_SUBREAPER` even when it is not PID 1.
-It adopts orphaned descendants and reaps them while Cargo runs, forwards signals,
-and returns Cargo's exit status. This requires Linux 3.4 or later and applies only
+It adopts orphaned descendants and reaps them while Buck runs, forwards signals,
+and returns Buck's exit status. This requires Linux 3.4 or later and applies only
 to descendants of this invocation; it cannot reap zombies already owned by PID 1
 or supply a missing PTY. Use this wrapper instead of excluding tests when orphan
 reaping is the problem. The crew image should ultimately provide a reaping init.
@@ -77,7 +71,7 @@ unchanged base while the unfiltered CI suites passed:
   historical failure should no longer require exclusion on the current base.
 
 Run the named test alone to inspect a recurrence, for example:
-`cargo test -p cleat --locked --test lifecycle daemon_provider_ffi_attach_roles_directory_and_close -- --exact --nocapture`.
+`buck2 run //cleat:cleat-test-lifecycle -- daemon_provider_ffi_attach_roles_directory_and_close --exact --nocapture`.
 If it fails, compare against the unchanged base in the same container. Only for a
 confirmed baseline/environment failure may a supplemental local run use
 `-- --skip daemon_provider_ffi_attach_roles_directory_and_close`; report the
@@ -87,7 +81,7 @@ orphan reaping when validating process teardown itself.
 
 ## Notes
 
-- Default builds use the Rust-only placeholder engine for testing. Prepare Ghostty with `./tools/prepare-ghostty-vt.sh` (or `tools\prepare-ghostty-vt.ps1` on Windows), then build and test with `--features ghostty-vt`.
+- Buck's `//cleat:cleat` is built with Ghostty. The `cleat--<variant>` targets without it use the Rust-only placeholder engine.
 
 ## Roadmap and issue triage
 

@@ -4,10 +4,10 @@ use flotilla_protocol::{
     result_set::{Readiness, ReadinessBlocker, ReadinessState},
     LifecycleReading,
 };
-use flotilla_resources::{checkout_records::CheckoutLaunch, lifecycle_reads::RecordChange};
+use flotilla_resources::lifecycle_reads::RecordChange;
 use flotilla_resources::{CrewWorkPhase, CrewWorkState, VesselPhase};
 
-use super::*;
+use super::{held_launches::HeldLaunch, *};
 
 impl Aggregator {
     pub(super) fn vessel_readiness(
@@ -17,7 +17,7 @@ impl Aggregator {
         work: Option<&WorkState>,
         crew: Option<&BTreeMap<String, CrewWorkState>>,
         host: &HostName,
-        checkouts: &HeldCheckouts,
+        checkouts: &HeldCheckouts<'_>,
     ) -> (Readiness, Option<String>) {
         let phase = work.map(|work| work.phase).unwrap_or(ResourceWorkPhase::Pending);
         if phase.is_terminal() {
@@ -74,7 +74,7 @@ impl Aggregator {
                     return (result, None);
                 }
             };
-            let at_vessel_home = |checkout: &CheckoutLaunch| checkout.home == vessel.launch.home;
+            let at_vessel_home = |checkout: &HeldLaunch| checkout.home() == vessel.launch.home;
             let mut checkout_refs: BTreeSet<String> = vessel.adopted_checkouts().map(|(_, checkout)| checkout.clone()).collect();
             checkout_refs
                 .extend(held.values().filter(|checkout| at_vessel_home(checkout)).map(|checkout| checkout.checkout_name().to_owned()));
@@ -83,7 +83,7 @@ impl Aggregator {
                     ResourceRef::new(api_version(Checkout::API_PATHS), Checkout::API_PATHS.kind, &convoy.namespace, name)
                         .on_host(host.clone())
                 };
-                let Some(checkout) = held.get(name).filter(|checkout| at_vessel_home(checkout)) else {
+                let Some(checkout) = held.get(name.as_str()).filter(|checkout| at_vessel_home(checkout)) else {
                     result.state = result.state.max(ReadinessState::Provisioning);
                     result.blockers.push(ReadinessBlocker {
                         resource: checkout_ref(),
@@ -92,18 +92,17 @@ impl Aggregator {
                     });
                     continue;
                 };
-                let Some((state, phase, reason)) = reading_blocker(&checkout.reading, "checkout is not ready") else {
+                let Some((reading, clone)) = checkout.unready() else { continue };
+                let Some((state, phase, reason)) = reading_blocker(reading, "checkout is not ready") else {
                     continue;
                 };
-                if let CheckoutSpec::Worktree(spec) = &checkout.spec {
+                if let Some(clone) = clone {
                     // The clone launch the checkout was made from, at the checkout's home (#3108). Clone
                     // is no resource kind, so it is referred to by its engine kind's name, in the
                     // checkout's API version.
-                    let clone_ref = || {
-                        ResourceRef::new(api_version(Checkout::API_PATHS), "Clone", &convoy.namespace, &spec.clone_ref)
-                            .on_host(host.clone())
-                    };
-                    match self.lifecycle_reads.clones().and_then(|clones| clones.get(&spec.clone_ref, Some(&checkout.home))) {
+                    let clone_ref =
+                        || ResourceRef::new(api_version(Checkout::API_PATHS), "Clone", &convoy.namespace, clone).on_host(host.clone());
+                    match self.lifecycle_reads.clones().and_then(|clones| clones.get(clone, Some(checkout.home()))) {
                         Ok(Some(clone)) => {
                             if let Some((state, phase, reason)) = reading_blocker(&clone.reading, "clone is not ready") {
                                 result.state = result.state.max(state);
@@ -171,17 +170,14 @@ pub(super) fn apply_readiness_event<T: Resource>(
             resources
                 .insert(repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance), source);
         }
-        ReadWatchEvent::Deleted(source) => {
-            resources.remove(&repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance));
-        }
-        ReadWatchEvent::DeletedByName { tombstone, provenance } => {
+        ReadWatchEvent::Deleted { tombstone, provenance } => {
             resources.remove(&repository_source_key(&tombstone.namespace, &tombstone.name, &provenance));
         }
     }
 }
 
 /// The checkouts the engine holds for one convoy, by checkout name, or why they could not be read.
-pub(super) type HeldCheckouts = Result<BTreeMap<String, CheckoutLaunch>, String>;
+pub(super) type HeldCheckouts<'a> = Result<BTreeMap<&'a str, &'a HeldLaunch>, String>;
 
 /// Waits for the engine's next checkout commit: what changed (a rescan where changes were
 /// missed), none once the changes end; never returns where none are followed.

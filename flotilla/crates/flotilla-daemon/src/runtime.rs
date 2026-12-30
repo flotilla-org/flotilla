@@ -96,11 +96,11 @@ use self::seed::{own_kinds, own_unreadable, past_unreadable, register_startup_re
 use self::state::ControllerRuntimeState;
 use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
-    spawn_convoy_ensure_reconciler_task, spawn_dispatch_reconciler_task, spawn_environment_orphan_sweep_task,
-    spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task, spawn_local_fulfilment_probe_task,
-    spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task, spawn_provisioned_environment_reconciliation_task,
-    spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot,
-    CheckoutArchiveSweep, PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
+    spawn_convoy_ensure_reconciler_task, spawn_environment_orphan_sweep_task, spawn_heartbeat_task_with_credentials,
+    spawn_host_description_projection_task, spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller,
+    spawn_periodic_task, spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
+    spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep, PeriodicTaskStart,
+    MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
@@ -356,6 +356,7 @@ impl DaemonRuntime {
             Arc::clone(&daemon.discovery_runtime().http),
             config.state_dir().as_path().to_path_buf(),
         ));
+        rigging_alloc::held::register(&credential_store);
         // `flotilla-work` sources mint on this host's relay install; without `[relay]` they are not held here.
         if let Some(relay) = &relay {
             credential_store.set_flotilla_work(relay.clone());
@@ -498,7 +499,12 @@ impl DaemonRuntime {
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
                 caller("artifact uploads"),
-                crate::artifact::run_upload_records(daemon.resource_reads().listed(), options.namespace.clone(), Arc::clone(&blob_store)),
+                crate::artifact::run_upload_records(
+                    daemon.artifact_records(),
+                    daemon.resource_reads().keyed(),
+                    options.namespace.clone(),
+                    Arc::clone(&blob_store),
+                ),
             )),
             tokio::spawn(attributed(
                 caller("artifact gc"),
@@ -657,7 +663,7 @@ impl DaemonRuntime {
             phase(
                 "set_operator_reconciler",
                 daemon.set_operator_reconciler(Arc::new(RuntimeOperatorReconciler {
-                    state: Arc::clone(&state),
+                    state: Arc::downgrade(&state),
                     manifests,
                     local_root: profile.host_id.clone(),
                     fleet: named_fleet.clone(),
@@ -798,7 +804,6 @@ impl StartupRestoration {
             daemon.finish_environment_adoption();
             return futures::future::pending::<Result<(), ResourceError>>().await;
         };
-        controller_tasks.push(AbortOnDropHandle::new(spawn_dispatch_reconciler_task(Arc::clone(daemon), options.namespace.clone())));
         controller_tasks.push(AbortOnDropHandle::new(spawn_convoy_ensure_reconciler_task(
             Arc::clone(state),
             options.namespace.clone(),
@@ -1534,6 +1539,8 @@ fn spawn_checkout_controller(
     tasks.push(tokio::spawn(attributed(caller("checkout rechecks"), checkouts::recheck_on_discovered_refresh(Arc::clone(state)))));
     let taken_up = state.environments_taken_up.subscribe();
     tasks.push(tokio::spawn(attributed(caller("checkout adoption waits"), checkouts::recheck_on_take_up(Arc::clone(state), taken_up))));
+    let returned = state.agents_returned.subscribe();
+    tasks.push(tokio::spawn(attributed(caller("checkout agent waits"), checkouts::recheck_on_take_up(Arc::clone(state), returned))));
     match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes)
         .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
     {
@@ -1603,7 +1610,13 @@ fn spawn_repository_controller(
             }
             let service = daemon.decided_store();
             let home = service.home().to_owned();
-            let policy = RepositoryPolicy::new(observer, daemon.repository_observations(), daemon.lifecycle_reads(), home.clone());
+            let policy = RepositoryPolicy::new(
+                observer,
+                daemon.repository_observations(),
+                daemon.default_branch_lookups(),
+                daemon.lifecycle_reads(),
+                home.clone(),
+            );
             let wakes = within(&reads, || {
                 repository_wakes(
                     daemon.discovered_checkouts(),
@@ -1648,13 +1661,13 @@ fn spawn_convoy_controller(
                 &namespace_string,
             )
             .with_attentions(daemon.attentions())
+            .with_lease_terms(surface.keyed(), Arc::clone(&daemon.discovery_runtime().capabilities))
             .with_forges(daemon.forge_records())
             .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
-                daemon.lifecycle_reads(),
-                surface.listed(),
-                surface.listed(),
+                surface.keyed(),
+                surface.keyed(),
                 &namespace_string,
             ));
             let home = Arc::clone(daemon.engine_convoys());
@@ -1954,8 +1967,10 @@ fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRea
 /// aboard its vessel: a session served by a feeder has no terminal to create it.
 fn feeder_sessions(daemon: &Arc<InProcessDaemon>) -> flotilla_provisioning::engine::feeders::SessionMaker {
     let sessions = Arc::clone(daemon.message_primitives().sessions());
-    let reads = daemon.lifecycle_reads();
+    // Weak: these reads hold the feeders' records, which hold this.
+    let reads = Arc::downgrade(&daemon.lifecycle_reads());
     Arc::new(move |launch, request| {
+        let reads = reads.upgrade().ok_or("the daemon has stopped")?;
         let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
         sessions.ensure_crew(launch, reads.as_ref(), Some(&request.vessel), &request.role, now)
     })

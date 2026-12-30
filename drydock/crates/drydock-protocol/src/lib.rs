@@ -410,6 +410,10 @@ pub struct Ports {
     /// [`Capabilities::carries`]: what makes the provider a parent.
     #[serde(default)]
     pub streams: bool,
+    /// Reads the journal of the provider's machine, for the environments that
+    /// run there.
+    #[serde(default)]
+    pub journal: bool,
 }
 /// One way a vendor offers to hear about its environments. The installation
 /// chooses which drydockd uses.
@@ -1291,6 +1295,21 @@ pub struct Resources {
     /// The exit code of its main process, once it has exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// The systemd unit it ran in, once its main process was killed and its
+    /// engine does not say why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed_unit: Option<String>,
+    /// The words of its machine's journal that systemd-oomd killed that unit,
+    /// as it does when the machine or a slice runs short of memory. Server
+    /// only, and absent where the journal says nothing or cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oomd_kill: Option<String>,
+}
+/// A systemd unit whose processes were killed, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EndedUnit {
+    pub unit: String,
+    pub at: Timestamp,
 }
 /// An environment in the vendor's own words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

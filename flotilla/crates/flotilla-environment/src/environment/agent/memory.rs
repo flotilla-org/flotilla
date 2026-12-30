@@ -2,7 +2,7 @@
 //! running commands and touching files on this machine as a vessel's agent
 //! would in its vessel. Drydock's own agent is tested where its client is.
 use super::client::*;
-use super::{AgentConnector, DirEntry, EntryKind, FileFollow, HostVesselAgent, VesselAgent};
+use super::{AgentConnector, DirEntry, EntryKind, FileFollow, HostVesselAgent, VesselAgent, VesselError};
 use async_trait::async_trait;
 use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use std::{
@@ -78,7 +78,7 @@ impl MemoryAgent {
 impl Agent {
     fn live(&self) -> io::Result<()> {
         match self.stopped.load(Ordering::SeqCst) {
-            true => Err(io::Error::new(io::ErrorKind::ConnectionRefused, "memory agent stopped")),
+            true => Err(io::Error::new(io::ErrorKind::ConnectionRefused, VesselError::Unanswered("memory agent stopped".into()))),
             false => Ok(()),
         }
     }
@@ -114,8 +114,8 @@ impl Drop for Agent {
 
 #[async_trait]
 impl AgentConnector for MemoryAgent {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
-        self.0.live().map_err(|error| error.to_string())?;
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
+        self.0.live()?;
         Ok(self.0.clone())
     }
 }
@@ -138,7 +138,7 @@ impl AgentLink for MemoryLink {
             }
         })
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "agent hello: memory agent stopped"))
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, VesselError::Unanswered("agent hello: memory agent stopped".into())))
     }
     fn tools_image(&self) -> Result<String, String> {
         Ok(TOOLS_IMAGE.into())
@@ -201,6 +201,10 @@ impl AgentClient for Agent {
         let (stdout, stderr, status) = self.run(exec, usize::MAX).await?;
         let events = [ExecEvent::Stdout(stdout), ExecEvent::Stderr(stderr), ExecEvent::Exit(status)];
         Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
+    }
+    async fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        self.live()?;
+        tokio::fs::read_link(path).await
     }
     async fn stat(&self, path: &Path) -> io::Result<EntryKind> {
         self.live()?;

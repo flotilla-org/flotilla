@@ -181,11 +181,11 @@ fn home_of(daemon: &TestDaemon, name: &str) -> String {
 }
 
 /// The project homed at `here` of the pair below.
-const OWN: &str = "own";
+pub(crate) const OWN: &str = "own";
 
 /// Two hosts, each following the other's log. Both declare project `fleet`, whose home is the
 /// first to have made it, `there`; [`OWN`] is `here`'s alone.
-async fn trusted_pair() -> (TestDaemon, TestDaemon) {
+pub(crate) async fn trusted_pair() -> (TestDaemon, TestDaemon) {
     let there = TestDaemon::builder().agent("stall_rate = 1.0").settings("host_name = \"there\"\n").tender(true).start().await;
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
@@ -247,7 +247,7 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let elder = started(&daemon, "elder").await;
-    daemon.wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == elder && convoy.phase == ConvoyPhase::Active).await;
+    daemon.wait_convoy_named(&elder, "the convoy under way", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Active).await;
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
     let mut build = later_build(&dir);
@@ -269,9 +269,7 @@ async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
     for name in [&elder, &other] {
-        daemon
-            .wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == name && convoy.phase == ConvoyPhase::Active)
-            .await;
+        daemon.wait_convoy_named(name, "the convoy under way", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Active).await;
     }
     assert_eq!(daemon.rows("crew", "").await.len(), 2);
     let dir = daemon.config_dir();

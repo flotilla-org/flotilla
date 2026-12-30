@@ -250,7 +250,8 @@ The flag is `--agent [capability=]adapter[:segment]...`, or
 `--agent [capability=]:model` for a model alone, and is repeatable, once per
 capability. Each segment after the harness is one its connector declares,
 recognised by its value: a model, or a session shape. `claude-code` runs `tui`
-(the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
+(the default) or `sdk`, `codex` runs `tui` or `app-server`, and `opencode` runs
+`acp` alone, on a model named with its provider (`opencode:opencode-go/kimi-k3`); so
 `claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
 segment left out takes the connector's default at launch. A shape other than
 `tui` runs the session as a conversation of the vessel's Fearnought server, and
@@ -258,7 +259,8 @@ admission refuses it on a placement whose vessels have no `fearnought`
 (`tool:fearnought`). A composed crew image gets it from the stdlib `fearnought`
 layer. A host's own host-direct kind is granted it while `fearnought` and both
 feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
-host's PATH; the fleet release installs `fearnought` alone. A vessel's server starts
+host's PATH; `opencode` needs `fearnought-acp-feeder` there too, whose absence
+fails its launch. The fleet release installs `fearnought` alone. A vessel's server starts
 before its first feeder and stops after its last, and the socket it serves
 conversations on is published to the account's Tender as
 `agent-view/fearnought` in the vessel's scope, for the
@@ -357,7 +359,8 @@ written in the shape older builds read.
 The draw checks accounts before the model:
 
 1. finds the accounts usable for this start: for each harness that declares
-   account access (Claude Code's `claude:subscription`), the credentials a
+   account access (Claude Code's `claude:subscription`, OpenCode's
+   `opencode:go`), the credentials a
    `CredentialGrant` grants the project and role, less any at a usage limit its
    harness reported that has not reset (on this host's records, or published by
    any host's metrics), and less any under the reserve (see [Account pace and
@@ -739,6 +742,18 @@ reboot clears and the next launch fills again (#4012):
   binding, chosen at admission from the `claude-oauth` credentials its grants
   authorize: the login user's own Claude login is not used, and a launch
   without a binding is refused with that reason.
+- OpenCode runs in its requester's bound home likewise, under `opencode`, with
+  the bound account's key in a file of the requester's material directory, which
+  its feeder reads. The key is an `agent-service-key` credential for the service
+  `opencode-go`:
+
+  ```yaml
+  consumer: { adapter: agent-service-key, service: opencode-go, account: someone@example.com }
+  ```
+
+  A launch without a binding is refused: no OpenCode login or key already on the
+  host is used. A cloud sandbox takes no OpenCode crew. Every host needs a build
+  that knows `agent-service-key` before one is declared.
 - Codex uses `<base>/agent-homes/<environment>/codex`, or a delivered Codex key's
   home. Workspace trust is seeded in that home's `config.toml`, and the host's
   existing Codex login (`auth.json`) is linked into it.
@@ -1108,7 +1123,7 @@ host has rolled. The `github-app` source, with `app_id_path` and
 ### Which credential reads a project's GitHub
 
 `flotillad` itself reads GitHub: default branches, change requests with their
-checks and reviews, issues, the dispatch board, and the check that a credential
+checks and reviews, issues, and the check that a credential
 is there before a convoy is admitted. One rule decides who makes each read:
 
 - **A project granted a `flotilla-work` credential** is read with a token minted
@@ -1172,7 +1187,7 @@ token_file = "~/.config/flotilla/ntfy-robert-token"
 ```
 
 `person` names the person as `person:<name>`. Their Messages are those waiting
-in a person role's inbox whose charter declares `principal:<name>` holds it, and
+in a person role's inbox whose charter declares `person:<name>` (or `principal:<name>`) holds it, and
 those in the fleet's `role:operator` inbox, which one person holds. The token file
 holds one ntfy publishing token for the topic and is read on each publish; keep
 it readable only by the daemon's account. It is never staged to crews.
@@ -1438,8 +1453,13 @@ Conversations aren't being saved on feta:
 
 The causes are a launch that recorded no harness home or version (and whose
 vessel does not say the version), a harness version whose log layout Flotilla
-has not recorded, a vessel whose agent cannot follow files, and a store that
-does not open the log or refuses a write. A crew whose harness has not yet named
+has not recorded, a vessel whose agent cannot follow files, a vessel that answers
+and cannot give the transcript, and a store that does not open the log or refuses
+a write. A store is named only when it failed. A vessel that does not answer, as
+while its drydock restarts, is not a cause: its log ships on once it answers, and
+the message about the vessel's agent covers one that stays away. A crew whose
+vessel is lost before its log was shipped to its end is told of once, in a message
+of its own that says up to when it was saved. A crew whose harness has not yet named
 its thread has no conversation and is not counted. The host has one
 message however many crews and causes there are: it is replaced as crews join
 and causes end, and a cause that is new on the host is told afresh, also to a
@@ -1546,6 +1566,131 @@ flotilla logs --host feta --since 2h --level warn --target flotilla_daemon::peer
 ```
 
 Output remains JSONL so it can be piped directly to `jq`.
+
+## What each operation allocates
+
+flotillad counts every allocation, all the time, for the tracing span it was made in:
+
+```bash
+flotilla allocations              # the 40 operations that allocated most since the daemon started
+flotilla allocations --top 200
+flotilla allocations --json       # every operation, with the bytes it freed as well
+```
+
+An operation is a span's name, with its `task` or `kind` where it has one (`periodic image
+inventory`), or the named scope whose engine reads are counted together (`replication follower`).
+Each row counts what the operation allocated itself, less the operations inside it, so the rows
+add up to the last one, the whole process. Two rows belong to no operation:
+
+- **outside any span** is counted directly. If it is large, a span is missing.
+- **in spans running now** is what is allocated and not given to an operation yet: that happens
+  each time a span is entered or left.
+
+**Most held** is the most one run of the operation held at once, of what it allocated itself and had
+not freed. It is what decides how much memory the allocator keeps, and it does not add up. A run
+that hands memory to another operation or thread counts it until the run ends, so this can read
+high. What a run still holds at its end passes to the operation it ran in. A named scope, which may
+be a loop as long as the daemon's life, starts over each time a thread enters it, and work outside
+any span each time it leaves one.
+
+`/metrics` has the same figures, to rank operations over a day:
+
+```promql
+topk(20, increase(flotilla_allocated_bytes_total[1d]))
+```
+
+`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total`,
+`flotilla_operation_runs_total` and `flotilla_operation_most_held_bytes` have the same `operation` label.
+
+An exported span carries `alloc.bytes` and `alloc.count`, with the spans under it, and
+`alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,
+so under `warn` most allocations count for the named scope around them.
+
+### What each part holds
+
+The parts that keep data say what they hold now, largest first:
+
+```bash
+flotilla memory          # each part's bytes, how many things it holds, and its share
+flotilla memory --json
+```
+
+The bytes are what the allocator gave each part, spare room included. What several parts share
+counts once, for the one that owns it. `unclaimed` is what the process holds less what every part
+claims, so the rows add up to the last one. It is below zero if the parts claim too much. A part
+that cannot say what it holds has no row, and is in `unclaimed`.
+
+`/metrics` has the same figures as `flotilla_held_bytes{part="..."}`, with `unclaimed` among the
+parts, and `flotilla_held_items{part="..."}`.
+
+### Which code allocates
+
+A recording says which lines of code allocated, and which still hold what they allocated:
+
+```bash
+flotilla allocations start               # record from now
+flotilla allocations stop -o heap.pb.gz  # end it and write the profile
+go tool pprof -http=: heap.pb.gz         # or open it at https://www.speedscope.app
+```
+
+`alloc_space` and `alloc_objects` are what was allocated during the recording; `inuse_space` and
+`inuse_objects` are what of it was not freed by the end. A stack is taken about once in every 512 KiB
+a thread allocates (`--every`), and the figures are estimates of the whole from those samples.
+
+A recording has only what is allocated after it starts. For what the daemon has held since its
+start, such as what it read from its store, start it already recording and take the profile later:
+
+```bash
+flotillad --record-allocations           # or --record-allocations=65536, for a stack every 64 KiB
+flotilla allocations stop -o heap.pb.gz
+```
+
+To read a recording without another tool, list its stacks, largest first. Each is cut down to
+flotilla's own functions, innermost first, and stacks that are then the same are one:
+
+```bash
+flotilla allocations show heap.pb.gz              # what was still held at the end
+flotilla allocations show heap.pb.gz --allocated  # all that was allocated
+```
+
+SQLite and other C libraries allocate past Rust's allocator, so they are in no recording. The
+recording's own tables, up to about 60 MB and resident as they fill, are not in it either, though
+`flotilla_heap_in_use_bytes` has them.
+
+The daemon records addresses and holds no line tables. `stop` names them on the machine it runs
+on, from the daemon's own program: functions, and no lines. For lines, and for a daemon on another
+machine, give it the whole program of the daemon's build, which must have the same build id. Calls in
+a library are named only where this machine has the same build of it.
+
+```bash
+flotilla allocations stop -o heap.pb.gz --symbols ./flotillad
+```
+
+A Linux fleet build keeps its own for 30 days, as the artifact
+`flotillad-symbols-linux-x86_64-gnu2.36` of the run that built the candidate. A Darwin build
+keeps none, so its profiles name functions.
+
+### What a store holds with nothing running
+
+To tell what flotillad holds for its records from what running leaves, load a copy of a host's state
+directory and start nothing:
+
+```bash
+flotillad store file STATE/engine.sqlite --copy-to COPY/engine.sqlite
+flotillad --load-only COPY --record-allocations=4096   # prints the socket it serves
+flotilla --socket SOCKET memory
+flotilla --socket SOCKET allocations stop -o heap.pb.gz
+```
+
+It is composed as a running daemon is and serves the same reads, such as `flotilla table`. It runs
+no command, reaches no host, reads no configuration or credentials, and writes nothing to the copy:
+a command that would answers that this daemon only loads. SQLite may leave its index
+(`engine.sqlite-shm`) and an empty log beside the store. A directory that a running flotillad has
+open is refused, and so is an earlier build's store, which a start would move.
+
+The store says whose it is by the one home it never heard from another host. Where that is not
+clear, name the home with `--home`. Copy the directory that holds `host-id` too, and the host's own
+Host record is read as its own.
 
 ## Resource manifests
 
@@ -1957,12 +2102,21 @@ cannot be reached, as while it restarts, is reached again after the same backoff
 client keeps its seat meanwhile, so a fleet roll does not end the viewer. While this host's
 Tender has no available Binding of the terminal the viewer waits, and after five seconds says what
 it waits for and as much of why as that Tender tells: whether this host publishes the terminal
-itself, or why its Binding is unavailable. `flotilla host list` shows what the host that runs the
+itself, or why its Binding is unavailable. It waits the same way while nothing answers at an
+available Binding: flotillad forwards the terminals of vessels, so they go with it as it restarts,
+and the viewer opens the terminal again as soon as it is forwarded. `flotilla host list` shows what the host that runs the
 terminal reports. When the session
 ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
 waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
 any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or
 waiting; this is how a convoy start's attach learns its work failed.
+
+The viewer ends when it is told to, whether it is starting, waiting or connected: by `SIGTERM`,
+`SIGHUP`, `SIGINT` or `SIGQUIT`, whose effect its exit then shows, or by its input closing (exit 1),
+as when its terminal goes away. It ends its client first, and leaves the terminal as it found it. What
+was piped in before a pipe closed is the client's: the viewer waits to open one for it, and ends as the
+client reads to its end. A tool a convoy runs opens as its crew does, by its role or the session name
+the convoy shows.
 
 `--json` prints the facet selected without viewing it: `{address, recipe, endpoint}`, the
 endpoint's fields as the `terminal_session` table describes them. A refusal prints its `message`

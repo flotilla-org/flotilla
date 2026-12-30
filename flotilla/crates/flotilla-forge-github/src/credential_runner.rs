@@ -3,11 +3,11 @@
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use flotilla_provider_runtime::{ChannelLabel, CommandAttempt, CommandOutput, CommandRunner};
+use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 
 use crate::{
     forge_budget::{gh_method, BudgetAttempt, ForgeBudgets},
-    github::{parse_gh_api_response, response_header},
+    reply::ReplyFacts,
 };
 
 /// Where a credential's read tokens come from. An error names the credential and never holds a token.
@@ -42,9 +42,9 @@ impl CredentialRunner {
 
     /// What a failed read adds to gh's own report: whose read it was, and the permission GitHub
     /// says the endpoint needs where that is why it refused.
-    fn failure(&self, output: &CommandOutput) -> String {
-        let missing = (parse_gh_api_response(&output.stdout).status == 403)
-            .then(|| response_header(&output.stdout, "x-accepted-github-permissions"))
+    fn failure(&self, reply: &ReplyFacts, output: &CommandOutput) -> String {
+        let missing = (reply.status == 403)
+            .then(|| reply.header("x-accepted-github-permissions"))
             .flatten()
             .filter(|_| output.stdout.contains("Resource not accessible by integration"))
             .map(|permissions| format!("; GitHub requires `{permissions}`"))
@@ -90,18 +90,18 @@ impl CommandRunner for CredentialRunner {
             ));
         }
         let token = self.tokens.token().await?;
-        let attempt = Box::new(BudgetAttempt::new(&self.budgets, &self.identity, cmd, args));
+        let attempt = BudgetAttempt::new(&self.budgets, &self.identity, cmd, args);
         let result = self.inner.run_output_with_env(cmd, args, cwd, label, &[("GH_TOKEN", &token)]).await;
-        match &result {
-            Ok(output) => attempt.finish(&output.stdout, output.success()),
-            Err(error) => attempt.finish(error, false),
-        }
+        let reply = match &result {
+            Ok(output) => attempt.settle(&output.stdout, output.success()),
+            Err(error) => attempt.settle(error, false),
+        };
         let mut output = result.map_err(|error| format!("{error} (read with {})", self.identity))?;
         if !output.success() {
-            if parse_gh_api_response(&output.stdout).status == 401 || output.stderr.contains("HTTP 401") {
+            if reply.status == 401 || output.stderr.contains("HTTP 401") {
                 self.tokens.rejected(&token).await;
             }
-            output.stderr = self.failure(&output);
+            output.stderr = self.failure(&reply, &output);
         }
         Ok(output)
     }

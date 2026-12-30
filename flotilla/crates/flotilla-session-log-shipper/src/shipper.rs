@@ -10,10 +10,11 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
+use tracing::{Instrument, Span};
 
 use crate::{
     source::ByteSource,
-    stream::{ShipError, Stream},
+    stream::{FailedAt, ShipError, Stream},
 };
 
 /// When chunks are written: once `chunk_bytes` are waiting, once `flush_interval` has passed
@@ -40,6 +41,19 @@ impl Default for Settings {
     }
 }
 
+/// Why a stream is not shipping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub at: FailedAt,
+    pub said: String,
+}
+
+impl From<&ShipError> for Failure {
+    fn from(error: &ShipError) -> Self {
+        Self { at: error.at(), said: error.to_string() }
+    }
+}
+
 /// How a stream's shipping stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -52,8 +66,10 @@ pub struct Progress {
     /// When a flush last completed.
     pub flushed_at: Option<SystemTime>,
     /// Why the last flush or close failed, or the transcript was last unreadable; none once a
-    /// flush succeeds.
-    pub error: Option<String>,
+    /// flush succeeds, or an unreadable transcript is read again with nothing left to ship.
+    pub failure: Option<Failure>,
+    /// How many bytes of the transcript, as last read, no confirmed flush has shipped.
+    pub unshipped: u64,
     /// This launch closed its generation.
     pub closed: bool,
 }
@@ -75,8 +91,8 @@ impl Progress {
     fn record(&mut self, stream: &Stream, failed: Option<&ShipError>, now: SystemTime) {
         self.update(stream);
         match failed {
-            None => (self.flushed_at, self.error) = (Some(now), None),
-            Some(error) => self.error = Some(error.to_string()),
+            None => (self.flushed_at, self.failure, self.unshipped) = (Some(now), None, 0),
+            Some(error) => self.failure = Some(error.into()),
         }
     }
 }
@@ -90,15 +106,18 @@ enum Command {
 /// stopping does: the next [`Stream::open`] for the same launch carries on where the store ends.
 pub struct Shipping {
     commands: mpsc::Sender<Command>,
+    source: Arc<dyn ByteSource>,
     task: JoinHandle<()>,
     progress: watch::Receiver<Progress>,
 }
 
-/// Ships `stream` from `source` until [`Shipping::close`] or the handle is dropped.
+/// Ships `stream` from `source` until [`Shipping::close`] or the handle is dropped, in the span current
+/// here: what it allocates counts for the operation that ships it.
 pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings) -> Shipping {
     let (commands, mut received) = mpsc::channel(4);
     let (progress, watched) = watch::channel(Progress::of(&stream));
-    let task = tokio::spawn(async move {
+    let handle = Arc::clone(&source);
+    let shipping = async move {
         let mut flushed = Instant::now();
         let mut turn_ended = false;
         let mut poll = tokio::time::interval(settings.poll_interval);
@@ -128,17 +147,33 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                     let due = match source.transcript().await {
                         Ok(Some(file)) => {
                             let pending = stream.pending(&file);
-                            pending >= settings.chunk_bytes as u64
-                                || (pending > 0 && (turn_ended || flushed.elapsed() >= settings.flush_interval))
-                        }
-                        Ok(None) => false,
-                        Err(error) => {
-                            let error = ShipError::Source(error).to_string();
+                            let mut unread = false;
                             progress.send_if_modified(|progress| {
-                                let changed = progress.error.as_ref() != Some(&error);
+                                unread = progress.failure.as_ref().is_some_and(|failure| failure.at == FailedAt::Transcript);
+                                let recovered = unread && pending == 0;
+                                if recovered {
+                                    progress.failure = None;
+                                }
+                                std::mem::replace(&mut progress.unshipped, pending) != pending || recovered
+                            });
+                            pending >= settings.chunk_bytes as u64
+                                || (pending > 0 && (unread || turn_ended || flushed.elapsed() >= settings.flush_interval))
+                        }
+                        Ok(None) => {
+                            // Read again, and there is nothing to ship.
+                            progress.send_if_modified(|progress| {
+                                let unread = progress.failure.take_if(|failure| failure.at == FailedAt::Transcript).is_some();
+                                std::mem::take(&mut progress.unshipped) > 0 || unread
+                            });
+                            false
+                        }
+                        Err(error) => {
+                            let failure = Failure::from(&ShipError::Source(error));
+                            progress.send_if_modified(|progress| {
+                                let changed = progress.failure.as_ref() != Some(&failure);
                                 if changed {
-                                    tracing::warn!(stream = %stream.key().prefix(), %error, "session log: transcript unreadable");
-                                    progress.error = Some(error);
+                                    tracing::warn!(stream = %stream.key().prefix(), error = %failure.said, "session log: transcript unreadable");
+                                    progress.failure = Some(failure);
                                 }
                                 changed
                             });
@@ -157,14 +192,20 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                 }
             }
         }
-    });
-    Shipping { commands, task, progress: watched }
+    };
+    let task = tokio::spawn(shipping.instrument(Span::current()));
+    Shipping { commands, source: handle, task, progress: watched }
 }
 
 impl Shipping {
     /// How the stream's shipping stands, kept current until after it closes.
     pub fn progress(&self) -> watch::Receiver<Progress> {
         self.progress.clone()
+    }
+
+    /// The stream's session did something, as at a turn's start: see [`ByteSource::acted`].
+    pub fn acted(&self) {
+        self.source.acted();
     }
 
     /// Ships every finished line now, as at a turn's end.
@@ -176,6 +217,7 @@ impl Shipping {
 
     /// Ships every finished line and closes this launch's generation, then stops.
     pub async fn close(self) -> Result<(), ShipError> {
+        self.acted();
         let (reply, answer) = oneshot::channel();
         self.commands.send(Command::Close(reply)).await.map_err(|_| ShipError::Stopped)?;
         let result = answer.await.map_err(|_| ShipError::Stopped)?;

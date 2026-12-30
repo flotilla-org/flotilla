@@ -169,12 +169,40 @@ enum WaterPass {
     Refraction(f32),
 }
 
+#[derive(Clone, Copy)]
+struct WaterPlane {
+    level: f32,
+    crest: f32,
+    shallow: bool,
+}
+
+impl WaterPlane {
+    fn from_mesh(mesh: &Mesh) -> Self {
+        match mesh.shallow {
+            Some(p) => Self {
+                level: p.level,
+                crest: p.crest,
+                shallow: true,
+            },
+            None => Self {
+                level: 0.,
+                crest: mesh.refraction_crest,
+                shallow: false,
+            },
+        }
+    }
+
+    fn uniform(self) -> [f32; 4] {
+        [self.level, self.crest, u32::from(self.shallow) as f32, 0.]
+    }
+}
+
 impl WaterPass {
-    fn for_step(step: plan::Step, surface: Option<crate::ShallowWater>) -> Self {
-        let level = surface.map_or(0., |s| s.level);
+    fn for_step(step: plan::Step, surface: WaterPlane) -> Self {
+        let level = surface.level;
         match step {
             plan::Step::Reflection => Self::Reflection(level),
-            plan::Step::Refraction => Self::Refraction(level + surface.map_or(0., |s| s.crest)),
+            plan::Step::Refraction => Self::Refraction(level + surface.crest),
             _ => Self::Direct,
         }
     }
@@ -216,16 +244,38 @@ impl Bounds {
 }
 
 #[test]
+fn ordinary_crests_expand_refraction_without_switching_to_shallow_shading() {
+    let mut mesh = Mesh::default();
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [0.; 4]);
+    mesh.set_refraction_crest(0.12);
+    let plane = WaterPlane::from_mesh(&mesh);
+    assert_eq!(plane.uniform(), [0., 0.12, 0., 0.]);
+    let bed = WaterPass::for_step(plan::Step::Refraction, plane);
+    let plank = Bounds {
+        lo: Vec3::splat(0.056),
+        hi: Vec3::splat(0.068),
+    };
+    assert!(plank.visible(Vec3::ZERO, None, bed));
+    assert!(!plank.visible(Vec3::Y * 0.07, None, bed));
+    mesh.shallow = Some(crate::ShallowWater {
+        level: 1.,
+        crest: 0.01,
+    });
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [1., 0.01, 1., 0.]);
+}
+
+#[test]
 fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
     let body = Bounds {
         lo: Vec3::new(-1., -0.1, 0.2),
         hi: Vec3::new(1., 0.1, 0.5),
     };
     let view = Some(glam::Mat4::IDENTITY);
-    let plane = Some(crate::ShallowWater {
+    let plane = WaterPlane {
+        shallow: true,
         level: 0.60,
         crest: 0.016,
-    });
+    };
     let mirror = WaterPass::for_step(plan::Step::Reflection, plane);
     let bed = WaterPass::for_step(plan::Step::Refraction, plane);
     assert!(body.visible(Vec3::Y * 0.6, view, mirror));
@@ -323,13 +373,14 @@ impl StaticGeometry {
 #[derive(Clone, Copy)]
 struct Prepared {
     shadow: Option<ShadowVolume>,
-    shallow: Option<crate::ShallowWater>,
+    plane: WaterPlane,
     scene_lighting: SceneLighting,
     rings: [[f32; 4]; 4],
     study: Option<crate::Study>,
     end: u32,
     water: [u32; 2],
     needs_water: bool,
+    water_bounds: Option<Bounds>,
     instances: u32,
     alternate_stations: bool,
     posed: [u32; 2],
@@ -568,6 +619,7 @@ pub struct Renderer {
     host_halo: bool,
     composite: Option<composite::Composite>,
     water_filter: bool,
+    visible_water: bool,
     contour: bool,
     visibility: visibility::Visibility,
     submitted: [u64; 2],
@@ -836,6 +888,11 @@ impl Renderer {
         self.control_calls
     }
 
+    /// Enable conservative per-lens planar culling from the next full preparation.
+    pub fn set_water_visibility(&mut self, enabled: bool) {
+        self.visible_water = enabled;
+    }
+
     pub fn set_budget(&mut self, device: &Device, queue: &Queue, hz: Option<u32>) -> bool {
         self.adaptive = hz.filter(|v| (15..=240).contains(v)).and_then(|hz| {
             adaptive::Adaptive::new(device, queue, hz, self.meter_only, self.trace_budget)
@@ -914,6 +971,11 @@ impl Renderer {
     /// Full scene renders saved by reusing an existing HDR attachment.
     pub fn resolved_reuses(&self) -> u64 {
         self.resolved_reuses
+    }
+
+    /// Prepare independent waveform banks while the scene is still offscreen.
+    pub fn warm_rails(&mut self, d: &Device, course: crate::Course) {
+        self.builtins.rails.warm(d, course);
     }
 
     pub fn matter(
@@ -1333,6 +1395,7 @@ impl Renderer {
             composite: None,
             contour: options.contour,
             water_filter: options.water_filter,
+            visible_water: false,
             visibility: Default::default(),
             submitted: [0; 2],
             control_calls: 0,
@@ -1780,9 +1843,10 @@ impl Renderer {
         self.prepare_assemblies(d, q, e, mesh);
         self.prepare_lighting(d, q, mesh);
         self.prepare_pairs(d, q, mesh);
+        let needs_water = self.needs_water(mesh);
         let frame = Prepared {
             shadow,
-            shallow: mesh.shallow,
+            plane: WaterPlane::from_mesh(mesh),
             scene_lighting: SceneLighting {
                 strips: mesh.lights.len() as u32,
                 fill: u32::from(mesh.lights.iter().any(|l| l.radiance[3] > 0.)),
@@ -1793,7 +1857,12 @@ impl Renderer {
             study: mesh.study,
             end: mesh.indices.len() as u32,
             water: [mesh.water_indices.start, mesh.water_indices.end],
-            needs_water: self.needs_water(mesh),
+            needs_water,
+            water_bounds: if self.visible_water && needs_water {
+                plan::water_bounds(mesh, lighting.bend)
+            } else {
+                None
+            },
             instances: mesh.placements.len() as u32,
             alternate_stations: mesh.alternate_stations,
             posed: [mesh.posed.start, mesh.posed.end],
@@ -1833,6 +1902,7 @@ impl Renderer {
                 && self.parts.empty()
         );
         encode(&self.vertices);
+        frame.water_bounds = None;
         frame.sun.time = seconds;
         self.invalidate_resolves();
         self.shadows.invalidate();
@@ -1868,6 +1938,7 @@ impl Renderer {
     fn write_vertices(&mut self, q: &Queue, first: usize, changed: &[crate::Vertex]) {
         if !changed.is_empty() {
             self.rigid_active = false;
+            self.prepared.as_mut().unwrap().water_bounds = None;
             // A partial update can introduce water. Only a full preparation
             // can establish that the remaining vertices are dry again.
             if !self.prepared.as_ref().unwrap().needs_water
@@ -2018,13 +2089,14 @@ impl Renderer {
             || viewport.is_some_and(|(origin, _)| origin != [0, 0]);
         let Prepared {
             shadow,
-            shallow,
+            plane,
             scene_lighting,
             rings,
             study,
             end,
             water,
             needs_water,
+            water_bounds,
             instances,
             alternate_stations,
             posed,
@@ -2090,6 +2162,16 @@ impl Renderer {
             _ if reverse => crate::roll_projection(depth::projection(camera, aspect), aspect, roll),
             _ => camera.matrix_with_roll(aspect, roll),
         };
+        // Unknown contributors and GPU-controlled camera transforms keep
+        // the complete capture plan. The full clip includes any cropped lens.
+        let needs_water = needs_water
+            && (anchor.is_some()
+                || !view.is_finite()
+                || water_bounds.is_none_or(|bounds| {
+                    bounds.visible(Vec3::ZERO, Some(view), WaterPass::Direct)
+                })
+                || self.builtins.active().any(|l| l.may_sample_water())
+                || layers.iter().any(|l| l.may_sample_water()));
         let finish = self.finishes[slot];
         let sun = lighting.direction;
         let center = if lighting.shaft[3] > 0. {
@@ -2121,7 +2203,7 @@ impl Renderer {
             downwelling: self.medium.rows()[0],
             light_colors: [colors.direct, colors.ground, colors.sky, colors.rim]
                 .map(|[r, g, b]| [r, g, b, 0.]),
-            water_plane: shallow.map_or([0.; 4], |p| [p.level, p.crest, 1., 0.]),
+            water_plane: plane.uniform(),
             scene_lighting,
             rings,
             centers: self.pair.centers,
@@ -2260,6 +2342,22 @@ impl Renderer {
             let x = ((w - sw) / 2).saturating_sub(margin);
             let y = ((h - sh) / 2).saturating_sub(margin);
             [x, y, w - 2 * x, h - 2 * y]
+        };
+        let coverage = if primary
+            && role == ViewRole::Primary
+            && output == [w, h]
+            && study.is_none()
+            && viewport.is_none()
+            && aperture.is_none()
+            && anchor.is_none()
+            && resolving == 0
+        {
+            self.composite
+                .as_ref()
+                .and_then(|slot| slot.region(w, h))
+                .unwrap_or(coverage)
+        } else {
+            coverage
         };
         let key = Resolve::new(
             uniform,
@@ -2468,6 +2566,7 @@ impl Renderer {
                 ),
             };
             if step == Step::Develop
+                && role == ViewRole::Primary
                 && viewport.is_none()
                 && aperture.is_none()
                 && anchor.is_none()
@@ -2475,7 +2574,7 @@ impl Renderer {
                 && self
                     .composite
                     .as_mut()
-                    .is_some_and(|c| c.capture(e, &self.frame, &developed.develop))
+                    .is_some_and(|c| c.capture(e, &self.frame, developed))
             {
                 continue;
             }
@@ -2609,7 +2708,7 @@ impl Renderer {
             let clip = pass_clip.filter(|_| fixed);
             let mirror = step == Step::Reflection;
             let submerged = step == Step::Refraction;
-            let water_pass = WaterPass::for_step(step, shallow);
+            let water_pass = WaterPass::for_step(step, plane);
             let visible = |i: u32| {
                 if station.is_some_and(|selected| selected != i) {
                     return false;
@@ -2780,7 +2879,7 @@ impl Renderer {
             if draw_water {
                 if let Some(lake) = &self.lake {
                     #[cfg(feature = "lakeside-shaders")]
-                    let specialize = lake.uniform_lake && shallow.is_some();
+                    let specialize = lake.uniform_lake && plane.shallow;
                     #[cfg(feature = "lakeside-shaders")]
                     if specialize {
                         r.set_pipeline(self.lake_surface.lens(reversed));

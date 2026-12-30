@@ -85,22 +85,21 @@ pub fn changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange>
 }
 
 fn vessel(reads: &dyn LifecycleReads, name: &str) -> Result<CrewChange, String> {
-    let convoy = reads.vessels()?.find(name)?.map(|launch| launch.convoy);
+    let convoy = reads.vessels()?.convoy_of(name)?;
     Ok(CrewChange::Vessel { vessel: name.to_owned(), convoy })
 }
 
 fn session(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, String> {
     let session = launched(launch).to_owned();
     // A session's name is of one vessel launch at every home holding it.
-    let vessels: BTreeSet<String> =
-        crew_sessions::launches_named(reads, launch)?.iter().filter_map(|launch| launch.vessel().map(str::to_owned)).collect();
+    let vessels = crew_sessions::vessels_of(reads, launch)?;
     if vessels.is_empty() {
         return Ok(vec![CrewChange::Session { session, vessel: None, convoy: None }]);
     }
     vessels
         .into_iter()
         .map(|vessel| {
-            let convoy = reads.vessels()?.find(&vessel)?.map(|launch| launch.convoy);
+            let convoy = reads.vessels()?.convoy_of(&vessel)?;
             Ok(CrewChange::Session { session: session.clone(), vessel: Some(vessel), convoy })
         })
         .collect()
@@ -108,7 +107,7 @@ fn session(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, 
 
 /// An environment's change: of the vessel it is held for, and of every session in it.
 fn environment(reads: &dyn LifecycleReads, name: &str) -> Result<Vec<CrewChange>, String> {
-    let held_for = reads.environments()?.find(name)?.and_then(|environment| environment.vessel);
+    let held_for = reads.environments()?.vessel_of(name)?;
     let mut changed: BTreeSet<CrewChange> = held_for.map(|name| vessel(reads, &name)).transpose()?.into_iter().collect();
     for launch in crew_sessions::launches_in(reads, name)? {
         changed.extend(session(reads, launch.name())?);

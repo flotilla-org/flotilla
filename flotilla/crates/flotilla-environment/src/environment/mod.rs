@@ -14,13 +14,16 @@ pub mod host_direct;
 mod host_files;
 pub mod image;
 pub mod image_dockerfile;
+mod image_failure;
 pub mod power;
 pub mod registry_auth;
 pub mod registry_client;
 pub mod runner;
+mod vessel_error;
 pub mod vessel_ops;
 pub use image::{ImageBuildService, LocalImageCache, OwnedBuilderSettings};
 pub use registry_auth::RegistryAuth;
+pub use vessel_error::VesselError;
 
 #[cfg(test)]
 mod contract_tests;
@@ -38,7 +41,7 @@ use async_trait::async_trait;
 use flotilla_protocol::{DaemonHostPath, EnvironmentId, ExecutionEnvironmentPath, ImageId};
 use serde::{Deserialize, Serialize};
 
-use flotilla_provider_runtime::CommandRunner;
+use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_resources::PinUnpack;
 
 /// Options for creating a new provisioned environment.
@@ -131,11 +134,11 @@ impl EnvironmentTool {
 /// The source is deliberately described as a host path rather than as a bind
 /// mount. Bind mounting is one provider's delivery strategy, not the contract.
 /// Generation tools deliver stable real directories for `tools`, `bin`, `lib`,
-/// and `share/terminfo`, mounted/copied to the matching `/opt/flotilla` children.
+/// and `share/terminfo` to the matching `/opt/flotilla` children.
 /// Relative links from the latter three follow `tools/current`, which selects
-/// `tools/<identity>`. Preserve these links and expose atomic replacement to
-/// running vessels: Docker binds the real directories; k8s populates a shared
-/// volume; sandboxes upload a generation before replacing the current link.
+/// `tools/<version>`. Preserve these links and expose atomic replacement to
+/// running vessels: Docker mounts the real directories read-only; elsewhere the
+/// vessel's agent is sent a version before the `current` link is replaced.
 /// ReadOnly describes guest access; the provider owns and rewrites the source.
 /// Do not mount resolved generation children (they pin the vessel), or the whole
 /// `/opt/flotilla` parent (it would hide image-owned harnesses).
@@ -321,81 +324,85 @@ pub type FileFollow = futures::stream::BoxStream<'static, std::io::Result<Vec<u8
 /// genuinely commands.
 #[async_trait]
 pub trait VesselAgent: Send + Sync {
-    async fn ready(&self) -> Result<(), String>;
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String>;
+    async fn ready(&self) -> Result<(), VesselError>;
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError>;
     /// A standing local socket reaching the Cleat daemon `daemon` (its name, not a generation) at `guest`,
     /// for publishing through Tender (#4401). It may not answer yet; Tender probes it.
-    async fn cleat_socket(&self, daemon: &str, guest: &Path) -> Result<PathBuf, String> {
+    async fn cleat_socket(&self, daemon: &str, guest: &Path) -> Result<PathBuf, VesselError> {
         let _ = daemon;
         self.forward_socket(guest).await
     }
     /// A standing local socket reaching the conversations of the vessel's Fearnought server at
     /// `guest`, for its publication through Tender. It may not answer yet.
-    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.forward_socket(guest).await
     }
     /// A standing local socket reaching the control socket `guest` of the vessel's Fearnought
     /// server, for this machine's daemon alone: it is never published. It may not answer yet.
-    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String>;
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError>;
     /// Serve the socket `guest` in the vessel, and loopback `tcp` there when given,
     /// carrying each connection to the controller's Unix socket `controller`: the
     /// reverse of [`Self::forward_socket`].
-    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
+    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), VesselError> {
         let _ = (tcp, controller);
-        Err(format!("this vessel agent cannot serve {} from the controller", guest.display()))
+        Err(format!("this vessel agent cannot serve {} from the controller", guest.display()).into())
     }
     /// Serve the controller's Unix socket `controller` inside the vessel to clients that speak only
     /// HTTP over TCP, such as Claude Code's hooks, answering the origin they reach it at; `None`
     /// for a vessel with no network of its own to serve it on. Idempotent.
-    async fn serve_controller_http(&self, controller: &Path) -> Result<Option<String>, String> {
+    async fn serve_controller_http(&self, controller: &Path) -> Result<Option<String>, VesselError> {
         self.forward_controller_socket(Path::new(CONTAINED_DAEMON_FORWARD_SOCKET), Some(CONTAINED_DAEMON_FORWARD_TCP), controller).await?;
         Ok(Some(format!("http://{CONTAINED_DAEMON_FORWARD_TCP}")))
     }
     /// Add `environment` to what every command in the vessel runs with, over
     /// what its provider configured there.
-    async fn extend_environment(&self, environment: std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: std::collections::BTreeMap<String, String>) -> Result<(), VesselError> {
         let _ = environment;
         Err("this vessel agent cannot configure its environment".into())
     }
     /// Run commands in the vessel, through the agent.
     fn commands(&self) -> Arc<dyn CommandRunner>;
+    /// Run `program` in the vessel to its end. However it ended is its answer.
+    async fn run_command(&self, program: &str, args: &[&str]) -> Result<CommandOutput, VesselError> {
+        Ok(self.commands().run_output(program, args, Path::new("/"), &ChannelLabel::Default).await?)
+    }
     /// The base under which this vessel's writable state lives: the contained
     /// base in a container, the host runner's base on a shared host. On a host it
     /// may be a tmpfs, so it holds only what the next launch delivers again.
-    async fn writable_base(&self) -> Result<PathBuf, String>;
+    async fn writable_base(&self) -> Result<PathBuf, VesselError>;
     /// The durable base harness homes live under (#4012), never a tmpfs: see
     /// [`runner::home_base`].
-    async fn home_base(&self) -> Result<PathBuf, String> {
-        runner::home_base(&*self.commands()).await
+    async fn home_base(&self) -> Result<PathBuf, VesselError> {
+        Ok(runner::home_base(&*self.commands()).await?)
     }
     /// What is at `path`, or `None` when nothing is.
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String>;
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError>;
     /// Create the directory `path`, and any missing parents with the agent's default
     /// directory mode, leaving `path` with exactly `mode`. Existing contents are kept;
     /// anything but a directory at `path`, a symbolic link included, is refused.
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String>;
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError>;
     /// Make `path` a directory the vessel's user owns, wherever it is and whatever the vessel's
     /// image holds: missing parents are made, and an existing directory keeps its contents and
     /// mode. On a filesystem the vessel shares with its host, as here, what exists is the host's
     /// and is left as it is.
-    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+    async fn own_dir(&self, path: &Path) -> Result<(), VesselError> {
         vessel_ops::make_missing_dir(self, path).await
     }
     /// The regular file at `path`, following links, refused beyond `limit` bytes,
     /// or `None` when there is none.
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String>;
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError>;
     /// Replace the file at `path` with `bytes` and `mode`, atomically.
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String>;
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError>;
     /// Make `path` a symbolic link to `target`, atomically replacing anything there
     /// but a directory.
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String>;
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError>;
     /// Move the entry at `from` to `to` in one `rename(2)`, refusing when anything is
     /// already at `to`.
-    async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
-        Err(format!("this vessel agent cannot rename {} to {}", from.display(), to.display()))
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), VesselError> {
+        Err(format!("this vessel agent cannot rename {} to {}", from.display(), to.display()).into())
     }
     /// Whether this agent lists directories and follows files ([`Self::list_dir`],
     /// [`Self::follow_file`]). `false` is final: an agent of its kind never will. One that cannot
@@ -404,44 +411,44 @@ pub trait VesselAgent: Send + Sync {
         Err("this vessel agent does not say whether it follows files".into())
     }
     /// The entries of the directory at `path`, or `None` when nothing is there.
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
-        Err(format!("this vessel agent cannot list {}", path.display()))
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
+        Err(format!("this vessel agent cannot list {}", path.display()).into())
     }
     /// Follow the file at `path` from `start`, as [`FileFollow`] describes.
     #[cfg(unix)]
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         let _ = start;
-        Err(format!("this vessel agent cannot follow {}", path.display()))
+        Err(format!("this vessel agent cannot follow {}", path.display()).into())
     }
     /// The guest's architecture (`amd64`, `arm64`), as the vessel's agent reports the
     /// platform it was built for.
-    async fn architecture(&self) -> Result<String, String> {
+    async fn architecture(&self) -> Result<String, VesselError> {
         Err("this vessel agent does not report its platform".into())
     }
     /// Make the artifact with `sha256` an entry of the agent's verified store
     /// (drydock#86), fetched by the vessel itself from `urls` in order; a repeat is
     /// answered from the store's index. Only bytes hashing to `sha256` are kept.
-    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: PinUnpack) -> Result<(), String> {
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: PinUnpack) -> Result<(), VesselError> {
         let _ = (urls, unpack);
-        Err(format!("this vessel agent has no artifact store to fetch {sha256} into"))
+        Err(format!("this vessel agent has no artifact store to fetch {sha256} into").into())
     }
     /// As [`VesselAgent::fetch_artifact`], with the bytes pushed from the
     /// controller's verified local copy at `file`.
-    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: PinUnpack) -> Result<(), String> {
+    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: PinUnpack) -> Result<(), VesselError> {
         let _ = (file, unpack);
-        Err(format!("this vessel agent has no artifact store to push {sha256} into"))
+        Err(format!("this vessel agent has no artifact store to push {sha256} into").into())
     }
     /// Point a symbolic link at `path` to the store entry for `sha256`, or to `member`
     /// inside it, atomically. The link is recorded as a use, so the entry is kept.
-    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
         let _ = member;
-        Err(format!("this vessel agent has no artifact store to link {} to {sha256}", path.display()))
+        Err(format!("this vessel agent has no artifact store to link {} to {sha256}", path.display()).into())
     }
     /// Whether the store holds the entry for `sha256`. A store shared by several
     /// vessels collects an entry once no live vessel links it, and a store can be
     /// cleared by hand, so an entry linked once may be gone (#4088).
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
-        Err(format!("this vessel agent has no artifact store to find {sha256} in"))
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
+        Err(format!("this vessel agent has no artifact store to find {sha256} in").into())
     }
 }
 
@@ -519,6 +526,14 @@ impl From<String> for EnvironmentProvisionError {
         Self::Failed(message)
     }
 }
+impl From<VesselError> for EnvironmentProvisionError {
+    fn from(error: VesselError) -> Self {
+        match error {
+            VesselError::Refused(message) => Self::Failed(message),
+            VesselError::Unanswered(message) => Self::Unanswered(message),
+        }
+    }
+}
 impl From<&str> for EnvironmentProvisionError {
     fn from(message: &str) -> Self {
         Self::Failed(message.into())
@@ -554,7 +569,7 @@ pub trait EnvironmentProvider: Send + Sync {
     }
 
     /// Whether this instance's environments receive the host's tools (the
-    /// flotilla CLI, cleat and build limits) and run crews in the delivered
+    /// flotilla CLI and cleat) and run crews in the delivered
     /// cleat pool. Per-vessel (Docker-kind) environments do unless their
     /// instance brings its own crew runtime; host adoption never does.
     fn receives_host_tools(&self) -> bool {
@@ -670,7 +685,7 @@ pub trait ProvisionedEnvironment: Send + Sync {
 
     /// The vessel's configured environment, used as the terminal baseline.
     /// This must not include the provisioning host's ambient environment.
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String>;
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError>;
     fn runner(&self) -> Arc<dyn CommandRunner>;
     /// The vessel's one agent. Every kind has one (#3956 Q2): the drydock agent in
     /// Docker and cloud vessels, an in-process agent over the host runner for
@@ -679,7 +694,7 @@ pub trait ProvisionedEnvironment: Send + Sync {
     fn agent(&self) -> Arc<dyn VesselAgent>;
     /// [`agent`](Self::agent) once it answers, connecting to it first where nothing has yet: a
     /// restarted daemon's providers list their vessels without waiting for any agent.
-    async fn reach_agent(&self) -> Result<Arc<dyn VesselAgent>, String> {
+    async fn reach_agent(&self) -> Result<Arc<dyn VesselAgent>, VesselError> {
         let agent = self.agent();
         agent.ready().await?;
         Ok(agent)
@@ -694,7 +709,7 @@ pub trait ProvisionedEnvironment: Send + Sync {
     /// Send all the vessel's egress to a proxy, carrying its client credential, and trust the
     /// given certificates. Succeeds only once the vessel is captured: a capture that is not yet
     /// working fails, and the vessel's connections fail meanwhile rather than leave uncaptured.
-    async fn capture_egress(&self, _capture: &EgressCapture) -> Result<(), String> {
+    async fn capture_egress(&self, _capture: &EgressCapture) -> Result<(), VesselError> {
         Err("this vessel's provider cannot capture its egress".into())
     }
 

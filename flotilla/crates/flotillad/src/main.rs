@@ -1,3 +1,7 @@
+/// Counts what each thread allocates, which `flotilla_tracing::allocations` gives to operations.
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 #[cfg(not(unix))]
 fn main() -> Result<(), String> {
     Err("flotillad is only supported on Unix".to_string())
@@ -6,6 +10,9 @@ fn main() -> Result<(), String> {
 #[cfg(unix)]
 fn main() -> Result<(), String> {
     flotilla_daemon_api::build_info::initialize_build_id(env!("FLOTILLA_BUILD_ID"));
+    if let Some(commit) = option_env!("FLOTILLA_TREE_COMMIT") {
+        flotilla_resources::stdlib::initialize_tree_commit(commit);
+    }
     unix::run()
 }
 
@@ -14,12 +21,19 @@ mod validate;
 
 #[cfg(unix)]
 mod unix {
-    use std::{io::Write, path::PathBuf};
+    use std::{
+        io::Write,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
 
     use clap::Parser;
     use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
+    use flotilla_daemon::load_only::{self, LoadOnly};
     use flotilla_daemon::store_inspection::{rehearse_move, RecordName, StoreInspection};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
+    use rigging_alloc::held;
+    use rigging_sqlite::file;
 
     use crate::validate::{self, ValidateArgs};
 
@@ -53,6 +67,22 @@ mod unix {
         /// would accept it, 1 with the start's error otherwise. Opens no store and binds no socket.
         #[arg(long)]
         check_config: bool,
+
+        /// Record which code allocates from the start of the process, until `flotilla allocations
+        /// stop`: a stack about once in this many bytes a thread allocates
+        #[arg(long, value_name = "BYTES", num_args = 0..=1, require_equals = true,
+            default_missing_value = flotilla_tracing::pprof::EVERY.to_string())]
+        record_allocations: Option<u64>,
+
+        /// Load a copy of a host's state directory and serve reads of it, to see what it holds in
+        /// memory: starts nothing, runs no command, reaches no host and writes nothing there. It
+        /// reads no configuration, and serves on a socket of its own unless --socket names one
+        #[arg(long, value_name = "STATE_DIRECTORY", conflicts_with_all = ["config_dir", "state_dir", "http_listen", "check_config"])]
+        load_only: Option<PathBuf>,
+
+        /// The home (node id) whose state --load-only loads, where the store does not say
+        #[arg(long, value_name = "NODE_ID", requires = "load_only")]
+        home: Option<String>,
 
         #[command(subcommand)]
         command: Option<Command>,
@@ -89,6 +119,15 @@ mod unix {
             /// The log to write, which must not exist
             to: PathBuf,
         },
+        /// Print what any store's file holds, whether or not a program has it open: its version, its
+        /// size, each table's rows and what SQLite's checks find wrong. Exits 1 when they find anything
+        File {
+            /// A SQLite file: this host's engine log, Porthole's policy, or another's
+            path: PathBuf,
+            /// Also copy it to a file that must not exist: whole, as it was at one moment
+            #[arg(long, value_name = "FILE")]
+            copy_to: Option<PathBuf>,
+        },
     }
 
     impl StoreCommand {
@@ -98,9 +137,27 @@ mod unix {
                 StoreCommand::Show { record } => StoreInspection::open(state_dir)?.show(record.as_ref(), &mut out),
                 StoreCommand::Log { record } => StoreInspection::open(state_dir)?.log(&record, &mut out),
                 StoreCommand::RehearseMove { from, to } => rehearse_move(&from, &to, &mut out),
+                StoreCommand::File { path, copy_to } => look_at(&path, copy_to.as_deref(), &mut out),
             };
             out.flush().map_err(|error| error.to_string())?;
             ran
+        }
+    }
+
+    fn look_at(path: &Path, copy_to: Option<&Path>, out: &mut impl Write) -> Result<(), String> {
+        let failed = |error: rigging_sqlite::Error| format!("{}: {error}", path.display());
+        let look = file::look(path).map_err(failed)?;
+        let tables: serde_json::Map<_, _> = look.tables.into_iter().map(|(table, rows)| (table, rows.into())).collect();
+        let found = serde_json::json!({
+            "version": look.version, "bytes": look.bytes, "log_bytes": look.log_bytes, "tables": tables, "problems": look.problems,
+        });
+        writeln!(out, "{found}").map_err(|error| error.to_string())?;
+        if let Some(to) = copy_to {
+            file::copy(path, to).map_err(failed)?;
+        }
+        match look.problems.is_empty() {
+            true => Ok(()),
+            false => Err(format!("{}: SQLite's checks found it damaged", path.display())),
         }
     }
 
@@ -135,7 +192,14 @@ mod unix {
     }
 
     pub(super) fn run() -> Result<(), String> {
-        daemon_runtime()?.block_on(async_main())
+        let cli = Cli::parse();
+        // Before the runtime, so that nothing the daemon goes on to hold is missed.
+        if let Some(every) = cli.record_allocations {
+            flotilla_tracing::pprof::start(every, chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+        }
+        // Its threads, timer and I/O driver; not its tasks.
+        let (runtime, _held) = held::made("async runtime", daemon_runtime);
+        runtime?.block_on(async_main(cli))
     }
 
     /// Reports a refusal as `flotilla` reports its errors, whole and over several lines: a roll's
@@ -159,9 +223,8 @@ mod unix {
         }
     }
 
-    async fn async_main() -> Result<(), String> {
+    async fn async_main(mut cli: Cli) -> Result<(), String> {
         rigging_tls::install_default_provider();
-        let mut cli = Cli::parse();
         match cli.command.take() {
             Some(Command::Validate(args)) => {
                 run_validate(&cli, args).await;
@@ -178,6 +241,14 @@ mod unix {
                 return Ok(());
             }
             None => {}
+        }
+        if let Some(state_dir) = cli.load_only {
+            // 0 is no timeout, as for a daemon that runs.
+            let timeout = Duration::from_secs(if cli.timeout == 0 { u64::MAX } else { cli.timeout });
+            return load_only::run(LoadOnly { state_dir, home: cli.home, socket: cli.socket, timeout }, |socket, home| {
+                println!("Loaded as home {home}, and nothing started. Read it with `flotilla --socket {} memory`.", socket.display());
+            })
+            .await;
         }
         let config_dir = cli.config_dir();
         let state_dir = cli.state_dir();

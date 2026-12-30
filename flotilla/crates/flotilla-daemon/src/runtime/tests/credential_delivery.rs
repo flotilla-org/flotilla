@@ -389,7 +389,7 @@ async fn daemon_forgejo_credential_mapping_waits_for_forge_replication() {
     let peer_id = NodeId::new("forge-authority");
     // Following the authority's log through a front door that has not answered yet.
     let replication = Replication::new(Arc::clone(&daemon), Default::default(), Arc::default());
-    replication.follow(peer_id.as_str(), temp.path().join("authority-door.sock")).await;
+    replication.follow(peer_id.as_str(), temp.path().join("authority-door.sock"), &Default::default()).await;
     assert!(resolve_daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("pending Forge replication").is_none());
     // The authority's decided log arrives, holding no Forge: its absence is settled.
     let target = daemon.decided_store();
@@ -527,6 +527,8 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         },
         cache: Arc::clone(&cache),
         forwards: Arc::default(),
+        mounts: Vec::new(),
+        sent: Arc::default(),
     });
     daemon
         .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag.clone(), Some(Arc::new(contained_registry)))
@@ -583,7 +585,7 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         },
     };
 
-    TerminalControllerRuntime { state: Arc::clone(&state) }.ensure_session(&requested(&spec), &[]).await.expect("launch");
+    TerminalControllerRuntime { state: Arc::clone(&state) }.ensure_session(&requested(&spec), &starting(&spec), &[]).await.expect("launch");
 
     let ensured = pool.ensured.lock().await;
     let [launch] = ensured.as_slice() else { panic!("expected one launch") };
@@ -1207,7 +1209,7 @@ async fn admit_card_crew(daemon: &Arc<InProcessDaemon>, n: usize, kind: &str, bu
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(&name, spec, workflow);
-    Arc::make_mut(&mut convoy.admission).placement_decision = placement;
+    convoy.admission_mut().expect("started").placement_decision = placement;
     let launch = admit_convoy(daemon, convoy).await;
     let vessel = fixture.vessels.request(&launch, "work", &host);
     let environment = format!("cards-env-{n}");

@@ -21,8 +21,9 @@ async fn operator_reads_a_ready_clone_and_renews_an_ended_one() {
     clones.put_named_ready("source", &spec("/repo"), None);
     let failed = clones.put_named("failed", &spec("/failed"));
     clones.finish(&failed, Ending::GaveUp("authentication failed"));
+    let state = Arc::new(ControllerRuntimeState::new(daemon, config, pooled_registry(), None, "local".into(), "env".into()));
     let operator = super::super::ports::RuntimeOperatorReconciler {
-        state: Arc::new(ControllerRuntimeState::new(daemon, config, pooled_registry(), None, "local".into(), "env".into())),
+        state: Arc::downgrade(&state),
         manifests: None,
         local_root: "local".into(),
         fleet: None,

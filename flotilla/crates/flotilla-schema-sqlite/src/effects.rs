@@ -8,12 +8,13 @@ use std::{
 };
 
 use flotilla_schema::{
-    Change, CreatedAt, DecodeError, EdgeHeader, EdgeParts, EdgeRow, Effect, Hash, KindCode, LabelCheck, Named, Row, RowEdit, RowPath, Rows,
-    TableRole, Value,
+    held_code, Cell, Change, CreatedAt, DecodeError, EdgeHeader, EdgeParts, EdgeRow, Effect, Hash, KindCode, LabelCheck, Named, Row,
+    RowEdit, RowPath, Rows, TableRole, Value,
 };
 
 use crate::{
     effect::named,
+    engine_state::Flat,
     error::StoreError,
     record::ResourceId,
     sql::{KindSql, TableSql},
@@ -110,15 +111,16 @@ pub(crate) fn check_edge(sql: &KindSql, kind: KindCode, event: &EdgeHeader, from
     }
 }
 
-/// The effect of an edge on `id`, whose rows are `held`: refused when the stored label is not the
+/// The effect of an edge on `id`, which is `held`: refused when the stored label is not the
 /// one it leaves. Its codes are checked ([`check_edge`]) and the caller's version is current.
-pub(crate) fn edge(sql: &KindSql, id: ResourceId, held: &Rows, parts: EdgeParts) -> Result<Effect, StoreError> {
+pub(crate) fn edge(sql: &KindSql, id: ResourceId, held: &Flat, parts: EdgeParts) -> Result<Effect, StoreError> {
     let EdgeParts { sets, rows, appends, collections, objects, from, event: _ } = parts;
     let root = &sql.tables[0];
     let missing = || StoreError::EdgeTarget { table: root.name.clone(), field: from.field.to_owned() };
     let label = root.fields.iter().find(|field| field.name == from.field).ok_or_else(missing)?;
-    let stored = match held.tables[0].first().and_then(|row| row.values.get(label.columns.start)) {
-        Some(Value::Text(label) | Value::Str(label)) => label.clone(),
+    let stored = match held.rows(0).next().and_then(|row| row.value(label.columns.start)) {
+        Some(Cell::Code(tag)) => held_code(tag).as_str().to_owned(),
+        Some(Cell::Text(label) | Cell::Str(label)) => label.to_owned(),
         _ => return Err(missing()),
     };
     if from.code != stored.as_str() {
@@ -246,17 +248,17 @@ fn child_table(sql: &KindSql, parent: usize, field: &str, role: TableRole) -> Re
 }
 
 /// Refuses an edge naming a row `held` does not hold.
-fn held_row(sql: &KindSql, held: &Rows, table: usize, key: &[Value]) -> Result<(), StoreError> {
-    match table == 0 || held.tables[table].iter().any(|row| row.key == key) {
+fn held_row(sql: &KindSql, held: &Flat, table: usize, key: &[Value]) -> Result<(), StoreError> {
+    match table == 0 || held.rows(table).any(|row| row.is(key)) {
         true => Ok(()),
         false => Err(StoreError::NoRecord { table: sql.tables[table].name.clone(), key: key.to_vec() }),
     }
 }
 
 /// The last position of `table` under the parent row `parent_key`: `None` when it has no rows.
-fn last_position(held: &Rows, table: usize, parent_key: &[Value]) -> Option<i64> {
-    let positions = held.tables[table].iter().filter(|row| row.key.starts_with(parent_key)).filter_map(|row| match row.key.last() {
-        Some(Value::Int(position)) => Some(*position),
+fn last_position(held: &Flat, table: usize, parent_key: &[Value]) -> Option<i64> {
+    let positions = held.rows(table).filter(|row| row.under(parent_key)).filter_map(|row| match row.keys().last() {
+        Some(Cell::Int(position)) => Some(position),
         _ => None,
     });
     positions.max()

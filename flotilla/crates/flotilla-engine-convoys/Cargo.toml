@@ -6,6 +6,7 @@ description = "Convoy on the engine: its home, the old-shape convoy path, its re
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-engine-messages = {workspace = true}
 flotilla-engine-store = {workspace = true}
@@ -19,17 +20,22 @@ async-trait = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
+thiserror = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
 
 [dev-dependencies]
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
+flotilla-log-testkit = {workspace = true}
 flotilla-messaging = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-schema-sqlite-testkit = {workspace = true}
 flotilla-store-testkit = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 hegeltest = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 tempfile = {workspace = true}
 
 [lints.rust.unexpected_cfgs]

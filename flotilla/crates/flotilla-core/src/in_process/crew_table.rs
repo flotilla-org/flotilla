@@ -62,7 +62,7 @@ impl MemoryTable for CrewTable {
             Described::Role { column: ROLE, role: "caption" },
             Described::Role { column: PHASE, role: "state" },
             Described::Role { column: MESSAGE_VERB, role: "message" },
-            Described::About { column: CONVOY, kind: Kind::Convoy, fills: &[(ROLE, ADDRESS, Kind::Role)] },
+            Described::About { column: CONVOY, kind: Kind::Convoy.token(), fills: const { &[(ROLE, ADDRESS, Kind::Role.token())] } },
         ]);
         set
     }

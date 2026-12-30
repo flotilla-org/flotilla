@@ -5,6 +5,8 @@ use glam::Vec3;
 pub(super) const HALF: usize = 64;
 pub(super) const DX: f32 = 12. / HALF as f32;
 
+const ROCK_START: f32 = 5.625;
+
 pub struct TwinRoad {
     lanes: [[Section; 256]; 2],
     pub faders: Option<[f32; 2]>,
@@ -22,7 +24,8 @@ struct Section {
 
 // Oblique folds cut by a second set of narrower ravines. Sample in
 // metres along the course so the same landform survives bends and seeks.
-fn outcrop(x: f32, z: f32) -> f32 {
+#[inline(always)]
+pub(super) fn outcrop(x: f32, z: f32) -> f32 {
     fn field(x: f32, z: f32) -> f32 {
         let (i, j) = (x.floor(), z.floor());
         let smooth = |u: f32| u * u * (3. - 2. * u);
@@ -41,6 +44,19 @@ fn outcrop(x: f32, z: f32) -> f32 {
     let cut = field(0.69 * z - 0.34 * x + fold, 0.78 * x + 0.29 * z);
     let scree = field(1.63 * x + 0.58 * z, 1.45 * z - 0.81 * x);
     1.16 * fold + 0.74 * (0.36 - cut.abs()) + 0.20 * scree
+}
+
+// Keep the coordinate noise in independent runs for the two cliffs.
+// They use the same sampler as a single contact at this station.
+pub(super) fn outcrops(station: f32) -> [f32; 2 * HALF + 1] {
+    let mut row = [0.; 2 * HALF + 1];
+    const INNER: usize = (ROCK_START / DX) as usize + 1;
+    for i in INNER..=HALF {
+        let x = i as f32 * DX;
+        row[HALF - i] = outcrop(-x, station);
+        row[HALF + i] = outcrop(x, station);
+    }
+    row
 }
 
 impl TwinRoad {
@@ -73,7 +89,7 @@ impl TwinRoad {
         }
     }
 
-    pub(super) fn height(&self, x: f32, i: usize, t: f32, station: f32) -> f32 {
+    pub(super) fn height(&self, x: f32, i: usize, t: f32, rock: impl FnOnce() -> f32) -> f32 {
         let lane = &self.lanes[usize::from(x > 0.)];
         let r = x.abs();
         let sample = |s: Section| {
@@ -116,11 +132,11 @@ impl TwinRoad {
         } else {
             a + (sample(lane[i + 1]) - a) * t
         };
-        if r <= 5.625 {
+        if r <= ROCK_START {
             return y;
         }
-        let rock = outcrop(x, station);
-        y + ((r - 5.625) * 0.5).min(1.) * (0.21 * y + 0.24) * rock
+        let rock = rock();
+        y + ((r - ROCK_START) * 0.5).min(1.) * (0.21 * y + 0.24) * rock
     }
 
     // Sample opposing horizons on the displaced mesh. Opposite slopes
@@ -233,7 +249,8 @@ fn equal_peak_different_spectra_sculpt_only_their_own_bank() {
     let hi = (&[0.8; 256], &[[0., 0., 1.]; 256]);
     let a = TwinRoad::new([lo, lo]);
     let b = TwinRoad::new([lo, hi]);
-    let delta = |x| a.height(x, 23, 0.5, 0.) - b.height(x, 23, 0.5, 0.);
+    let delta =
+        |x| a.height(x, 23, 0.5, || outcrop(x, 0.)) - b.height(x, 23, 0.5, || outcrop(x, 0.));
     for i in -(HALF as i32)..=30 {
         let x = i as f32 * DX;
         if x <= 0. || x >= 4.5 {

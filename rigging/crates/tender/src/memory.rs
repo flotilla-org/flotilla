@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     Availability, Binding, BindingState, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId,
-    PublishRequest, Published, Route, Scope, Session, Tender, UnavailableReason, Watch,
+    PublishRequest, Published, Route, Scope, Session, Tender, UnavailableReason, Unnamed, Watch,
     protection::Carried,
     runtime::{Clock, ClockReading, Store},
 };
@@ -200,12 +200,10 @@ impl MemoryTender {
                     record.expires_at = 0;
                 }
             }
-            if invalid || reading.tick != state.now {
-                state.now = state.now.max(reading.tick);
-                state.expire();
+            state.now = state.now.max(reading.tick);
+            // Most calls only find that time passed: they save nothing and tell nobody.
+            if state.expire() || invalid {
                 state.notify()?;
-            } else {
-                state.expire();
             }
         }
         Ok(state)
@@ -288,10 +286,12 @@ impl MemoryTender {
 
     /// Claim an identity without a route yet: the publication is recorded
     /// unavailable, as one whose publisher has dropped, and publishing it
-    /// once the endpoint answers takes the next generation.
-    pub fn reserve(&self, session: &Session, request: PublishRequest) -> Result<Lease, Error> {
+    /// once the endpoint answers takes the next generation. `unnamed` says why
+    /// it is refused though its endpoint answers.
+    pub fn reserve(&self, session: &Session, request: PublishRequest, unnamed: Option<Unnamed>) -> Result<Lease, Error> {
         let mut state = self.state()?;
         let lease = state.claim(session, request, None)?;
+        state.records.get_mut(&lease.id).expect("claimed").publication.unnamed = unnamed;
         state.notify()?;
         Ok(lease)
     }
@@ -461,6 +461,7 @@ fn retire(record: &mut Record, abort: bool, now: u64) {
     }
     if record.publication.availability != Availability::Withdrawn {
         record.publication.availability = Availability::Withdrawn;
+        record.publication.unnamed = None;
         record.withdrawn_at = Some(now);
         record.sender = None;
     }
@@ -579,6 +580,7 @@ impl Stored {
                 audience: old.audience,
                 generation,
                 availability: old.availability,
+                unnamed: None,
             };
             by_identity.insert(
                 id,
@@ -624,12 +626,15 @@ impl State {
     }
 
     /// Retire expired publications, and forget those withdrawn for longer
-    /// than [`WITHDRAWN_RETENTION`]. Their streams run on to close.
-    fn expire(&mut self) {
+    /// than [`WITHDRAWN_RETENTION`]. Their streams run on to close. Whether
+    /// there were any.
+    fn expire(&mut self) -> bool {
         let now = self.now;
+        let mut changed = false;
         for record in self.records.values_mut() {
-            if record.expires_at <= now {
+            if record.expires_at <= now && record.publication.availability != Availability::Withdrawn {
                 retire(record, false, now);
+                changed = true;
             }
         }
         let forgotten: Vec<_> = self
@@ -640,6 +645,7 @@ impl State {
             })
             .map(|(id, _)| id.clone())
             .collect();
+        changed |= !forgotten.is_empty();
         for id in forgotten {
             // Forgotten entirely: a caller that had bound it reads it as one
             // that never existed, as any other caller does.
@@ -650,6 +656,7 @@ impl State {
             self.lingering.extend(carried);
         }
         self.lingering.retain(|lingering| !lingering.stream.task.is_finished());
+        changed
     }
 
     fn persist(&mut self) -> Result<(), Error> {
@@ -769,6 +776,7 @@ impl State {
             audience,
             generation,
             availability,
+            unnamed: None,
         };
         // Nothing carries into the new generation. Streams the previous one
         // still has (expiry lets them run to close) stay on their old route.

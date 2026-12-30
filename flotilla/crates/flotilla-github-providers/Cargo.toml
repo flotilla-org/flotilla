@@ -16,6 +16,8 @@ flotilla-provider-runtime = {workspace = true}
 flotilla-resources = {workspace = true}
 async-trait.workspace = true
 bon.workspace = true
+serde.workspace = true
+serde.features = ["derive"]
 serde_json.workspace = true
 tracing.workspace = true
 tracing.default-features = true
@@ -30,6 +32,7 @@ flotilla-build-features-logging = {workspace = true}
 flotilla-replay-testkit = {workspace = true}
 hegeltest = {workspace = true}
 http.workspace = true
+rigging-alloc = {workspace = true}
 tempfile.workspace = true
 tokio = {workspace = true, features = ["full", "test-util"]}
 

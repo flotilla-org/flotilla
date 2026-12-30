@@ -100,6 +100,10 @@ pub enum SubCommand {
     Wait(WaitArgs),
     /// Read structured daemon logs from this host or another
     Logs(LogsArgs),
+    /// Rank a running daemon's operations by what they have allocated since it started
+    Allocations(AllocationsArgs),
+    /// List what each part of a running daemon holds in memory, largest first
+    Memory,
     /// Show fleet-wide host health without collapsing independent observations
     Fleet {
         #[command(subcommand)]
@@ -244,6 +248,47 @@ pub struct LogsArgs {
 }
 
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct AllocationsArgs {
+    #[command(subcommand)]
+    pub command: Option<AllocationsSubCommand>,
+    /// Show this many operations, and the rest summed in one row
+    #[arg(long, default_value_t = 40)]
+    pub top: usize,
+}
+
+#[derive(clap::Subcommand)]
+pub enum AllocationsSubCommand {
+    /// Record which code allocates, until `flotilla allocations stop`
+    Start {
+        /// Take a stack about once in this many bytes a thread allocates
+        #[arg(long, value_name = "BYTES", default_value_t = 512 * 1024)]
+        every: u64,
+    },
+    /// End the recording, and write what was allocated and what of it is still held as a pprof file
+    Stop {
+        #[arg(long, short, value_name = "FILE", default_value = "allocations.pb.gz")]
+        output: PathBuf,
+        /// The flotillad of the daemon's build that has its symbols; the daemon's own program, which
+        /// names functions and no lines, unless given
+        #[arg(long, value_name = "FLOTILLAD")]
+        symbols: Option<PathBuf>,
+    },
+    /// List a recording's stacks, each cut down to flotilla's own functions, largest first
+    Show {
+        /// What `flotilla allocations stop` wrote
+        #[arg(value_name = "FILE", default_value = "allocations.pb.gz")]
+        file: PathBuf,
+        /// All that was allocated, rather than what was still held at the end
+        #[arg(long)]
+        allocated: bool,
+        /// List this many stacks, and the rest summed in one line
+        #[arg(long, default_value_t = 40)]
+        top: usize,
+    },
+}
+
+#[derive(clap::Args)]
 pub struct LsArgs {
     /// Show only one project's convoys
     #[arg(long, conflicts_with = "all")]
@@ -355,8 +400,6 @@ pub enum DomainCommand {
     Checkout(flotilla_commands::commands::checkout::CheckoutNoun),
     /// Manage convoys
     Convoy(flotilla_commands::commands::convoy::ConvoyNoun),
-    /// Inspect proposed dispatch work
-    Dispatch(flotilla_commands::commands::dispatch::DispatchNoun),
     /// Communicate with crew members
     Crew(Box<flotilla_commands::commands::crew::CrewNoun>),
     /// Inspect live message relationships
@@ -456,7 +499,6 @@ impl DomainCommand {
             DomainCommand::Environment(noun) => noun.resolve(),
             DomainCommand::Checkout(noun) => noun.resolve(),
             DomainCommand::Convoy(noun) => noun.resolve(),
-            DomainCommand::Dispatch(noun) => noun.resolve(),
             DomainCommand::Message(noun) => noun.resolve(),
             DomainCommand::Crew(noun) => noun.resolve_with_crew_id(std::env::var("FLOTILLA_CREW_ID").ok()),
             DomainCommand::Cr(noun) => noun.resolve(),
@@ -495,7 +537,8 @@ pub enum ArtifactSubCommand {
         output: Option<PathBuf>,
     },
     List {
-        #[arg(long)]
+        /// Only this convoy's, named as `convoy explain` takes it
+        #[arg(long, value_parser = flotilla_client::address_context::convoy_reference)]
         convoy: Option<String>,
         /// A crew's project, whose artifacts it lists
         #[arg(long)]
@@ -729,7 +772,8 @@ pub enum ResourceSubCommand {
 
 #[derive(clap::Subcommand)]
 pub enum FleetSubCommand {
-    /// Confirm this wire generation's daemon responds with a local fleet row (never starts a daemon)
+    /// Confirm this wire generation's daemon responds with a local fleet row (never starts a daemon);
+    /// exits 3 when it does and only this host's charter is refused
     Check,
     /// Show hosts grouped by wire generation (never starts a daemon)
     Spread,
@@ -1467,6 +1511,19 @@ mod tests {
         }
     }
 
+    // `--convoy` takes a convoy as `convoy explain` does, an address among its forms (#5864).
+    #[test]
+    fn artifact_list_takes_a_convoy_as_explain_does() {
+        let listed = |convoy: &str| {
+            let cli = Cli::try_parse_from(["flotilla", "artifact", "list", "--convoy", convoy]).ok()?;
+            let Some(SubCommand::Artifact { command: ArtifactSubCommand::List { convoy, .. } }) = cli.command else { panic!("a listing") };
+            convoy
+        };
+        assert_eq!(listed("draws@flotilla").as_deref(), Some("draws@flotilla"));
+        assert_eq!(listed("project:flotilla/convoy:draws").as_deref(), Some("draws@flotilla"));
+        assert_eq!(listed("project:flotilla"), None, "a project is no convoy");
+    }
+
     #[test]
     fn cli_parses_agent_noun() {
         let cli = Cli::try_parse_from(["flotilla", "agent", "claude-1", "archive"]).expect("agent cli should parse");
@@ -1504,13 +1561,6 @@ mod tests {
         ])
         .expect("convoy create cli should parse");
         assert!(matches!(cli.command, Some(SubCommand::Domain(DomainCommand::Convoy(_)))));
-    }
-
-    #[test]
-    fn cli_parses_dispatch_queue_with_json() {
-        let cli = Cli::try_parse_from(["flotilla", "--json", "dispatch", "queue"]).expect("dispatch queue should parse");
-        assert!(cli.json);
-        assert!(matches!(cli.command, Some(SubCommand::Domain(DomainCommand::Dispatch(_)))));
     }
 
     #[test]

@@ -11,9 +11,12 @@ use flotilla_provider_runtime::run_output;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
+use flotilla_resources::clock;
+use rigging_alloc::held::{Figure, HeapBytes, Table};
 
 use crate::cache_directory::CacheDirectory;
 use crate::forge_budget::HOST_IDENTITY;
+use crate::reply::{awaited, into_body, RateLimitOnly, ReplyFacts};
 
 /// `gh`'s login and configuration home, and the variables that authenticate
 /// it directly.
@@ -26,13 +29,6 @@ pub const GH_ACCOUNT_STATE: AccountState = AccountState::new("gh").homes(&["GH_C
 
 const MAX_PER_PAGE: usize = 100;
 const RATE_LIMIT_PREFIX: &str = "github rate limited (budget=";
-
-pub fn response_header<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
-    raw.lines().take_while(|line| !line.is_empty()).find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.eq_ignore_ascii_case(name).then_some(value.trim())
-    })
-}
 
 /// Extract the GitHub retry deadline from a provider error.
 ///
@@ -74,6 +70,17 @@ pub struct GhApiResponse {
 }
 
 impl GhApiResponse {
+    /// `stdout`, which `facts` were read from, keeping its body.
+    fn new(facts: &ReplyFacts, stdout: String) -> Self {
+        Self {
+            status: facts.status,
+            etag: facts.header("etag").map(str::to_owned),
+            has_next_page: facts.headers().any(|(name, value)| name.eq_ignore_ascii_case("link") && value.contains("rel=\"next\"")),
+            total_count: None,
+            body: into_body(stdout),
+        }
+    }
+
     /// Whether this is a 304 to a request that named `held`: whoever kept that reply's reading
     /// still has it, and there is no body to read again.
     pub fn unchanged_since(&self, held: Option<&str>) -> bool {
@@ -96,13 +103,6 @@ pub struct GhApiFailureResponse {
     pub legacy_error: String,
 }
 
-impl GhApiFailure {
-    /// The text a caller of [`GhApi::get_with_headers`] sees for this failure.
-    pub fn legacy_message(self) -> String {
-        self.response.map(|response| response.legacy_error).unwrap_or_else(|| self.error.to_string())
-    }
-}
-
 impl From<ObservationError> for GhApiFailure {
     fn from(error: ObservationError) -> Self {
         Self { error, response: None }
@@ -119,75 +119,26 @@ impl From<&str> for GhApiFailure {
     }
 }
 
-/// Parse the combined headers+body output from `gh api --include`.
 /// What a failed `gh api --include` call tells the operator (#4853 D13): the HTTP status and the
 /// forge's own message from the response `--include` wrote to stdout, then whatever gh wrote to
 /// stderr. Either may be missing; neither is dropped.
-fn failure_message(status: u16, body: &str, stderr: &str) -> String {
+fn failure_message(facts: &ReplyFacts, body: &str, stderr: &str) -> String {
     let stderr = stderr.trim();
-    if status == 0 {
+    if facts.status == 0 {
         return if stderr.is_empty() { "gh api failed without a response or an error".into() } else { stderr.to_owned() };
     }
-    let forge = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|document| document.get("message").and_then(|message| message.as_str()).map(str::to_owned))
-        .unwrap_or_else(|| body.trim().to_owned());
-    let mut message = format!("HTTP {status}");
+    let forge = facts.message.as_deref().unwrap_or(body);
+    let mut message = format!("HTTP {}", facts.status);
     if !forge.is_empty() {
         message.push_str(": ");
-        message.push_str(&forge);
+        message.push_str(forge);
     }
-    if !stderr.is_empty() && (forge.is_empty() || !stderr.contains(&forge)) {
+    if !stderr.is_empty() && (forge.is_empty() || !stderr.contains(forge)) {
         message.push_str(" (");
         message.push_str(stderr);
         message.push(')');
     }
     message
-}
-
-pub fn parse_gh_api_response(raw: &str) -> GhApiResponse {
-    parse_gh_api_response_with_headers(raw).0
-}
-
-// One header interpretation for response projection and failure recording. Link
-// is a comma-delimited HTTP field: retain all repeated lines before pagination
-// is interpreted. Other fields use their last value, matching gh's projection.
-fn parse_gh_api_response_with_headers(raw: &str) -> (GhApiResponse, HashMap<String, String>) {
-    let (header_section, body) = if let Some(pos) = raw.find("\r\n\r\n") {
-        (&raw[..pos], raw[pos + 4..].trim().to_string())
-    } else if let Some(pos) = raw.find("\n\n") {
-        (&raw[..pos], raw[pos + 2..].trim().to_string())
-    } else {
-        (raw, String::new())
-    };
-    let mut lines = header_section.lines();
-    let status = lines.next().and_then(|line| line.split_whitespace().nth(1)).and_then(|code| code.parse().ok()).unwrap_or(0);
-    let mut headers = HashMap::<String, String>::new();
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            let name = name.to_ascii_lowercase();
-            let value = value.trim();
-            if name == "link" {
-                headers
-                    .entry(name)
-                    .and_modify(|prior| {
-                        prior.push_str(", ");
-                        prior.push_str(value);
-                    })
-                    .or_insert_with(|| value.to_string());
-            } else {
-                headers.insert(name, value.to_string());
-            }
-        }
-    }
-    let response = GhApiResponse {
-        status,
-        etag: headers.get("etag").cloned(),
-        body,
-        has_next_page: headers.get("link").is_some_and(|link| link.contains("rel=\"next\"")),
-        total_count: None,
-    };
-    (response, headers)
 }
 
 pub fn rate_limit_error_for(budget: &str, reset: &str) -> String {
@@ -295,42 +246,33 @@ impl GithubRateLimit {
 /// a PR comment mentioning rate limits). Primary reset headers accompany ordinary
 /// errors too, and must not turn a secondary limit into an hourly suspension.
 pub fn github_rate_limit(raw: &str, received_at: DateTime<Utc>) -> Option<GithubRateLimit> {
-    let response = parse_gh_api_response(raw);
-    let document: serde_json::Value = serde_json::from_str(&response.body).ok()?;
-    github_rate_limit_from_document(raw, response.status, &document, received_at)
+    ReplyFacts::graphql::<RateLimitOnly>(raw, received_at).0.limit
 }
 
-pub fn github_rate_limit_from_document(
-    raw: &str,
-    status: u16,
-    document: &serde_json::Value,
-    received_at: DateTime<Utc>,
-) -> Option<GithubRateLimit> {
-    let errors = document["errors"].as_array();
-    let failed = matches!(status, 403 | 429) || errors.is_some_and(|errors| !errors.is_empty());
-    if !failed {
+pub(crate) fn classify_rate_limit(facts: &ReplyFacts, errors: &[serde_json::Value], received_at: DateTime<Utc>) -> Option<GithubRateLimit> {
+    if !matches!(facts.status, 403 | 429) && errors.is_empty() {
         return None;
     }
     let messages = errors
-        .into_iter()
-        .flatten()
+        .iter()
         .filter_map(|error| error["message"].as_str())
-        .chain(document["message"].as_str())
+        .chain(facts.message.as_deref())
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
     let rate_limited = messages.contains("rate limit")
         || messages.contains("abuse")
-        || errors.into_iter().flatten().any(|error| error["type"] == "RATE_LIMITED")
-        || status == 429;
+        || errors.iter().any(|error| error["type"] == "RATE_LIMITED")
+        || facts.status == 429;
     if !rate_limited {
         return None;
     }
-    let remaining = response_header(raw, "x-ratelimit-remaining").and_then(|value| value.parse::<u64>().ok());
-    let reset = response_header(raw, "x-ratelimit-reset")
+    let remaining = facts.header("x-ratelimit-remaining").and_then(|value| value.parse::<u64>().ok());
+    let reset = facts
+        .header("x-ratelimit-reset")
         .and_then(|value| value.parse::<i64>().ok())
         .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single());
-    let retry_after = response_header(raw, "retry-after").and_then(|value| {
+    let retry_after = facts.header("retry-after").and_then(|value| {
         value
             .parse::<i64>()
             .ok()
@@ -358,22 +300,18 @@ pub fn github_rate_limit_from_document(
 }
 
 pub fn rate_limit_error_from_response(raw: &str, budget: &str, identity: &str) -> Option<String> {
-    rate_limit_error_from_response_at(raw, budget, identity, Utc::now())
+    rate_limit_error_from_response_at(raw, budget, identity, clock::now())
 }
 
 fn rate_limit_error_from_response_at(raw: &str, budget: &str, identity: &str, received_at: DateTime<Utc>) -> Option<String> {
-    let limit = github_rate_limit(raw, received_at)?;
-    let budget = if budget == "REST core" {
-        response_header(raw, "x-ratelimit-resource").map(|resource| format!("REST {resource}")).unwrap_or_else(|| budget.to_string())
-    } else {
-        budget.to_string()
-    };
-    Some(format!(
-        "github rate limited (budget={budget}, identity={identity}, kind={}, retry_source={}, retry_at={})",
-        limit.kind.as_str(),
-        limit.retry_source,
-        limit.retry_at.map(|at| at.to_rfc3339()).unwrap_or_else(|| "unavailable".into()),
-    ))
+    let facts = ReplyFacts::graphql::<RateLimitOnly>(raw, received_at).0;
+    let budget = if budget == "REST core" { rest_budget(&facts) } else { budget.to_owned() };
+    Some(facts.limit?.observation_error(budget, identity).to_string())
+}
+
+/// The REST budget a reply was charged to, by its own name for it.
+fn rest_budget(facts: &ReplyFacts) -> String {
+    format!("REST {}", facts.header("x-ratelimit-resource").unwrap_or("core"))
 }
 
 #[async_trait]
@@ -409,10 +347,18 @@ pub trait GhApi: Send + Sync {
 }
 
 /// Cache entry: ETag + the JSON response body from last 200.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize, HeapBytes)]
 struct CacheEntry {
     etag: String,
     body: String,
+    has_next_page: bool,
+}
+
+/// A [`CacheEntry`] on its way to its file.
+#[derive(serde::Serialize)]
+struct StoredEntry<'a> {
+    etag: &'a str,
+    body: &'a str,
     has_next_page: bool,
 }
 
@@ -424,7 +370,8 @@ enum RestErrorMode {
 /// Client that wraps `gh api` with ETag-based conditional request caching. Replies are kept in
 /// the persistent directory where there is one, and otherwise in memory.
 pub struct GhApiClient {
-    cache: Mutex<HashMap<String, Arc<CacheEntry>>>,
+    cache: Mutex<Table<String, Arc<CacheEntry>>>,
+    cache_held: Arc<Figure>,
     runner: Arc<dyn CommandRunner>,
     persistence: Option<CacheDirectory>,
     /// Whose calls `runner` makes, as rate-limit errors name it.
@@ -451,18 +398,28 @@ impl GhApiClient {
         }
     }
 
-    fn keep(&self, endpoint: &str, entry: CacheEntry) -> Result<(), String> {
+    fn keep(&self, endpoint: &str, etag: &str, response: &GhApiResponse) -> Result<(), String> {
+        let GhApiResponse { body, has_next_page, .. } = response;
         match &self.persistence {
-            Some(directory) => directory.write(endpoint, &entry),
+            Some(directory) => directory.write(endpoint, &StoredEntry { etag, body, has_next_page: *has_next_page }),
             None => {
-                self.cache.lock().unwrap_or_else(|p| p.into_inner()).insert(endpoint.to_owned(), Arc::new(entry));
+                let entry = CacheEntry { etag: etag.to_owned(), body: body.clone(), has_next_page: *has_next_page };
+                let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+                cache.insert(endpoint.to_owned(), Arc::new(entry));
+                self.cache_held.set(cache.heap_bytes(), cache.len());
                 Ok(())
             }
         }
     }
 
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
-        Self { cache: Mutex::new(HashMap::new()), runner, persistence: None, identity: HOST_IDENTITY.into() }
+        Self {
+            cache: Mutex::default(),
+            cache_held: Figure::new("GitHub REST replies"),
+            runner,
+            persistence: None,
+            identity: HOST_IDENTITY.into(),
+        }
     }
 }
 
@@ -516,18 +473,11 @@ impl GhApiClient {
         let cached = self.cached(endpoint);
         let response = self.request(endpoint, repo_root, error_mode, cached.as_ref().map(|entry| entry.etag.as_str())).await?;
         if response.status == 304 {
-            let entry = cached.ok_or("304 but no cached response")?;
-            return Ok(GhApiResponse {
-                status: 304,
-                etag: Some(entry.etag.clone()),
-                body: entry.body.clone(),
-                has_next_page: entry.has_next_page,
-                total_count: None,
-            });
+            let CacheEntry { etag, body, has_next_page } = Arc::unwrap_or_clone(cached.ok_or("304 but no cached response")?);
+            return Ok(GhApiResponse { status: 304, etag: Some(etag), body, has_next_page, total_count: None });
         }
         if let Some(etag) = &response.etag {
-            let entry = CacheEntry { etag: etag.clone(), body: response.body.clone(), has_next_page: response.has_next_page };
-            self.keep(endpoint, entry)?;
+            self.keep(endpoint, etag, &response)?;
         }
         Ok(response)
     }
@@ -546,43 +496,37 @@ impl GhApiClient {
             args.extend(["-H", condition]);
         }
 
-        let output = run_output!(self.runner, "gh", &args, repo_root)?;
+        let call = async { run_output!(self.runner, "gh", &args, repo_root) };
+        let (output, facts, ()) = awaited(|raw, succeeded| (ReplyFacts::rest(raw, succeeded), ()), call).await?;
+        let succeeded = output.success();
+        let response = GhApiResponse::new(&facts, output.stdout);
 
-        // Always parse stdout — gh api --include writes headers even on 304
-        let (parsed, headers) = parse_gh_api_response_with_headers(&output.stdout);
-
-        if parsed.status == 304 {
-            return Ok(parsed);
+        // gh fails on a 304, and still writes its headers.
+        if succeeded || response.status == 304 {
+            return Ok(response);
         }
 
-        if !output.success() {
-            let failed = failure_message(parsed.status, &parsed.body, &output.stderr);
-            let legacy_error =
-                rate_limit_error_from_response(&output.stdout, "REST core", &self.identity).unwrap_or_else(|| failed.clone());
-            let error = if matches!(error_mode, RestErrorMode::Classified) {
-                github_rate_limit(&output.stdout, Utc::now())
-                    .map(|limit| {
-                        let budget = response_header(&output.stdout, "x-ratelimit-resource")
-                            .map(|resource| format!("REST {resource}"))
-                            .unwrap_or_else(|| "REST core".into());
-                        limit.observation_error(budget, &self.identity)
-                    })
-                    .unwrap_or_else(|| ObservationError::Failed(failed.clone()))
-            } else {
-                ObservationError::Failed(legacy_error.clone())
-            };
-            let response = (parsed.status != 0)
-                .then(|| Box::new(GhApiFailureResponse { status: parsed.status, headers, body: parsed.body, legacy_error }));
-            return Err(GhApiFailure { error, response });
-        }
-
-        Ok(parsed)
+        let limited = facts.limit.as_ref().map(|limit| limit.observation_error(rest_budget(&facts), &self.identity));
+        let error = limited.unwrap_or_else(|| ObservationError::Failed(failure_message(&facts, &response.body, &output.stderr)));
+        let legacy_error = error.to_string();
+        let error = match error_mode {
+            RestErrorMode::Classified => error,
+            RestErrorMode::LegacyDiagnostic => ObservationError::Failed(legacy_error.clone()),
+        };
+        let response = (response.status != 0).then(|| {
+            Box::new(GhApiFailureResponse { status: response.status, headers: facts.header_map(), body: response.body, legacy_error })
+        });
+        Err(GhApiFailure { error, response })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_gh_api_response(raw: &str) -> GhApiResponse {
+        GhApiResponse::new(&ReplyFacts::head(raw), raw.to_owned())
+    }
 
     // #4853 D13: a failed read tells the operator the HTTP status and the forge's message that
     // `--include` put on stdout, whatever gh wrote to stderr: nothing, a line of its own, or the
@@ -808,7 +752,7 @@ mod tests {
             raw.push_str(&format!("{header_name}: {link}{newline}"));
         }
         raw.push_str(&format!("{newline}{{}}"));
-        let (response, headers) = parse_gh_api_response_with_headers(&raw);
+        let (response, headers) = (parse_gh_api_response(&raw), ReplyFacts::head(&raw).header_map());
         assert_eq!(response.has_next_page, next < count);
         assert_eq!(headers.get("link"), (count != 0).then(|| links.join(", ")).as_ref());
         assert_eq!(response.etag.as_deref(), Some("example"));

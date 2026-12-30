@@ -14,9 +14,8 @@ use flotilla_crew::{
 use flotilla_protocol::{
     call::CommandCall,
     verbs::{Invocation, Invoked},
-    Command, CommandAction, CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, DispatchBoardResponse,
-    DispatchQueueResponse, FleetListResponse, Message, NodeId, Request, Response, ResponseResult, SessionLogListing, SessionLogPage,
-    SessionLogUnsaved,
+    Command, CommandAction, CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, FleetListResponse,
+    Message, NodeId, Request, Response, ResponseResult, SessionLogListing, SessionLogPage, SessionLogUnsaved,
 };
 use flotilla_verbs::Failure;
 use futures::future::BoxFuture;
@@ -104,14 +103,6 @@ impl ConvoyCommands for RoutedCommands {
 
     async fn explain_project(&self, name: &str) -> Result<Value, String> {
         self.daemon.projections_actions().await.explain_project(name).await
-    }
-
-    async fn dispatch_board(&self, project: &str) -> Result<DispatchBoardResponse, String> {
-        self.daemon.dispatch_board_projection().await.dispatch_board_internal(Some(project)).await
-    }
-
-    async fn dispatch_queue(&self, project: &str) -> Result<DispatchQueueResponse, String> {
-        self.daemon.projections_actions().await.dispatch_queue(Some(project)).await
     }
 
     async fn fleet(&self, project: &str, convoy: Option<&str>) -> Result<FleetListResponse, String> {

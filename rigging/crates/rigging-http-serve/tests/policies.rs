@@ -189,6 +189,23 @@ async fn configured_listener() {
     task.await.unwrap().unwrap();
 }
 
+// A request whose first bytes the application has already read is answered, though shutdown had
+// begun by then. The two are ready together, so chance must not choose between them.
+#[tokio::test]
+async fn a_request_already_read_is_answered_at_shutdown() {
+    let (socket, _peer) = UnixStream::pair().unwrap();
+    for _ in 0..32 {
+        let (mut client, server) = tokio::io::duplex(4096);
+        client.write_all(b"GET / HTTP/1.1\r\nHost: local\r\n\r\n").await.unwrap();
+        let app = Router::new().fallback(any(|| async { "finished" }));
+        let policy = rigging_http_serve::UnixConnectionPolicy::new(&socket, Caller::<()>::Unix).unwrap();
+        policy.serve_connection(server, app, std::future::ready(())).await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(response.ends_with("finished"), "{response:?}");
+    }
+}
+
 // Shutdown of a single accepted connection drains an admitted request before
 // completing, just like listener shutdown.
 #[tokio::test]

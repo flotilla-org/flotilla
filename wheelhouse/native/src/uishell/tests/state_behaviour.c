@@ -246,7 +246,7 @@ state_producer(UIShell_SidebarState *state)
 }
 
 // Runs queued commands, and those they queue, through the registered command
-// packs as rd_frame's top-level command loop does, then repairs layouts as it
+// packs as rd_frame_build's top-level command loop does, then repairs layouts as it
 // does after the loop.
 internal void
 state_pump(void)
@@ -279,7 +279,7 @@ state_frame(RD_WindowState *ws)
   scratch_end(scratch);
   rd_dock_restore_layouts();
   rd_view_states_release_unowned();
-  // As rd_frame does once it has submitted.
+  // As rd_frame_build does once it has submitted.
   rd_view_states_free_released();
 }
 
@@ -306,7 +306,7 @@ state_sidebar_draw(RD_WindowState *ws)
   scratch_end(scratch);
 }
 
-// A whole window frame, as rd_frame runs one. The theme it makes lives in
+// A whole window frame, as rd_frame_build runs one. The theme it makes lives in
 // its scratch; the harness's own builds keep theirs.
 internal void
 state_window_frame(RD_WindowState *ws)
@@ -443,8 +443,8 @@ state_drawn_in(CFG_Node *workspace, String8 name)
   Temp scratch = scratch_begin(0, 0);
   UI_Theme window_theme = {0};
   Access *access = access_open();
-  UI_Theme *drawn = rd_workspace_theme_from_cfg(scratch.arena, access, workspace, (CFG_NodePtrList){0}, &window_theme);
-  UI_Theme *named = name.size ? rd_theme_from_name_and_colors(scratch.arena, access, name, (CFG_NodePtrList){0}, 0) : &window_theme;
+  UI_Theme *drawn = rd_workspace_theme_from_cfg(scratch.arena, access, workspace, (RD_ThemeColorArray){0}, &window_theme);
+  UI_Theme *named = name.size ? rd_theme_from_name_and_colors(scratch.arena, access, name, (RD_ThemeColorArray){0}, 0) : &window_theme;
   access_close(access);
   B32 result = named && (name.size ? drawn != &window_theme && drawn->hash == named->hash : drawn == &window_theme);
   scratch_end(scratch);
@@ -1255,6 +1255,25 @@ state_press(RD_WindowState *ws, Vec2F32 at)
   wm_stub_mouse = v2f32(0, 0);
 }
 
+// Scrolls what is at `at` by `down` pixels, at once.
+internal void
+state_scroll(RD_WindowState *ws, Vec2F32 at, F32 down)
+{
+  // rd_frame sets the rate, and here only its windows are run.
+  F32 rate = rd_state->scrolling_animation_rate;
+  rd_state->scrolling_animation_rate = 1;
+  wm_stub_focused = 1;
+  wm_stub_mouse = at;
+  state_window_frame(ws);
+  ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = UI_EventKind_Scroll, .pos = at, .delta_2f32 = v2f32(0, down), .scroll_is_precise = 1});
+  state_window_frame(ws);
+  MemoryZeroStruct(&ws->ui_events);
+  state_window_frame(ws);
+  rd_state->scrolling_animation_rate = rate;
+  wm_stub_focused = 0;
+  wm_stub_mouse = v2f32(0, 0);
+}
+
 // Where section `key`'s heading is drawn, and its title in it.
 internal UI_Key
 state_heading_key(String8 key)
@@ -1267,6 +1286,17 @@ state_title_rect(RD_WindowState *ws, String8 key)
 {
   ui_select_state(ws->ui);
   return ui_box_from_key(uishell_sidebar_header_entry_key(state_heading_key(key), uishell_sidebar_region_view(cfg_node_from_id(ws->cfg_id), key)))->rect;
+}
+
+// The first box drawn with `label`, or nil.
+internal UI_Box *
+state_box_labelled(RD_WindowState *ws, String8 label)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ui_root_from_state(ws->ui);
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(str8_match(ui_box_display_string(box), label, 0)) { return box; } }
+  return &ui_nil_box;
 }
 
 // The keys of each of the sidebar's panels, from the top.
@@ -1304,10 +1334,23 @@ state_section_height(RD_WindowState *ws, String8 key, String8 next)
   return ui_box_from_key(state_heading_key(next))->rect.y0 - ui_box_from_key(state_heading_key(key))->rect.y0;
 }
 
-// Drags the boundary under section `key`, down by `by`.
+// How many labels section `key`'s heading shows, its controls among them.
+internal U64
+state_heading_labels(RD_WindowState *ws, String8 key)
+{
+  U64 count = 0;
+  ui_select_state(ws->ui);
+  UI_Box *heading = ui_box_from_key(state_heading_key(key));
+  for(UI_Box *b = heading; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, heading).next) { count += ui_box_display_string(b).size != 0; }
+  return count;
+}
+
+// Drags the boundary under section `key`, down by `by`. The heading below goes
+// with the pointer, in the frame it moves, and shows no more or less for it.
 internal void
 state_drag_boundary(RD_WindowState *ws, String8 key, String8 next, F32 by)
 {
+  U64 labels = state_heading_labels(ws, next);
   ui_select_state(ws->ui);
   Rng2F32 below = ui_box_from_key(state_heading_key(next))->rect;
   Vec2F32 at = v2f32(center_2f32(below).x, below.y0 - 1);
@@ -1319,6 +1362,9 @@ state_drag_boundary(RD_WindowState *ws, String8 key, String8 next, F32 by)
     { ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step == 1 ? UI_EventKind_Press : UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = wm_stub_mouse}); }
     state_window_frame(ws);
     MemoryZeroStruct(&ws->ui_events);
+    ui_select_state(ws->ui);
+    F32 behind = wm_stub_mouse.y - (ui_box_from_key(state_heading_key(next))->rect.y0 - 1);
+    StateCheck(abs_f32(behind) <= 1 && state_heading_labels(ws, next) == labels);
   }
   wm_stub_focused = 0;
   wm_stub_mouse = v2f32(0, 0);
@@ -1359,7 +1405,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   rd_state->headless_views = 0;
 
   // It lists what waits on the person, newest first, and no one else's or
-  // what is over; and as its height shrinks, how many more there are.
+  // what is over; and with less height than its rows need, it scrolls.
   // A table that isn't drawn takes in what came once a frame passes it by.
 #define InboxWaitFor(cond) FollowWaitFor((rd_state->frame_index += 1, (cond)))
 #define InboxShows(expected) InboxWaitFor(str8_match(state_inbox_rows(scratch.arena, ws, 0), str8_lit(expected), 0))
@@ -1388,8 +1434,16 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(dragged > fits + 50 && dragged < fits + 80 && abs_f32(kept - dragged) < 1);
   wm_stub_size.y = 500;
   state_window_frame(ws);
-  state_sidebar_size(window, (heading + 2.5f*dim_2f32(first).y)/dim_2f32(ws->sidebar->rect).y);
-  InboxShows("Which rope?;2 more;");
+  state_sidebar_size(window, (heading + 1.5f*dim_2f32(first).y)/dim_2f32(ws->sidebar->rect).y);
+  InboxShows(InboxRows);
+  Rng2F32 unscrolled = {0}, scrolled = {0};
+  state_inbox_rows(scratch.arena, ws, &unscrolled);
+  state_scroll(ws, center_2f32(unscrolled), 1000);
+  state_inbox_rows(scratch.arena, ws, &scrolled);
+  F32 up = (unscrolled.y0 - scrolled.y0)/dim_2f32(unscrolled).y;
+  fprintf(stderr, "inbox section: with room for under two rows of three, it scrolls %.2f rows\n", up);
+  StateCheck(up > 1 && up < 2);
+  state_scroll(ws, center_2f32(unscrolled), -1000);
 
   // Choosing a row opens the inbox at it, what it says beside the list.
   U64 workspaces = state_workspace_count(window);
@@ -1454,7 +1508,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(uishell_sidebar_restore_from_menu(&split, str8_lit("inbox")));
   state_frame(ws);
   StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), push_str8f(scratch.arena, "inbox %S", before), 0));
-  InboxShows("Which rope?;2 more;");
+  InboxShows(InboxRows);
   state_check_sidebar_committed(ws);
 
   // An agent's is a workspace of its own, of what waits on it.
@@ -3483,11 +3537,11 @@ entry_point(CmdLine *cmdline)
     U64 frames = rd_state->num_frames_requested, poll_due_us = rd_state->idle_poll_due_us;
     rd_state->num_frames_requested = rd_state->idle_poll_due_us = rd_state->autosave_due_us = 0;
     U64 saved_gen = rd_state->autosave_change_gen;
-    rd_autosave_when_due(1);
+    rd_autosave_when_due(1, now_time_us());
     StateCheck(rd_state->autosave_due_us != 0 && rd_state->idle_poll_due_us == rd_state->autosave_due_us);
     rd_state->autosave_due_us = 1;
     rd_state->idle_poll_due_us = 0;
-    rd_autosave_when_due(0);
+    rd_autosave_when_due(0, now_time_us());
     StateCheck(rd_state->autosave_change_gen != saved_gen && !rd_autosave());
     StateCheck(rd_state->autosave_due_us == 0 && rd_state->idle_poll_due_us == 0 && rd_state->num_frames_requested == 0);
     rd_state->num_frames_requested = frames;
@@ -3567,7 +3621,7 @@ entry_point(CmdLine *cmdline)
                str8_find_needle(record, 0, str8_lit("Notes"), 0) < record.size);
     StateCheck(file_path_exists(push_str8f(scratch.arena, "%S/dashboard.record", dashboard_a)));
     String8 user = data_from_file_path(scratch.arena, rd_state->user_path);
-    StateCheck(str8_find_needle(user, 0, str8_lit("keybindings"), 0) < user.size &&
+    StateCheck(user.size != 0 && str8_find_needle(user, 0, str8_lit("keybindings"), 0) == user.size &&
                str8_find_needle(user, 0, str8_lit("\nwindow:"), 0) == user.size);
   }
 
@@ -3634,6 +3688,128 @@ entry_point(CmdLine *cmdline)
     StateCheck(str8_find_needle(user, 0, str8_lit("Before Dashboards"), 0) < user.size);
     String8 presentation = data_from_file_path(scratch.arena, dashboard->presentation_path);
     StateCheck(str8_find_needle(presentation, 0, str8_lit("Before Dashboards"), 0) == presentation.size);
+  }
+
+  //- An older build's user file opens with the settings, colors and shortcuts
+  // it had, which move to the person's own file. The older build may still
+  // open it, so it is byte for byte as it was, and stays so until a setting
+  // of this device's changes; then what the older build had is still in it.
+  {
+    rd_autosave();
+    state_pump();
+    rd_window_state_release(ws);
+    String8 user_path = push_str8_copy(scratch.arena, rd_state->user_path), project_path = push_str8_copy(scratch.arena, rd_state->project_path);
+    String8 last_dashboard = push_str8_copy(scratch.arena, dashboard->dir);
+    String8 old_dir = push_str8f(scratch.arena, "%S/older", dir), you_path = push_str8f(scratch.arena, "%S/you.kdl", old_dir);
+    String8 old_path = push_str8f(scratch.arena, "%S/user", old_dir);
+    make_directory(old_dir);
+#define StateMain (OS_MAC ? "super" : "ctrl")
+    String8 theirs = push_str8f(scratch.arena,
+      "theme: \"Solarized (Light)\"\nanimations: 1\nworkspace_animations: 0\npanel_gap: 0.25f\nbackground_blur: 0\ncrt_curvature: 0.25\n"
+      "code_font: \"/fonts/mono.ttf\"\nautomation: \"off\"\ntheme_color:\n{\n  tags: \"tab recessed\"\n  value: 0x191919ff\n}\n"
+      "keybindings:\n{\n  {open o %s}\n  {goto_line l %s}\n  {fly k %s shift}\n  {accept return}\n}\n", StateMain, StateMain, StateMain);
+#undef StateMain
+    String8 old = push_str8f(scratch.arena, "%s0.0.1 user file\n\n%S", RD_APP_CONFIG_MAGIC, theirs);
+    write_data_to_file_path(old_path, old);
+    uishell_dashboard_open(str8_zero(), old_dir);
+    UISHELL_APP_INITIAL_LOAD(old_path, str8_zero());
+    state_pump();
+    ws = state_open_window(&theme);
+    CFG_Node *user = rd_user_cfg();
+    StateCheck(str8_match(rd_user_setting(str8_lit("theme")), str8_lit("Solarized (Light)"), 0));
+    StateCheck(str8_match(rd_user_setting(str8_lit("glass")), str8_lit("tint"), 0));
+    StateCheck(str8_match(rd_user_setting(str8_lit("code_font")), str8_lit("/fonts/mono.ttf"), 0));
+    StateCheck(str8_match(rd_user_setting(str8_lit("automation")), str8_lit("off"), 0));
+    UIShell_RegsScope(.window = ws->cfg_id)
+    {
+      StateCheck(!rd_setting_b32_from_name(str8_lit("workspace_animations")) && rd_setting_b32_from_name(str8_lit("animations")));
+      StateCheck(rd_setting_f32_from_name(str8_lit("panel_gap")) == 0.25f);
+    }
+    RD_ThemeColorArray colors = rd_theme_colors_from_user_project(scratch.arena);
+    StateCheck(colors.count == 1 && str8_match(colors.v[0].tags, str8_lit("tab recessed"), 0) && colors.v[0].rgba == 0x191919ff);
+    struct { char *name; CFG_Binding binding; } shortcuts[] =
+    {
+      {"goto_line", {WM_Key_L, WM_Modifier_Accel}},
+      {"fly", {WM_Key_K, WM_Modifier_Accel|WM_Modifier_Shift}},
+      // One the file lacks, which can't be told from one that is newer.
+      {"goto_line", {WM_Key_G, WM_Modifier_Accel}},
+      {"open_palette", {WM_Key_F1, 0}},
+    };
+    rd_key_map_refresh();
+    for EachElement(i, shortcuts)
+    {
+      WM_Event press = {.kind = WM_EventKind_Press, .key = shortcuts[i].binding.key, .modifiers = shortcuts[i].binding.modifiers};
+      StateCheck(str8_match(cfg_command_from_menu_or_binding(scratch.arena, rd_state->key_map, &press), str8_cstring(shortcuts[i].name), 0));
+    }
+    for(U32 save = 0; save < 2; save += 1)
+    {
+      rd_autosave();
+      state_pump();
+      StateCheck(str8_match(data_from_file_path(scratch.arena, old_path), old, 0));
+      if(save == 0) { uishell_cmd("write_user_data"); }
+    }
+    String8 yours = data_from_file_path(scratch.arena, you_path);
+    StateCheck(str8_match(yours, str8_lit(
+      "// What you've changed in Wheelhouse. Anything not here has its default.\n"
+      "theme \"Solarized (Light)\"\nworkspace_animations false\npanel_gap 0.25\ncrt_curvature 0.25\nglass \"tint\"\n"
+      "theme_color \"tab recessed\" \"#191919ff\"\n\n"
+      "shortcuts {\n    goto_line add=\"main+l\"\n    fly add=\"main+shift+k\"\n}\n"), 0));
+
+    // A setting changed writes its own line, and put back takes it out.
+    state_setting_edit(user, str8_lit("tab_style"), str8_lit("line"));
+    rd_autosave();
+    state_pump();
+    String8 changed = data_from_file_path(scratch.arena, you_path);
+    StateCheck(changed.size == yours.size + str8_lit("tab_style \"line\"\n").size &&
+               str8_find_needle(changed, 0, str8_lit("\ntab_style \"line\"\n"), 0) < changed.size);
+    state_setting_edit(user, str8_lit("tab_style"), str8_zero());
+    rd_autosave();
+    state_pump();
+    StateCheck(str8_match(data_from_file_path(scratch.arena, you_path), yours, 0));
+    StateCheck(str8_match(data_from_file_path(scratch.arena, old_path), old, 0));
+
+    // On this device only: the user file has it, beside all it had.
+    rd_user_setting_differs(user, str8_lit("panel_gap"), 1);
+    state_setting_edit(user, str8_lit("panel_gap"), str8_lit("0.5"));
+    rd_autosave();
+    state_pump();
+    String8 device = data_from_file_path(scratch.arena, old_path);
+    StateCheck(str8_match(data_from_file_path(scratch.arena, you_path), yours, 0));
+    StateCheck(!str8_match(device, old, 0) && str8_find_needle(device, 0, str8_lit("this_device:"), 0) < device.size);
+    CFG_NodePtrList was = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, str8_zero(), theirs);
+    for EachNode(n, CFG_NodePtrNode, was.first)
+    {
+      String8 text = str8_skip_chop_whitespace(cfg_string_from_tree(scratch.arena, old_dir, n->v));
+      StateCheck(text.size != 0 && str8_find_needle(device, 0, text, 0) < device.size);
+      cfg_node_release(rd_state->cfg, n->v);
+    }
+    // It reads so after a restart, and is the same as everywhere again.
+    ws = state_restart(ws, &theme, str8_zero());
+    user = rd_user_cfg();
+    StateCheck(str8_match(rd_user_setting(str8_lit("panel_gap")), str8_lit("0.5"), 0));
+    rd_user_setting_differs(user, str8_lit("panel_gap"), 0);
+    StateCheck(str8_match(rd_user_setting(str8_lit("panel_gap")), str8_lit("0.25"), 0));
+    rd_autosave();
+    state_pump();
+
+    // A mistake made in the file by hand: the rest is in use, and it stays.
+    String8 slip = push_str8f(scratch.arena, "%Slook = classic\n", yours);
+    write_data_to_file_path(you_path, slip);
+    uishell_dashboard_open(dashboard->dir, old_dir);
+    UISHELL_APP_INITIAL_LOAD(old_path, str8_zero());
+    state_pump();
+    StateCheck(str8_find_needle(uishell_you_report(), 0, str8_lit("line 13: \"look = classic\" can't be read."), 0) < uishell_you_report().size);
+    StateCheck(str8_match(rd_user_setting(str8_lit("theme")), str8_lit("Solarized (Light)"), 0));
+    state_setting_edit(rd_user_cfg(), str8_lit("tab_style"), str8_lit("line"));
+    rd_autosave();
+    state_pump();
+    StateCheck(str8_match(rd_user_setting(str8_lit("tab_style")), str8_lit("line"), 0));
+    StateCheck(str8_match(data_from_file_path(scratch.arena, you_path), slip, 0));
+
+    uishell_dashboard_open(last_dashboard, dir);
+    UISHELL_APP_INITIAL_LOAD(user_path, project_path);
+    state_pump();
+    ws = state_open_window(&theme);
   }
 
   //- A new Dashboard's first frame draws its sidebar before anything else
@@ -4105,7 +4281,8 @@ entry_point(CmdLine *cmdline)
 
     // Its convoy finishes with a terminal of the person's still running:
     // Close all leaves it open. Once that program exits, though it isn't
-    // drawn and nothing else changes, Close all closes it.
+    // drawn and nothing else changes, Close all closes it, on screen by then,
+    // and the frame it was clicked in goes on drawing it.
     RD_ViewAddress attached_address = rd_view_address_from_cfg(attached);
     uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(attached_address), .tab = attached_address);
     String8 stop = push_str8f(scratch.arena, "%S/stop_terminal", dir);
@@ -4126,14 +4303,28 @@ entry_point(CmdLine *cmdline)
     }
     UIShell_SidebarIntent close_all = {.some = 1, .kind = WHEELHOUSE_INTENT_CLOSE_FINISHED, .key = push_str8_copy(scratch.arena, uishell_sidebar_string(group.key))};
     state_click(ws, close_all);
+    uishell_sidebar_poll_live();
     StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0));
     write_data_to_file_path(stop, str8_lit("stop"));
     for(U32 wait = 0; wait < 500 && uishell_terminal_program_state(tvs[2], 0) == CLEAT_PROGRAM_RUNNING; wait++) { sleep_ms(20); }
     StateCheck(uishell_terminal_program_state(tvs[2], 0) == CLEAT_PROGRAM_EXITED);
     uishell_sidebar_poll_live();
-    state_click(ws, close_all);
+    RD_ViewAddress last_address = rd_view_address_from_cfg(terminals[2]);
+    StateCheck(state_has_view_state(last_address));
+    uishell_cmd("select_workspace", .window = window->id, .cfg = workspace->id);
+    rd_state->headless_views = 0;
+    state_window_frame(ws);
+    state_window_frame(ws);
+    UI_Box *button = state_box_labelled(ws, str8_lit(UIShell_SidebarCloseAll));
+    StateCheck(!ui_box_is_nil(button) && ws->root_controlled_split_selected_workspace_id == workspace->id);
+    state_press(ws, center_2f32(button->rect));
+    StateCheck(ws->sidebar->close_request.some && str8_match(workspace->string, str8_lit("workspace"), 0));
+    uishell_sidebar_poll_live();
+    state_window_frame(ws);
+    rd_state->headless_views = 1;
+    state_frame(ws);
     StateCheck(!str8_match(workspace->string, str8_lit("workspace"), 0));
-    StateCheck(state_runtimes_released == released+6);
+    StateCheck(!state_has_view_state(last_address));
   }
 
   scratch_end(scratch);

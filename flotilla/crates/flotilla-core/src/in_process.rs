@@ -32,6 +32,7 @@ use flotilla_discovery_api::EnvironmentBag;
 use flotilla_executor::action_support::{fallback_repo_identity, AddRepoOutcome};
 use flotilla_resources::{
     designation_refusal,
+    engine_records::{Change, Happened},
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     unreadable, ResumeIntent,
 };
@@ -98,9 +99,8 @@ use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyEnsure, ConvoyRepositorySpec, CredentialConsumer, CredentialGrant, CredentialSource,
     CredentialSpec, Forge, ForgeKind, Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable,
-    LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey,
-    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock, TurnDeliveryRung, WorkflowTemplate,
-    WorkflowTemplateSpec,
+    LandingCredentialScope, ObservedChangeRequestState, Project, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec,
+    ResourceError, ResourceObject, ResourceProvenance, SystemClock, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
 use flotilla_resources::{terminal_session_name, ConditionValue};
@@ -161,6 +161,7 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_resources::checkout_path::checkout_path;
+use flotilla_resources::default_branch_lookups::DefaultBranchLookups;
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 
 struct ProviderChangeRequestQueryPort {
@@ -376,9 +377,6 @@ fn static_ssh_environment_id(config_key: &str) -> EnvironmentId {
     EnvironmentId::new(format!("static-ssh-{suffix}"))
 }
 
-use flotilla_projections::dispatch_board;
-#[cfg(test)]
-mod dispatch_board_tests;
 use flotilla_projections::read_projections;
 #[cfg(test)]
 mod read_projection_tests;
@@ -718,6 +716,10 @@ use flotilla_resources::definition_provenance::SUPERSEDED_BY_ANNOTATION;
 /// The caller a command's reads count for when whoever sent it names none.
 const COMMANDS: &str = "commands";
 
+/// How many events a slow client may fall behind by. What one that lags has missed, a command's steps
+/// among it, is not told again, so this is well above what a client that keeps up needs.
+const EVENTS: usize = 256;
+
 /// The caller the daemon's composition and its runtime's start read as.
 pub const DAEMON_STARTUP: &str = "daemon startup";
 
@@ -815,8 +817,6 @@ impl flotilla_vcs::vcs::CheckoutVcsResolver for InProcessDaemon {
     }
 }
 
-use flotilla_projections::dispatch_board::DispatchBoardInputs;
-
 const ENVIRONMENT_ADOPTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub struct InProcessDaemon(Proven<DaemonState>);
@@ -876,6 +876,8 @@ pub struct DaemonState {
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
     change_request_observer: flotilla_observation::change_request_observer::ChangeRequestRefresher,
     issue_observer: flotilla_observation::issue_observer::IssueRefresher,
+    /// Which home observes each forge source: every reader of it shares the elections it holds.
+    forge_ownership: flotilla_observation::forge_observation::SourceOwnership,
     /// The crew commands running, which a stop waits for: each writes this daemon's store.
     crew_commands: tokio_util::task::TaskTracker,
     repos: Arc<RwLock<HashMap<flotilla_protocol::RepoIdentity, RepoState>>>,
@@ -915,7 +917,6 @@ pub struct DaemonState {
     /// The changes the convoy, vessel and crew tables count.
     crew_changes: Arc<crew_changes_count::CrewChangesCount>,
     keyed_tables: std::sync::Mutex<Vec<Arc<dyn KeyedTable>>>,
-    dispatch_board_cache: dispatch_board::DispatchBoardCache,
     /// VCS capabilities are selected once for each checkout in its execution environment.
     checkout_providers: Arc<CheckoutProviders>,
     repository_providers: Mutex<HashMap<(String, RepositoryKey), Arc<repository_operations::RepositoryProviderLease>>>,
@@ -963,6 +964,7 @@ pub struct DaemonState {
     surfaces: Surfaces,
     /// The checkouts this host's refresh discovered: local facts, in memory.
     discovered_checkouts: DiscoveredCheckouts,
+    default_branch_lookups: DefaultBranchLookups,
     /// Serializes observed Checkout publication with repository removal so a
     /// refresh captured before untracking cannot recreate deleted resources.
     /// Admission cleanup and resource deletion share this lock with adoption.
@@ -1038,6 +1040,22 @@ pub struct ComposedEngine {
 
 /// Opens the decided store once the daemon's identity is resolved; the composition root supplies it.
 pub type EngineOpener = Box<dyn FnOnce(EngineIdentity) -> futures::future::BoxFuture<'static, Result<ComposedEngine, String>> + Send>;
+
+/// What a daemon is composed for.
+enum Purpose {
+    Run,
+    /// To be read as `home`'s: its node key is not read, and nothing that writes on its own starts.
+    Load {
+        home: NodeId,
+    },
+}
+
+/// The project a command admits a convoy of, and the repositories its standing role selects.
+struct AwaitedBranches {
+    namespace: String,
+    project_ref: String,
+    selected: Option<Vec<RepositoryKey>>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RepositoryRefreshFailurePolicy {
@@ -1338,7 +1356,22 @@ impl InProcessDaemon {
         clock: Arc<dyn Clock>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
-        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine);
+        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine, Purpose::Run);
+        flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
+    }
+
+    /// Composes a daemon of `home` to be read and not run, starting none of what writes on its own.
+    /// It reaches and writes only what it is given: `discovery`'s runner and HTTP client, `config`'s
+    /// directories and the store `engine` opens ([`decided::loader`]).
+    pub async fn load(
+        config: Arc<ConfigStore>,
+        discovery: DiscoveryRuntime,
+        host_name: HostName,
+        clock: Arc<dyn Clock>,
+        engine: EngineOpener,
+        home: NodeId,
+    ) -> Result<Arc<Self>, String> {
+        let composed = Self::compose(Vec::new(), config, discovery, host_name, clock, engine, Purpose::Load { home });
         flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
     }
 
@@ -1350,6 +1383,7 @@ impl InProcessDaemon {
         host_name: HostName,
         clock: Arc<dyn Clock>,
         engine: EngineOpener,
+        purpose: Purpose,
     ) -> Result<Arc<Self>, String> {
         use flotilla_discovery::DiscoveryResult;
 
@@ -1359,8 +1393,7 @@ impl InProcessDaemon {
         discovery.runner =
             Arc::new(flotilla_forge_github::forge_budget::BudgetedRunner { inner: discovery.runner, budgets: forge_budgets.clone() });
         let discovery = Arc::new(discovery);
-        let (event_tx, _) = broadcast::channel(256);
-        let event_source = Arc::new(BroadcastEventSink::new(event_tx));
+        let event_source = Arc::new(BroadcastEventSink::with_capacity(EVENTS));
         let event_sink: Arc<dyn EventSink> = event_source.clone();
         let mut repos: HashMap<flotilla_protocol::RepoIdentity, RepoState> = HashMap::new();
         let mut order = Vec::new();
@@ -1369,11 +1402,15 @@ impl InProcessDaemon {
         let config_machine_id = daemon_config.machine_id.as_deref();
         let local_environment_state_dir =
             resolve_local_environment_state_dir(config.state_dir().as_path(), config_machine_id, &*discovery.runner).await;
-        let local_node_id = resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
-            .await
-            .expect("failed to resolve local node id");
+        let local_node_id = match &purpose {
+            Purpose::Run => resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
+                .await
+                .expect("failed to resolve local node id"),
+            Purpose::Load { home } => home.clone(),
+        };
         event_source.runs_at(local_node_id.clone(), host_name.to_string());
         let discovered_checkouts = DiscoveredCheckouts::default();
+        let default_branch_lookups = DefaultBranchLookups::default();
         let local_environment_id =
             resolve_or_create_environment_id(&local_environment_state_dir).expect("failed to resolve local direct environment id");
         let local_host_id = resolve_local_host_id(config.state_dir().as_path(), config_machine_id, &*discovery.runner)
@@ -1626,7 +1663,7 @@ impl InProcessDaemon {
 
         let repos = Arc::new(RwLock::new(repos));
         // One per host: every provider this daemon builds shares its forge read cache.
-        let ownership = source_ownership(&resource_reads, &local_node_id);
+        let ownership = source_ownership(&resource_reads, &local_node_id, Arc::clone(&engine.hosts) as _);
         let forge_reads =
             flotilla_observation::forge_observation::ForgeReads::new(ownership.clone(), DEFAULT_PROVISIONING_NAMESPACE.into())
                 .with_clock(Arc::clone(&clock));
@@ -1676,11 +1713,6 @@ impl InProcessDaemon {
             flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
             Arc::clone(&clock),
         );
-        // A board change marks the source's other forge reads out of date, so a pass it wakes reads current facts.
-        let dispatch_board_cache = dispatch_board::DispatchBoardCache::new({
-            let forge_reads = forge_reads.clone();
-            move |source: &flotilla_protocol::IssueSource| forge_reads.source_changed(source)
-        });
         let issue_query_port: Arc<dyn IssueQueryPort> = Arc::new(ProviderIssueQueryPort {
             forge_reads,
             host_providers: Mutex::new(HashMap::new()),
@@ -1798,16 +1830,18 @@ impl InProcessDaemon {
         // The planners' wakes hear each Host change as it lands.
         let hosts = Arc::clone(&engine.hosts);
         drop(hosts.follow()?);
-        // This home retires its ended convoys as their holds release,
-        drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
-        // and its ended sessions as theirs release.
         let fleet_homes = tokio::sync::watch::Sender::new(None);
-        drop(flotilla_engine_convoys::session_retire::follow(
-            Arc::clone(messages.sessions()),
-            Arc::clone(&engine.service),
-            Arc::clone(&clock),
-            fleet_homes.subscribe(),
-        )?);
+        if let Purpose::Run = purpose {
+            // This home retires its ended convoys as their holds release,
+            drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
+            // and its ended sessions as theirs release.
+            drop(flotilla_engine_convoys::session_retire::follow(
+                Arc::clone(messages.sessions()),
+                Arc::clone(&engine.service),
+                Arc::clone(&clock),
+                fleet_homes.subscribe(),
+            )?);
+        }
         let convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown> = Arc::new(CrewTeardown(Arc::clone(&crew)));
         let convoy_ensures = flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler::builder()
             .teardown(Arc::clone(&convoy_teardown))
@@ -1822,7 +1856,6 @@ impl InProcessDaemon {
         // reads (#5046).
         let account_usage = Arc::new(flotilla_resources::account_usage::AccountUsage::default());
         let state = |self_weak: &Weak<Self>| DaemonState {
-            dispatch_board_cache,
             repos: Arc::clone(&repos),
             repo_order: RwLock::new(order),
             event_source,
@@ -1861,6 +1894,7 @@ impl InProcessDaemon {
             session_starts: Default::default(),
             self_weak: self_weak.clone(),
             admission: ConvoyAdmission::builder()
+                .default_branch_lookups(default_branch_lookups.clone())
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
                 .accounts(accounts.clone() as Arc<dyn flotilla_resources::account_access::AccountRecords>)
                 .kinds(admission_kinds(&resource_reads, lifecycle_reads.clone()))
@@ -1931,10 +1965,12 @@ impl InProcessDaemon {
             hosts,
             change_request_observer,
             issue_observer,
+            forge_ownership: ownership,
             crew_commands: tokio_util::task::TaskTracker::new(),
             resource_reads,
             attentions,
             discovered_checkouts: discovered_checkouts.clone(),
+            default_branch_lookups,
             observed_checkout_reconciliation: Arc::clone(&observed_checkout_reconciliation),
             aggregator_projection_state: aggregator_projection_state.clone(),
             image_layer_refresh: Default::default(),
@@ -1960,7 +1996,7 @@ impl InProcessDaemon {
             Arc::clone(&engine.observations) as Arc<dyn flotilla_resources::observation_records::ObservationRecords>
         )?;
         engine.owners.install(Arc::new(flotilla_observation::forge_observation::DaemonOwners::new(
-            ownership,
+            daemon.forge_ownership(),
             Arc::clone(&daemon.provisioning_namespace),
         )))?;
         daemon.install_observation_records(engine.observations, engine.observation_failures)?;
@@ -1986,7 +2022,7 @@ impl InProcessDaemon {
                 let repositories = daemon.resource_reads.listed::<Repository>();
                 let setup = async {
                     // Watch before listing: an engine-served kind's watch cannot resume from a list.
-                    let watch = repositories.watch(&namespace).await?;
+                    let watch = repositories.record_changes(&namespace).await?;
                     let listed = repositories.local(&namespace).await?;
                     Ok::<_, flotilla_resources::ResourceError>((listed, watch))
                 }
@@ -2019,9 +2055,10 @@ impl InProcessDaemon {
                         }
                     };
                     let name = match event {
-                        Some(Ok(ReadWatchEvent::Deleted(repository))) => repository.object.metadata.name,
-                        Some(Ok(ReadWatchEvent::DeletedByName { tombstone, .. })) => tombstone.name,
+                        Some(Ok(Change { name, what: Happened::Deleted, .. })) => name,
                         Some(Ok(_)) => continue,
+                        // Which repositories went is not known: they are listed again.
+                        Some(Err(flotilla_resources::ResourceError::WatchExpired { .. })) => break,
                         // The watch reads the change again at the store's next commit.
                         Some(Err(error)) => {
                             warn!(%error, "repository provider cache watch could not read a change");
@@ -2495,13 +2532,15 @@ impl InProcessDaemon {
     }
 
     /// Whether the engine holds a checkout of `repository` that has not ended, at any home (#3108).
+    /// One that does not read may not have ended.
     async fn repository_has_live_checkouts(&self, repository: &RepositoryKey) -> Result<bool, String> {
         let reads = self.lifecycle_reads();
         let repository = repository.clone();
-        let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.of_repository(&repository)))
+        let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.live_of(&repository, None)))
             .await
             .map_err(|error| error.to_string())??;
-        Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.reading.ended()))
+        let live = || flotilla_resources::checkout_records::latest_launches(&launches.found).values().any(|launch| !launch.reading.ended());
+        Ok(!launches.unreadable.is_empty() || live())
     }
 
     async fn resolve_declared_repository(&self, observed: RepositorySpec) -> Result<RepositorySpec, String> {
@@ -2840,6 +2879,11 @@ impl InProcessDaemon {
         Arc::clone(&self.attentions) as _
     }
 
+    /// Which home observes each forge source, as this daemon's observers judge it.
+    pub fn forge_ownership(&self) -> flotilla_observation::forge_observation::SourceOwnership {
+        self.forge_ownership.clone()
+    }
+
     /// The Host port the planners read (#4413): the engine's Host records.
     pub fn host_records(&self) -> Arc<dyn flotilla_resources::host_records::HostRecords> {
         self.hosts.clone()
@@ -2859,6 +2903,11 @@ impl InProcessDaemon {
     /// `R`'s whole-kind reads, through the read surface: for operator and command paths.
     fn listed<R: flotilla_resources::Resource>(&self) -> Arc<dyn KindListed<R>> {
         self.resource_reads.listed::<R>()
+    }
+
+    /// The artifacts as the engine holds them.
+    pub fn artifact_records(&self) -> Arc<dyn flotilla_resources::artifact_records::ArtifactRecords> {
+        Arc::clone(&self.artifacts)
     }
 
     /// The Forge port: keyed and indexed reads of the declared forges, with no listing.
@@ -2957,9 +3006,18 @@ impl InProcessDaemon {
         let views = self.views().clone();
         primitives.install_host_names(Arc::new(move |home| {
             use flotilla_provisioning::stored::host::{Connection, HostRecord};
-            let hosts = views.read().ok()?.every::<HostRecord>(home);
-            let named = |host: &HostRecord| matches!(host.connection, Connection::Daemon) && !host.display_name.is_empty();
-            hosts.found.into_iter().find(|host| named(&host.value)).map(|host| host.value.display_name.to_string())
+            use flotilla_schema::read::EngineRead;
+            let read = views.read().ok()?;
+            let state = read.in_place();
+            let mut named = None;
+            for host in state.every_at::<HostRecord>(home).ok()?.flatten() {
+                let (Ok(connection), Ok(name)) = (host.get(HostRecord::CONNECTION), host.get(HostRecord::DISPLAY_NAME)) else { continue };
+                if connection == Connection::DAEMON && !name.is_empty() {
+                    named = Some(name.to_owned());
+                    break;
+                }
+            }
+            named
         }))?;
         self.attentions.install(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
         let records = Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace)));
@@ -3084,20 +3142,19 @@ impl InProcessDaemon {
         for convoy in listed.convoys.into_iter().filter(|convoy| convoy.here) {
             let matches_repository = convoy
                 .launch
-                .admission
-                .repositories
+                .repositories()
                 .iter()
                 .any(|repository| flotilla_resources::address::remote_names_repository(&repository.url, &forges, &hint_repository));
             if !matches_repository {
                 continue;
             }
-            if let Some(branch) = convoy.launch.admission.r#ref.as_deref() {
+            if let Some(branch) = convoy.launch.branch() {
                 if let Err(error) = self.discover_convoy_branch_subjects(&namespace, convoy.name(), branch).await {
                     tracing::warn!(convoy = %convoy.name(), %error, "relay hint branch discovery failed");
                 }
             }
             let refreshed = convoy_reads::held(self.lifecycle_reads().as_ref(), convoy.name())?;
-            let relationships = (refreshed.launch.admission.subjects.iter().map(|entry| (&entry.subject, entry.relationship)))
+            let relationships = (refreshed.launch.declared_subjects().iter().map(|entry| (&entry.subject, entry.relationship)))
                 .chain(refreshed.launch.subjects.iter().map(|entry| (&entry.subject, entry.relationship)))
                 .filter(|(linked, _)| **linked == subject)
                 .map(|(_, relationship)| relationship)
@@ -3129,6 +3186,12 @@ impl InProcessDaemon {
     pub async fn disconnect_surface(&self, surface_id: uuid::Uuid) -> Result<(), String> {
         self.surfaces.disconnect(surface_id);
         Ok(())
+    }
+
+    /// What this home's lookups of its repositories' default branches came to: written by the
+    /// Repository controller, read by admission.
+    pub fn default_branch_lookups(&self) -> DefaultBranchLookups {
+        self.default_branch_lookups.clone()
     }
 
     /// The checkouts this host's refresh discovered.
@@ -3338,9 +3401,8 @@ impl InProcessDaemon {
         // ended namesake of its own beside it.
         let reads = self.lifecycle_reads();
         let convoys = reads.convoys()?;
-        let held = convoys.named(&record_name, None)?;
-        let names = held.records.iter().map(|record| &record.home).chain(held.unreadable.iter().map(|launch| &launch.home));
-        let Some(node_id) = names.filter(|held_at| held_at.as_str() != convoys.home()).min().map(NodeId::new) else {
+        let held_at = convoys.copies(&record_name)?.into_iter().map(|copy| copy.home);
+        let Some(node_id) = held_at.filter(|held_at| held_at != convoys.home()).min().map(NodeId::new) else {
             return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
         };
         let last_seen_at = projection_ports::agent_sessions::heard_from(&self.decided_store()).remove(&node_id);
@@ -3348,7 +3410,9 @@ impl InProcessDaemon {
     }
 
     pub async fn has_authoritative_convoy(&self, name: &str) -> Result<bool, String> {
-        Ok(convoy_reads::here(self.lifecycle_reads().as_ref(), name)?.is_some())
+        let reads = self.lifecycle_reads();
+        let convoys = reads.convoys()?;
+        Ok(convoys.copies(name)?.iter().any(|copy| copy.home == convoys.home()))
     }
 
     async fn local_host_counts(&self) -> HashMap<EnvironmentId, HostCounts> {
@@ -3578,6 +3642,17 @@ impl InProcessDaemon {
         self.change_request_branches.get().ok_or_else(|| "the change request branch records are not installed".to_owned())
     }
 
+    /// Returns once a home other than `home` is elected to observe `repo_ref`'s change requests, so
+    /// that [`Self::validate_new_branch`] would ask that one (#5497). A repository whose observer
+    /// cannot be told returns at once: the next lookup reads the same and says why.
+    pub async fn change_requests_observed_elsewhere(&self, repo_ref: &RepositoryKey, home: &str) {
+        let namespace = self.provisioning_namespace().await;
+        let Ok((repository, _)) = self.repository_address_of(&namespace, repo_ref).await else { return };
+        let Some((service, scope)) = flotilla_resources::address::stored_service_scope(&repository) else { return };
+        let source = flotilla_protocol::IssueSource { service, scope };
+        flotilla_observation::forge_observation::elected_elsewhere(&self.forge_ownership, &namespace, &source, home).await
+    }
+
     /// Repository `repo_ref`'s address, from the first of its remotes the namespace's Forges
     /// resolve, with those Forges.
     async fn repository_address_of(
@@ -3667,15 +3742,19 @@ impl InProcessDaemon {
             // Another home's is discovered there.
             return convoy_reads::held(reads.as_ref(), convoy_name).map(drop);
         };
-        let checkouts = self.crew.held_checkouts(&convoy).await?;
+        self.discover_branch_subjects_of(namespace, &convoy, branch).await
+    }
+
+    /// [`Self::discover_convoy_branch_subjects`] for `convoy`, one of this home's as it reads now.
+    pub async fn discover_branch_subjects_of(&self, namespace: &str, convoy: &ConvoyRead, branch: &str) -> Result<(), String> {
+        let checkouts = self.crew.held_checkouts(convoy).await?;
         let checkouts = flotilla_resources::checkout_records::latest_launches(checkouts);
         let forges = self.namespace_forges(namespace).await?;
         let mut subjects = Vec::new();
         let mut errors = Vec::new();
         let adopted = convoy
             .launch
-            .admission
-            .subjects
+            .declared_subjects()
             .iter()
             .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Adopts)
             .map(|entry| entry.subject.clone())
@@ -3705,13 +3784,13 @@ impl InProcessDaemon {
             let address = flotilla_resources::address::subject_address(subject, &forges).ok()?;
             change_requests.get(&flotilla_resources::address::record_name(&address)?)?.status.as_ref()?.state.value
         };
-        let observed_subjects = observed_change_request_subjects(&convoy, &checkouts, &forges, &state_of)?;
+        let observed_subjects = observed_change_request_subjects(convoy, &checkouts, &forges, &state_of)?;
         for subject in &observed_subjects {
             if should_discover(subject) {
                 subjects.push((subject.clone(), flotilla_protocol::Relationship::Produces));
             }
         }
-        for repository in &convoy.launch.admission.repositories {
+        for repository in convoy.launch.repositories() {
             // A checkout's inspection names a change request only once the convoy is associated
             // with one, and that one is then the evidence. Until then the forge observers' record
             // of the convoy's branch is all that finds a PR its crew opened and has not submitted
@@ -3740,24 +3819,24 @@ impl InProcessDaemon {
                 Ok(_) => {}
                 // A checkout completes the scan its landing waits for, whether or not the records read.
                 Err(error) if checked_out => {
-                    tracing::warn!(convoy = convoy_name, %branch, repository = %repository.repo_ref, %error, "a checked out branch's change request record did not read");
+                    tracing::warn!(convoy = convoy.name(), %branch, repository = %repository.repo_ref, %error, "a checked out branch's change request record did not read");
                 }
                 Err(error) => errors.push(error),
             }
         }
         if !subjects.is_empty() {
             let subjects = subjects.into_iter().map(|(subject, _)| subject);
-            self.link_convoy_subjects(&convoy, subjects, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan").await?;
+            self.link_convoy_subjects(convoy, subjects, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan").await?;
         }
         let notes = &convoy.notes;
         if errors.is_empty() && (notes.branch_subject_scan_at.is_none() || notes.branch_subject_scan_error.is_some()) {
             let scanned = NotePatch::RecordBranchSubjectScan { at: self.clock.now() };
-            flotilla_resources::convoy::engine::note(&self.convoy_engine_path, &convoy, &scanned)?;
+            flotilla_resources::convoy::engine::note(&self.convoy_engine_path, convoy, &scanned)?;
         }
         if let Some(error) = errors.into_iter().next() {
             if notes.branch_subject_scan_error.as_deref() != Some(error.as_str()) {
                 let failed = NotePatch::RecordBranchSubjectScanFailure { error: error.clone() };
-                flotilla_resources::convoy::engine::note(&self.convoy_engine_path, &convoy, &failed)?;
+                flotilla_resources::convoy::engine::note(&self.convoy_engine_path, convoy, &failed)?;
             }
             return Err(error);
         }
@@ -4031,28 +4110,115 @@ impl InProcessDaemon {
     /// Runs a convoy start's admission to its end, and answers what it came to.
     async fn supervise_convoy_start(&self, task: ConvoyStartTask) -> CommandValue {
         let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
-        let cancelled = CancellationToken::new();
-        self.active_commands.lock().await.insert(command_id, cancelled.clone());
-        let started = async {
-            tokio::select! {
-                () = cancelled.cancelled() => return flotilla_protocol::CommandValue::Cancelled,
-                () = self.heard_from_linked_homes() => {}
-            }
-            self.run_convoy_start(intent, dispatching_principal_ref).await
+        let namespace = match &intent.namespace {
+            Some(namespace) => namespace.clone(),
+            None => self.provisioning_namespace().await,
         };
-        let result = match AssertUnwindSafe(started).catch_unwind().await {
-            Ok(result) => result,
-            Err(_) => {
-                warn!(command_id, "convoy start worker panicked");
-                flotilla_protocol::CommandValue::Error { message: "convoy start worker panicked".to_string() }
-            }
+        let project_ref = intent.project_ref.clone();
+        let ready = async {
+            self.heard_from_linked_homes().await;
+            self.admission.default_branches_looked_up(&namespace, &project_ref, None).await;
         };
-        self.active_commands.lock().await.remove(&command_id);
+        let started = self.admit_once_ready(command_id, ready, self.run_convoy_start(intent, dispatching_principal_ref)).await;
+        let result = started.unwrap_or_else(|stopped| stopped);
         // The caller gets the refusal; the daemon's log keeps it too.
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
         result
+    }
+
+    /// Runs `admit` for command `command_id` once `ready`, or answers what stopped it: a cancel before
+    /// it began, or its panic.
+    async fn admit_once_ready<T>(
+        &self,
+        command_id: u64,
+        ready: impl std::future::Future<Output = ()>,
+        admit: impl std::future::Future<Output = T>,
+    ) -> Result<T, CommandValue> {
+        let cancelled = CancellationToken::new();
+        self.active_commands.lock().await.insert(command_id, cancelled.clone());
+        let admitted = async {
+            tokio::select! {
+                () = cancelled.cancelled() => {}
+                () = ready => {}
+            }
+            // A cancel answered as the wait ended still holds.
+            if cancelled.is_cancelled() {
+                return Err(CommandValue::Cancelled);
+            }
+            Ok(admit.await)
+        };
+        let result = AssertUnwindSafe(admitted).catch_unwind().await.unwrap_or_else(|_| {
+            warn!(command_id, "convoy admission panicked");
+            Err(CommandValue::Error { message: "convoy admission panicked".into() })
+        });
+        self.active_commands.lock().await.remove(&command_id);
+        result
+    }
+
+    /// The convoy `action` admits here in answer to the command itself, when all it lacks is default
+    /// branches still being looked up. A `convoy start` waits for them in its own admission.
+    async fn awaited_branches(&self, action: &CommandAction) -> Option<AwaitedBranches> {
+        let awaited = match action {
+            CommandAction::ConvoyCreate { project_ref, .. } => {
+                AwaitedBranches { namespace: self.provisioning_namespace().await, project_ref: project_ref.clone(), selected: None }
+            }
+            CommandAction::ConvoyEnsureRoll { namespace, name } => {
+                let ensure = self.admission.kinds().convoy_ensures.get(namespace, name).await.ok()?.spec;
+                AwaitedBranches { namespace: namespace.clone(), project_ref: ensure.project_ref, selected: Some(ensure.repositories) }
+            }
+            _ => return None,
+        };
+        let AwaitedBranches { namespace, project_ref, selected } = &awaited;
+        if !self.admission.awaits_default_branches(namespace, project_ref, selected.as_deref()).await {
+            return None;
+        }
+        // A roll that is refused or has nothing to apply needs no branch.
+        if let CommandAction::ConvoyEnsureRoll { namespace, name } = action {
+            if !self.convoy_ensures.roll_admits(self, namespace, name).await {
+                return None;
+            }
+        }
+        Some(awaited)
+    }
+
+    /// Runs command `id` once the default branches it lacks are looked up, on its own, so its
+    /// client can ask for more meanwhile, and cancel it.
+    async fn run_once_looked_up(&self, id: u64, command: Command, principal: Option<PrincipalRef>, awaited: AwaitedBranches) {
+        let Some(daemon) = self.self_weak.upgrade() else { return };
+        // What it commits counts for the call that asked, as a convoy start's does.
+        tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
+            let AwaitedBranches { namespace, project_ref, selected } = awaited;
+            info!(command_id = id, %project_ref, "the command waits for its repositories' default branches to be looked up");
+            let ready = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref());
+            let admitted = daemon.admit_once_ready(id, ready, Box::pin(daemon.run_admitting(id, &command, &principal))).await;
+            let refused = match admitted {
+                Ok(Ok(_)) => return,
+                Ok(Err(message)) => CommandValue::Error { message },
+                Err(stopped) => stopped,
+            };
+            let identity = daemon.start_context_free_command(id, command.description().to_string());
+            daemon.finish_context_free_command(id, identity, refused);
+        }));
+    }
+
+    /// Runs one of the commands [`Self::awaited_branches`] names.
+    async fn run_admitting(&self, id: u64, command: &Command, principal: &Option<PrincipalRef>) -> Result<u64, String> {
+        let admission = self.admission_actions();
+        match &command.action {
+            CommandAction::ConvoyEnsureRoll { .. } => admission.execute_action_ensure_roll(id, command, &self.convoy_ensures, self).await,
+            _ => admission.execute_action_convoy_create(id, command, principal).await,
+        }
+    }
+
+    fn admission_actions(&self) -> AdmissionActions<'_> {
+        AdmissionActions {
+            namespace: &self.provisioning_namespace,
+            port: self,
+            admission: &self.admission,
+            events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
+        }
     }
 
     /// Waits, up to [`START_HOME_WAIT`], until every home this daemon links has been heard from
@@ -4118,8 +4284,8 @@ impl InProcessDaemon {
     }
 
     /// Cancels the convoy starts client session `session` asked for that are still running: one
-    /// waiting for its project's home, or for that home to hear from the homes it links, admits
-    /// nothing. One already deciding finishes as it would.
+    /// waiting for its project's home, for that home to hear from the homes it links, or for a
+    /// default branch to be looked up, admits nothing. One already deciding finishes as it would.
     pub async fn cancel_session_starts(&self, session: uuid::Uuid) {
         let starts = self.session_starts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&session).unwrap_or_default();
         for command_id in starts {
@@ -4155,7 +4321,7 @@ impl InProcessDaemon {
         project_ref: &str,
         selected: Option<&[RepositoryKey]>,
     ) -> Result<Vec<ConvoyRepositorySpec>, String> {
-        self.project_service().snapshot_project_repositories(namespace, project_ref, selected).await
+        self.admission.snapshot_project_repositories(namespace, project_ref, selected).await.map_err(|refusal| refusal.message)
     }
 
     /// The locks this daemon's charter authors share: a manifest reconciler of this daemon takes
@@ -4643,7 +4809,7 @@ impl InProcessDaemon {
                 warn!(repo = %repo_identity.path, "could not resolve repository identity while deleting observed checkouts");
             }
         }
-        self.retire_checkout_providers().await?;
+        self.retire_checkout_providers(None).await?;
         drop(observed_reconciliation);
 
         if stop_observing {
@@ -4692,43 +4858,6 @@ impl InProcessDaemon {
         self.read_projections().list_hosts(&self.local_host_counts().await).await
     }
 
-    /// Marked changed when a dispatch board probe sees its issues change.
-    pub fn dispatch_board_changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.dispatch_board_cache.changes()
-    }
-
-    /// Reads every Project's boards: enrols each source in the board probe and, once all are
-    /// observed, retires sources no Project binds.
-    pub async fn refresh_dispatch_boards_internal(&self) -> Result<(), String> {
-        self.dispatch_board_repositories_internal(None).await.map(|_| ())
-    }
-
-    pub async fn dispatch_board_repositories_internal(
-        &self,
-        project_filter: Option<&str>,
-    ) -> Result<Vec<flotilla_protocol::DispatchBoardRepository>, String> {
-        self.dispatch_board_projection().await.dispatch_board_repositories_internal(project_filter).await
-    }
-    /// The boards and bindings of `projects`, observing `running`, the issues their live convoys
-    /// run, whatever their labels.
-    #[tracing::instrument(name = "dispatch_board", skip_all)]
-    pub async fn collect_dispatch_board_inputs(
-        &self,
-        projects: &[ResourceObject<Project>],
-        running: std::collections::BTreeSet<flotilla_protocol::IssueRef>,
-    ) -> Result<DispatchBoardInputs, String> {
-        self.dispatch_board_projection().await.collect_dispatch_board_inputs(projects, running).await
-    }
-    pub async fn dispatch_board_projection(&self) -> flotilla_projections::dispatch_board::DispatchBoard<'_> {
-        flotilla_projections::dispatch_board::DispatchBoard {
-            projects: self.listed(),
-            lifecycles: self.lifecycle_reads(),
-            repositories: self.listed(),
-            cache: &self.dispatch_board_cache,
-            resolver: self.self_weak.clone(),
-            namespace: self.provisioning_namespace().await,
-        }
-    }
     pub fn forge_budget_counter_rows(&self) -> Vec<flotilla_protocol::ForgeBudgetRow> {
         self.forge_budgets.counter_rows(self.host_name().as_str())
     }
@@ -4898,16 +5027,36 @@ impl InProcessDaemon {
                     .map(|source| source.object.spec.key())
                     .collect::<BTreeSet<_>>();
                 let reads = self.lifecycle_reads();
-                let held = tokio::task::spawn_blocking(carry(move || {
+                let (held, unreadable) = tokio::task::spawn_blocking(carry(move || {
                     let checkouts = reads.checkouts()?;
-                    let mut held = Vec::new();
+                    let (mut held, mut unreadable) = (Vec::new(), Vec::new());
                     for repository in &repositories {
-                        held.extend(checkouts.of_repository(repository)?);
+                        let launches = checkouts.of_repository(repository)?;
+                        held.extend(launches.found);
+                        unreadable.extend(launches.unreadable.into_iter().map(|launch| (repository.to_string(), launch)));
                     }
-                    Ok::<_, String>(flotilla_resources::checkout_records::latest_launches(held))
+                    Ok::<_, String>((flotilla_resources::checkout_records::latest_launches(held), unreadable))
                 }))
                 .await
                 .map_err(|error| error.to_string())??;
+                // One that does not read is listed by its launch's name, so that it stands beside
+                // another launch of its checkout and never for it.
+                for (repository, launch) in &unreadable {
+                    items.insert(
+                        (String::new(), launch.name.clone()),
+                        CliListRow {
+                            repo: Some(repository.clone()),
+                            reference: launch.name.clone(),
+                            name: launch.texts.get("branch").unwrap_or(&launch.name).clone(),
+                            status: "unreadable".to_string(),
+                            provider: None,
+                        },
+                    );
+                }
+                let unread = unreadable
+                    .iter()
+                    .map(|(_, launch)| flotilla_resources::checkout_records::launched(&launch.name))
+                    .collect::<BTreeSet<_>>();
                 for (name, checkout) in &held {
                     let status = match &checkout.reading {
                         flotilla_protocol::LifecycleReading::Ready { .. } => "ready",
@@ -4926,7 +5075,7 @@ impl InProcessDaemon {
                     });
                 }
                 for checkout in self.discovered_checkouts.all() {
-                    if held.contains_key(&checkout.name) {
+                    if held.contains_key(&checkout.name) || unread.contains(checkout.name.as_str()) {
                         continue;
                     }
                     items.entry((String::new(), checkout.name.clone())).or_insert(CliListRow {
@@ -5107,7 +5256,12 @@ impl InProcessDaemon {
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;
-        let worked_in = flotilla_resources::checkout_records::latest_launches(launches)
+        for unread in &launches.unreadable {
+            if unread.texts.get("path").is_none_or(|path| cwd.starts_with(path)) {
+                tracing::warn!(%session, checkout = %unread, "a checkout the turn may have worked in is not inspected");
+            }
+        }
+        let worked_in = flotilla_resources::checkout_records::latest_launches(launches.found)
             .into_values()
             .filter(|checkout| checkout.reading.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
         for checkout in worked_in {
@@ -5790,8 +5944,8 @@ impl InProcessDaemon {
         }
     }
 
-    /// Runs `work`, a crew operation's, on its own: it may deliver turns across many convoys, ends
-    /// though nothing waits for it, and the daemon stops only after it.
+    /// Runs `work`, a crew operation's or a post-install, on its own: it may reach many convoys or
+    /// vessels, ends though nothing waits for it, and the daemon stops only after it.
     pub fn spawn_crew_work<T: Send + 'static>(
         &self,
         work: impl std::future::Future<Output = T> + Send + 'static,
@@ -5799,20 +5953,52 @@ impl InProcessDaemon {
         self.crew_commands.spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, work))
     }
 
-    /// Accepts a crew command: its id answers at once, and its outcome is its `CommandFinished`.
+    /// Accepts the command described: its id answers at once, and what `work` comes to is its
+    /// `CommandFinished`.
+    fn accept<F>(
+        &self,
+        id: u64,
+        description: String,
+        work: impl FnOnce(Arc<Self>) -> F + Send + 'static,
+    ) -> Result<u64, flotilla_protocol::DispatcherError>
+    where
+        F: std::future::Future<Output = Result<CommandValue, String>> + Send + 'static,
+    {
+        let daemon = self.self_weak.upgrade().ok_or("daemon is shutting down")?;
+        self.spawn_crew_work(async move {
+            let identity = daemon.start_context_free_command(id, description);
+            let ran = Box::pin(work(Arc::clone(&daemon))).await;
+            daemon.finish_context_free_command(id, identity, ran.unwrap_or_else(|message| CommandValue::Error { message }));
+        });
+        Ok(id)
+    }
+
+    /// Accepts a post-install, for it takes as long as its slowest vessel, longer than a client
+    /// waits for one answer.
+    fn accept_post_install(
+        &self,
+        id: u64,
+        description: String,
+        (cleat_bin, generation, diagnostics_dir): (PathBuf, String, PathBuf),
+    ) -> Result<u64, flotilla_protocol::DispatcherError> {
+        self.accept(id, description, move |daemon| async move {
+            let report = daemon.post_install_cleat(&cleat_bin, &generation, &diagnostics_dir).await?;
+            let failed = report.failed();
+            let report = serde_json::to_value(report).map_err(|error| error.to_string())?;
+            Ok(CommandValue::FleetPostInstall { failed, report })
+        })
+    }
+
+    /// Accepts a crew command.
     fn accept_crew_command(
         &self,
         id: u64,
         command: Command,
         caller: Option<flotilla_protocol::CommandCaller>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
-        let daemon = self.self_weak.upgrade().ok_or("daemon is shutting down")?;
-        self.spawn_crew_work(async move {
-            let identity = daemon.start_context_free_command(id, command.description().to_string());
-            let ran = Box::pin(daemon.crew_operations().run_command(&command.action, caller.as_ref())).await;
-            daemon.finish_context_free_command(id, identity, ran.unwrap_or_else(|message| CommandValue::Error { message }));
-        });
-        Ok(id)
+        self.accept(id, command.description().to_string(), move |daemon| async move {
+            daemon.crew_operations().run_command(&command.action, caller.as_ref()).await
+        })
     }
 
     // This executor has many async arms. Box substantial nested futures below
@@ -5886,12 +6072,11 @@ impl InProcessDaemon {
             };
         }
 
-        let admission = AdmissionActions {
-            namespace: &self.provisioning_namespace,
-            port: self,
-            admission: &self.admission,
-            events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
-        };
+        if let Some(awaited) = Box::pin(self.awaited_branches(&command.action)).await {
+            self.run_once_looked_up(id, command, dispatching_principal_ref, awaited).await;
+            return Ok(id);
+        }
+        let admission = self.admission_actions();
         let projections = self.projections_actions().await;
         let executor = self.executor_actions();
         match &command.action {
@@ -5902,8 +6087,8 @@ impl InProcessDaemon {
             CommandAction::ResourceManifestResolve { .. } => {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
-            CommandAction::ConvoyEnsureRoll { .. } => {
-                return boxed_action!(admission.execute_action_ensure_roll(id, &command, &self.convoy_ensures, self))
+            CommandAction::ConvoyEnsureRoll { .. } | CommandAction::ConvoyCreate { .. } => {
+                return boxed_action!(self.run_admitting(id, &command, &dispatching_principal_ref))
             }
             CommandAction::ResourceReconcileNow { .. } => {
                 return boxed_action!(executor.execute_action_resource_reconcile_now(id, &command))
@@ -5911,7 +6096,10 @@ impl InProcessDaemon {
             CommandAction::PersonInbox { .. } | CommandAction::PersonAcknowledge { .. } | CommandAction::PersonAnswer { .. } => {
                 return boxed_action!(self.execute_action_person(id, &command))
             }
-            CommandAction::FleetPostInstall { .. } => return boxed_action!(executor.execute_action_fleet_post_install(id, &command)),
+            CommandAction::FleetPostInstall { cleat_bin, generation, diagnostics_dir } => {
+                let install = (cleat_bin.clone(), generation.clone(), diagnostics_dir.clone());
+                return self.accept_post_install(id, command.description().to_string(), install);
+            }
             CommandAction::FleetForgetHome { .. } => return boxed_action!(executor.execute_action_fleet_forget_home(id, &command)),
             CommandAction::ResourceStatusPatch { .. } => return boxed_action!(executor.execute_action_resource_status_patch(id, &command)),
             CommandAction::ResourceDelete { .. } => return boxed_action!(executor.execute_action_resource_delete(id, &command)),
@@ -5943,9 +6131,6 @@ impl InProcessDaemon {
                 return boxed_action!(admission.execute_action_convoy_preview(id, &command, &dispatching_principal_ref))
             }
             CommandAction::ConvoyRebind { .. } => return boxed_action!(admission.execute_action_convoy_rebind(id, &command)),
-            CommandAction::ConvoyCreate { .. } => {
-                return boxed_action!(admission.execute_action_convoy_create(id, &command, &dispatching_principal_ref))
-            }
             CommandAction::WorkflowTemplateApply { .. } => {
                 return boxed_action!(admission.execute_action_workflow_template_apply(id, &command))
             }
@@ -6003,11 +6188,6 @@ impl InProcessDaemon {
             CommandAction::QueryHostList {} => answer(self.list_hosts_internal().await, |v| CommandValue::HostList(Box::new(v))),
             CommandAction::QueryCliList { kind } => {
                 answer(self.list_cli_items_internal(*kind).await, |v| CommandValue::CliList(Box::new(v)))
-            }
-            CommandAction::QueryDispatchBoard { project } => {
-                answer(self.dispatch_board_projection().await.dispatch_board_internal(project.as_deref()).await, |board| {
-                    CommandValue::DispatchBoard(Box::new(board))
-                })
             }
             CommandAction::QueryHostStatus { target_environment_id } => {
                 answer(self.get_host_status_internal(target_environment_id).await, |v| CommandValue::HostStatus(Box::new(v)))
@@ -6074,7 +6254,7 @@ impl InProcessDaemon {
                 .query(
                     &namespace,
                     &flotilla_store::StoreQuery::names(
-                        convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.to_string()),
+                        convoy.launch.repositories().iter().map(|repository| repository.repo_ref.to_string()),
                         true,
                     ),
                 )
@@ -6085,14 +6265,14 @@ impl InProcessDaemon {
                 repositories.iter().map(|repository| &repository.object.spec),
                 &forges,
             )?;
-            services.extend(convoy.launch.admission.issues().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
+            services.extend(convoy.launch.issues().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
             failures.retain(|failure| services.contains(&failure.service));
             // Of a service's failures, the convoy's are those of the credentials its reads use.
             let mut used = BTreeSet::new();
             for service in failures.iter().map(|failure| failure.service.clone()).collect::<BTreeSet<_>>() {
                 let specs = repositories.iter().map(|repository| &repository.object.spec);
                 let mut subjects = flotilla_discovery::observation_credentials::ObservationCredentials::repositories_of(specs, &service);
-                let issues = convoy.launch.admission.issues().map(|issue| &issue.reference.source);
+                let issues = convoy.launch.issues().map(|issue| &issue.reference.source);
                 subjects.extend(issues.filter(|source| source.service.trim_end_matches('/') == service).map(|source| source.scope.clone()));
                 for repository in subjects {
                     let reader = self.github_reader(&service, &repository).await?;
@@ -6105,10 +6285,6 @@ impl InProcessDaemon {
         match self.message_primitives().delivery_wait(&namespace).await {
             Ok(wait) => explanation.warnings.extend(wait),
             Err(error) => explanation.warnings.push(format!("message delivery readiness is unknown: {error}")),
-        }
-        match self.convoy_dispatch_scores(&namespace, &convoy).await {
-            Ok(scores) => explanation.dispatch_scores = scores,
-            Err(error) => explanation.dispatch_score_error = Some(error),
         }
         Ok(explanation)
     }
@@ -6136,45 +6312,6 @@ impl InProcessDaemon {
                     .blocks_readiness(false)
                     .blocks_forge_observation(false)
                     .build()
-            })
-            .collect()
-    }
-
-    async fn convoy_dispatch_scores(
-        &self,
-        namespace: &str,
-        convoy: &ConvoyRead,
-    ) -> Result<BTreeMap<String, flotilla_protocol::DispatchScore>, String> {
-        use flotilla_admission::dispatch_missions::{issue_from_convoy, MissionBoard, MissionOccupancy};
-        let project_name = &convoy.launch.project;
-        let projects = self
-            .listed::<Project>()
-            .query(namespace, &flotilla_store::StoreQuery::names([project_name.clone()], true))
-            .await
-            .map_err(|e| e.to_string())?;
-        let project = &projects.first().ok_or("convoy project unavailable")?.object;
-        let Some(policy) = &project.spec.dispatch_policy else {
-            return Ok(BTreeMap::new());
-        };
-        // This reads the shared immutable board snapshot, scheduling background
-        // warming when cold/stale; it never waits for HTTP. Explanation rebuilds
-        // one project's mission graph and reads only its live convoy subset, once:
-        // the board's running issues and the occupancy both come from it.
-        let reads = self.lifecycle_reads();
-        let convoys = flotilla_projections::dispatch_board::live_project_convoys(reads.as_ref(), project_name)?;
-        let running = flotilla_projections::dispatch_board::running_issues(&convoys);
-        let inputs = self.collect_dispatch_board_inputs(std::slice::from_ref(project), running).await?;
-        let (_, snapshots) = inputs.get(project_name).ok_or("project board unavailable")?.as_ref().map_err(Clone::clone)?;
-        let board = MissionBoard::new(&snapshots.iter().map(|(_, board)| board.as_ref().clone()).collect::<Vec<_>>())?;
-        let occupancy = MissionOccupancy::collect(&board, policy, &convoys)?;
-        convoy
-            .launch
-            .admission
-            .issues()
-            .map(|served| {
-                let mut score = board.score(&issue_from_convoy(served), policy)?;
-                occupancy.apply(&mut score);
-                Ok((format!("{}/{}#{}", served.reference.source.service, served.reference.source.scope, served.reference.id), score))
             })
             .collect()
     }
@@ -6338,18 +6475,6 @@ mod session_inbox;
 
 #[async_trait]
 impl executor_actions::ExecutorActionPort for InProcessDaemon {
-    async fn post_install_cleat(
-        &self,
-        incoming: &Path,
-        generation: &str,
-        diagnostics_dir: &Path,
-    ) -> Result<executor_actions::PostInstallReport, String> {
-        let report = InProcessDaemon::post_install_cleat(self, incoming, generation, diagnostics_dir).await?;
-        Ok(executor_actions::PostInstallReport {
-            failed: report.failed(),
-            report: serde_json::to_value(report).map_err(|error| error.to_string()),
-        })
-    }
     fn vcs_resolver(&self) -> Result<Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>, String> {
         Ok(self.self_weak.upgrade().ok_or("VCS resolver daemon unavailable")? as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>)
     }
@@ -6640,13 +6765,15 @@ fn message_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_engin
 fn source_ownership(
     reads: &flotilla_read_surface::ResourceReads,
     home: &NodeId,
+    hosts: Arc<dyn flotilla_resources::host_records::ObserverHosts>,
 ) -> flotilla_observation::forge_observation::SourceOwnership {
     flotilla_observation::forge_observation::SourceOwnership {
         home: home.clone(),
         forges: reads.listed(),
         projects: reads.listed(),
         repositories: reads.keyed(),
-        hosts: reads.listed(),
+        hosts,
+        elections: Arc::default(),
     }
 }
 

@@ -46,8 +46,9 @@ impl AgentLinks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn up(&self, environment: &str, vessel: Option<&str>) {
-        self.links().insert(agent_of(environment, vessel), Link::Up);
+    /// The agent answers: whether it was last seen not to.
+    pub(super) fn up(&self, environment: &str, vessel: Option<&str>) -> bool {
+        matches!(self.links().insert(agent_of(environment, vessel), Link::Up), Some(Link::Down { .. }))
     }
 
     pub(super) fn down(&self, environment: &str, vessel: Option<&str>, reason: &str) {
@@ -94,7 +95,7 @@ impl AgentLinks {
         if open.is_empty() && !self.any_down() {
             return Ok(());
         }
-        let vessels = vessel_reads::of_launches(reads, vessel_reads::listed_launches_here(reads)?)?;
+        let vessels = vessel_reads::of_launches(reads, vessel_reads::listed_launches_here(reads)?, [])?;
         // An SSH host's vessel is torn down with no look that says so.
         self.links().retain(|agent, _| agent.vessel.as_ref().is_none_or(|name| vessels.iter().any(|vessel| vessel.name() == name)));
         let mut standing = BTreeSet::new();
@@ -104,7 +105,7 @@ impl AgentLinks {
                 continue;
             };
             let Link::Down { since, last, reason } = link else { continue };
-            if convoy_reads::get(reads, &vessel.launch.convoy)?.is_none_or(|convoy| convoy.is_over()) {
+            if convoy_reads::is_over(reads, &vessel.launch.convoy)?.unwrap_or(true) {
                 continue;
             }
             let subject = subject_of(&vessel);

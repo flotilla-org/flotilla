@@ -36,7 +36,7 @@ use crate::{
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads, RecordChange, TerminalsOnly, Told},
     terminal_records::{launched, AgentLaunch, TerminalObservation, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     vessel_records::VesselRecord,
-    DeliveryRefusals, ScreenObstruction, TerminalAttentionState, TerminalBrief,
+    DeliveryRefusals, ScreenObstruction, TerminalAttentionState,
 };
 
 /// What a session's launch is doing.
@@ -233,14 +233,6 @@ impl CrewLaunch {
     /// Its crew's id, for an agent's: its AgentSession's name. Unique only within its home.
     pub fn crew_id(&self) -> Option<&str> {
         of_record!(self, record => record.agent_session.as_deref())
-    }
-
-    /// The brief its agent starts with; none for a tool's.
-    pub fn brief(&self) -> Option<&TerminalBrief> {
-        match &self.0 {
-            Record::Terminal(record) => record.brief(),
-            Record::Feeder(record) => Some(&record.brief),
-        }
     }
 
     /// The build parallelism it was given, as limits, where it was given its own.
@@ -568,6 +560,16 @@ pub fn launches_named(reads: &dyn LifecycleReads, name: &str) -> Result<Vec<Crew
     sources(reads)?.launches(|terminals| terminals.named(name), |feeders| feeders.named(name))
 }
 
+/// The vessel launches those [`launches_named`] reads are held for.
+pub fn vessels_of(reads: &dyn LifecycleReads, name: &str) -> Result<BTreeSet<String>, String> {
+    let sources = sources(reads)?;
+    let mut vessels: BTreeSet<String> = sources.terminals.vessels_of(name)?.into_iter().collect();
+    if let Some(feeders) = sources.feeders {
+        vessels.extend(feeders.named(name)?.into_iter().map(|record| record.vessel));
+    }
+    Ok(vessels)
+}
+
 /// This home's launches that have not ended and can be read.
 pub fn live_launches(reads: &dyn LifecycleReads) -> Result<Vec<CrewLaunch>, String> {
     sources(reads)?.launches(|terminals| terminals.live(), |feeders| feeders.live())
@@ -706,7 +708,7 @@ pub(crate) fn chosen<'a, T: Clone + 'a>(
     children: impl IntoIterator<Item = &'a T>,
     described: impl Fn(&T) -> (&str, Option<&VesselRecord>, bool),
 ) -> BTreeMap<String, T> {
-    let target = convoy.launch.admission.placement_decision.as_ref().map(|decision| decision.target_host.reference.as_str());
+    let target = convoy.launch.placement().map(|decision| decision.target_host.reference.as_str());
     let mut selected = BTreeMap::<String, (Reverse<u8>, &T)>::new();
     for child in children {
         let (name, vessel, here) = described(child);
@@ -750,16 +752,22 @@ pub fn holder(reads: &dyn LifecycleReads, launch: &CrewLaunch) -> Result<Option<
     }
 }
 
-/// The environments one read's sessions run in, by name and home, each read once.
+/// The environments one read's sessions run in, by name and home, each read once: none for one that
+/// is ready, not held, or does not read.
 #[derive(Default)]
 struct Environments(BTreeMap<(String, String), Option<EnvironmentRecord>>);
 
 impl Environments {
-    /// The environment `launch` runs in; one that cannot be read is of unknown health, not bad.
-    fn of(&mut self, reads: &dyn LifecycleReads, launch: &CrewLaunch) -> Option<&EnvironmentRecord> {
-        let key = (launch.environment().to_owned(), launch.environment_home().to_owned());
+    /// The environment `launch` runs in, where it is not ready; one that cannot be read is of
+    /// unknown health, not bad.
+    fn unready(&mut self, reads: &dyn LifecycleReads, launch: &CrewLaunch) -> Option<&EnvironmentRecord> {
+        let (name, home) = (launch.environment(), launch.environment_home());
+        let key = (name.to_owned(), home.to_owned());
         let read = || {
-            reads.environments().ok()?.get(launch.environment(), Some(launch.environment_home())).unwrap_or_else(|error| {
+            let environments = reads.environments().ok()?;
+            // Only one that is not ready is read whole, for why.
+            let read = environments.ready(name, home).and_then(|ready| if ready { Ok(None) } else { environments.get(name, Some(home)) });
+            read.unwrap_or_else(|error| {
                 tracing::debug!(environment = %launch.environment(), %error, "a crew session's environment could not be read");
                 None
             })
@@ -773,7 +781,7 @@ fn join(reads: &dyn LifecycleReads, environments: &mut Environments, launch: Cre
     let screen = || reads.terminals(TerminalsOnly::CREW_SESSIONS).ok()?.observations().get(launch.name());
     let observation = launch.terminal().filter(|_| here).and_then(|_| screen()).unwrap_or_default();
     let delivery = reads.deliveries().ok().filter(|_| here).and_then(|deliveries| deliveries.get(launch.name())).unwrap_or_default();
-    let environment_unavailable = launch.environment_unavailable(environments.of(reads, &launch));
+    let environment_unavailable = launch.environment_unavailable(environments.unready(reads, &launch));
     CrewSession { launch, here, holder, delivery, observation, environment_unavailable }
 }
 
@@ -860,8 +868,7 @@ pub(crate) fn sample(reading: LifecycleReading) -> CrewSession {
         role: "coder".into(),
         pool: "cleat".into(),
         cwd: "/work".into(),
-        env: BTreeMap::new(),
-        source: crate::terminal_records::TerminalLaunchSource::Tool { command: "true".into() },
+        program: crate::terminal_records::TerminalProgram::Tool { command: "true".into() },
         requested_at: crate::clock::fixed(),
         since: crate::clock::fixed(),
         reading,
@@ -885,7 +892,7 @@ pub(crate) fn fed_sample(reading: LifecycleReading) -> CrewSession {
         harness: "claude".into(),
         model: None,
         shape: "feeder".into(),
-        brief: TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
+        brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
         requested_at: crate::clock::fixed(),
         since: crate::clock::fixed(),
         reading,
@@ -907,8 +914,6 @@ fn session(launch: impl Into<CrewLaunch>) -> CrewSession {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost};
 
     use super::*;
@@ -929,7 +934,7 @@ mod tests {
             provider_workspace_root: None,
         });
         let mut convoy = convoy_reads::sample("c#1", sample_workflow(&["coder"]));
-        Arc::make_mut(&mut convoy.launch.admission).placement_decision = decision;
+        convoy.launch.admission_mut().expect("started").placement_decision = decision;
         convoy
     }
 

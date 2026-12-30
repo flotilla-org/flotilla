@@ -21,9 +21,12 @@ use std::{
 use async_trait::async_trait;
 use drydock_agent::Client;
 use drydock_transport::{ssh::SshConfig, ByteStream};
-use flotilla_environment::environment::agent::{
-    client::{AgentClient, Platform},
-    AgentConnector,
+use flotilla_environment::environment::{
+    agent::{
+        client::{AgentClient, Platform},
+        AgentConnector,
+    },
+    VesselError,
 };
 use flotilla_provider_runtime::{execution_context::BaseLayer, ChannelLabel, CommandRunner};
 use sha2::{Digest, Sha256};
@@ -296,12 +299,12 @@ impl HostAgentConnector {
 
 #[async_trait]
 impl AgentConnector for HostAgentConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let executable = self.executable().await?;
         let watch = UpgradeWatch { connector: self, reached: AtomicBool::new(false), armed: true };
         let connected = self.connect_with(executable, &watch.reached).await;
         watch.settle(connected.as_ref().err());
-        connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>)
+        Ok(connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>)?)
     }
 }
 

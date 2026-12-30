@@ -18,11 +18,45 @@ pub static COURSE: Recipe = Recipe {
     modules: &[&HULLS, &crate::TOUCH],
 };
 
+/// Raise an eye outside a longitudinal rail until the line to the closest
+/// subject clears the upper tangent of the rail's cylindrical envelope.
+/// Eye and subject must be on opposite sides, outside the envelope.
+fn over_rail(mut eye: Vec3, rail: Vec3, radius: f32, subject: Vec3) -> Vec3 {
+    let dx = (subject.x - rail.x).abs();
+    let dy = rail.y - subject.y;
+    debug_assert!(dx > radius && (eye.x - rail.x) * (subject.x - rail.x) < 0.);
+    let base = dx * dx - radius * radius;
+    let slope = (dx * dy + radius * (base + dy * dy).sqrt()) / base;
+    eye.y = eye.y.max(subject.y + (eye.x - subject.x).abs() * slope);
+    eye
+}
+
+fn bank_camera() -> Camera {
+    // The travelling shell fits a 0.98 m radius at unity. Frame the entire
+    // contribution range once so a transient never pumps the camera.
+    let rail = playhead(0, true);
+    let radius = 0.98 * 1.84_f32.sqrt() + 0.01;
+    // Stand aft to put the playhead cue post beside the forward cabin.
+    // Include the trailer's lateral excursion and heel at the waterline.
+    let eye = over_rail(
+        v(rail.x - 2.05, 2.34, -3.80),
+        rail,
+        radius,
+        v(-2.1, 0.30, 0.),
+    );
+    // The bank remains a diagonal foreground subject below the two hulls.
+    Camera {
+        eye,
+        target: eye + v(3., -2.46, 1.22),
+        fov_y: 0.96,
+    }
+}
+
 pub fn camera(index: u8) -> Camera {
     let (eye, target, fov_y) = match index {
         // Leave room inside the near Matter bank for its moving outer shell.
         1 => (v(BANK - 1.5, 1.6, -4.1), v(0., 0.3, 0.45), 1.04),
-        3 => (v(-7.15, 2.34, -1.4), v(-4.85, 1.35, 0.1), 0.91),
+        3 => return bank_camera(),
         2 => (v(0., 12., -4.), v(0., 0., 1.), 1.06),
         _ => (v(0., 2.1, -7.3), v(0., 0.48, 2.5), 0.96),
     };
@@ -302,6 +336,28 @@ mod tests {
     use super::*;
     use crate::performance::direction::boat_drive;
     use crate::{Input, World};
+
+    #[test]
+    fn bank_sightlines_clear_the_shell_and_playhead_post() {
+        let lens = camera(3);
+        let rail = playhead(0, true);
+        let matrix = lens.matrix(16. / 9.);
+        for x in [-2.1, 2.1] {
+            for z in [-2.3, 2.6] {
+                for y in [0.30, 0.86] {
+                    let cabin = v(x, y, z);
+                    let ray = cabin - lens.eye;
+                    let projected = matrix.project_point3(cabin);
+                    assert!(projected.x.abs() < 0.9 && projected.y.abs() < 0.9);
+                    let clearance = ray.with_z(0.).normalize().cross(rail - lens.eye).z.abs();
+                    assert!(clearance > 0.98 * 1.84_f32.sqrt());
+                    // Nearest cue upright spans x=-4.55 ± 0.14, z=0 ± 0.10.
+                    let at_edge = lens.eye + ray * ((-4.41 - lens.eye.x) / ray.x);
+                    assert!(at_edge.z < -0.10);
+                }
+            }
+        }
+    }
 
     #[test]
     fn both_hulls_carry_speed_through_steering_reversals_and_lean_inward() {

@@ -24,13 +24,13 @@ use flotilla_manifest::{
 };
 use flotilla_protocol::{
     commands::{ExplainedDischarge, ExplainedEndedVessel, ExplainedSlots, ExplainedSubjectFact, ExplainedSubjectObservation},
-    ConvoyExplanation, DeclarationAttentionKind, DeclarationAttentionRow, DispatchQueueResponse, DispatchQueueRow, DispatchReadinessGap,
-    EnvironmentId, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCrewDelivery,
-    ExplainedDecisionLedger, ExplainedHold, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork,
-    ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse,
-    FleetListRow, FleetReplicaStatus, FleetStaleness, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow,
-    HostListResponse, HostName, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository,
-    ProjectListResponse, ResourceRef, Subject, SubjectKind, ViewAddress,
+    ConvoyExplanation, DeclarationAttentionKind, DeclarationAttentionRow, EnvironmentId, ExplainedArtifact, ExplainedChangeRequest,
+    ExplainedCheckout, ExplainedClone, ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedHold, ExplainedLeafFiring,
+    ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation,
+    FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetReplicaStatus, FleetStaleness,
+    FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListResponse, HostName, HostProvidersResponse,
+    HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository, ProjectListResponse, ResourceRef, Subject,
+    SubjectKind, ViewAddress,
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_read_surface::ResourceReads;
@@ -225,6 +225,29 @@ pub struct ReadProjections<'a> {
 }
 
 impl ReadProjections<'_> {
+    /// Each of `launches`, `convoy`'s own vessel launches, that was lost: why, as its environment
+    /// recorded it, and when its work's next launch was requested.
+    fn vessel_losses(
+        &self,
+        convoy: &ConvoyRead,
+        launches: &[flotilla_resources::vessel_records::VesselRecord],
+    ) -> Result<Vec<flotilla_protocol::ExplainedVesselLoss>, String> {
+        let mut own = launches.iter().filter(|launch| launch.convoy_home == convoy.launch.home).collect::<Vec<_>>();
+        own.sort_by_key(|launch| (launch.requested_at, launch.launch_number()));
+        let mut losses = Vec::new();
+        for (at, launch) in own.iter().enumerate() {
+            let Some(loss) = flotilla_resources::relaunches::loss_of(self.lifecycles, launch)? else { continue };
+            losses.push(flotilla_protocol::ExplainedVesselLoss {
+                vessel: launch.work().to_owned(),
+                launch: launch.name.clone(),
+                lost_at: loss.at,
+                reason: loss.reason,
+                relaunched_at: own[at + 1..].iter().find(|next| next.launch_of == launch.launch_of).map(|next| next.requested_at),
+            });
+        }
+        Ok(losses)
+    }
+
     /// Why each vessel `convoy` waits for holds back, by vessel: its work runs on one now, it has
     /// no live launch, and its placed host, as read here, would hold the lease. `launches` are the
     /// convoy's own.
@@ -234,38 +257,32 @@ impl ReadProjections<'_> {
         convoy: &ConvoyRead,
         launches: &[flotilla_resources::vessel_records::VesselRecord],
     ) -> Result<BTreeMap<String, String>, String> {
-        use flotilla_resources::{
-            vessel_records::{LeaseHold, LeaseRealisation, LeasingHost},
-            WorkPhase,
-        };
-        let launch_of = flotilla_resources::convoy::launch_of(convoy.name());
-        let waiting = convoy.workflow().vessels.iter().filter_map(|vessel| {
-            let starting = convoy.work.get(&vessel.name).is_some_and(|work| matches!(work.phase, WorkPhase::Ready | WorkPhase::Launching));
-            let of = flotilla_resources::vessel_resource_name(launch_of, &vessel.name);
-            let launched = launches.iter().any(|launch| launch.launch_of == of && !launch.reading.ended());
-            (starting && !launched).then(|| vessel_placement_decision(convoy, &vessel.name).map(|decision| (vessel, decision)))?
-        });
-        let waiting = waiting.collect::<Vec<_>>();
-        if convoy.is_over() || waiting.is_empty() {
+        use flotilla_resources::vessel_records::{LeaseRealisation, LeasingHost, WaitingWork};
+        let waiting = WaitingWork::of(convoy, launches);
+        if waiting.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let names = waiting.iter().map(|(_, decision)| decision.target_host.reference.to_string());
+        let names = waiting.iter().map(|work| work.decision.target_host.reference.to_string());
         let hosts = self.reads.hosts.query(namespace, &StoreQuery::names(names, true)).await.map_err(|error| error.to_string())?;
-        let live = self.lifecycles.vessels()?.every()?.into_iter().filter(|launch| !launch.reading.ended()).collect::<Vec<_>>();
         let mut told = BTreeMap::new();
-        for (vessel, decision) in waiting {
-            let reference = decision.target_host.reference.as_str();
-            let Some(host) = hosts.iter().map(|host| &host.object).find(|host| host.metadata.name == reference) else { continue };
-            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &decision.kind).await?;
+        for work in waiting {
+            let reference = work.decision.target_host.reference.as_str();
+            let Some(host) = hosts.iter().find(|host| host.object.metadata.name == reference) else { continue };
+            let home = match &host.provenance {
+                ResourceProvenance::Local => self.lifecycles.home()?,
+                ResourceProvenance::Replica { origin_root, .. } => origin_root.as_str(),
+            };
+            let host = &host.object;
+            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &work.kind()).await?;
             let realisation = kind.and_then(|kind| LeaseRealisation::of(&kind.spec.realisation));
-            let leases = live.iter().filter(|launch| launch.host == reference).cloned().collect::<Vec<_>>();
+            let leases = self.lifecycles.vessels()?.live_on(reference, home)?;
             let host = LeasingHost {
                 below_floor: host.status.as_ref().and_then(|status| status.below_free_space_floor),
                 units: &host.spec.units,
                 cap: host.spec.lease_cap(realisation),
             };
-            if let Some(hold) = LeaseHold::judged(host, &self.capabilities.units(vessel.every_need()), &leases) {
-                told.insert(vessel.name.clone(), format!("{}: {hold}", decision.target_host.display_name));
+            if let Some(hold) = work.held_by(host, &self.capabilities.units(work.requirement.every_need()), &leases) {
+                told.insert(work.requirement.name.clone(), format!("{}: {hold}", work.decision.target_host.display_name));
             }
         }
         Ok(told)
@@ -299,7 +316,7 @@ impl ReadProjections<'_> {
         forges: &[flotilla_resources::ForgeSpec],
         followed: &BTreeSet<String>,
     ) -> Result<Vec<ExplainedUnfollowedChangeRequest>, String> {
-        let (Some(branches), Some(branch)) = (self.change_request_branches, convoy.launch.admission.r#ref.as_deref()) else {
+        let (Some(branches), Some(branch)) = (self.change_request_branches, convoy.launch.branch()) else {
             return Ok(Vec::new());
         };
         let unlinked = convoy
@@ -311,7 +328,7 @@ impl ReadProjections<'_> {
             })
             .collect::<BTreeSet<_>>();
         let mut open = BTreeMap::new();
-        for repository in &convoy.launch.admission.repositories {
+        for repository in convoy.launch.repositories() {
             // A remote no Forge names has no observer, so no record.
             let Some((service, scope)) = flotilla_resources::address::repository_address(&repository.url, forges)
                 .ok()
@@ -542,65 +559,6 @@ impl ReadProjections<'_> {
         Ok(self.host_registry.list_hosts(counts).await)
     }
 
-    /// The issues ready to dispatch, refused when any selected Project's readiness is unavailable.
-    pub async fn dispatch_queue(
-        projects: &dyn KindListed<Project>,
-        namespace: &str,
-        project_filter: Option<&str>,
-        observed_at: DateTime<Utc>,
-    ) -> Result<DispatchQueueResponse, String> {
-        let queue = Self::readable_dispatch_queue(projects, namespace, project_filter, observed_at).await?;
-        match queue.unavailable.first() {
-            Some(gap) => Err(gap.to_string()),
-            None => Ok(queue),
-        }
-    }
-
-    /// The issues ready to dispatch in every selected Project whose readiness can be read, and
-    /// the reason for each whose readiness cannot.
-    async fn readable_dispatch_queue(
-        projects: &dyn KindListed<Project>,
-        namespace: &str,
-        project_filter: Option<&str>,
-        observed_at: DateTime<Utc>,
-    ) -> Result<DispatchQueueResponse, String> {
-        let projects = match project_filter {
-            Some(name) => definition(projects, namespace, name).await?.into_iter().collect(),
-            // The unscoped queue displays every Project's dispatch entries.
-            None => project_ops::read_definition_catalog::<Project>(projects, namespace).await?,
-        };
-        let mut entries = Vec::new();
-        let mut unavailable = Vec::new();
-        for project in projects {
-            if project_filter.is_some_and(|filter| filter != project.metadata.name) {
-                continue;
-            }
-            let Some(status) = project.status else { continue };
-            if let Some(reason) = status.dispatch_queue_error {
-                unavailable.push(DispatchReadinessGap { project: Some(project.metadata.name), reason });
-                continue;
-            }
-            let attention = status.dispatch_queue_attention.is_some();
-            for entry in status.dispatch_queue {
-                entries.push(
-                    DispatchQueueRow::builder()
-                        .namespace(project.metadata.namespace.clone())
-                        .project(project.metadata.name.clone())
-                        .issue(entry.issue)
-                        .title(entry.title)
-                        .ready_observed_at(entry.ready_observed_at)
-                        .age_seconds(observed_at.signed_duration_since(entry.ready_observed_at).num_seconds().max(0) as u64)
-                        .attention(attention)
-                        .maybe_score(entry.score.clone())
-                        .provenance(entry.provenance)
-                        .build(),
-                );
-            }
-        }
-        entries.sort_by(flotilla_protocol::compare_dispatch_rows);
-        Ok(DispatchQueueResponse { observed_at, entries, unavailable })
-    }
-
     pub async fn fulfilment_list(&self, namespace: &str) -> Result<FulfilmentListResponse, String> {
         // Every host is read: a kind joins its host by name below, and the decided store's Host
         // records answer no query relating them to another kind.
@@ -785,8 +743,16 @@ impl ReadProjections<'_> {
 
         let mut manifest_needs_by_host = HashMap::<HostName, usize>::new();
         let mut manifest_reasons_by_host = HashMap::<HostName, Vec<String>>::new();
+        let mut charter_refusals_by_host = HashMap::<HostName, Vec<String>>::new();
+        let mut charters_not_fetched_by_host = HashMap::<HostName, Vec<String>>::new();
         for root in self.manifest_roots.roots(namespace).await? {
             let Some(host) = host_refs.get(&root.spec.host) else { continue };
+            if let Some(error) = root.charter_not_fetched() {
+                charters_not_fetched_by_host.entry(host.clone()).or_default().push(format!("ManifestRoot/{}: {error}", root.name));
+            }
+            if let Some(refusal) = root.charter_refusal() {
+                charter_refusals_by_host.entry(host.clone()).or_default().push(format!("ManifestRoot/{}: {refusal}", root.name));
+            }
             if let Some(stall) = root.status.stalled.as_ref() {
                 manifest_reasons_by_host.entry(host.clone()).or_default().push(format!("ManifestRoot/{}: {}", root.name, stall.evidence));
             }
@@ -874,6 +840,8 @@ impl ReadProjections<'_> {
                     .map(|condition| format!("{}: {}", condition.condition_type, condition.message))
                     .collect();
                 degraded_conditions.extend(manifest_reasons_by_host.remove(&host).unwrap_or_default());
+                let charters_not_fetched = charters_not_fetched_by_host.remove(&host).unwrap_or_default();
+                let charter_refusals = charter_refusals_by_host.remove(&host).unwrap_or_default();
                 let credential_attention =
                     status.map(|status| host_credential_attention(status, now, credential_warning_window)).unwrap_or_default();
 
@@ -895,6 +863,8 @@ impl ReadProjections<'_> {
                         .staleness(staleness)
                         .observation_agreement(observation_agreement)
                         .degraded_conditions(degraded_conditions)
+                        .charter_refusals(charter_refusals)
+                        .charters_not_fetched(charters_not_fetched)
                         .credential_attention(credential_attention)
                         .build(),
                 );
@@ -902,17 +872,7 @@ impl ReadProjections<'_> {
             rows
         };
         rows.sort_by(|left, right| right.is_local.cmp(&left.is_local).then_with(|| left.host.cmp(&right.host)));
-        // The hosts are listed whatever happened to readiness.
-        let observed_at = flotilla_resources::clock::now();
-        let dispatch_queue =
-            Self::readable_dispatch_queue(&*self.reads.projects, namespace, None, observed_at).await.unwrap_or_else(|reason| {
-                DispatchQueueResponse {
-                    observed_at,
-                    entries: Vec::new(),
-                    unavailable: vec![DispatchReadinessGap { project: None, reason }],
-                }
-            });
-        Ok(FleetHealthResponse { hosts: rows, dispatch_queue, forge_budgets: Vec::new() })
+        Ok(FleetHealthResponse { hosts: rows, forge_budgets: Vec::new() })
     }
 
     pub async fn list_projects(reads: &ProjectionReads, namespace: &str, now: DateTime<Utc>) -> Result<ProjectListResponse, String> {
@@ -1403,7 +1363,7 @@ impl ReadProjections<'_> {
             .query(
                 namespace,
                 &StoreQuery::names(
-                    convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.to_string()).chain(
+                    convoy.launch.repositories().iter().map(|repository| repository.repo_ref.to_string()).chain(
                         project.iter().flat_map(|project| project.spec.repositories.iter().map(|repository| repository.repo.to_string())),
                     ),
                     true,
@@ -1424,7 +1384,7 @@ impl ReadProjections<'_> {
         }
         let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
         let reference_context = flotilla_resources::convoy_reference_context(
-            &convoy.launch.admission.repositories,
+            convoy.launch.repositories(),
             Some(&convoy.launch.project),
             project.as_ref().map(|project| &project.spec),
             &forges,
@@ -1438,7 +1398,7 @@ impl ReadProjections<'_> {
         let selected_checkouts = self.lifecycles.checkouts()?.held(&holder).map(latest_launches)?;
         // Its vessel launches, ended or not: their ends discharge an unread checkout.
         let launch_vessels = self.lifecycles.vessels()?.of_convoy(convoy.name())?;
-        let vessels = vessel_reads::of_convoy(self.lifecycles, convoy.name())?;
+        let vessels = vessel_reads::of_convoy(self.lifecycles, convoy.name(), [&convoy])?;
         let selected_vessels = vessel_reads::crewed(&convoy, &vessels);
         let expected = expected_checkout_refs(&convoy, selected_checkouts.keys().map(String::as_str));
         // A worktree's clone is read at the checkout's home, which also holds the clone.
@@ -1548,7 +1508,7 @@ impl ReadProjections<'_> {
         if !subjects.is_empty() {
             let declared = records.of_project(&convoy.launch.project)?.records.into_iter().filter(|record| {
                 record.ended.is_some()
-                    && record.admission.subjects.iter().any(|declared| {
+                    && record.declared_subjects().iter().any(|declared| {
                         subjects.iter().any(|row| flotilla_resources::address::same_subject(&declared.subject, &row.subject, &forges))
                     })
             });
@@ -1764,13 +1724,11 @@ impl ReadProjections<'_> {
             .collect::<Vec<_>>();
         crew_deliveries.sort_by(|left, right| left.session.cmp(&right.session));
 
-        let pinned_workflow = self
-            .reads
-            .templates
-            .get(namespace, flotilla_resources::pinned_workflow_ref(&convoy))
-            .await
-            .ok()
-            .map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local });
+        let pinned_workflow = match flotilla_resources::pinned_workflow_ref(&convoy) {
+            Some(workflow) => self.reads.templates.get(namespace, workflow).await.ok(),
+            None => None,
+        }
+        .map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local });
         let stores = self.config.load_daemon_config()?.blob_stores;
         let artifact_sources = self
             .reads
@@ -1800,13 +1758,13 @@ impl ReadProjections<'_> {
         artifacts.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.address.cmp(&b.address)));
 
         let messages = message_views(&*self.reads.messages, namespace, receivers.as_ref(), Some(&convoy), &receiver_aliases).await?;
-        let mut warnings: Vec<_> = convoy.launch.admission.issues().flat_map(|issue| issue.placement_needs().1).collect();
+        let mut warnings: Vec<_> = convoy.launch.issues().flat_map(|issue| issue.placement_needs().1).collect();
         let mut host_names = selected_vessels
             .values()
             .filter_map(|vessel| vessel_placement_decision(&convoy, vessel.work()))
             .map(|decision| decision.target_host.reference.to_string())
             .collect::<BTreeSet<_>>();
-        if let Some(decision) = &convoy.launch.admission.placement_decision {
+        if let Some(decision) = convoy.launch.placement() {
             host_names.insert(decision.target_host.reference.to_string());
         }
         let home_environment = match convoy.origin() {
@@ -1831,15 +1789,13 @@ impl ReadProjections<'_> {
         let current_slots = self.current_slots(namespace, &convoy).await?;
         let explanation = ConvoyExplanation {
             warnings,
-            dispatch_scores: BTreeMap::new(),
-            dispatch_score_error: None,
             degraded_checkouts: selected_vessels
                 .values()
                 .flat_map(|vessel| {
                     vessel.degraded.iter().map(|(checkout, message)| (format!("{}/{checkout}", vessel.name()), message.clone()))
                 })
                 .collect(),
-            naming: convoy.launch.admission.naming.clone(),
+            naming: convoy.launch.admission.as_ref().and_then(|admission| admission.naming.clone()),
             // No record says how a launch entered landing or what settled it.
             promises: convoy.promises().map(|promise| serde_json::to_value(promise).expect("serialize promise")).collect(),
             holds: convoy
@@ -1867,6 +1823,7 @@ impl ReadProjections<'_> {
                 })
                 .collect(),
             launches,
+            vessel_losses: self.vessel_losses(&convoy, &launch_vessels)?,
             messages,
             environment_observations: self.environment_observations(&convoy),
             skills: convoy
@@ -1901,12 +1858,12 @@ impl ReadProjections<'_> {
                     crossed_handoffs: decision.crossed_handoffs.clone(),
                 })
                 .collect(),
-            placement: convoy.launch.admission.placement_decision.clone(),
+            placement: convoy.launch.placement().cloned(),
             vessel_placements: convoy
                 .launch
                 .admission
-                .vessel_placements
                 .iter()
+                .flat_map(|admission| &admission.vessel_placements)
                 .map(|(vessel, pin)| (vessel.clone(), pin.decision.clone()))
                 .collect(),
             waiting_vessels,

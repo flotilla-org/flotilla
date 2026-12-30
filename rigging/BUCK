@@ -49,7 +49,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fleet-doors"),
+    use_content_based_paths = not incremental("fleet-doors"),
     visibility = ["PUBLIC"],
 )
 
@@ -87,7 +88,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fleet-doors"),
+    use_content_based_paths = not incremental("fleet-doors"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/fleet-doors",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -149,7 +151,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("flotilla-cbor"),
+    use_content_based_paths = not incremental("flotilla-cbor"),
     visibility = ["PUBLIC"],
 )
 
@@ -190,7 +193,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("flotilla-cbor"),
+    use_content_based_paths = not incremental("flotilla-cbor"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/flotilla-cbor",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -240,7 +244,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("flotilla-cbor"),
+    use_content_based_paths = not incremental("flotilla-cbor"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/flotilla-cbor",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -256,6 +261,294 @@ rustfmt_check(
     srcs = glob(["crates/flotilla-cbor/**"], exclude = ["crates/flotilla-cbor/target/**", "crates/flotilla-cbor/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-cbor/src/lib.rs", "crates/flotilla-cbor/tests/cbor_corpus.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "muster.Cargo.toml",
+    src = "crates/muster/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "muster",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**", "crates/muster/tests/**", "crates/muster/benches/**"]),
+    crate = "muster",
+    crate_root = "crates/muster/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "muster",
+        "CARGO_MANIFEST_DIR": "$(location :muster.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Muster: one shared record of people, their devices, and the agents and services in a fleet",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-address",
+        "//third-party:bip39",
+        "//third-party:ed25519-dalek",
+        "//third-party:hkdf",
+        "//third-party:serde",
+        "//third-party:sha2",
+        "//third-party:thiserror",
+        "//third-party:zeroize",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = True,
+    incremental_enabled = incremental("muster"),
+    use_content_based_paths = not incremental("muster"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "muster-unittest",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
+    crate = "muster",
+    crate_root = "crates/muster/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "muster",
+        "CARGO_MANIFEST_DIR": "$(location :muster.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Muster: one shared record of people, their devices, and the agents and services in a fleet",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-address",
+        "//third-party:bip39",
+        "//third-party:ed25519-dalek",
+        "//third-party:hegeltest",
+        "//third-party:hkdf",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:sha2",
+        "//third-party:thiserror",
+        "//third-party:zeroize",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("muster"),
+    use_content_based_paths = not incremental("muster"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/muster",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "muster-test-merging",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
+    crate = "merging",
+    crate_root = "crates/muster/tests/merging.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "merging",
+        "CARGO_MANIFEST_DIR": "$(location :muster.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Muster: one shared record of people, their devices, and the agents and services in a fleet",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-address",
+        "//third-party:bip39",
+        "//third-party:ed25519-dalek",
+        "//third-party:hegeltest",
+        "//third-party:hkdf",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:sha2",
+        "//third-party:thiserror",
+        "//third-party:zeroize",
+        ":muster",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("muster"),
+    use_content_based_paths = not incremental("muster"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/muster",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "muster-test-rules",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
+    crate = "rules",
+    crate_root = "crates/muster/tests/rules.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rules",
+        "CARGO_MANIFEST_DIR": "$(location :muster.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Muster: one shared record of people, their devices, and the agents and services in a fleet",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-address",
+        "//third-party:bip39",
+        "//third-party:ed25519-dalek",
+        "//third-party:hegeltest",
+        "//third-party:hkdf",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:sha2",
+        "//third-party:thiserror",
+        "//third-party:zeroize",
+        ":muster",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("muster"),
+    use_content_based_paths = not incremental("muster"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/muster",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "muster-test-vectors",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
+    crate = "vectors",
+    crate_root = "crates/muster/tests/vectors.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "vectors",
+        "CARGO_MANIFEST_DIR": "$(location :muster.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Muster: one shared record of people, their devices, and the agents and services in a fleet",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "muster",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-address",
+        "//third-party:bip39",
+        "//third-party:ed25519-dalek",
+        "//third-party:hegeltest",
+        "//third-party:hkdf",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:sha2",
+        "//third-party:thiserror",
+        "//third-party:zeroize",
+        ":muster",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("muster"),
+    use_content_based_paths = not incremental("muster"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/muster",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "muster-rustfmt",
+    srcs = glob(["crates/muster/**"], exclude = ["crates/muster/target/**", "crates/muster/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/muster/src/lib.rs", "crates/muster/tests/merging.rs", "crates/muster/tests/rules.rs", "crates/muster/tests/vectors.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -326,7 +619,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     visibility = ["PUBLIC"],
 )
 
@@ -390,7 +684,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -463,7 +758,8 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -537,7 +833,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -612,7 +909,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -687,7 +985,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -762,7 +1061,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -837,7 +1137,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -912,7 +1213,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -987,7 +1289,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser"),
+    use_content_based_paths = not incremental("purser"),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -1053,7 +1356,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser-types"),
+    use_content_based_paths = not incremental("purser-types"),
     visibility = ["PUBLIC"],
 )
 
@@ -1095,7 +1399,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("purser-types"),
+    use_content_based_paths = not incremental("purser-types"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/purser-types",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1111,6 +1416,679 @@ rustfmt_check(
     srcs = glob(["crates/purser-types/**"], exclude = ["crates/purser-types/target/**", "crates/purser-types/**/node_modules/**"]),
     roots = {
         "2024": ["crates/purser-types/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-address.Cargo.toml",
+    src = "crates/rigging-address/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-address",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**", "crates/rigging-address/tests/**", "crates/rigging-address/benches/**"]),
+    crate = "rigging_address",
+    crate_root = "crates/rigging-address/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_address",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-address.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-address",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:serde",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = True,
+    incremental_enabled = incremental("rigging-address"),
+    use_content_based_paths = not incremental("rigging-address"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-address-unittest",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**"]),
+    crate = "rigging_address",
+    crate_root = "crates/rigging-address/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_address",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-address.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-address",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:hegeltest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-address"),
+    use_content_based_paths = not incremental("rigging-address"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-address",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-address-test-format",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**"]),
+    crate = "format",
+    crate_root = "crates/rigging-address/tests/format.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "format",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-address.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-address",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:hegeltest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        ":rigging-address",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-address"),
+    use_content_based_paths = not incremental("rigging-address"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-address",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-address-rustfmt",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-address/src/lib.rs", "crates/rigging-address/tests/format.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-alloc.Cargo.toml",
+    src = "crates/rigging-alloc/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-alloc",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**", "crates/rigging-alloc/tests/**", "crates/rigging-alloc/benches/**"]),
+    crate = "rigging_alloc",
+    crate_root = "crates/rigging-alloc/src/lib.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_alloc",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = True,
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-unittest",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "rigging_alloc",
+    crate_root = "crates/rigging-alloc/src/lib.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_alloc",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-test-counting",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "counting",
+    crate_root = "crates/rigging-alloc/tests/counting.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "counting",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-test-held",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "held",
+    crate_root = "crates/rigging-alloc/tests/held.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "held",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-test-peak",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "peak",
+    crate_root = "crates/rigging-alloc/tests/peak.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "peak",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-test-recording",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "recording",
+    crate_root = "crates/rigging-alloc/tests/recording.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "recording",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "rigging-alloc-example-cost",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    crate = "cost",
+    crate_root = "crates/rigging-alloc/examples/cost.rs",
+    edition = "2024",
+    features = [
+        "chrono",
+        "serde_json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "cost",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A global allocator that counts what each thread allocates and frees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
+    ],
+    deps = [
+        "//rigging:rigging-alloc-derive",
+        "//third-party:chrono",
+        "//third-party:serde_json",
+        ":rigging-alloc",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc"),
+    use_content_based_paths = not incremental("rigging-alloc"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-alloc-rustfmt",
+    srcs = glob(["crates/rigging-alloc/**"], exclude = ["crates/rigging-alloc/target/**", "crates/rigging-alloc/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-alloc/examples/cost.rs", "crates/rigging-alloc/src/lib.rs", "crates/rigging-alloc/tests/counting.rs", "crates/rigging-alloc/tests/held.rs", "crates/rigging-alloc/tests/peak.rs", "crates/rigging-alloc/tests/recording.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-alloc-derive.Cargo.toml",
+    src = "crates/rigging-alloc-derive/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-alloc-derive",
+    srcs = glob(["crates/rigging-alloc-derive/**"], exclude = ["crates/rigging-alloc-derive/target/**", "crates/rigging-alloc-derive/**/node_modules/**", "crates/rigging-alloc-derive/tests/**", "crates/rigging-alloc-derive/benches/**"]),
+    crate = "rigging_alloc_derive",
+    crate_root = "crates/rigging-alloc-derive/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_alloc_derive",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc-derive.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Derives rigging-alloc's HeapBytes, field by field",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc-derive",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:proc-macro2",
+        "//third-party:quote",
+        "//third-party:syn-2",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    proc_macro = True,
+    doctests = False,
+    incremental_enabled = incremental("rigging-alloc-derive"),
+    use_content_based_paths = not incremental("rigging-alloc-derive"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-alloc-derive-unittest",
+    srcs = glob(["crates/rigging-alloc-derive/**"], exclude = ["crates/rigging-alloc-derive/target/**", "crates/rigging-alloc-derive/**/node_modules/**"]),
+    crate = "rigging_alloc_derive",
+    crate_root = "crates/rigging-alloc-derive/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_alloc_derive",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-alloc-derive.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Derives rigging-alloc's HeapBytes, field by field",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-alloc-derive",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+        "--extern=proc_macro",
+    ],
+    deps = [
+        "//third-party:proc-macro2",
+        "//third-party:quote",
+        "//third-party:syn-2",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-alloc-derive"),
+    use_content_based_paths = not incremental("rigging-alloc-derive"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-alloc-derive",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-alloc-derive-rustfmt",
+    srcs = glob(["crates/rigging-alloc-derive/**"], exclude = ["crates/rigging-alloc-derive/target/**", "crates/rigging-alloc-derive/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-alloc-derive/src/lib.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -1150,13 +2128,15 @@ rust_library(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:serde",
         "//third-party:thiserror",
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-condition"),
+    use_content_based_paths = not incremental("rigging-condition"),
     visibility = ["PUBLIC"],
 )
 
@@ -1189,6 +2169,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:cel",
         "//third-party:chrono",
         "//third-party:hegeltest",
@@ -1199,7 +2180,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-condition"),
+    use_content_based_paths = not incremental("rigging-condition"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-condition",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1240,6 +2222,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:cel",
         "//third-party:chrono",
         "//third-party:hegeltest",
@@ -1251,7 +2234,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-condition"),
+    use_content_based_paths = not incremental("rigging-condition"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-condition",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1291,6 +2275,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:cel",
         "//third-party:chrono",
         "//third-party:hegeltest",
@@ -1302,7 +2287,8 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-condition"),
+    use_content_based_paths = not incremental("rigging-condition"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1370,7 +2356,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -1422,7 +2409,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1483,7 +2471,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1544,7 +2533,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1605,7 +2595,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1666,7 +2657,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1745,7 +2737,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-serve"),
+    use_content_based_paths = not incremental("rigging-http-serve"),
     visibility = ["PUBLIC"],
 )
 
@@ -1801,7 +2794,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-serve"),
+    use_content_based_paths = not incremental("rigging-http-serve"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1866,7 +2860,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-serve"),
+    use_content_based_paths = not incremental("rigging-http-serve"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1931,7 +2926,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-serve"),
+    use_content_based_paths = not incremental("rigging-http-serve"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1996,7 +2992,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-serve"),
+    use_content_based_paths = not incremental("rigging-http-serve"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2061,7 +3058,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-serve"),
+    use_content_based_paths = not incremental("rigging-http-serve"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2124,7 +3122,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = True,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-wire"),
+    use_content_based_paths = not incremental("rigging-http-wire"),
     visibility = ["PUBLIC"],
 )
 
@@ -2168,7 +3167,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-wire"),
+    use_content_based_paths = not incremental("rigging-http-wire"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-wire",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2221,7 +3221,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-wire"),
+    use_content_based_paths = not incremental("rigging-http-wire"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-wire",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2287,7 +3288,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-paths"),
+    use_content_based_paths = not incremental("rigging-paths"),
     visibility = ["PUBLIC"],
 )
 
@@ -2331,7 +3333,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-paths"),
+    use_content_based_paths = not incremental("rigging-paths"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-paths",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2406,7 +3409,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-process"),
+    use_content_based_paths = not incremental("rigging-process"),
     visibility = ["PUBLIC"],
 )
 
@@ -2459,7 +3463,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-process"),
+    use_content_based_paths = not incremental("rigging-process"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-process",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2521,7 +3526,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-process"),
+    use_content_based_paths = not incremental("rigging-process"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-process",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2582,7 +3588,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-relay-protocol"),
+    use_content_based_paths = not incremental("rigging-relay-protocol"),
     visibility = ["PUBLIC"],
 )
 
@@ -2620,7 +3627,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-relay-protocol"),
+    use_content_based_paths = not incremental("rigging-relay-protocol"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-relay-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2693,7 +3701,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-replay-testkit"),
+    use_content_based_paths = not incremental("rigging-replay-testkit"),
     visibility = ["PUBLIC"],
 )
 
@@ -2753,7 +3762,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-replay-testkit"),
+    use_content_based_paths = not incremental("rigging-replay-testkit"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-replay-testkit",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2769,6 +3779,589 @@ rustfmt_check(
     srcs = glob(["crates/rigging-replay-testkit/**"], exclude = ["crates/rigging-replay-testkit/target/**", "crates/rigging-replay-testkit/**/node_modules/**"]),
     roots = {
         "2024": ["crates/rigging-replay-testkit/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-sqlite.Cargo.toml",
+    src = "crates/rigging-sqlite/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-sqlite",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**", "crates/rigging-sqlite/tests/**", "crates/rigging-sqlite/benches/**"]),
+    crate = "rigging_sqlite",
+    crate_root = "crates/rigging-sqlite/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:rusqlite",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//third-party:rusqlite",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//third-party:rusqlite",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = True,
+    incremental_enabled = incremental("rigging-sqlite"),
+    use_content_based_paths = not incremental("rigging-sqlite"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-sqlite-unittest",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    crate = "rigging_sqlite",
+    crate_root = "crates/rigging-sqlite/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-sqlite"),
+    use_content_based_paths = not incremental("rigging-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-sqlite-test-file",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    crate = "file",
+    crate_root = "crates/rigging-sqlite/tests/file.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "file",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+        ":rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-sqlite"),
+    use_content_based_paths = not incremental("rigging-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-sqlite-test-full_disk",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    crate = "full_disk",
+    crate_root = "crates/rigging-sqlite/tests/full_disk.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "full_disk",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+        ":rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-sqlite"),
+    use_content_based_paths = not incremental("rigging-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-sqlite-test-shared",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    crate = "shared",
+    crate_root = "crates/rigging-sqlite/tests/shared.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "shared",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+        ":rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-sqlite"),
+    use_content_based_paths = not incremental("rigging-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-sqlite-test-suite",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    crate = "suite",
+    crate_root = "crates/rigging-sqlite/tests/suite.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "suite",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:thiserror",
+        ":rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+        "prelude//os:windows": [
+            "//rigging:rigging-process",
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+            "//third-party:windows-sys",
+        ],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:sha2",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [
+            "//rigging:rigging-sqlite-testkit",
+            "//third-party:libc",
+            "//third-party:rusqlite",
+            "//third-party:tempfile",
+            "//third-party:tracing",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-sqlite"),
+    use_content_based_paths = not incremental("rigging-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-sqlite-rustfmt",
+    srcs = glob(["crates/rigging-sqlite/**"], exclude = ["crates/rigging-sqlite/target/**", "crates/rigging-sqlite/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-sqlite/src/lib.rs", "crates/rigging-sqlite/tests/file.rs", "crates/rigging-sqlite/tests/full_disk.rs", "crates/rigging-sqlite/tests/shared.rs", "crates/rigging-sqlite/tests/suite.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-sqlite-testkit.Cargo.toml",
+    src = "crates/rigging-sqlite-testkit/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-sqlite-testkit",
+    srcs = glob(["crates/rigging-sqlite-testkit/**"], exclude = ["crates/rigging-sqlite-testkit/target/**", "crates/rigging-sqlite-testkit/**/node_modules/**", "crates/rigging-sqlite-testkit/tests/**", "crates/rigging-sqlite-testkit/benches/**"]),
+    crate = "rigging_sqlite_testkit",
+    crate_root = "crates/rigging-sqlite-testkit/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_sqlite_testkit",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite-testkit.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "What every rigging-sqlite driver does, as one suite, and the Worker that runs it in a Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite-testkit",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("rigging-sqlite-testkit"),
+    use_content_based_paths = not incremental("rigging-sqlite-testkit"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-sqlite-testkit-unittest",
+    srcs = glob(["crates/rigging-sqlite-testkit/**"], exclude = ["crates/rigging-sqlite-testkit/target/**", "crates/rigging-sqlite-testkit/**/node_modules/**"]),
+    crate = "rigging_sqlite_testkit",
+    crate_root = "crates/rigging-sqlite-testkit/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_sqlite_testkit",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-sqlite-testkit.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "What every rigging-sqlite driver does, as one suite, and the Worker that runs it in a Durable Object",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-sqlite-testkit",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-sqlite",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+        "prelude//os:none": [
+            "//third-party:js-sys",
+            "//third-party:wasm-bindgen",
+            "//third-party:wasm-bindgen-futures",
+            "//third-party:worker",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-sqlite-testkit"),
+    use_content_based_paths = not incremental("rigging-sqlite-testkit"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-sqlite-testkit",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-sqlite-testkit-rustfmt",
+    srcs = glob(["crates/rigging-sqlite-testkit/**"], exclude = ["crates/rigging-sqlite-testkit/target/**", "crates/rigging-sqlite-testkit/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-sqlite-testkit/src/lib.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -2822,7 +4415,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-ssh"),
+    use_content_based_paths = not incremental("rigging-ssh"),
     visibility = ["PUBLIC"],
 )
 
@@ -2869,7 +4463,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-ssh"),
+    use_content_based_paths = not incremental("rigging-ssh"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-ssh",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2925,7 +4520,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-ssh"),
+    use_content_based_paths = not incremental("rigging-ssh"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-ssh",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2993,7 +4589,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-stream"),
+    use_content_based_paths = not incremental("rigging-stream"),
     visibility = ["PUBLIC"],
 )
 
@@ -3039,7 +4636,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-stream"),
+    use_content_based_paths = not incremental("rigging-stream"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-stream",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3094,7 +4692,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-stream"),
+    use_content_based_paths = not incremental("rigging-stream"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-stream",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3110,6 +4709,578 @@ rustfmt_check(
     srcs = glob(["crates/rigging-stream/**"], exclude = ["crates/rigging-stream/target/**", "crates/rigging-stream/**/node_modules/**"]),
     roots = {
         "2024": ["crates/rigging-stream/src/lib.rs", "crates/rigging-stream/tests/local.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-text.Cargo.toml",
+    src = "crates/rigging-text/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-text",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**", "crates/rigging-text/tests/**", "crates/rigging-text/benches/**"]),
+    crate = "rigging_text",
+    crate_root = "crates/rigging-text/src/lib.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_text",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-unittest",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "rigging_text",
+    crate_root = "crates/rigging-text/src/lib.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_text",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-inputs",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "inputs",
+    crate_root = "crates/rigging-text/tests/inputs.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "inputs",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-parity",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "parity",
+    crate_root = "crates/rigging-text/tests/parity.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "parity",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-properties",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "properties",
+    crate_root = "crates/rigging-text/tests/properties.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "properties",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-snapshots",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "snapshots",
+    crate_root = "crates/rigging-text/tests/snapshots.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "snapshots",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-text-rustfmt",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/rigging-text/src/lib.rs", "crates/rigging-text/tests/inputs.rs", "crates/rigging-text/tests/parity.rs", "crates/rigging-text/tests/properties.rs", "crates/rigging-text/tests/snapshots.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "rigging-text-field.Cargo.toml",
+    src = "crates/rigging-text-field/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-text-field",
+    srcs = glob(["crates/rigging-text-field/**"], exclude = ["crates/rigging-text-field/target/**", "crates/rigging-text-field/**/node_modules/**", "crates/rigging-text-field/tests/**", "crates/rigging-text-field/benches/**"]),
+    crate = "rigging_text_field",
+    crate_root = "crates/rigging-text-field/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_text_field",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text-field.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "An editable text field that an operating system's text input can drive",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-text-field",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-text",
+        "//third-party:unicode-segmentation",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-field-unittest",
+    srcs = glob(["crates/rigging-text-field/**", "crates/rigging-text/tests/fonts/**"], exclude = ["crates/rigging-text-field/target/**", "crates/rigging-text-field/**/node_modules/**"]),
+    crate = "rigging_text_field",
+    crate_root = "crates/rigging-text-field/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_text_field",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text-field.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "An editable text field that an operating system's text input can drive",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-text-field",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-text",
+        "//third-party:hegeltest",
+        "//third-party:unicode-segmentation",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text-field",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-field-test-field",
+    srcs = glob(["crates/rigging-text-field/**", "crates/rigging-text/tests/fonts/**"], exclude = ["crates/rigging-text-field/target/**", "crates/rigging-text-field/**/node_modules/**"]),
+    crate = "field",
+    crate_root = "crates/rigging-text-field/tests/field.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "field",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text-field.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "An editable text field that an operating system's text input can drive",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-text-field",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-text",
+        "//third-party:hegeltest",
+        "//third-party:unicode-segmentation",
+        ":rigging-text-field",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text-field",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-field-test-properties",
+    srcs = glob(["crates/rigging-text-field/**", "crates/rigging-text/tests/fonts/**"], exclude = ["crates/rigging-text-field/target/**", "crates/rigging-text-field/**/node_modules/**"]),
+    crate = "properties",
+    crate_root = "crates/rigging-text-field/tests/properties.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "properties",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text-field.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "An editable text field that an operating system's text input can drive",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-text-field",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-text",
+        "//third-party:hegeltest",
+        "//third-party:unicode-segmentation",
+        ":rigging-text-field",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text-field",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-text-field-rustfmt",
+    srcs = glob(["crates/rigging-text-field/**", "crates/rigging-text/tests/fonts/**"], exclude = ["crates/rigging-text-field/target/**", "crates/rigging-text-field/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-text-field/src/lib.rs", "crates/rigging-text-field/tests/field.rs", "crates/rigging-text-field/tests/properties.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -3157,7 +5328,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-tls"),
+    use_content_based_paths = not incremental("rigging-tls"),
     visibility = ["PUBLIC"],
 )
 
@@ -3198,7 +5370,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-tls"),
+    use_content_based_paths = not incremental("rigging-tls"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-tls",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3261,7 +5434,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-verbs"),
+    use_content_based_paths = not incremental("rigging-verbs"),
     visibility = ["PUBLIC"],
 )
 
@@ -3301,7 +5475,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-verbs"),
+    use_content_based_paths = not incremental("rigging-verbs"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3350,7 +5525,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-verbs"),
+    use_content_based_paths = not incremental("rigging-verbs"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3399,7 +5575,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-verbs"),
+    use_content_based_paths = not incremental("rigging-verbs"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3448,7 +5625,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-verbs"),
+    use_content_based_paths = not incremental("rigging-verbs"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3497,7 +5675,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-verbs"),
+    use_content_based_paths = not incremental("rigging-verbs"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3556,7 +5735,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("stream"),
+    use_content_based_paths = not incremental("stream"),
     visibility = ["PUBLIC"],
 )
 
@@ -3593,7 +5773,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("stream"),
+    use_content_based_paths = not incremental("stream"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/stream",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3687,7 +5868,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     visibility = ["PUBLIC"],
 )
 
@@ -3762,7 +5944,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -3843,7 +6026,8 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3928,7 +6112,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4014,7 +6199,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4100,7 +6286,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4186,7 +6373,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4272,7 +6460,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4358,7 +6547,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4444,7 +6634,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4530,7 +6721,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4616,7 +6808,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4702,7 +6895,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4788,7 +6982,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4874,7 +7069,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4949,7 +7145,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-client"),
+    use_content_based_paths = not incremental("tender-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -5000,7 +7197,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-client"),
+    use_content_based_paths = not incremental("tender-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/tender-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5059,7 +7257,8 @@ rust_binary(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-client"),
+    use_content_based_paths = not incremental("tender-client"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5133,7 +7332,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-types"),
+    use_content_based_paths = not incremental("tender-types"),
     visibility = ["PUBLIC"],
 )
 
@@ -5192,7 +7392,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-types"),
+    use_content_based_paths = not incremental("tender-types"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/tender-types",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5256,7 +7457,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-http-client"),
+    use_content_based_paths = not incremental("rigging-http-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -5333,7 +7535,8 @@ rust_library(
         "prelude//os:linux",
     ],
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     visibility = ["PUBLIC"],
 )
 
@@ -5411,7 +7614,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:linux",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5504,7 +7708,8 @@ rust_test(
     compatible_with = [
         "prelude//os:linux",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender"),
+    use_content_based_paths = not incremental("tender"),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender--ssh-cleat-proof-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -5553,7 +7758,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-client"),
+    use_content_based_paths = not incremental("tender-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -5594,7 +7800,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-client"),
+    use_content_based_paths = not incremental("tender-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/tender-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5640,7 +7847,14 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("tender-types"),
+    use_content_based_paths = not incremental("tender-types"),
+    visibility = ["PUBLIC"],
+)
+
+filegroup(
+    name = "rigging-text-sources",
+    srcs = glob(["crates/rigging-text/src/**"]),
     visibility = ["PUBLIC"],
 )
 
@@ -5659,6 +7873,24 @@ filegroup(
 filegroup(
     name = "purser-types-srcs",
     srcs = glob(["crates/purser-types/Cargo.toml", "crates/purser-types/build.rs", "crates/purser-types/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-address-srcs",
+    srcs = glob(["crates/rigging-address/Cargo.toml", "crates/rigging-address/build.rs", "crates/rigging-address/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-alloc-srcs",
+    srcs = glob(["crates/rigging-alloc/Cargo.toml", "crates/rigging-alloc/build.rs", "crates/rigging-alloc/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-alloc-derive-srcs",
+    srcs = glob(["crates/rigging-alloc-derive/Cargo.toml", "crates/rigging-alloc-derive/build.rs", "crates/rigging-alloc-derive/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -5701,6 +7933,12 @@ filegroup(
 filegroup(
     name = "rigging-relay-protocol-srcs",
     srcs = glob(["crates/rigging-relay-protocol/Cargo.toml", "crates/rigging-relay-protocol/build.rs", "crates/rigging-relay-protocol/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-sqlite-srcs",
+    srcs = glob(["crates/rigging-sqlite/Cargo.toml", "crates/rigging-sqlite/build.rs", "crates/rigging-sqlite/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

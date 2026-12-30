@@ -94,6 +94,7 @@ where
     EdgePayload<M::Edge>: Cbor,
 {
     const TABLES: usize = <M::Spec as Element>::TABLES + <AsColumns as Adapter<StoredState<M>>>::TABLES;
+    const COLUMNS: usize = <M::Spec as Element>::COLUMNS + <AsColumns as Adapter<StoredState<M>>>::COLUMNS;
 
     fn layout_row(layout: &mut Layout) {
         <M::Spec as Element>::layout_row(layout);
@@ -134,6 +135,12 @@ where
             let column = table.columns.iter_mut().find(|column| column.name == *name).expect("compatibility default names a column");
             column.properties.insert("default".into(), (*default).into());
         }
+        for rule in M::ROW_RULES {
+            for name in rule.columns() {
+                assert!(tables.tables[0].columns.iter().any(|column| column.name == name), "a row rule names a column, not {name}");
+            }
+        }
+        tables.tables[0].rules.extend_from_slice(M::ROW_RULES);
         tables.tables[0].described.extend_from_slice(M::DESCRIBED);
         for (field, described) in M::DESCRIBED_CHILDREN {
             let table = tables.tables.iter_mut().find(|table| table.field == *field).expect("a described child names a table");

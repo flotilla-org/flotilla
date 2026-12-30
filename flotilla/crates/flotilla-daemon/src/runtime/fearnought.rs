@@ -35,7 +35,7 @@ use flotilla_agent::{
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_credentials::crew_git_identity_environment;
 use flotilla_crew::crew_capabilities::CardSeat;
-use flotilla_environment::environment::VesselAgent;
+use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
 use flotilla_provider_runtime::execution_context::BoundLayer;
@@ -65,10 +65,9 @@ use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch, DeliveredHarness},
     account_access::AccountLaunch,
     agent_exit::{exited_at_every_launch, gave_up},
-    crew_launch::{
-        brief_body, build_environment, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
-    },
+    crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
+    environments::gone_or_silent,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
@@ -241,7 +240,7 @@ impl Place {
     async fn conversations(&self) -> Result<PathBuf, String> {
         match &self.at {
             At::Host { .. } => Ok(self.socket()),
-            At::Vessel(agent) => agent.fearnought_socket(&self.socket()).await,
+            At::Vessel(agent) => Ok(agent.fearnought_socket(&self.socket()).await?),
         }
     }
 
@@ -291,7 +290,8 @@ case "$help" in *--control-socket*) ;; *) echo "$path" ;; esac"#;
 
     /// Starts the server detached in its directory, recording its process id, and returns once it
     /// listens on both its sockets, or fails if it exits first or does not within 10s. The wait runs
-    /// in the script, so the runtime waits on it as on any child.
+    /// in the script, so the runtime waits on it as on any child. The script's shell is the server's
+    /// parent and collects it on each turn, so there `kill -0` alone tells that it has exited.
     ///
     /// The server carries its directory in its environment, as everything it starts inherits it,
     /// so a server that was lost is reaped whole before another starts: a harness left running
@@ -319,9 +319,19 @@ done"#
         self.sh(r#"tail -n 20 "$1/log""#).await.unwrap_or_else(|error| format!("its log is unreadable: {error}"))
     }
 
-    /// Whether its recorded process still runs, as its place answers.
+    /// Whether its recorded process still runs, as its place answers. One that has exited is gone,
+    /// though it keeps its id, and takes signals, until its parent collects it: the first process
+    /// of a vessel may collect nothing.
     async fn running(&self) -> Result<bool, String> {
-        let answer = self.sh(r#"if kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; else echo gone; fi"#).await?;
+        let script = r#"pid=$(cat "$1/pid")
+if ! kill -0 "$pid" 2>/dev/null; then echo gone; exit; fi
+if [ -r "/proc/$pid/status" ]; then
+    state=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
+else
+    state=$(ps -o stat= -p "$pid" 2>/dev/null)
+fi
+case "$state" in [ZX]*) echo gone ;; *) echo running ;; esac"#;
+        let answer = self.sh(script).await?;
         match answer.trim() {
             "running" => Ok(true),
             "gone" => Ok(false),
@@ -346,6 +356,12 @@ enum ControlError {
 impl From<String> for ControlError {
     fn from(error: String) -> Self {
         Self::Failed(error)
+    }
+}
+
+impl From<VesselError> for ControlError {
+    fn from(error: VesselError) -> Self {
+        Self::Failed(error.into())
     }
 }
 
@@ -557,8 +573,6 @@ impl FearnoughtServers {
             declare_claude_shell(&*place.runner(), &mut env, &record.name).await;
         }
         crew_environment(&mut env, &record.name, git_identity, (&namespace, convoy, &record.vessel, role));
-        let vessel_runner = vessel_access.as_ref().map(|access| access.runner());
-        build_environment(&self.state, &record.environment, vessel_runner.as_deref(), &mut env).await?;
         if let (Some(profile), Some(access)) = (self.state.ssh_host.get(&record.environment), &vessel_access) {
             let bound = BoundLayer::delivered(&bound_material, &vessel_base(&profile, &access.paths)?)?;
             compose_session_environment(&mut env, &access.paths, &profile, bound)?;
@@ -935,14 +949,22 @@ impl FeederProvider for FearnoughtServers {
             if let Ok(Some(why)) = self.too_old(record).await {
                 return Err(LaunchFailure::refused(why));
             }
-            let started = self.start_continued(record).await;
-            if started.is_ok() {
-                return started;
-            }
+            let failure = match self.start_continued(record).await {
+                Ok(started) => return Ok(started),
+                Err(failure) => failure,
+            };
             self.ended(record).await;
             // One whose environment went, or whose agent fell silent, under it waits for it.
+            let gone = gone_or_silent(&self.state, &record.environment).await;
             if self.waits.missing(&record.environment).await.is_none() {
-                return started;
+                return Err(match gone {
+                    Some(gone) => {
+                        // Its agent answered meanwhile: the next look that finds it answering asks for the next try.
+                        self.wait(record);
+                        LaunchFailure::waits(gone)
+                    }
+                    None => failure,
+                });
             }
         }
     }
@@ -1230,6 +1252,31 @@ mod tests {
     use hegel::generators;
 
     use super::*;
+
+    // Behaviour: a server that has exited reads as gone whether or not its parent has collected it,
+    // and one that runs reads as running. The server is this test's child, so nothing else can
+    // collect it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_has_exited_is_gone_before_it_is_collected() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let runner = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let place = Place { at: At::Host { runner, binary: Some(FEARNOUGHT.into()) }, dir: dir.path().to_owned() };
+        let mut server = std::process::Command::new("sleep").arg("600").spawn().expect("a process");
+        std::fs::write(dir.path().join("pid"), server.id().to_string()).expect("its id");
+        assert_eq!(place.running().await, Ok(true));
+
+        server.kill().expect("end it");
+        // SAFETY: `ended` is a valid place for what `waitid` reports.
+        let waited = unsafe {
+            let mut ended = std::mem::zeroed::<libc::siginfo_t>();
+            libc::waitid(libc::P_PID, server.id() as libc::id_t, &mut ended, libc::WEXITED | libc::WNOWAIT)
+        };
+        assert_eq!(waited, 0, "it has exited, and is left uncollected");
+        assert_eq!(place.running().await, Ok(false), "not collected");
+        server.wait().expect("collect it");
+        assert_eq!(place.running().await, Ok(false), "collected");
+    }
 
     // Behaviour (#5410): a feeder's agent did something only where its thread shows work after its
     // own launch's brief: what a resumed thread replays from before it, and a turn that failed or

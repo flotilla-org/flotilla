@@ -7,10 +7,8 @@
 //! A Project reads as the resource:
 //! - its origin as the stamps its writers wrote, rebuilt from its last change as on every
 //!   definition kind ([`provenance`](super::provenance)): its row holds only its own fields (#4024);
-//! - its status from two sources. Project operations' conditions come from the [`ProjectOpsRecord`]
-//!   at the Project's home. The dispatch queue, its error and its attention are the dispatch
-//!   reconciler's judgement: held in memory at the home that computes it, served on that home's
-//!   reads, never stored. A restart recomputes it.
+//! - its status, project operations' conditions, from the [`ProjectOpsRecord`] at the Project's
+//!   home.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,21 +22,22 @@ use flotilla_engine_store::{
 };
 use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
-    engine_records::{KindRecords, LogPosition, Record, Since, Ticks, UnloggedJournal, WriteError},
+    engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     unreadable::UnreadableRecord,
-    DeclarationRefusedCondition, DispatchQueueAttention, DispatchQueueEntry, OperationalEntriesCondition, Project, ProjectSpec,
-    ProjectStatus,
+    DeclarationRefusedCondition, OperationalEntriesCondition, Project, ProjectSpec, ProjectStatus,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{names_at, written_since, StoreReads};
+use super::reads::{joined, names_at, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::manifest_root::ManifestRoot;
 use crate::stored::project::{ProjectDefinition, ProjectOpsRecord};
 
 const KIND: &str = "Project";
+/// The kinds a Project is read from.
+pub(crate) const READ_FROM: [KindCode; 3] = [PROJECT, OPS, ROOT];
 const PROJECT: KindCode = <ProjectDefinition as Kind>::CODE;
 const OPS: KindCode = <ProjectOpsRecord as Kind>::CODE;
 /// The ManifestRoot's code: a root's baselines hold the paths its Projects read with, so a root's
@@ -67,21 +66,6 @@ type Records = BTreeMap<(String, String), Held>;
 /// One home's Project as the resource it reads as, or why it does not.
 type Object = Result<Record<Project>, String>;
 
-/// The dispatch reconciler's judgement of one Project at this home, with a revision that moves on
-/// each change, so a Project's version moves with it.
-#[derive(Clone, Default, PartialEq)]
-struct Queue {
-    entries: Vec<DispatchQueueEntry>,
-    error: Option<String>,
-    attention: Option<DispatchQueueAttention>,
-}
-
-#[derive(Default)]
-struct Judged {
-    queue: Queue,
-    revision: u64,
-}
-
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -93,11 +77,10 @@ fn datetime(at: Timestamp) -> chrono::DateTime<chrono::Utc> {
     })
 }
 
-/// `held` as the resource, with `judged` (this home's judgement) when the record is this home's.
-fn object(name: &str, home: &str, held: &Held, judged: Option<&Judged>) -> Option<Object> {
+/// `held` as the resource, at its records' latest log version.
+fn object(name: &str, home: &str, held: &Held) -> Option<Object> {
     let (version, project, origin) = held.project.as_ref()?;
     let ops = held.ops.as_ref().map(|(_, ops)| ops);
-    let queue = judged.map(|judged| judged.queue.clone()).unwrap_or_default();
     let status = ProjectStatus {
         declaration_refused: ops.and_then(|ops| ops.refused.as_ref()).map(|refused| DeclarationRefusedCondition {
             entry_path: refused.entry_path.to_string(),
@@ -108,12 +91,9 @@ fn object(name: &str, home: &str, held: &Held, judged: Option<&Judged>) -> Optio
         operational_entries: ops
             .and_then(|ops| ops.entries.as_ref())
             .map(|entries| OperationalEntriesCondition { ready: entries.ready, message: entries.message.to_string() }),
-        dispatch_queue: queue.entries,
-        dispatch_queue_error: queue.error,
-        dispatch_queue_attention: queue.attention,
     };
     let (labels, annotations) = stamp(origin);
-    let version = composed_version(*version, held.ops.as_ref().map(|(version, _)| *version), judged.map_or(0, |judged| judged.revision));
+    let version = held.ops.as_ref().map_or(*version, |(ops, _)| (*version).max(*ops));
     let Some(created_at) = held.created else { return Some(Err(format!("{KIND} {name} at {home} has no creation time"))) };
     Some(Ok(Record {
         name: name.to_owned(),
@@ -126,20 +106,6 @@ fn object(name: &str, home: &str, held: &Held, judged: Option<&Judged>) -> Optio
         status: Some(status),
     }))
 }
-
-/// The version a Project reads at: its records' latest log version, above the judgement's
-/// revision. Log versions are this home's write sequence, so they only rise, across a delete and
-/// a create of the same name too; a judgement change raises the low part under an unchanged log.
-/// Two accepted gaps, both in the low part: a restart forgets the judgement, and its revision wraps
-/// after 2^24 changes under one log version; either may repeat a version read before.
-fn composed_version(project: u64, ops: Option<u64>, revision: u64) -> u64 {
-    let logged = project.max(ops.unwrap_or(0));
-    debug_assert!(logged < 1 << (u64::BITS - JUDGEMENT_BITS), "log version {logged} leaves no room for the judgement's revision");
-    (logged << JUDGEMENT_BITS) | (revision & ((1 << JUDGEMENT_BITS) - 1))
-}
-
-/// The low bits of a Project's version that count judgement changes.
-const JUDGEMENT_BITS: u32 = 24;
 
 /// `home`'s records of Project `name`, as `read` holds them; its definition's origin rebuilt from
 /// its last change. Refused while one of them is unreadable.
@@ -202,15 +168,9 @@ pub struct EngineProjects {
     reads: StoreReads,
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
-    /// This home's dispatch judgements, by Project name.
-    judged: Mutex<BTreeMap<String, Judged>>,
     /// Held across each write, so this home's writes of one Project (its definition and its
-    /// operations record together) never interleave. Taken before `judged`.
+    /// operations record together) never interleave.
     writing: Mutex<()>,
-    /// Ticks on each change of a judgement, which the log does not carry, with their count.
-    judged_changes: tokio::sync::watch::Sender<u64>,
-    /// The names each change of a judgement touched. Taken under `judged`.
-    unlogged: Mutex<UnloggedJournal>,
     clock: Arc<dyn flotilla_resources::Clock>,
 }
 
@@ -230,33 +190,21 @@ impl EngineProjects {
             reads: StoreReads::new(service.store()),
             home,
             log,
-            judged: Mutex::default(),
             writing: Mutex::default(),
-            judged_changes: tokio::sync::watch::Sender::new(0),
-            unlogged: Mutex::default(),
             clock,
         })
-    }
-
-    /// This home's judgements, as `read` holds this home's Projects: a judgement outlives no
-    /// Project of this home, so whatever removed it, a later one of the name starts afresh (its log
-    /// version is above anything the old one read at).
-    fn judged(&self, read: &ViewRead) -> MutexGuard<'_, BTreeMap<String, Judged>> {
-        let mut judged = locked(&self.judged);
-        judged.retain(|name, _| read.version(PROJECT, name, &self.home).is_some());
-        judged
     }
 
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
     }
 
-    /// Every record of `name` as the resource, by home; this home's with its judgement.
-    fn objects(&self, records: &Records, judged: &BTreeMap<String, Judged>, name: &str) -> Vec<Object> {
+    /// Every record of `name` as the resource, by home.
+    fn objects(&self, records: &Records, name: &str) -> Vec<Object> {
         records
             .range((name.to_owned(), String::new())..)
             .take_while(|((held, _), _)| held == name)
-            .filter_map(|((_, home), held)| object(name, home, held, (*home == self.home).then(|| judged.get(name)).flatten()))
+            .filter_map(|((_, home), held)| object(name, home, held))
             .collect()
     }
 
@@ -264,8 +212,7 @@ impl EngineProjects {
     fn current(&self, name: &str) -> Object {
         let read = self.reads.viewed()?;
         let held = held(&read, &mut provenance::Roots::default(), name, &self.home)?;
-        let judged = self.judged(&read);
-        object(name, &self.home, &held, judged.get(name)).ok_or_else(|| format!("{KIND} {name} is not held here"))?
+        object(name, &self.home, &held).ok_or_else(|| format!("{KIND} {name} is not held here"))?
     }
 
     /// Writes this home's record `name` of `K` as `edit` makes it from the current one (or none),
@@ -317,29 +264,6 @@ impl EngineProjects {
             Err(error) => Err(format!("delete {} {name}: {error}", K::KIND)),
         }
     }
-
-    /// Replaces this home's judgement of `name`; a change moves its revision and ticks watchers.
-    fn judge(&self, name: &str, queue: Queue) {
-        let mut judged = locked(&self.judged);
-        let held = judged.entry(name.to_owned()).or_default();
-        if held.queue != queue {
-            held.queue = queue;
-            held.revision += 1;
-            self.judged_change(name);
-        }
-    }
-
-    /// Counts a change of `name`'s judgement, under the judgements' lock, and ticks watchers.
-    fn judged_change(&self, name: &str) {
-        let count = locked(&self.unlogged).record([name.to_owned()]);
-        self.judged_changes.send_replace(count);
-    }
-
-    /// A reading through `homes`' sequences and the judgements counted so far; taken under the
-    /// judgements' lock, with the records it positions.
-    fn positioned_at(&self, homes: BTreeMap<String, u64>) -> LogPosition {
-        LogPosition { homes, unlogged: Some(locked(&self.unlogged).read()) }
-    }
 }
 
 /// One name's records as several homes' resolve at `home`: its own, else the lexically first
@@ -364,17 +288,12 @@ impl flotilla_store::ServesKinds for EngineProjects {
 #[async_trait::async_trait]
 impl KindRecords<Project> for EngineProjects {
     fn codes(&self) -> Vec<KindCode> {
-        vec![PROJECT, OPS, ROOT]
+        READ_FROM.to_vec()
     }
 
-    /// From the shared follower of the log, and from the judge of dispatch.
+    /// From the shared follower of the log.
     fn ticks(&self) -> Ticks {
         Ticks::Followed
-    }
-
-    /// This home's dispatch judgements.
-    fn unlogged_changes(&self) -> Option<u64> {
-        Some(locked(&self.unlogged).count())
     }
 
     fn home(&self) -> String {
@@ -384,8 +303,7 @@ impl KindRecords<Project> for EngineProjects {
     async fn get(&self, name: &str) -> Result<Option<Record<Project>>, String> {
         let read = self.reads.viewed()?;
         let records = named(&read, name, &self.home)?;
-        let judged = self.judged(&read);
-        prefer(self.objects(&records, &judged, name), &self.home).transpose()
+        prefer(self.objects(&records, name), &self.home).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<Project>>, String> {
@@ -398,12 +316,7 @@ impl KindRecords<Project> for EngineProjects {
         });
         // The map orders by name, then home, so one name's homes are adjacent.
         names.dedup();
-        let judged = self.judged(&read);
-        Ok(names
-            .into_iter()
-            .filter_map(|name| prefer(self.objects(&records, &judged, name), &self.home))
-            .filter_map(skip_unencoded)
-            .collect())
+        Ok(names.into_iter().filter_map(|name| prefer(self.objects(&records, name), &self.home)).filter_map(skip_unencoded).collect())
     }
 
     async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
@@ -419,46 +332,30 @@ impl KindRecords<Project> for EngineProjects {
         let (records, _) = records(&read);
         let mut names: Vec<&String> = records.keys().map(|(name, _)| name).collect();
         names.dedup();
-        let judged = self.judged(&read);
-        let objects = names.into_iter().flat_map(|name| self.objects(&records, &judged, name)).filter_map(skip_unencoded).collect();
-        Ok((objects, self.positioned_at(read.watermarks())))
+        let objects = names.into_iter().flat_map(|name| self.objects(&records, name)).filter_map(skip_unencoded).collect();
+        Ok((objects, LogPosition::logged(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
         let read = self.reads.viewed()?;
-        let _judged = self.judged(&read);
-        Ok(self.positioned_at(read.watermarks()))
+        Ok(LogPosition::logged(read.watermarks()))
     }
 
     /// A root's change names every Project of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let read = self.reads.viewed()?;
-        let (changed, through) = match written_since(&read, &[PROJECT, OPS, ROOT], position) {
-            Ok(written) => written,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        let _judged = self.judged(&read);
-        let mut names = match locked(&self.unlogged).since(position.unlogged.as_ref()) {
-            Ok(names) => names,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        for identity in changed {
-            if identity.kind == ROOT {
-                names.extend(names_at::<ProjectDefinition>(&read, &identity.home));
-                names.extend(names_at::<ProjectOpsRecord>(&read, &identity.home));
-            } else {
-                names.insert(identity.name);
-            }
-        }
-        Ok(Since::Changed { names, through: self.positioned_at(through) })
+        self.reads
+            .joined_since(&[PROJECT, OPS, ROOT], position, |read, home, entry| match entry.kind == ROOT {
+                true => joined(home, names_at::<ProjectDefinition>(read, home)),
+                false => joined(home, [entry.name.clone()]),
+            })
+            .await
     }
 
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Project>>, String> {
         let read = self.reads.viewed()?;
         let records = named(&read, name, &self.home)?;
-        let judged = self.judged(&read);
-        Ok(self.objects(&records, &judged, name).into_iter().filter_map(skip_unencoded).collect())
+        Ok(self.objects(&records, name).into_iter().filter_map(skip_unencoded).collect())
     }
 
     async fn apply(
@@ -504,14 +401,6 @@ impl KindRecords<Project> for EngineProjects {
                 (None, None) => None,
             })
         })?;
-        self.judge(
-            name,
-            Queue {
-                entries: status.dispatch_queue.clone(),
-                error: status.dispatch_queue_error.clone(),
-                attention: status.dispatch_queue_attention.clone(),
-            },
-        );
         Ok(self.current(name)?)
     }
 
@@ -521,23 +410,11 @@ impl KindRecords<Project> for EngineProjects {
         // conditions, never conditions with no Project.
         self.remove::<ProjectOpsRecord>(name)?;
         self.remove::<ProjectDefinition>(name)?;
-        let mut judged = locked(&self.judged);
-        if judged.remove(name).is_some() {
-            self.judged_change(name);
-        }
         Ok(())
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
-        let logged = self.changes.subscribe().map_err(|error| error.to_string())?;
-        let mut judged = self.judged_changes.subscribe();
-        judged.mark_unchanged();
-        // The port is gone once its sender is; the log alone ticks from then on.
-        let judged = futures::stream::unfold(judged, |mut judged| async move {
-            judged.changed().await.ok()?;
-            Some(((), judged))
-        });
-        Ok(Box::pin(futures::stream::select(logged, judged)))
+        self.changes.subscribe().map_err(|error| error.to_string())
     }
 }
 

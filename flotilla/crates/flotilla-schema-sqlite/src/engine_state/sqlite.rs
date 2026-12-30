@@ -6,17 +6,25 @@
 //! log's position and what its last snapshot held that this build does not declare, written in the
 //! same transactions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+};
 
 use flotilla_schema::{
     engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
-    ChangeHeader, Hash, Identity, KindCode, KindRegistry,
+    read::{EngineRead, HeldRecord, RowCells},
+    ChangeHeader, CreatedAt, EqCells, Hash, Identity, KindCode, KindRegistry, ReadError, RecordName, Rows,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::codec::{row_documents, Codec, Extras, Held};
+use super::{
+    codec::{row_documents, Codec, Extras, Held},
+    flat::{CodeColumns, Flat},
+};
 use crate::{
-    record::Snapshot,
+    index::Plans,
+    record::{ResourceId, Snapshot},
     table_store::{Read, Store, Write},
     StoreError, MAX_PAGE,
 };
@@ -39,6 +47,168 @@ const STATE_LOGS: &str = "SELECT log FROM engine_state ORDER BY log";
 pub struct SqliteState {
     store: Store,
     codec: Codec,
+    plans: Plans,
+    /// The held records whose state is a code this build does not declare: found once, as the state
+    /// is opened, and kept as it is written, so that no read looks through a kind for them.
+    undeclared: BTreeSet<Identity>,
+}
+
+/// One consistent state of the kind tables, read in place through one read transaction: an index
+/// lookup is one SQL query of its declared index, and a record's rows are read a table at a time, as
+/// they are asked for.
+pub struct SqliteReading<'a> {
+    // Each query is done before the next begins: none is borrowed while another runs.
+    read: RefCell<Read<'a>>,
+    codec: &'a Codec,
+    plans: &'a Plans,
+    undeclared: &'a BTreeSet<Identity>,
+}
+
+/// A record of a [`SqliteReading`].
+pub struct SqliteHeld<'s, 'a> {
+    reading: &'s SqliteReading<'a>,
+    id: ResourceId,
+    identity: Identity,
+    version: u64,
+    /// What has been read of each of its kind's tables, packed as the state in memory packs it.
+    tables: Box<[OnceCell<Flat>]>,
+}
+
+impl SqliteState {
+    /// One consistent state, read in place.
+    pub fn reading(&mut self) -> Result<SqliteReading<'_>, StateError> {
+        let read = RefCell::new(self.store.read().map_err(storage)?);
+        Ok(SqliteReading { read, codec: &self.codec, plans: &self.plans, undeclared: &self.undeclared })
+    }
+}
+
+impl<'a> SqliteReading<'a> {
+    fn held(&self, id: ResourceId) -> Result<SqliteHeld<'_, 'a>, ReadError> {
+        let missing = || ReadError::storage(format!("record {} has no identity", id.0));
+        let (identity, version) = self.read.borrow_mut().identity(id).map_err(ReadError::storage)?.ok_or_else(missing)?;
+        let tables = (0..self.codec.table_count(identity.kind)).map(|_| OnceCell::new()).collect();
+        Ok(SqliteHeld { reading: self, id, identity, version, tables })
+    }
+
+    fn each(&self, ids: Vec<ResourceId>) -> impl Iterator<Item = Result<SqliteHeld<'_, 'a>, ReadError>> + use<'_, 'a> {
+        ids.into_iter().filter_map(|id| self.seen(id).transpose())
+    }
+
+    /// The record `id` is; none while it is marked unread, as no reader reads those.
+    fn seen(&self, id: ResourceId) -> Result<Option<SqliteHeld<'_, 'a>>, ReadError> {
+        let held = self.held(id)?;
+        let Identity { kind, name, home } = &held.identity;
+        if !self.codec.closed(*kind) {
+            return Ok(Some(held));
+        }
+        let read = self.read.borrow();
+        let extras = read_state(read.transaction(), home).map_err(ReadError::storage)?.map(|(_, extras)| extras.of(*kind, name));
+        let unread = read.marked(*kind, id).map_err(ReadError::storage)? || extras.is_some_and(|extras| extras.holds_values());
+        drop(read);
+        Ok((!unread).then_some(held))
+    }
+}
+
+impl HeldRecord for SqliteHeld<'_, '_> {
+    fn name(&self) -> RecordName<'_> {
+        (&self.identity).into()
+    }
+
+    fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
+        self.reading.read.borrow_mut().created(self.id).map_err(ReadError::storage)
+    }
+
+    fn version(&self) -> Result<u64, ReadError> {
+        Ok(self.version)
+    }
+
+    fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError> {
+        let kind = self.identity.kind;
+        let held = self.tables.get(table).ok_or_else(|| ReadError::storage(format!("kind {kind} has no table {table}")))?;
+        let flat = match held.get() {
+            Some(flat) => flat,
+            None => {
+                let mut rows = Rows::with_tables(self.tables.len());
+                rows.tables[table] = self.reading.read.borrow_mut().table_rows(kind, self.id, table).map_err(ReadError::storage)?;
+                let none = CodeColumns::default();
+                let flat = Flat::pack(None, &rows, self.reading.plans.code_columns(kind).unwrap_or(&none));
+                held.get_or_init(|| flat)
+            }
+        };
+        Ok(flat.rows(table))
+    }
+}
+
+impl<'a> EngineRead for SqliteReading<'a> {
+    type Held<'s>
+        = SqliteHeld<'s, 'a>
+    where
+        Self: 's;
+
+    fn find(&self, record: RecordName<'_>) -> Result<Option<SqliteHeld<'_, 'a>>, ReadError> {
+        let id = self.read.borrow_mut().resolve(record.kind, record.name, record.home).map_err(ReadError::storage)?;
+        let Some(held) = id.map(|id| self.seen(id)).transpose()?.flatten() else { return Ok(None) };
+        // A deleted record keeps its identity, and has no root row.
+        let present = held.table(0)?.next().is_some();
+        Ok(present.then_some(held))
+    }
+
+    fn copies<'s>(
+        &'s self,
+        kind: KindCode,
+        name: &'s str,
+    ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
+        let ids = self.read.borrow_mut().named(kind, name).map_err(ReadError::storage)?;
+        Ok(self.each(ids))
+    }
+
+    fn prefixed_of<'s>(
+        &'s self,
+        kind: KindCode,
+        prefix: &'s str,
+        home: &'s str,
+    ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
+        let mut named = Vec::new();
+        let mut after = None;
+        loop {
+            let ids = self.read.borrow_mut().identity_page(home, kind, after, MAX_PAGE).map_err(ReadError::storage)?;
+            let Some(last) = ids.last().copied() else { break };
+            after = Some(last);
+            for id in ids {
+                let held = self.read.borrow_mut().identity(id).map_err(ReadError::storage)?;
+                named.extend(held.filter(|(record, _)| record.name.starts_with(prefix)).map(|(record, _)| record.name));
+            }
+        }
+        named.sort();
+        Ok(named.into_iter().filter_map(move |name| self.find(RecordName { kind, name: &name, home }).transpose()))
+    }
+
+    fn indexed<'s>(
+        &'s self,
+        kind: KindCode,
+        index: &str,
+        eq: EqCells<'s>,
+        down: bool,
+    ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
+        let mut ids = self.read.borrow_mut().indexed(kind, index, eq.cells()).map_err(ReadError::storage)?;
+        if down {
+            ids.reverse();
+        }
+        Ok(self.each(ids))
+    }
+
+    fn undeclared_of(&self, kind: KindCode) -> Result<impl Iterator<Item = Result<SqliteHeld<'_, 'a>, ReadError>>, ReadError> {
+        let of_kind = self.undeclared.iter().filter(move |record| record.kind == kind);
+        Ok(of_kind.filter_map(|record| self.find(record.into()).transpose()))
+    }
+
+    fn holds_any_of(&self, kind: KindCode, home: &str) -> Result<bool, ReadError> {
+        self.read.borrow_mut().holds_any(kind, home).map_err(ReadError::storage)
+    }
+
+    fn document(&self, hash: Hash) -> Result<Option<Vec<u8>>, ReadError> {
+        self.read.borrow_mut().object(hash).map_err(ReadError::storage)
+    }
 }
 
 fn storage(error: impl std::fmt::Display) -> StateError {
@@ -77,9 +247,17 @@ impl SqliteState {
     /// Opens the state on `conn`, creating the store's tables and its own.
     pub fn open(conn: Connection, kinds: KindRegistry) -> Result<SqliteState, StateError> {
         conn.execute_batch(STATE_DDL).map_err(storage)?;
-        let codec = Codec::new(&kinds);
-        let store = Store::open(conn, STATE_HOME, kinds).map_err(storage)?;
-        Ok(SqliteState { store, codec })
+        let (codec, plans) = (Codec::new(&kinds), Plans::of(&kinds));
+        let mut store = Store::open(conn, STATE_HOME, kinds).map_err(storage)?;
+        let mut undeclared = BTreeSet::new();
+        let mut read = store.read().map_err(storage)?;
+        for kind in codec.kinds() {
+            for id in read.undeclared(kind).map_err(storage)? {
+                undeclared.extend(read.identity(id).map_err(storage)?.map(|(record, _)| record));
+            }
+        }
+        drop(read);
+        Ok(SqliteState { store, codec, plans, undeclared })
     }
 
     fn held(read: &mut Read<'_>, kind: KindCode, id: crate::ResourceId, extras: &Extras) -> Result<Option<Held>, StoreError> {
@@ -139,7 +317,7 @@ impl EngineState for SqliteState {
     }
 
     fn knows(&self, kind: &str) -> bool {
-        self.codec.knows(kind).is_some()
+        self.codec.knows(kind).is_some() || self.codec.retired(kind)
     }
 
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {
@@ -167,7 +345,20 @@ impl EngineState for SqliteState {
             ]),
         }
         .map_err(storage)?;
-        write.commit().map_err(storage)
+        let written = match entry {
+            Entry::Event(event) => {
+                let record = event.identity();
+                Some((write.is_undeclared(&record).map_err(storage)?, record))
+            }
+            Entry::Change(_) => None,
+        };
+        write.commit().map_err(storage)?;
+        match written {
+            Some((true, record)) => drop(self.undeclared.insert(record)),
+            Some((false, record)) => drop(self.undeclared.remove(&record)),
+            None => {}
+        }
+        Ok(())
     }
 
     fn position(&mut self, log: &str) -> Result<u64, StateError> {
@@ -211,7 +402,7 @@ impl EngineState for SqliteState {
             if records.is_empty() && deleted.is_empty() {
                 continue;
             }
-            parts.push(self.codec.write(kind, &records, deleted.iter().map(|(name, position)| (name.as_str(), *position)))?);
+            parts.push(self.codec.write(kind, records, deleted.iter().map(|(name, position)| (name.as_str(), *position)))?);
         }
         parts.extend(extras.unknown_parts());
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));
@@ -222,12 +413,12 @@ impl EngineState for SqliteState {
         // Every part is read before anything is written: one that cannot be read leaves the state.
         let mut extras = Extras::default();
         let mut kinds = BTreeMap::new();
-        for part in parts {
+        for part in parts.iter().filter(|part| !self.codec.retired(&part.kind)) {
             let duplicate =
                 || StateError::Snapshot { log: log.to_owned(), kind: part.kind.clone(), reason: "a second part of the kind".into() };
             match self.codec.knows(&part.kind) {
                 Some(kind) => {
-                    if kinds.insert(kind, self.codec.read(log, kind, part)?).is_some() {
+                    if kinds.insert(kind, self.codec.read(log, kind, part, |held| held)?).is_some() {
                         return Err(duplicate());
                     }
                 }
@@ -255,6 +446,7 @@ impl EngineState for SqliteState {
         }
         let mut write = self.store.write().map_err(storage)?;
         write.reset_replica(log).map_err(storage)?;
+        let mut undeclared = Vec::new();
         for (kind, read) in kinds {
             for (name, held) in read.records {
                 let mut rows = held.record.rows;
@@ -289,6 +481,10 @@ impl EngineState for SqliteState {
                     kind: kind.to_string(),
                     reason: format!("{name}: {error}"),
                 })?;
+                let record = Identity { kind, name: name.clone(), home: log.to_owned() };
+                if write.is_undeclared(&record).map_err(storage)? {
+                    undeclared.push(record);
+                }
                 extras.set(kind, &name, held.extras);
             }
             for (name, seq) in read.deleted {
@@ -302,7 +498,10 @@ impl EngineState for SqliteState {
             .map_err(storage)?
             .execute(params![log, position_sql(position)?, encode_extras(&extras)?])
             .map_err(storage)?;
-        write.commit().map_err(storage)
+        write.commit().map_err(storage)?;
+        self.undeclared.retain(|record| record.home != log);
+        self.undeclared.extend(undeclared);
+        Ok(())
     }
 
     fn documents(&mut self, log: &str) -> Result<BTreeSet<Hash>, StateError> {

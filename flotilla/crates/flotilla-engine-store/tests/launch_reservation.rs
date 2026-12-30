@@ -29,13 +29,14 @@ fn project() -> Address {
 
 fn request(of: &str) -> ConvoyRequest {
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: of.into(),
-        workflow_ref: "w".into(),
-        admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+        workflow_ref: Some("w".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze")),
         project: project(),
         promises: [(
             PromiseId(0),
@@ -59,7 +60,7 @@ fn request(of: &str) -> ConvoyRequest {
             supervised_by: project(),
         }],
         priority: Priority(0),
-        kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["pr"]).expect("freeze"),
+        kinds: Some(Catalog::resolve(&stock(), &[]).expect("stock").freeze(["pr"]).expect("freeze")),
         features: Default::default(),
     }
 }

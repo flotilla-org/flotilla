@@ -41,12 +41,20 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-http-serve` | Local axum serving on Unix sockets, loopback TCP and Windows named pipes with typed callers and authentication |
 | `rigging-http-wire` | HTTP wire rules for axum routes: `Accept` negotiation, JSON and CBOR bodies, limits, 406/413/415 |
 | `flotilla-cbor` | The stack's CBOR profile: deterministic writers, safe readers, limits and framing |
+| `muster` | One shared record of people, their devices, and a fleet's agents and services, made of signed changes that merge without a server, to answer whom a key belongs to. Storage is its user's; [design](crates/muster/DESIGN.md); builds for wasm32 |
+| `rigging-text` | Paragraph layout over parley and fontique (bundled and system fonts, bidi, tabs, inline boxes, ellipsis), and caret, hit-test and selection queries over its flat arrays; native only |
+| `rigging-text-field` | An editable text field over `rigging-text`: text, selection, half-typed (marked) text and undo, and the questions an operating system's text input asks of it, in UTF-16 or bytes; native only |
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
 | `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |
+| `rigging-alloc` | A global allocator over the system one that counts what each thread allocates and frees, in a slot no other thread writes: no lock and no allocation of its own, about 2 to 3 ns for an allocation and its free. The process's totals keep what ended threads counted. `held` is what each part of a program says it holds now, and what no part claims |
+| `rigging-alloc-derive` | `#[derive(HeapBytes)]`: what a value holds on the heap, field by field, for `rigging-alloc`'s `held` |
 | `rigging-process` | Command execution, the one implementation behind runner wrappers, whole-file replacement, line-by-line reads of never-ending commands, environment variables, bounded filesystem probes, scan cache, binary/version probes, another running process's executable, arguments and environment and, on Windows, this process's account SID |
 | `rigging-http-client` | Streaming HTTP execution; `restricted` for explicit proxy/CA without redirects, retries or ambient proxy; `local` for a Local Endpoint's socket or named pipe; default `tls` feature (Rustls via `rigging-tls`) gates `new` and `restricted` |
+| `rigging-address` | Addresses, how any service names a thing: the `kind:value` format and its canonical percent-encoding, open kinds any publisher declares, the reserved `about:` qualifier and a hook for a publisher's own grammar; serde only, builds for wasm32 |
 | `rigging-condition` | One condition language, a strict CEL subset: parser, canonical printer, checker, three-valued evaluator, SQLite translation and conformance corpus; builds for wasm32 |
 | `rigging-verbs` | The shared client model of flotilla's verbs: invoke wire types, the catalogue from the `verbs` and `verbs_params` tables, `when` applicability through `rigging-condition`, confirm text and invocation ids; builds for wasm32 |
+| `rigging-sqlite` | A SQLite store written once, on a local file (private, write-ahead log, copied before an upgrade) or in a Cloudflare Durable Object: opening and versions, typed values, transactions, durability, one writer thread sharing a commit between waiting writes with readers beside it, and a look at or a copy of any store's file. Its interface builds for wasm32 |
+| `rigging-sqlite-testkit` | Dev-only: what every `rigging-sqlite` driver does, as one suite, and the Worker that runs it in a Durable Object |
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |
 | `rigging-replay-testkit` | Dev-only record/replay sessions, masks, YAML fixtures, mock runners and axum HTTP stand-ins |
 
@@ -157,12 +165,10 @@ packages:
 
 ```bash
 python3 ci/no_project_deps.py
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project rigging))
-cargo fmt "${pkgs[@]}" --check
-cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
-cargo test "${pkgs[@]}" --locked
-cargo clippy -p rigging-http-client --no-default-features --all-targets --locked -- -D warnings
-cargo test -p rigging-http-client --no-default-features --locked
+../buck2/fetch-tools.sh && export PATH="$PWD/../.tools/bin:$PATH"
+../buck2/lint.py fmt
+../buck2/lint.py clippy //rigging:   # rigging-http-client without TLS included
+buck2 test //rigging:
 ```
 
 `rigging-ssh`'s contract tests start a loopback `sshd`, so they need OpenSSH's server installed.

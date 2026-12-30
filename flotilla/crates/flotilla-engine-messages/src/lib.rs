@@ -45,8 +45,7 @@ use self::{
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
-    unreadable::Unreadable,
-    views::{ViewRead, Views},
+    views::{Found, ViewRead, Views},
     StoreLog,
 };
 use flotilla_inbox::{
@@ -61,14 +60,15 @@ use flotilla_resources::{
 };
 use flotilla_schema::Text;
 use flotilla_schema::{
+    read::{EngineRead, HeldRecord, Record},
     reads::{self, carry},
-    CreatedAt, Identity, IndexQuery, Kind as StoredKind, Ref, Timestamp,
+    CreatedAt, Identity, Kind as StoredKind, ReadError, Ref, Timestamp,
 };
 use flotilla_state_machines::{
     machines::{
         agent_session::{
-            is_outside, AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, MemoryAgentSessionWorld, Receive,
-            SessionRequest, StartedBy,
+            is_outside, AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, AgentSessionState, MemoryAgentSessionWorld,
+            Receive, SessionRequest, StartedBy,
         },
         consumer::{ConsumerKind, Receiver},
         convoy::ConvoyId,
@@ -164,6 +164,7 @@ pub struct Sessions {
     /// session, so a conversation coming back finds its session or makes one, never two.
     connections: Mutex<BTreeMap<String, usize>>,
     observed: tokio::sync::broadcast::Sender<SessionObserved>,
+    _observed_held: rigging_alloc::held::Claim,
 }
 
 /// The thread a relaunch continues, and the earliest earlier launch of its crew identified with
@@ -202,17 +203,25 @@ struct LiveSessions {
     created: u64,
 }
 
+/// How many observations a slow follower may fall behind by: more than the sessions one host runs at
+/// once, each of which may be observed while the follower looks at one. An activity missed is not
+/// told again.
+const OBSERVATIONS: usize = 256;
+
 impl Sessions {
     /// The sessions `home` holds, their Live names read from it. One this build cannot decode is not
     /// named: nothing ends it here.
     fn over(home: Home<AgentSession, StoreLog>) -> Result<Self, String> {
-        let sessions = home.log().resources_unless::<AgentSession>(|_| false).map_err(|error| format!("AgentSession home: {error}"))?;
-        let names = sessions.iter().filter(|session| session.state().end_reason().is_none()).map(|session| session.name().to_owned());
+        let names = home.log().asked(|read| crews::sessions_in(read, home.log().home(), &[AgentSessionLabel::Live]));
+        let names = names.map_err(|error| format!("AgentSession home: {error}"))?;
+        let (observed, _observed_held) =
+            rigging_alloc::held::made("session observations being told", || tokio::sync::broadcast::channel(OBSERVATIONS).0);
         Ok(Self {
             home,
-            live: Mutex::new(LiveSessions { names: names.collect(), created: 0 }),
+            live: Mutex::new(LiveSessions { names: names.into_iter().collect(), created: 0 }),
             connections: Mutex::default(),
-            observed: tokio::sync::broadcast::channel(256).0,
+            observed,
+            _observed_held,
         })
     }
 
@@ -314,15 +323,10 @@ impl Sessions {
         role: &str,
         parent_role: &str,
     ) -> Result<Option<StartedBy>, String> {
-        let sessions = self.of_seats(&convoy.name, &[role, parent_role])?;
-        let of_seat = |session: &Arc<Resource<AgentSession>>, role: &str| {
-            session.spec().convoy.as_ref() == Some(convoy) && session.spec().role.as_deref() == Some(role)
-        };
-        if sessions.iter().any(|session| of_seat(session, role)) {
-            return Ok(None);
-        }
-        for parent in sessions.iter().filter(|session| of_seat(session, parent_role) && session.state().channel().is_some()) {
-            if let Some(starter) = self.as_starter(parent.name())? {
+        let home = self.home.log().home();
+        let parents = self.home.log().asked(|read| crews::live_parents(read, home, convoy, role, parent_role));
+        for parent in parents.map_err(|error| format!("AgentSession home: {error}"))? {
+            if let Some(starter) = self.as_starter(&parent)? {
                 return Ok(Some(starter));
             }
         }
@@ -470,40 +474,22 @@ impl Sessions {
         let Some(LaunchName { of: session, number }) = LaunchName::parse(launch) else {
             return Ok(None);
         };
-        let mut sessions = Vec::new();
+        let home = self.home.log().home();
+        let mut identified: Vec<((usize, u64), String, String)> = Vec::new();
         for (order, of) in lineage.iter().enumerate() {
-            let prefix = format!("{of}#");
-            let records = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
-            sessions.push((order, of.as_str() == session, prefix, records));
+            let before = (of.as_str() == session).then_some(number);
+            let threads = self.home.log().asked(|read| crews::threads_of_launches(read, home, of, before, harness));
+            let threads = threads.map_err(|error| format!("AgentSession {of}#*: {error}"))?;
+            identified.extend(threads.into_iter().map(|(n, name, thread)| ((order, n), name, thread)));
         }
-        let identified: Vec<((usize, u64), &str, String)> = sessions
-            .iter()
-            .flat_map(|(order, own, prefix, records)| {
-                records.iter().filter_map(move |record| {
-                    let n = record.name().strip_prefix(prefix.as_str())?.parse::<u64>().ok().filter(|n| !*own || *n < number)?;
-                    let (recorded, thread) = record.state().identity()?;
-                    (recorded == harness).then(|| ((*order, n), record.name(), thread.to_owned()))
-                })
-            })
-            .collect();
         let Some((_, last, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
         let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, _, _)| *at);
         Ok(started_by.map(|(_, name, _)| EarlierThread {
             thread: thread.clone(),
-            started_by: (*name).to_owned(),
-            last_run_by: (*last).to_owned(),
-            last_run_at: self.home.log().home().to_owned(),
+            started_by: name.clone(),
+            last_run_by: last.clone(),
+            last_run_at: home.to_owned(),
         }))
-    }
-
-    /// This home's sessions, refused while one this build cannot decode is, or may be, of one of
-    /// convoy `convoy`'s seats `roles`: a reader of a seat's sessions decides on those it lacks.
-    fn of_seats(&self, convoy: &str, roles: &[&str]) -> Result<Vec<Arc<Resource<AgentSession>>>, String> {
-        let concerns = |held: &Unreadable| {
-            let role = held.text::<Resource<AgentSession>>("role").unwrap_or_default();
-            held.text::<Resource<AgentSession>>("convoy") == Some(convoy) && roles.contains(&role)
-        };
-        self.home.log().resources_unless::<AgentSession>(concerns).map_err(|error| format!("AgentSession home: {error}"))
     }
 
     /// Records on session `name` its receipt for `message`, stored at another home.
@@ -545,11 +531,10 @@ impl Sessions {
         Ok(Some(StartedBy { harness: harness.into(), thread: thread.into(), call: None, session: address }))
     }
 
-    /// The Ended records at this home that read: the ones retirement waits on.
-    pub fn ended(&self) -> Result<Vec<Resource<AgentSession>>, String> {
-        let sessions =
-            self.home.log().resources_unless::<AgentSession>(|_| false).map_err(|error| format!("AgentSession home: {error}"))?;
-        Ok(sessions.iter().filter(|session| session.label() == AgentSessionLabel::Ended).map(|session| Resource::clone(session)).collect())
+    /// The names of the Ended records at this home: the ones retirement waits on.
+    pub fn ended(&self) -> Result<Vec<String>, String> {
+        let ended = self.home.log().asked(|read| crews::sessions_in(read, self.home.log().home(), &[AgentSessionLabel::Ended]));
+        ended.map_err(|error| format!("AgentSession home: {error}"))
     }
 
     /// The Ended record `name`, if this home holds one.
@@ -642,23 +627,23 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
 pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
     inbox_view::description().tables.into_iter().for_each(|table| registry.register_listing(table));
     registry.register_subject(SubjectTable {
-        kind: AddressKind::Session,
+        kind: AddressKind::Session.token(),
         table: "agent_session",
         address: |row| {
-            let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty());
+            let text = |field: &str| row(field).filter(|text| !text.is_empty());
             let name = text("resource.name")?;
             match text("convoy") {
-                Some(convoy) => session_address(text("convoy.home")?, convoy, text("role")?, name),
-                None => outside_address(text("resource.home")?, name),
+                Some(convoy) => session_address(&text("convoy.home")?, &convoy, &text("role")?, &name),
+                None => outside_address(&text("resource.home")?, &name),
             }
         },
         described: &[],
         parent: None,
     })?;
     registry.register_subject(SubjectTable {
-        kind: AddressKind::Message,
+        kind: AddressKind::Message.token(),
         table: "message",
-        address: |row| row["resource.name"].as_str()?.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message),
+        address: |row| row("resource.name")?.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message),
         described: &[],
         parent: None,
     })
@@ -901,6 +886,125 @@ pub enum Taker {
     Outside { session: Address },
 }
 
+/// A crew session that ran a thread of its harness.
+struct Ran {
+    name: String,
+    home: String,
+    at: CreatedAt,
+    thread: String,
+}
+
+/// The sessions of `seat`'s crew aboard its vessel's launches that ran a thread of `harness`.
+fn threads_of(read: &impl EngineRead, seat: &CrewSeat<'_>, harness: &str) -> Result<Vec<Ran>, ReadError> {
+    let mut threads = Vec::new();
+    for session in read.walk(AgentSessionSpec::by_convoy(seat.convoy))? {
+        let session = session?;
+        let Some(vessel) = session.get(AgentSessionSpec::VESSEL)? else { continue };
+        if session.get(AgentSessionSpec::ROLE)? != Some(seat.role) || LaunchName::launch_of(vessel.name) != seat.vessels {
+            continue;
+        }
+        let recorded = session.datum(AgentSessionSpec::STATE, AgentSessionState::HARNESS)?;
+        let thread = session.datum(AgentSessionSpec::STATE, AgentSessionState::THREAD_ID)?;
+        if let Some(thread) = thread.filter(|_| recorded == Some(harness)) {
+            threads.push(Ran {
+                name: session.name().to_owned(),
+                home: session.home().to_owned(),
+                at: session.created()?.unwrap_or(CreatedAt(0)),
+                thread: thread.to_owned(),
+            });
+        }
+    }
+    Ok(threads)
+}
+
+/// The newest session of `role`'s crew in `convoy` aboard one of `vessels`: its name and home.
+pub fn newest_aboard(
+    read: &impl EngineRead,
+    convoy: &ConvoyId,
+    role: &str,
+    vessels: &BTreeSet<(String, String)>,
+) -> Result<Option<(String, String)>, ReadError> {
+    let mut newest: Option<(Option<CreatedAt>, (String, String))> = None;
+    for session in read.walk(AgentSessionSpec::by_convoy(convoy))? {
+        let session = session?;
+        let vessel = session.get(AgentSessionSpec::VESSEL)?;
+        let aboard = vessel.is_some_and(|vessel| vessels.iter().any(|(name, home)| (vessel.name, vessel.home) == (name, home)));
+        if !aboard || session.get(AgentSessionSpec::ROLE)? != Some(role) {
+            continue;
+        }
+        let created = session.created()?;
+        if newest.as_ref().is_none_or(|(at, _)| created >= *at) {
+            newest = Some((created, (session.name().to_owned(), session.home().to_owned())));
+        }
+    }
+    Ok(newest.map(|(_, session)| session))
+}
+
+/// `text`, `field` of `record`, as the address it is.
+pub fn address_in<K>(text: &str, record: &Record<K, impl HeldRecord>, field: &'static str) -> Result<Address, ReadError> {
+    text.parse().map_err(|_| ReadError::Unreadable { record: record.identity(), field })
+}
+
+/// The replies homed at `home` to `message`, each with the inbox it is in.
+pub fn replies_at(read: &impl EngineRead, message: &MessageRef, home: &str) -> Result<Vec<(MessageRef, Address)>, ReadError> {
+    let mut replies = Vec::new();
+    for reply in read.walk(MessageSpec::by_reply(message))? {
+        let reply = reply?;
+        if reply.home() == home {
+            let inbox = address_in(reply.get(MessageSpec::INBOX)?.as_str(), &reply, "inbox")?;
+            replies.push((MessageRef::new(reply.name(), home), inbox));
+        }
+    }
+    Ok(replies)
+}
+
+/// The message of `inbox` delivered last and not dropped since: its name and home.
+pub fn delivered_last(read: &impl EngineRead, inbox: &Address) -> Result<Option<(String, String)>, ReadError> {
+    for message in read.walk_down(MessageSpec::delivered_by_inbox(inbox))? {
+        let message = message?;
+        if message.get(MessageSpec::STATE)? != MessageLabel::Dropped {
+            return Ok(Some((message.name().to_owned(), message.home().to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// The message of `inbox` delivered last, after `after` when given, that a supervisor sent and no fleet
+/// role did, as `by_role` tells its sender: its name and home. One dropped since is delivered after no
+/// moment unless its receiver is kept.
+pub fn last_guidance(
+    read: &impl EngineRead,
+    inbox: &Address,
+    after: Option<chrono::DateTime<chrono::Utc>>,
+    by_role: impl Fn(&Address) -> bool,
+) -> Result<Option<(String, String)>, ReadError> {
+    for message in read.walk_down(MessageSpec::delivered_by_inbox(inbox))? {
+        let message = message?;
+        if let Some(after) = after {
+            let received = message.datum(MessageSpec::STATE, MessageState::RECEIVER.then(Receiver::KIND))?.is_some();
+            let delivered = message.datum(MessageSpec::STATE, MessageState::DELIVERED_AT)?.and_then(|at| at.to_datetime());
+            if !received || delivered.is_none_or(|delivered| delivered <= after) {
+                return Ok(None);
+            }
+        }
+        if message.get(MessageSpec::RELATION)? == Relation::Supervisor
+            && !by_role(&address_in(message.get(MessageSpec::SENDER)?.as_str(), &message, "sender")?)
+        {
+            return Ok(Some((message.name().to_owned(), message.home().to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// When the last message pending in `inbox` became so.
+pub fn last_pending(read: &impl EngineRead, inbox: &Address) -> Result<Option<Timestamp>, ReadError> {
+    let mut last = None;
+    for message in read.walk(MessageSpec::by_inbox(inbox, &MessageLabel::Pending))? {
+        last = last.max(Some(message?.since(MessageSpec::STATE)?));
+    }
+    Ok(last)
+}
+
 /// Why a held launch's AgentSession is not registered as a consumer
 /// ([`MessagePrimitives::register_held`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1134,35 +1238,26 @@ impl MessagePrimitives {
     ) -> Result<Option<EarlierThread>, String> {
         let here = self.sessions.earlier_thread_in(lineage, launch, harness)?;
         let views = Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
-        let sessions = views
-            .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(seat.convoy))
-            .map_err(|error| format!("AgentSessions of convoy {}: {error}", seat.convoy.name))?;
-        let elsewhere: Vec<_> = sessions
-            .iter()
-            .filter(|session| *session.home != *self.home)
-            .filter_map(|session| {
-                let spec = session.value.spec();
-                let vessel = spec.vessel.as_ref()?;
-                let same = spec.role.as_deref() == Some(seat.role) && LaunchName::launch_of(&vessel.name) == seat.vessels;
-                let (recorded, thread) = session.value.state().identity()?;
-                (same && recorded == harness).then_some((session.created_at, session, thread))
-            })
-            .collect();
-        let Some((at, newest, thread)) = elsewhere.iter().max_by_key(|(at, ..)| *at) else { return Ok(here) };
+        let state = views.in_place();
+        let threads =
+            threads_of(&state, &seat, harness).map_err(|error| format!("AgentSessions of convoy {}: {error}", seat.convoy.name))?;
+        let elsewhere: Vec<_> = threads.into_iter().filter(|ran| ran.home != self.home).collect();
+        let Some(newest) = elsewhere.iter().max_by_key(|ran| ran.at) else { return Ok(here) };
         if let Some(here) = &here {
-            let last = views.found::<Resource<AgentSession>>(&here.last_run_by, &self.home).map_err(|error| error.to_string())?;
-            if last.is_some_and(|last| last.created_at >= *at) {
+            let last = state.get::<AgentSessionSpec>(&here.last_run_by, &self.home).map_err(|error| error.to_string())?;
+            let last = last.map(|last| last.created()).transpose().map_err(|error| error.to_string())?.flatten();
+            if last.is_some_and(|last| last >= newest.at) {
                 return Ok(Some(here.clone()));
             }
         }
         // The thread's first launch is this home's, where it ran here before it moved.
-        let started_here = here.filter(|here| here.thread == *thread).map(|here| here.started_by);
-        let first = elsewhere.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, ..)| *at);
+        let started_here = here.filter(|here| here.thread == newest.thread).map(|here| here.started_by);
+        let first = elsewhere.iter().filter(|ran| ran.thread == newest.thread).min_by_key(|ran| ran.at);
         Ok(Some(EarlierThread {
-            thread: (*thread).to_owned(),
-            started_by: started_here.or_else(|| first.map(|(_, session, _)| session.name.clone())).unwrap_or_else(|| newest.name.clone()),
+            thread: newest.thread.clone(),
+            started_by: started_here.or_else(|| first.map(|ran| ran.name.clone())).unwrap_or_else(|| newest.name.clone()),
             last_run_by: newest.name.clone(),
-            last_run_at: newest.home.to_string(),
+            last_run_at: newest.home.clone(),
         }))
     }
 
@@ -1175,15 +1270,7 @@ impl MessagePrimitives {
         vessels: &BTreeSet<(String, String)>,
     ) -> Result<Option<(String, String)>, String> {
         let views = Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
-        let sessions = views
-            .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(convoy))
-            .map_err(|error| format!("AgentSessions of convoy {}: {error}", convoy.name))?;
-        let aboard = sessions.iter().filter(|session| {
-            let spec = session.value.spec();
-            let vessel = spec.vessel.as_ref().map(|vessel| (vessel.name.to_string(), vessel.home.to_string()));
-            spec.role.as_deref() == Some(role) && vessel.is_some_and(|vessel| vessels.contains(&vessel))
-        });
-        Ok(aboard.max_by_key(|session| session.created_at).map(|session| (session.name.clone(), session.home.to_string())))
+        newest_aboard(&views.in_place(), convoy, role, vessels).map_err(|error| format!("AgentSessions of convoy {}: {error}", convoy.name))
     }
 
     /// A tick for each commit after this call that writes a Message, this home's or one applied
@@ -1195,13 +1282,18 @@ impl MessagePrimitives {
     /// another's, read from the log: a message's name is its address, under its inbox's.
     pub fn inbox_changes(&self) -> Result<futures::stream::BoxStream<'static, flotilla_messaging::InboxChange>, ResourceError> {
         use futures::StreamExt;
-        let watch = flotilla_engine_store::watch::EngineWatch::start(Arc::clone(&self.service), [<Resource<Message> as StoredKind>::CODE])
+        let kinds = [
+            <Resource<Message> as StoredKind>::CODE,
+            <Resource<flotilla_state_machines::machines::awaiting_reply::AwaitingReply> as StoredKind>::CODE,
+        ];
+        let watch = flotilla_engine_store::watch::EngineWatch::start(Arc::clone(&self.service), kinds)
             .map_err(|error| ResourceError::other(format!("Message inbox changes: {error}")))?;
-        Ok(futures::stream::unfold(watch, |mut watch| async move {
+        let open = Arc::clone(self.awaiting.open_records());
+        Ok(futures::stream::unfold((watch, open), |(mut watch, open)| async move {
             loop {
                 watch.woken().await;
-                if let Some(change) = inbox_change(watch.take()) {
-                    return Some((change, watch));
+                if let Some(change) = inbox_change(watch.take(), &open) {
+                    return Some((change, (watch, open)));
                 }
             }
         })
@@ -1781,10 +1873,11 @@ impl MessagePrimitives {
                 // before that pass registers its session the same way.
                 let consumer = self.register_held(&launch, self.world.now()).await.map_err(|error| error.to_string())?;
                 let read = self.read().map_err(|error| error.to_string())?;
-                let seat = |name: &str, home: &str| -> Option<(Option<Text>, Option<Text>)> {
-                    let session = read.get::<Resource<AgentSession>>(name, home).ok().flatten()?;
-                    let spec = session.spec();
-                    Some((spec.convoy.as_ref().map(|convoy| convoy.name.clone()), spec.role.clone()))
+                let seat = |name: &str, home: &str| -> Option<(Option<String>, Option<String>)> {
+                    let state = read.in_place();
+                    let session = state.get::<AgentSessionSpec>(name, home).ok().flatten()?;
+                    let convoy = session.get(AgentSessionSpec::CONVOY).ok()?.map(|convoy| convoy.name.to_owned());
+                    Some((convoy, session.get(AgentSessionSpec::ROLE).ok()?.map(str::to_owned)))
                 };
                 let own = seat(&agent, &self.home);
                 let of_seat = |receiver: &Receiver| {
@@ -1965,12 +2058,34 @@ impl MessagePrimitives {
         }
         if let Some(project) = inbox.get(AddressKind::Project) {
             let declared = self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?;
-            let principal = declared.as_ref().and_then(|project| project.spec.role_definitions.get(inbox.name())?.principal.as_deref());
+            let principal = declared.as_ref().and_then(|project| project.spec.role_definitions.get(inbox.name())?.holder());
             if let Some(principal) = principal {
-                return Ok(Some(principal.strip_prefix("principal:").unwrap_or(principal).to_owned()));
+                return Ok(Some(principal.strip_prefix("principal:").unwrap_or(&principal).to_owned()));
             }
         }
         Ok(self.roles(namespace).await?.person_role_of(inbox).map(str::to_owned))
+    }
+
+    /// The people `seat`, an old crew address, awaits a reply from, as
+    /// [`flotilla_messaging::EngineMessages::awaited_people`] gives them.
+    pub async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
+        let sender = self.inbox_for(namespace, seat).await?;
+        let mut people = BTreeSet::new();
+        for record in self.awaiting.open_from(&sender)? {
+            let spec = record.spec();
+            if &*spec.kind != awaiting::REPLY {
+                continue;
+            }
+            if flotilla_resources::outside_session(&spec.recipient).is_some() {
+                // One that ended, or is no longer held, replies to nothing.
+                if self.outside_session(&spec.recipient)?.is_some_and(|session| !session.ended) {
+                    people.insert(spec.recipient.to_string());
+                }
+            } else {
+                people.extend(self.person_holding(namespace, &spec.recipient).await?);
+            }
+        }
+        Ok(people.into_iter().collect())
     }
 
     /// Admits an intent at this home, its receiver's: maps it onto the engine spec and enqueues it
@@ -2151,14 +2266,8 @@ impl MessagePrimitives {
                 return Ok(recorded);
             }
             // A reply may have landed before the record: replies are indexed by what they answer.
-            let replies: Vec<(MessageRef, Address)> = Views::of(&service.store())
-                .and_then(|views| views.read())
-                .and_then(|read| read.query::<_, Resource<Message>>(&MessageSpec::by_reply(&message)))
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .filter(|reply| *reply.home == *here)
-                .map(|reply| (MessageRef::new(reply.name, here.clone()), reply.value.spec().inbox.clone()))
-                .collect();
+            let read = Views::of(&service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+            let replies = replies_at(&read.in_place(), &message, &here).map_err(|error| error.to_string())?;
             // Each reply is its own evidence: one that fails does not stop the others.
             let failures: Vec<String> =
                 replies.iter().filter_map(|(reply, inbox)| awaiting.landed(reply, inbox, Some(&message), now).err()).collect();
@@ -2345,10 +2454,12 @@ impl MessagePrimitives {
     /// [`Self::in_admission_order`]: read through the inbox's index, loading only those rows.
     pub fn in_inbox(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut out = Vec::new();
-        self.walk(&MessageSpec::by_inbox(inbox, &label), false, |home, message| {
-            out.push((home, message));
+        let read = self.read().map_err(|error| error.to_string())?;
+        read.walk::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &label), false, |message| {
+            out.push((message.home.to_string(), Resource::clone(&message.value)));
             true
-        })?;
+        })
+        .map_err(|error| error.to_string())?;
         self.in_admission_order(&mut out, |message| message.spec().admitted_seq);
         Ok(out)
     }
@@ -2420,15 +2531,11 @@ impl MessagePrimitives {
     /// The message of `inbox` delivered last and not dropped since, read down its delivered
     /// index past any dropped after delivery.
     pub fn newest_delivered(&self, inbox: &Address) -> Result<Option<(String, Resource<Message>)>, String> {
-        let mut newest = None;
-        self.walk(&MessageSpec::delivered_by_inbox(inbox), true, |home, message| {
-            if matches!(message.state(), MessageState::Dropped { .. }) {
-                return true;
-            }
-            newest = Some((home, message));
-            false
-        })?;
-        Ok(newest)
+        let read = self.read().map_err(|error| error.to_string())?;
+        let newest = delivered_last(&read.in_place(), inbox).map_err(|error| error.to_string())?;
+        let Some((name, home)) = newest else { return Ok(None) };
+        let held = read.get::<Resource<Message>>(&name, &home).map_err(|error| error.to_string())?;
+        Ok(held.map(|message| (home, Arc::unwrap_or_clone(message))))
     }
 
     /// The messages of `inbox` settled at or after `since`, latest first, read down its settled
@@ -2445,17 +2552,6 @@ impl MessagePrimitives {
         })
         .map_err(|error| error.to_string())?;
         Ok(settled)
-    }
-
-    /// Walks `query`'s messages, ascending or from the top when `down`, handing each to `take`
-    /// with its home until it answers false or the index ends. Each one it reaches is read and
-    /// counted; none beyond. Refused at one it reaches that cannot be read.
-    fn walk<K>(&self, query: &IndexQuery<K>, down: bool, mut take: impl FnMut(String, Resource<Message>) -> bool) -> Result<(), String> {
-        self.read()
-            .and_then(|read| {
-                read.walk::<_, Resource<Message>>(query, down, |message| take(message.home.to_string(), Resource::clone(&message.value)))
-            })
-            .map_err(|error| error.to_string())
     }
 
     /// The store's views as of now, this home's writes in them.
@@ -2486,13 +2582,10 @@ impl MessagePrimitives {
         let inbox = roles.inbox(receiver)?;
         let hold = flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.num_microseconds().expect("a bounded hold");
         let now = self.world.now();
-        let until = self
-            .pending_in(&inbox)?
-            .iter()
-            .map(|(_, message)| message.since().0.saturating_add(hold))
-            .filter(|end| *end > now.0)
-            .max()
-            .and_then(|end| flotilla_schema::Timestamp(end).to_datetime());
+        let read = self.read().map_err(|error| error.to_string())?;
+        let last = last_pending(&read.in_place(), &inbox).map_err(|error| error.to_string())?;
+        let until = last.map(|last| last.0.saturating_add(hold)).filter(|end| *end > now.0);
+        let until = until.and_then(|end| flotilla_schema::Timestamp(end).to_datetime());
         Ok(flotilla_messaging::DeliveryHold { inbox: Some(inbox), until })
     }
 
@@ -2504,7 +2597,7 @@ impl MessagePrimitives {
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         let mut out = Vec::new();
         for home in read.homes() {
-            let mut messages = read.every::<Resource<Message>>(home).found;
+            let mut messages = read.every::<Resource<Message>>(home).map_err(|error| ResourceError::other(error.to_string()))?.found;
             // In the order its home wrote them.
             messages.sort_by_key(|message| message.arrival);
             for message in messages {
@@ -2516,17 +2609,51 @@ impl MessagePrimitives {
     }
 
     /// One message as [`Self::verb_listing`] shows it. Its full address is resolved by its exact
-    /// identity at the followed homes; a bare record name names no inbox, so only the verb's
-    /// listing can find it.
+    /// identity at the followed homes; a bare record name names no inbox, so it is looked for among
+    /// the messages' names, the first the listing would show, and only that message is read.
     pub(crate) fn verb_get(&self, namespace: &str, name: &str) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
-        if record_name(name).is_none() {
-            return Ok(self.verb_listing(namespace)?.into_iter().find(|read| read.object.metadata.name == name));
-        }
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
-        let held = read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose();
-        let Some(found) = held.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
+        let held = match record_name(name) {
+            Some(_) => read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose(),
+            None => {
+                let mut looked = 0;
+                let named = read.homes().find_map(|home| {
+                    let names = read.names(Resource::<Message>::CODE, "", home).inspect(|_| looked += 1);
+                    // Compared as text first: an address is parsed only where it could match.
+                    let named = names.filter(|full| full.ends_with(name) && record_name(full).as_deref() == Some(name));
+                    let held =
+                        named.filter_map(|full| read.held(Resource::<Message>::CODE, full, home).ok().flatten().map(|held| (full, held)));
+                    held.min_by_key(|(_, held)| held.arrival).map(|(full, _)| (full, home))
+                });
+                flotilla_schema::reads::rows(<Resource<Message> as StoredKind>::KIND, looked);
+                named.map_or(Ok(None), |(full, home)| read.found::<Resource<Message>>(full, home))
+            }
+        };
+        let found = held.map_err(|error| ResourceError::other(error.to_string()))?;
+        found.map(|found| self.stored_read(&read, namespace, &found)).transpose()
+    }
+
+    /// The message `home` stores as `full`, its whole address, as [`Self::verb_listing`] shows it.
+    pub(crate) fn verb_get_at(
+        &self,
+        namespace: &str,
+        full: &str,
+        home: &str,
+    ) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let found = read.found::<Resource<Message>>(full, home).map_err(|error| ResourceError::other(error.to_string()))?;
+        found.map(|found| self.stored_read(&read, namespace, &found)).transpose()
+    }
+
+    /// `found` as the record the engine stores, with what it waits for.
+    fn stored_read(
+        &self,
+        read: &ViewRead,
+        namespace: &str,
+        found: &Found<Resource<Message>>,
+    ) -> Result<ReadResourceObject<OldMessage>, ResourceError> {
         let object = view::stored_view(&found.value, found.created_at, namespace).map_err(ResourceError::invalid)?;
-        Ok(Some(self.saying_what_it_waits_for(&read, &found.home, found.created_at, &found.value, object)))
+        Ok(self.saying_what_it_waits_for(read, &found.home, found.created_at, &found.value, object))
     }
 
     /// The open messages to `receiver`, as [`Self::verb_listing`] shows them: Pending then Awaiting,
@@ -2811,20 +2938,11 @@ impl MessagePrimitives {
                 return Ok(None);
             }
         };
-        let mut found = None;
-        self.walk(&MessageSpec::delivered_by_inbox(&inbox), true, |home, message| {
-            if after.is_some_and(|after| view::delivered_at(&message).is_none_or(|delivered| delivered <= after)) {
-                return false;
-            }
-            let spec = message.spec();
-            if spec.relation == Relation::Supervisor && roles.role_of(&spec.sender).is_none() {
-                found = Some((home, message));
-                return false;
-            }
-            true
-        })
-        .map_err(ResourceError::other)?;
-        let Some(row) = found else { return Ok(None) };
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let found = last_guidance(&read.in_place(), &inbox, after, |sender| roles.role_of(sender).is_some());
+        let Some((name, home)) = found.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
+        let held = read.get::<Resource<Message>>(&name, &home).map_err(|error| ResourceError::other(error.to_string()))?;
+        let Some(row) = held.map(|message| (home, Arc::unwrap_or_clone(message))) else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
         Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.0, &row.1, created, None)))
     }
@@ -3069,6 +3187,9 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     async fn end_questions(&self, namespace: &str, seats: &[String], reason: &str) -> Result<Vec<String>, String> {
         MessagePrimitives::end_questions(self, namespace, seats, reason).await
     }
+    async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
+        MessagePrimitives::awaited_people(self, namespace, seat).await
+    }
     fn open_questions(&self) -> Result<Vec<flotilla_messaging::SessionQuestion>, String> {
         MessagePrimitives::open_questions(self)
     }
@@ -3114,12 +3235,28 @@ impl flotilla_messaging::CharterNotices for EngineCharterNotices {
     }
 }
 
-/// The inboxes one pass's followed Messages were written to; every inbox once a home must be
-/// read again, or a name is no message address.
-fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Option<flotilla_messaging::InboxChange> {
+/// The inboxes one pass's followed Messages were written to, with the inbox of each sender whose
+/// awaited reply was recorded or ended; every inbox once a home must be read again, or a name is
+/// no message address.
+fn inbox_change(
+    followed: Vec<flotilla_engine_store::follow::Followed>,
+    open: &awaiting::OpenAwaiting,
+) -> Option<flotilla_messaging::InboxChange> {
     let mut touched = BTreeSet::new();
     for followed in followed {
         let inbox = match followed {
+            flotilla_engine_store::follow::Followed::Changed(identity)
+                if identity.kind == <Resource<flotilla_state_machines::machines::awaiting_reply::AwaitingReply> as StoredKind>::CODE =>
+            {
+                match open.awaiting_reply(&identity.home, &identity.name) {
+                    Ok(None) => continue,
+                    Ok(sender) => sender,
+                    Err(error) => {
+                        tracing::debug!(record = %identity.name, %error, "whose awaited reply changed does not read");
+                        return Some(flotilla_messaging::InboxChange::Rescanned);
+                    }
+                }
+            }
             flotilla_engine_store::follow::Followed::Changed(identity) => {
                 identity.name.parse::<Address>().ok().filter(|name| name.kind() == AddressKind::Message).and_then(|name| name.parent())
             }

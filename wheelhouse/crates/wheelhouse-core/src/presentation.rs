@@ -1,5 +1,5 @@
 //! Semantic placement snapshots shared by all frontends.
-use crate::FastHashMap;
+use crate::{FastHashMap, FastHashSet};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::ControlFlow,
@@ -13,7 +13,7 @@ use crate::census::Census;
 use crate::lifecycle::{CloseKind, Outcome};
 #[cfg(test)]
 use crate::state::variables_census;
-use crate::state::{crew_outcome, ControllerTab, EvaluatedPlacement, EvaluatedSection, LevelSummary, NodeVariables};
+use crate::state::{crew_outcome, ControllerTab, EvaluatedPlacement, EvaluatedSection, LevelSummary, NodeVariables, KIND_CONVOY};
 use crate::template_config::{
     AbbreviationTier, ChromeSpec, Presents, SectionTable, SurfaceRegionDefinition, TemplateConfigFieldClass, TemplateConfigMatchContext,
     TemplateConfigNodeKind, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot, TemplateControlSpec,
@@ -306,9 +306,12 @@ pub struct PlacementNode {
     /// The subject it presents is a failed convoy that Dismiss can abandon.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissible: bool,
-    /// How the crew it presents ended, once it has.
+    /// How the crew it presents ended, once it has, or that it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// Why the crew it presents failed, on one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// What its close control offers (lifecycle::close_kind), if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseKind>,
@@ -384,6 +387,7 @@ fn summary_node(
         has_url: false,
         dismissible: false,
         outcome: None,
+        why: None,
         close: None,
         role: Role::Row,
         depth: 0,
@@ -640,6 +644,7 @@ impl SurfaceSnapshot {
                 has_url: false,
                 dismissible: false,
                 outcome: None,
+                why: None,
                 stale: is_stale,
                 role: Role::Row,
                 depth: 0,
@@ -722,6 +727,7 @@ impl SurfaceSnapshot {
             next: FastHashMap::with_capacity_and_hasher(prior.len(), Default::default()),
             prior,
             prefixes: FastHashMap::default(),
+            shared: crews_sharing_a_name(sections),
         };
         let root = model.template_config.effective_variables.iter().find(|variables| variables.node == NodeKey::Root);
         for region in sections {
@@ -811,6 +817,9 @@ struct Resolver<'a> {
     next: FastHashMap<*const EvaluatedPlacement, SurfaceMemo>,
     /// How the region shows each repository (`repository_prefixes`).
     prefixes: FastHashMap<String, String>,
+    /// The crews another of their project has the name of
+    /// (`crews_sharing_a_name`).
+    shared: FastHashSet<EntityRef>,
 }
 
 impl Resolver<'_> {
@@ -831,7 +840,10 @@ impl Resolver<'_> {
         let has_url = (self.cx.has_url)(&entity.entity);
         let dismissible = (self.cx.dismissible)(&entity.entity);
         let close = (self.cx.close)(&entity.entity, &state);
-        let subject_label = subject_label(entity, &self.prefixes);
+        let subject_label = match crew_presented(entity).filter(|crew| self.shared.contains(*crew)) {
+            Some(crew) => Some(numbered_label(&entity.label, crew)),
+            None => subject_label(entity, &self.prefixes),
+        };
         // A reference leads to its subject's home, which is on the line.
         let open_line =
             !entity.annotation.reference && (self.cx.active.contains(&entity.entity) || children.iter().any(|child| child.open_line));
@@ -896,6 +908,62 @@ impl Resolver<'_> {
         );
         Some(node)
     }
+}
+
+/// The crew a placement presents: itself, or the target of a pin.
+fn crew_presented(entity: &EvaluatedPlacement) -> Option<&EntityRef> {
+    let presented = match entity.entity.kind.as_str() {
+        system::REF => match entity.metadata.get(system::TARGET)? {
+            MetadataValue::EntityRefs(targets) => targets.first()?,
+            _ => return None,
+        },
+        _ => &entity.entity,
+    };
+    (presented.kind == KIND_CONVOY).then_some(presented)
+}
+
+/// The crews shown that another crew of the same project shares its name
+/// with, such as the attempts at one standing role.
+fn crews_sharing_a_name(sections: &[EvaluatedSection]) -> FastHashSet<EntityRef> {
+    /// The first crew met by each provider, project and name.
+    type Named<'a> = FastHashMap<(&'a str, &'a str, &'a str), &'a EntityRef>;
+    fn collect<'a>(entities: &'a [Rc<EvaluatedPlacement>], named: &mut Named<'a>, shared: &mut FastHashSet<EntityRef>) {
+        for entity in entities {
+            if let Some(crew) = crew_presented(entity) {
+                let project = crew.id.rsplit_once('/').map_or("", |(project, _)| project);
+                let first = *named.entry((&crew.provider, project, &entity.label)).or_insert(crew);
+                // A reference or a pin shows the crew itself again.
+                if first != crew {
+                    shared.extend([first.clone(), crew.clone()]);
+                }
+            }
+            collect(&entity.children, named, shared);
+        }
+    }
+    let (mut named, mut shared) = (Named::default(), FastHashSet::default());
+    for section in sections {
+        collect(&section.entities, &mut named, &mut shared);
+    }
+    shared
+}
+
+/// A crew's label with what tells it from others of its name: the number of
+/// its launch, which its address ends in (`…/convoy:<name>%23<n>`), or else
+/// the name its address gives it.
+fn numbered_label(label: &str, crew: &EntityRef) -> String {
+    let name = crew.id.rsplit('/').next().unwrap_or_default();
+    let name = name.split_once(':').map_or(name, |(_, name)| name);
+    let number = name.rsplit_once("%23").map(|(_, number)| number);
+    match number.filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())) {
+        Some(number) => format!("{label} #{number}"),
+        None => format!("{label} {name}"),
+    }
+}
+
+/// Why the crew `facts` are of failed, on one line, if its fleet said.
+fn failure(facts: &FactMap) -> Option<String> {
+    let why = metadata_text(facts, KEY_CONVOY_MESSAGE).filter(|_| crew_outcome(facts) == Some(Outcome::Failed))?;
+    Some(why.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|why| !why.is_empty())
 }
 
 /// How each repository of the subjects in a region is shown there. Surfaces
@@ -1110,7 +1178,10 @@ fn resolve_node(
         loop_key: PlacementLoopKey { region: region.name.clone(), parent: entity.parent.clone(), binding: entity.binding.clone() },
         key,
         entity: entity.entity.clone(),
-        label: entity.label.clone(),
+        label: match crew_presented(entity) {
+            Some(_) => subject_label.unwrap_or(&entity.label).to_owned(),
+            None => entity.label.clone(),
+        },
         form,
         facts,
         variables,
@@ -1119,6 +1190,7 @@ fn resolve_node(
         has_url,
         dismissible,
         outcome: crew_outcome(&entity.metadata),
+        why: failure(&entity.metadata),
         close,
         role: Role::Row,
         depth: 0,

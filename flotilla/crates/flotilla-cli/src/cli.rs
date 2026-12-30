@@ -265,8 +265,6 @@ pub(crate) fn format_fleet_health_human(response: &FleetHealthResponse) -> Strin
             ));
         }
     }
-    output.push_str("\nDispatch queue:\n");
-    output.push_str(&format_dispatch_queue_human(&response.dispatch_queue));
     output
 }
 
@@ -333,43 +331,6 @@ fn vessel_slots(free: Option<u32>, cap: Option<u32>) -> String {
         (Some(free), None) => free.to_string(),
         (None, None) => "unbounded".to_string(),
     }
-}
-
-fn format_dispatch_score(score: &flotilla_protocol::DispatchScore) -> String {
-    let weight = f64::from(score.attributes.weight);
-    let share = if weight == 0.0 { "fallback".into() } else { format!("{}/{weight}", score.mission_active_crews as u128 + 1) };
-    format!(
-        "{:?} ({}) weight={weight} live={} next/share={share} project-live={} project-share={} unblocks={} conflict={}",
-        score.attributes.priority,
-        score.attribute_sources.get("priority").map_or("charter", String::as_str),
-        score.mission_active_crews,
-        score.project_active_crews,
-        score.project_share,
-        score.unblock_count,
-        score.conflict_penalty
-    )
-}
-
-fn format_dispatch_queue_human(response: &flotilla_protocol::DispatchQueueResponse) -> String {
-    let gaps = response.unavailable.iter().map(|gap| format!("⚠ {gap}\n")).collect::<String>();
-    if response.entries.is_empty() {
-        return if gaps.is_empty() { "No dispatchable issues.\n".to_string() } else { gaps };
-    }
-    let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Project", "Issue", "Mission", "Priority", "Ready For", "Attention", "Title"]);
-    for entry in &response.entries {
-        table.add_row(vec![
-            Cell::new(format!("{}/{}", entry.namespace, entry.project)),
-            Cell::new(format!("{}#{}", entry.issue.source.scope, entry.issue.id)),
-            Cell::new(entry.score.as_ref().map_or("unranked", |score| score.mission.as_str())),
-            Cell::new(entry.score.as_ref().map_or_else(String::new, format_dispatch_score)),
-            Cell::new(format!("{}s", entry.age_seconds)),
-            Cell::new(if entry.attention { "! stale" } else { "" }),
-            Cell::new(&entry.title),
-        ]);
-    }
-    format!("{table}\n{gaps}")
 }
 
 fn format_project_list_human(response: &ProjectListResponse) -> String {
@@ -616,7 +577,7 @@ fn format_fleet_list_human(response: &FleetListResponse) -> String {
                 Cell::new(&row.crew),
                 Cell::new(&row.crew_state),
                 Cell::new(if row.convoy_ref.is_some() { row.surface_state.label() } else { "-" }),
-                Cell::new(row.attention.map_or_else(|| "-".to_string(), |attention| attention.to_string())),
+                Cell::new(attention_label(row.attention, row.waiting_for.as_deref())),
                 Cell::new(row.host.as_str()),
                 Cell::new(row.placement_decision.as_ref().map_or_else(
                     || "-".to_string(),
@@ -692,6 +653,15 @@ fn format_fleet_list_human(response: &FleetListResponse) -> String {
     out
 }
 
+/// A crew's attention as a person reads it: an idle one that waits says what for.
+fn attention_label(attention: Option<flotilla_protocol::CrewAttention>, waiting_for: Option<&str>) -> String {
+    match (attention, waiting_for) {
+        (Some(flotilla_protocol::CrewAttention::Idle) | None, Some(waiting_for)) => format!("waiting for {waiting_for}"),
+        (Some(attention), _) => attention.to_string(),
+        (None, None) => "-".to_string(),
+    }
+}
+
 fn format_crew_list_human(response: &CrewListResponse) -> String {
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
@@ -702,7 +672,7 @@ fn format_crew_list_human(response: &CrewListResponse) -> String {
             Cell::new(member.vessel.as_deref().unwrap_or(&response.vessel)),
             Cell::new(&member.kind),
             Cell::new(&member.state),
-            Cell::new(member.attention.map_or_else(|| "-".to_string(), |attention| attention.to_string())),
+            Cell::new(attention_label(member.attention, member.waiting_for.as_deref())),
             Cell::new(member.adapter.as_deref().unwrap_or("-")),
             Cell::new(member.model.as_deref().unwrap_or("-")),
             Cell::new(member.stance.as_deref().unwrap_or("-")),
@@ -809,12 +779,6 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     for warning in &explanation.warnings {
         let _ = writeln!(output, "Warning: {warning}");
     }
-    for (issue, score) in &explanation.dispatch_scores {
-        let _ = writeln!(output, "Dispatch {issue}: {}", format_dispatch_score(score));
-    }
-    if let Some(error) = &explanation.dispatch_score_error {
-        let _ = writeln!(output, "Dispatch score unavailable: {error}");
-    }
     if let Some(naming) = &explanation.naming {
         match naming {
             flotilla_protocol::ConvoyNaming::Explicit => {
@@ -838,6 +802,11 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     }
     for (vessel, reason) in &explanation.waiting_vessels {
         let _ = writeln!(output, "Vessel {vessel} waits for its host: {reason}");
+    }
+    for loss in &explanation.vessel_losses {
+        let relaunched = loss.relaunched_at.map(|at| format!(" and was relaunched at {}", at.to_rfc3339())).unwrap_or_default();
+        let reason = loss.reason.as_deref().unwrap_or("its host recorded no reason");
+        let _ = writeln!(output, "Vessel {} stopped at {}{relaunched}: {reason}", loss.vessel, loss.lost_at.to_rfc3339());
     }
     for (role, needs) in &explanation.role_needs {
         let _ = writeln!(output, "Needs for {role}: {}", if needs.is_empty() { "(none)".to_string() } else { needs.join(", ") });
@@ -1504,8 +1473,6 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::HostList(hosts) => format_host_list_human(hosts),
         CommandValue::ProjectList(projects) => format_project_list_human(projects),
         CommandValue::CliList(items) => format_cli_list_human(items),
-        CommandValue::DispatchBoard(board) => serde_json::to_string_pretty(board).expect("board serializes"),
-        CommandValue::DispatchQueue(queue) => format_dispatch_queue_human(queue),
         CommandValue::HostStatus(status) => format_host_status_human(status),
         CommandValue::HostProviders(providers) => format_host_providers_human(providers),
         CommandValue::FleetHealth(fleet) => format_fleet_health_human(fleet),

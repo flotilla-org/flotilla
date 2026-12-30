@@ -8,6 +8,7 @@ edition = "2021"
 publish = false
 
 [features]
+display = ["window","prism-native-surface/display"]
 offline = ["dep:prism-capture"]
 window = ["dep:prism-native-surface", "dep:winit", "dep:glam"]
 

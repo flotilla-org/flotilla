@@ -48,6 +48,8 @@ uishell_edit_command_enabled(String8 name, RD_WindowState *ws)
     return state->edit_owner_enabled && state->edit_owner_enabled(state->edit_owner_user, name);
   }
   if(str8_match(name, str8_lit("paste"), 0) || str8_match(name, str8_lit("select_all"), 0)) { return 1; }
+  if(str8_match(name, str8_lit("undo"), 0)) { return state->edit_owner_undo; }
+  if(str8_match(name, str8_lit("redo"), 0)) { return state->edit_owner_redo; }
   return (str8_match(name, str8_lit("copy"), 0) || str8_match(name, str8_lit("cut"), 0)) && state->edit_owner_selection;
 }
 
@@ -240,9 +242,7 @@ uishell_dispatch_app_command(String8 name)
       }
     }
   }
-  else if(str8_match(name, str8_lit("undo"), 0) ||
-          str8_match(name, str8_lit("redo"), 0) ||
-          str8_match(name, str8_lit("go_back"), 0) ||
+  else if(str8_match(name, str8_lit("go_back"), 0) ||
           str8_match(name, str8_lit("go_forward"), 0))
   {
     // Reserved app-level command names. No shell-global behavior yet.
@@ -566,6 +566,16 @@ uishell_dispatch_ui_event_command(String8 name)
     event.kind = UI_EventKind_Edit;
     event.flags = UI_EventFlag_Copy|UI_EventFlag_Delete;
   }
+  else if(str8_match(name, str8_lit("undo"), 0))
+  {
+    event.kind = UI_EventKind_Edit;
+    event.flags = UI_EventFlag_Undo;
+  }
+  else if(str8_match(name, str8_lit("redo"), 0))
+  {
+    event.kind = UI_EventKind_Edit;
+    event.flags = UI_EventFlag_Redo;
+  }
   else if(str8_match(name, str8_lit("paste"), 0))
   {
     event.kind = UI_EventKind_Text;
@@ -670,19 +680,14 @@ uishell_dispatch_command_palette_command(String8 name)
       {
         current_path_string = path_normalized_from_string(scratch.arena, get_current_path(scratch.arena));
       }
-      String8 file_path = wm_graphical_pick_file(scratch.arena, current_path_string);
-      file_path = path_normalized_from_string(scratch.arena, file_path);
-      if(file_path.size != 0)
+      RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window));
+      if(rd_state->file_request == 0 && ws != &rd_nil_window_state)
+      { rd_state->file_request = wm_request_file(ws->os, current_path_string); }
+      if(rd_state->file_request != 0 && rd_state->file_request_regs == 0)
       {
-        String8 cmd_name = uishell_regs()->cmd_name;
-        UIShell_RegsScope(.cmd_name = str8_zero(), .file_path = file_path)
-        {
-          uishell_push_cmd_current(cmd_name);
-        }
-        UIShell_RegsScope(.file_path = str8_chop_last_slash(file_path))
-        {
-          uishell_push_cmd_current(str8_lit("set_current_path"));
-        }
+        if(rd_state->file_request_arena == 0) { rd_state->file_request_arena = arena_alloc(); }
+        rd_state->file_request_regs = push_array(rd_state->file_request_arena, UIShell_Regs, 1);
+        uishell_regs_copy_contents(rd_state->file_request_arena, rd_state->file_request_regs, uishell_regs());
       }
     }
     else
@@ -1616,9 +1621,8 @@ uishell_dispatch_window_command(String8 name)
   else if(str8_match(name, str8_lit("toggle_tool_strip"), 0))
   {
     // A user setting: every window shows the strip, or none does.
-    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    CFG_Node *show = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("show_tool_strip"));
-    cfg_node_new_replace(rd_state->cfg, show, rd_setting_b32_from_name(str8_lit("show_tool_strip")) ? str8_lit("0") : str8_lit("1"));
+    String8 show = str8_lit("show_tool_strip");
+    rd_cfg_setting_write(rd_user_cfg(), show, rd_setting_b32_from_name(show) ? str8_lit("0") : str8_lit("1"));
     for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
     { ws->window_layout_reset = 1; }
   }
@@ -1637,7 +1641,7 @@ uishell_dispatch_window_command(String8 name)
     RD_WindowState *ws = rd_window_state_from_cfg(wcfg);
     if(ws != &rd_nil_window_state)
     {
-      wm_window_set_fullscreen(ws->os, !wm_window_is_fullscreen(ws->os));
+      wm_window_set_fullscreen(ws->os, !wm_window_facts(ws->os)->fullscreen);
     }
   }
   else if(str8_match(name, str8_lit("toggle_dev_menu"), 0))
@@ -1679,36 +1683,7 @@ uishell_dispatch_window_command(String8 name)
   }
   else if(str8_match(name, str8_lit("reset_to_default_bindings"), 0))
   {
-    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    Temp scratch = scratch_begin(0, 0);
-    CFG_NodePtrList all_keybindings = cfg_node_child_list_from_string(scratch.arena, user, str8_lit("keybindings"));
-    for(CFG_NodePtrNode *n = all_keybindings.first; n != 0; n = n->next)
-    {
-      cfg_node_release(rd_state->cfg, n->v);
-    }
-    scratch_end(scratch);
-
-    CFG_Node *keybindings = cfg_node_new(rd_state->cfg, user, str8_lit("keybindings"));
-    for(UIShell_CmdPack *pack = rd_state->first_cmd_pack; pack != 0; pack = pack->next)
-    {
-      if(pack->binding_count != 0 && pack->binding_from_index != 0)
-      {
-        U64 binding_count = pack->binding_count();
-        for(U64 idx = 0; idx < binding_count; idx += 1)
-        {
-          UIShell_DefaultBinding default_binding = pack->binding_from_index(idx);
-          String8 binding_name = default_binding.string;
-          CFG_Binding binding = default_binding.binding;
-          CFG_Node *binding_root = cfg_node_new(rd_state->cfg, keybindings, str8_zero());
-          cfg_node_new(rd_state->cfg, binding_root, binding_name);
-          cfg_node_new(rd_state->cfg, binding_root, wm_key_cfg_name_table[binding.key]);
-          if(binding.modifiers & WM_Modifier_Ctrl)  {cfg_node_newf(rd_state->cfg, binding_root, "ctrl");}
-          if(binding.modifiers & WM_Modifier_Shift) {cfg_node_newf(rd_state->cfg, binding_root, "shift");}
-          if(binding.modifiers & WM_Modifier_Alt)   {cfg_node_newf(rd_state->cfg, binding_root, "alt");}
-          if(binding.modifiers & WM_Modifier_Super) {cfg_node_newf(rd_state->cfg, binding_root, "super");}
-        }
-      }
-    }
+    wheelhouse_shortcuts_reset(rd_state->settings);
   }
   else
   {
@@ -1945,8 +1920,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_window_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_window_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_window_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_window_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_window_cmd_pack_binding_from_index,
     .menu_specs = uishell_shell_window_menu_specs,
     .dispatch = uishell_dispatch_window_command,
   };
@@ -1956,8 +1929,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_panel_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_panel_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_panel_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_panel_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_panel_cmd_pack_binding_from_index,
     .menu_specs = uishell_shell_panel_menu_specs,
     .dispatch = uishell_dispatch_panel_command,
   };
@@ -1967,8 +1938,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_tab_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_tab_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_tab_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_tab_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_tab_cmd_pack_binding_from_index,
     .menu_specs = uishell_shell_tab_menu_specs,
     .dispatch = uishell_dispatch_tab_command,
   };
@@ -1978,8 +1947,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_app_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_app_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_app_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_app_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_app_cmd_pack_binding_from_index,
     .menu_specs = uishell_shell_help_menu_specs,
     .dispatch = uishell_dispatch_app_command,
   };
@@ -1989,8 +1956,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_query_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_query_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_query_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_query_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_query_cmd_pack_binding_from_index,
     .dispatch = uishell_shell_query_cmd_pack_dispatch,
   };
   local_persist UIShell_CmdPack shell_ui_event_pack =
@@ -1999,8 +1964,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_ui_event_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_ui_event_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_ui_event_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_ui_event_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_ui_event_cmd_pack_binding_from_index,
     .dispatch = uishell_dispatch_ui_event_command,
     .menu_specs = uishell_shell_edit_menu_specs,
   };
@@ -2010,8 +1973,6 @@ uishell_register_shell_cmd_packs(void)
     .cmd_count = uishell_shell_font_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_shell_font_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_shell_font_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_shell_font_cmd_pack_binding_count,
-    .binding_from_index = uishell_shell_font_cmd_pack_binding_from_index,
     .dispatch = uishell_dispatch_font_command,
   };
 

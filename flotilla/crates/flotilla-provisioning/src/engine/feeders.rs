@@ -18,7 +18,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, EACH_CREW},
     terminals::{agent_view, holder_vessel, time},
     EngineError, Lifecycles,
 };
@@ -99,7 +99,7 @@ impl EngineFeeders {
     /// The port over `service`'s store, making each new launch's AgentSession with `sessions`.
     pub fn over(lifecycles: Arc<dyn Lifecycles<ProcessKind>>, service: Arc<Service>, sessions: SessionMaker) -> Self {
         let reads = StoreReads::new(service.store());
-        let feed = RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]);
+        let feed = RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE], EACH_CREW);
         Self { lifecycles, reads, homes: Arc::new(move || service.homes()), sessions, feed }
     }
 
@@ -168,7 +168,7 @@ impl FeederRecords for EngineFeeders {
             .read(|read| {
                 let mut records = Vec::new();
                 for home in &homes {
-                    let mut facts = Joined::<ProcessLaunchFacts>::at(read, home);
+                    let mut facts = Joined::<ProcessLaunchFacts>::at(read, home)?;
                     records.extend(scan::<ProcessKind, _>(read, home, Scan::Listing, |view| {
                         let agent = facts.take(&view.name)?.map(|found| agent_view(&found.value.agent));
                         Ok(record_with(view, agent))
@@ -195,7 +195,8 @@ impl FeederRecords for EngineFeeders {
 
     fn of_environment(&self, environment: &str) -> Result<Vec<FeederRecord>, String> {
         // One environment's feeders may be of many convoys: one that does not read costs itself.
-        let query = ProcessRequest::by_environment(&Ref::new(environment.to_owned(), self.home()));
+        let environment_ref = Ref::new(environment.to_owned(), self.home());
+        let query = ProcessRequest::by_environment(&environment_ref);
         self.reads
             .read(|read| {
                 let held = read.views().select::<_, Resource<Process>>(&query)?;
@@ -213,13 +214,12 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn live(&self) -> Result<Vec<FeederRecord>, String> {
-        let names: Vec<String> =
-            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
         self.reads
             .read(|read| {
+                let names = read.views().names_at(&ProcessRequest::live(), &home)?;
                 let mut records = Vec::with_capacity(names.len());
-                for name in &names {
+                for name in names {
                     match keyed::<ProcessKind>(read, name, &home).and_then(|view| view.map(|view| record(read, view)).transpose()) {
                         Ok(found) => records.extend(found),
                         // Moved since to what does not read, or its launch facts do not.

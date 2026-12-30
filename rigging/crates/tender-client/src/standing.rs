@@ -82,7 +82,10 @@ impl Known {
                 Some(state) => unreached(state).unwrap_or(Reason::NoRoute { cause: NoRoute::NoLink }),
                 None => Reason::NoRoute { cause: NoRoute::NoLink },
             },
-            Some(BindingState::Unavailable { reason, .. }) => Reason::Unavailable { cause: *reason },
+            Some(BindingState::Unavailable { reason, .. }) => match binding.and_then(|binding| binding.unnamed) {
+                Some(cause) => Reason::Unnamed { cause },
+                None => Reason::Unavailable { cause: *reason },
+            },
             Some(BindingState::Revoked) => Reason::Refused { by: Refusal::Audience },
             None => match (&publisher, peer) {
                 (Some(_), Some(state)) => unreached(state).unwrap_or(Reason::NotPublished),
@@ -117,6 +120,7 @@ fn unreached(state: &PeerState) -> Option<Reason> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, from_value, json};
+    use tender_types::Unnamed;
 
     use super::*;
 
@@ -169,6 +173,17 @@ mod tests {
         ] {
             assert_eq!(reason(id, peer, binding), Some(expected), "{what}");
         }
+        // Unavailable is all an older client reads of a refusal for want of a name.
+        let mut known = Known::of(vec![
+            from_value(json!({
+                "publication": ID.parse::<PublicationId>().expect("a publication"), "label": "", "display": "", "local_endpoint": "/t/b",
+                "state": unavailable("publisher_unavailable"), "unnamed": "no_room",
+            }))
+            .expect("a Binding"),
+        ]);
+        known.instance = Some(Fingerprint("ff00".into()));
+        let cannot = known.standing(&ID.parse().expect("a publication")).expect_err("refused");
+        assert_eq!(cannot.reason, Reason::Unnamed { cause: Unnamed::NoRoom });
         assert_eq!(reason(ID, following(), Some(json!({ "state": "available", "route": { "instance": "ab12", "via": null } }))), None);
     }
 }

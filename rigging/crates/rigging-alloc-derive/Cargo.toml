@@ -1,0 +1,19 @@
+[package]
+name = "rigging-alloc-derive"
+version = "0.1.0"
+publish = false
+description = "Derives rigging-alloc's HeapBytes, field by field"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = {workspace = true}
+quote = {workspace = true}
+syn = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

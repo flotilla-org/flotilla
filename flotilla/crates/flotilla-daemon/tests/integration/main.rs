@@ -17,6 +17,7 @@ mod crew_either_way;
 mod crew_skills;
 mod daemon_crashes;
 mod decision_documents;
+mod default_branches;
 mod drydockd;
 mod dummy_accounts;
 mod dummy_fleet;
@@ -52,6 +53,7 @@ mod project_clones;
 mod project_directories;
 mod project_home;
 mod project_rekey;
+mod quiet_forge;
 mod random_faults;
 mod reconciled_remote_turn;
 mod restored_homes;
@@ -69,8 +71,10 @@ mod stored_corpus;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod unreadable_checkouts;
 mod unreadable_records;
 mod unsaved_conversations;
+mod unstarted_convoys;
 mod vessel_providers;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};

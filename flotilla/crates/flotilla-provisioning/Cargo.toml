@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-config = {workspace = true}
 flotilla-environment = {workspace = true}
 flotilla-vcs = {workspace = true}

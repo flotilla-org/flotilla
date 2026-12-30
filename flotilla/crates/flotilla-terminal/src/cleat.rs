@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,8 +11,8 @@ use flotilla_protocol::result_set::CleatEndpoint;
 use serde::Deserialize;
 
 use super::{
-    environment::ControlledTerminalEnvironment, ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness,
-    TerminalSessionTag, TerminalSize, TerminalSubmission,
+    environment::ControlledTerminalEnvironment, ScreenActivity, SessionListing, TerminalEnvVars, TerminalPool, TerminalSession,
+    TerminalSessionLiveness, TerminalSessionTag, TerminalSize, TerminalSubmission,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::run;
@@ -22,22 +22,39 @@ use flotilla_provider_runtime::CommandRunner;
 const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(1);
 /// Matches a recognized composer that holds no draft.
 const EMPTY_COMPOSER: &str = "composer[value='']";
+/// Matches no screen: a value is not two values.
+const NO_COMPOSER: &str = "composer[value='a'][value='b']";
 const RECORDING_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// `$1`/`$2` name the dead daemon generation, whose registered PID must still be dead; the rest are
-/// the session directories cleat lists for it.
-const RECORDING_PRUNE_SCRIPT: &str = r#"pid=$(cat "$1/$2/daemon.pid" 2>/dev/null) || exit 0
-case "$pid" in *[!0-9]*|"") exit 0 ;; esac
+/// `$1`/`$2` name the daemon; the rest are the session directories cleat lists for it.
+/// Cleat does not list a session that ended normally, but leaves an `ended` file in its
+/// directory until the session is launched again. A recording marked under an older cleat,
+/// which did list those, may be one.
+///
+/// Shim `cleat-numbered-daemons`: a daemon named with an `@` is one dead generation, whose
+/// registered PID must still be dead.
+const RECORDING_PRUNE_SCRIPT: &str = r#"pid=
+case "$2" in *@*)
+  pid=$(cat "$1/$2/daemon.pid" 2>/dev/null) || exit 0
+  case "$pid" in *[!0-9]*|"") exit 0 ;; esac
+esac
 sessions="$1/$2/sessions/"
 shift 2
+if [ -z "$pid" ]; then
+  for ended in "$sessions"*/ended; do
+    [ ! -f "$ended" ] || set -- "$@" "${ended%/ended}"
+  done
+fi
 for session in "$@"; do
   case "$session" in "$sessions"*) ;; *) continue ;; esac
   marker="$session/.flotilla-recovered"
   [ -f "$marker" ] && [ ! -L "$marker" ] || continue
   [ -n "$(find "$marker" -prune -mtime +6 -print)" ] || continue
-  # Cleat and its runner share a PID namespace. PID reuse and EPERM both
-  # conservatively retain the recording.
-  if signal_error=$(kill -0 "$pid" 2>&1); then continue; fi
-  case "$signal_error" in *[Pp]ermiss*|*permitted*) continue ;; esac
+  if [ -n "$pid" ]; then
+    # Cleat and its runner share a PID namespace. PID reuse and EPERM both
+    # conservatively retain the recording.
+    if signal_error=$(kill -0 "$pid" 2>&1); then continue; fi
+    case "$signal_error" in *[Pp]ermiss*|*permitted*) continue ;; esac
+  fi
   rm -rf -- "$session"
 done"#;
 /// Each argument is a session directory cleat lists.
@@ -45,13 +62,12 @@ const RECORDING_RETAIN_SCRIPT: &str = r#"for session in "$@"; do
   if [ -f "$session/session.cast" ]; then touch "$session/.flotilla-recovered"; fi
 done"#;
 
+/// What flotilla reads of a session cleat lists. What it runs is left out: a crew's whole launch
+/// script, all but a few hundred bytes of each entry.
 #[derive(Debug, Deserialize)]
 struct SessionInfo {
     id: String,
     cwd: Option<std::path::PathBuf>,
-    cmd: Option<String>,
-    #[serde(default)]
-    argv: Option<Vec<String>>,
     status: SessionStatus,
     screen_activity: Option<ScreenActivityWire>,
     #[serde(default)]
@@ -101,6 +117,10 @@ pub struct CleatTerminalPool {
     environment: ControlledTerminalEnvironment,
     endpoint_cache: tokio::sync::Mutex<Option<EndpointCache>>,
     last_recording_prune: tokio::sync::Mutex<Instant>,
+    /// The harness whose recognizer each session is known to run. Forgotten once the session is no
+    /// longer listed. A turn reads the screen by it, and inspects the session first
+    /// ([`TerminalPool::abandoned_draft`]): one lost since is set again there.
+    recognizers: std::sync::Mutex<HashMap<String, String>>,
 }
 
 struct EndpointCache {
@@ -118,17 +138,19 @@ impl CleatTerminalPool {
             environment,
             endpoint_cache: tokio::sync::Mutex::new(None),
             last_recording_prune: tokio::sync::Mutex::new(Instant::now()),
+            recognizers: Default::default(),
         }
     }
 
     /// The daemon hosting `session_id`, found by asking each generation.
     async fn hosting(&self, session_id: &str) -> Result<Option<CleatEndpoint>, String> {
         // Share one physical-daemon inventory across sessions reconciled in the
-        // same burst. Expire it quickly so daemon turnover retracts stale facts.
+        // same burst. Expire it quickly so daemon turnover retracts stale facts. A session it does
+        // not hold may have been launched since, so it is looked for afresh.
         let mut cache = self.endpoint_cache.lock().await;
         if let Some(snapshot) = cache.as_ref() {
-            if snapshot.updated.elapsed() < ENDPOINT_CACHE_TTL {
-                return Ok(snapshot.endpoints.get(session_id).cloned().flatten());
+            if let Some(endpoint) = snapshot.endpoints.get(session_id).filter(|_| snapshot.updated.elapsed() < ENDPOINT_CACHE_TTL) {
+                return Ok(endpoint.clone());
             }
         }
         let output = run!(self.runner, &self.binary, &["daemons", "--json"], Path::new("/"))?;
@@ -161,11 +183,16 @@ impl CleatTerminalPool {
             args.extend(["--key", key]);
         }
         args.extend(["--", session_name, text]);
-        let label = flotilla_provider_runtime::command_channel_label(&self.binary, &args);
+        self.send(&args, key).await
+    }
+
+    /// One guarded `cleat send` with `args`, keyed by `key` when given.
+    async fn send(&self, args: &[&str], key: Option<&str>) -> Result<TerminalSubmission, String> {
+        let label = flotilla_provider_runtime::command_channel_label(&self.binary, args);
         // Inspect the raw process result. Runner/spawn errors must never be
         // mistaken for a daemon's explicit pre-write rejection, even if their
         // context happens to contain one of the refusal strings.
-        let output = self.runner.run_output(&self.binary, &args, Path::new("/"), &label).await?;
+        let output = self.runner.run_output(&self.binary, args, Path::new("/"), &label).await?;
         if output.success() {
             // A repeated key writes nothing and answers `already <unix-ms>`.
             if let Some(at) = key.and(output.stdout.trim().strip_prefix("already ")) {
@@ -183,25 +210,29 @@ impl CleatTerminalPool {
         }
     }
 
-    /// Each dead daemon generation, with the sessions cleat retains for it. Listing a dead
-    /// generation starts nothing; a pre-generation (`@legacy`) daemon would be started, so it is
-    /// left alone.
-    async fn dead_recording_daemons(runner: &dyn CommandRunner, binary: &str) -> Result<Vec<(DaemonInfo, Vec<SessionInfo>)>, String> {
+    /// Each daemon that may retain recordings of sessions no process has, with what cleat lists for
+    /// it. A daemon has one directory whatever process serves it, so cleat lists such a session,
+    /// with its error, while the daemon runs too.
+    ///
+    /// Shim `cleat-numbered-daemons`: an older cleat gives each process a directory of its own,
+    /// `<name>@N`, and retains recordings only in dead ones. Listing a dead one starts nothing; a
+    /// pre-generation (`@legacy`) daemon would be started, so it is left alone.
+    async fn recording_daemons(runner: &dyn CommandRunner, binary: &str) -> Result<Vec<(DaemonInfo, Vec<SessionInfo>)>, String> {
         let output = runner.run(binary, &["daemons", "--json"], Path::new("/"), &ChannelLabel::Default).await?;
         let daemons: Vec<DaemonInfo> = serde_json::from_str(&output).map_err(|error| format!("parse cleat daemon list: {error}"))?;
-        let mut dead = Vec::new();
-        for daemon in daemons.into_iter().filter(|daemon| !daemon.alive && valid_recording_daemon(daemon)) {
+        let mut retaining = Vec::new();
+        for daemon in daemons.into_iter().filter(valid_recording_daemon) {
             let args = ["--runtime-root", daemon.runtime_root.as_str(), "--server", daemon.name.as_str(), "list", "--json"];
             let output = runner.run(binary, &args, Path::new("/"), &ChannelLabel::Default).await?;
-            dead.push((daemon, Self::parse_list_output(&output)?));
+            retaining.push((daemon, Self::parse_list_output(&output)?));
         }
-        Ok(dead)
+        Ok(retaining)
     }
 
     async fn prune_retained_recordings_with(runner: &dyn CommandRunner, binary: &str) -> Result<(), String> {
-        for (daemon, sessions) in Self::dead_recording_daemons(runner, binary).await? {
+        for (daemon, sessions) in Self::recording_daemons(runner, binary).await? {
             let directories = sessions.iter().filter_map(retained_directory).collect::<Vec<_>>();
-            if directories.is_empty() {
+            if directories.is_empty() && daemon.name.contains('@') {
                 continue;
             }
             let mut args = vec!["-c", RECORDING_PRUNE_SCRIPT, "flotilla-prune-cleat-recordings", &daemon.runtime_root, &daemon.name];
@@ -234,6 +265,37 @@ impl CleatTerminalPool {
 
     fn parse_list_output(json: &str) -> Result<Vec<SessionInfo>, String> {
         serde_json::from_str(json).map_err(|err| format!("parse session list: {err}"))
+    }
+
+    fn recognizers(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.recognizers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The sessions cleat lists: one with an error has no process, and one it does not list its
+    /// daemon does not have.
+    async fn listed(&self) -> Result<SessionListing, String> {
+        let output = run!(self.runner, &self.binary, &["list", "--json"], Path::new("/"))?;
+        let mut listing = SessionListing { sessions: Vec::new(), ended: BTreeMap::new(), unlisted: TerminalSessionLiveness::Absent };
+        for session in Self::parse_list_output(&output)? {
+            if let Some(reason) = session.error {
+                listing.ended.insert(session.id, TerminalSessionLiveness::Lost(reason));
+                continue;
+            }
+            listing.sessions.push(TerminalSession {
+                session_name: session.id,
+                status: match session.status {
+                    SessionStatus::Attached => flotilla_protocol::TerminalStatus::Running,
+                    SessionStatus::Detached => flotilla_protocol::TerminalStatus::Disconnected,
+                },
+                working_directory: session.cwd.map(ExecutionEnvironmentPath::new),
+                screen_activity: session.screen_activity.map(|activity| match activity {
+                    ScreenActivityWire::Active => ScreenActivity::Active,
+                    ScreenActivityWire::Stable => ScreenActivity::Stable,
+                }),
+            });
+        }
+        self.recognizers().retain(|session, _| listing.session(session).is_some());
+        Ok(listing)
     }
 
     async fn ensure_session_at_size(
@@ -287,14 +349,10 @@ impl CleatTerminalPool {
     }
 }
 
-/// A session's command as flotilla launched it: a declared session reports its script.
-fn session_command(cmd: Option<String>, argv: Option<Vec<String>>) -> Option<String> {
-    cmd.or_else(|| {
-        argv.map(|argv| match argv.as_slice() {
-            [shell, flag, script] if shell == DECLARED_SHELL && flag == "-c" => script.clone(),
-            _ => argv.join(" "),
-        })
-    })
+/// Whether the session inspected runs `harness`'s recognizer, without an error.
+fn recognizes(inspection: &serde_json::Value, harness: &str) -> bool {
+    inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
+        && inspection.pointer("/recognizer/error").is_none_or(|error| error.is_null())
 }
 
 fn valid_recording_daemon(daemon: &DaemonInfo) -> bool {
@@ -303,11 +361,19 @@ fn valid_recording_daemon(daemon: &DaemonInfo) -> bool {
         && daemon.name != "."
         && daemon.name != ".."
         && !daemon.name.contains('/')
-        && daemon.name.contains('@')
-        && !daemon.name.ends_with("@legacy")
+        && (!daemon.name.contains('@') || (!daemon.alive && !daemon.name.ends_with("@legacy")))
 }
 
-/// The directory of a session a dead generation retains, as cleat lists it.
+/// Whether `listed` is a recording of `session_id`. When cleat gathers a daemon's numbered
+/// directories into one, it keeps older recordings of an id as `<id>.earlier-N`.
+fn records_session(listed: &str, session_id: &str) -> bool {
+    listed.strip_prefix(session_id).is_some_and(|rest| {
+        rest.is_empty()
+            || rest.strip_prefix(".earlier-").is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// The directory of a session no process has, as cleat lists it.
 fn retained_directory(session: &SessionInfo) -> Option<&str> {
     session.error.as_ref()?;
     session.directory.as_deref().filter(|directory| directory.is_absolute()).and_then(Path::to_str)
@@ -319,11 +385,11 @@ impl TerminalPool for CleatTerminalPool {
         if session_id.is_empty() {
             return Err("invalid recovered cleat session id".to_string());
         }
-        // The session may have recordings in more than one dead generation.
-        for (_, sessions) in Self::dead_recording_daemons(self.runner.as_ref(), &self.binary).await? {
+        // The session may have more than one recording.
+        for (_, sessions) in Self::recording_daemons(self.runner.as_ref(), &self.binary).await? {
             let directories = sessions
                 .into_iter()
-                .filter(|session| session.id == session_id)
+                .filter(|session| records_session(&session.id, session_id))
                 .filter_map(|session| retained_directory(&session).map(str::to_owned))
                 .collect::<Vec<_>>();
             if directories.is_empty() {
@@ -335,15 +401,6 @@ impl TerminalPool for CleatTerminalPool {
         }
         Ok(())
     }
-    async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        let output = run!(self.runner, &self.binary, &["list", "--json"], Path::new("/"))?;
-        let sessions = Self::parse_list_output(&output)?;
-        Ok(match sessions.into_iter().find(|session| session.id == session_id) {
-            Some(SessionInfo { error: Some(reason), .. }) => TerminalSessionLiveness::Lost(reason),
-            Some(_) => TerminalSessionLiveness::Running,
-            None => TerminalSessionLiveness::Absent,
-        })
-    }
     async fn cleat_endpoint(&self, session_id: &str) -> Result<Option<CleatEndpoint>, String> {
         self.hosting(session_id).await
     }
@@ -353,29 +410,12 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn list_sessions(&self) -> Result<Vec<TerminalSession>, String> {
+        Ok(self.listing().await?.sessions)
+    }
+
+    async fn listing(&self) -> Result<SessionListing, String> {
         self.prune_recordings_if_due().await;
-        let output = run!(self.runner, &self.binary, &["list", "--json"], Path::new("/"))?;
-        let sessions = Self::parse_list_output(&output)?;
-        Ok(sessions
-            .into_iter()
-            .filter(|session| session.error.is_none())
-            .map(|session| {
-                let status = match session.status {
-                    SessionStatus::Attached => flotilla_protocol::TerminalStatus::Running,
-                    SessionStatus::Detached => flotilla_protocol::TerminalStatus::Disconnected,
-                };
-                TerminalSession {
-                    session_name: session.id,
-                    status,
-                    command: session_command(session.cmd, session.argv),
-                    working_directory: session.cwd.map(ExecutionEnvironmentPath::new),
-                    screen_activity: session.screen_activity.map(|activity| match activity {
-                        ScreenActivityWire::Active => ScreenActivity::Active,
-                        ScreenActivityWire::Stable => ScreenActivity::Stable,
-                    }),
-                }
-            })
-            .collect())
+        self.listed().await
     }
 
     async fn ensure_session(
@@ -419,20 +459,25 @@ impl TerminalPool for CleatTerminalPool {
     }
 
     async fn ensure_recognizer(&self, session: &str, harness: &str) -> Result<(), String> {
-        let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
-        let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
-        if inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
-            && inspection.pointer("/recognizer/error").is_none_or(|error| error.is_null())
-        {
+        if self.recognizers().get(session).is_some_and(|known| known == harness) {
             return Ok(());
         }
-        run!(self.runner, &self.binary, &["recognizer", "set", session, harness], Path::new("/"))?;
+        let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
+        let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        if !recognizes(&inspection, harness) {
+            run!(self.runner, &self.binary, &["recognizer", "set", session, harness], Path::new("/"))?;
+        }
+        self.recognizers().insert(session.to_owned(), harness.to_owned());
         Ok(())
     }
 
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {
         let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
         let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let known = self.recognizers().get(session).cloned();
+        if let Some(harness) = known.filter(|harness| !recognizes(&inspection, harness)) {
+            run!(self.runner, &self.binary, &["recognizer", "set", session, &harness], Path::new("/"))?;
+        }
         // No controller history also means quiet. Cleat rechecks this predicate
         // together with the exact draft when clearing, closing this read/write race.
         if inspection["last_controller_input_at"].as_i64().is_some_and(|at| {
@@ -486,6 +531,16 @@ impl TerminalPool for CleatTerminalPool {
         // Always keyed: a cleat that cannot record the key refuses the send rather than
         // risk duplicating the turn on a retype.
         self.submit(session_name, text, Some(key)).await
+    }
+
+    async fn accepted(&self, session_name: &str, key: &str) -> Result<bool, String> {
+        // Cleat looks a key up before every guard, so a send whose guard no screen meets only asks.
+        let args = ["send", "--paste", "--if", NO_COMPOSER, "--key", key, "--", session_name, ""];
+        match self.send(&args, Some(key)).await? {
+            TerminalSubmission::AlreadySubmitted { .. } => Ok(true),
+            TerminalSubmission::Refused(_) => Ok(false),
+            TerminalSubmission::Submitted { .. } => Err("cleat accepted a send that no screen allows".into()),
+        }
     }
 
     async fn operator_deliver(&self, session_name: &str, text: &str) -> Result<(), String> {
@@ -589,6 +644,75 @@ mod tests {
         assert_eq!(calls[2].1[3..], ["/state/cleat/work@2/sessions/~crew%231"]);
     }
 
+    const ONE_ROOT_DAEMON: &str = r#"[{"name":"default","runtime_root":"/state/cleat","alive":true}]"#;
+
+    /// What cleat lists for a running daemon: a hosted session, then recordings no process has.
+    const LISTED_BY_DEFAULT: &str = r#"[
+        {"id":"crew","status":"Detached","directory":"/state/cleat/default/sessions/crew"},
+        {"id":"lost","status":"Detached","error":"the process that hosted it is gone; session is recreatable","directory":"/state/cleat/default/sessions/lost"},
+        {"id":"lost.earlier-1","status":"Detached","error":"the process that hosted it is gone; session is recreatable","directory":"/state/cleat/default/sessions/lost.earlier-1"},
+        {"id":"lost.earlier-x","status":"Detached","error":"the process that hosted it is gone; session is recreatable","directory":"/state/cleat/default/sessions/lost.earlier-x"}
+    ]"#;
+
+    // A daemon keeps one directory across updates, so the recordings of sessions that no process
+    // has are pruned while it runs; a hosted session is never a candidate.
+    #[tokio::test]
+    async fn recording_prune_targets_lost_sessions_of_a_running_daemon() {
+        let runner = Arc::new(MockRunner::new(vec![Ok(ONE_ROOT_DAEMON.into()), Ok(LISTED_BY_DEFAULT.into()), Ok(String::new())]));
+        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
+        pool.prune_retained_recordings().await.expect("prune retained recordings");
+        let calls = logical_calls(&runner);
+        assert_eq!(calls[1].1, ["--runtime-root", "/state/cleat", "--server", "default", "list", "--json"]);
+        let sessions = ["lost", "lost.earlier-1", "lost.earlier-x"].map(|id| format!("/state/cleat/default/sessions/{id}"));
+        assert_eq!(calls[2].1[3..5], ["/state/cleat", "default"]);
+        assert_eq!(calls[2].1[5..], sessions);
+    }
+
+    #[tokio::test]
+    async fn retain_marks_every_recording_of_a_session_a_running_daemon_lost() {
+        let runner = Arc::new(MockRunner::new(vec![Ok(ONE_ROOT_DAEMON.into()), Ok(LISTED_BY_DEFAULT.into()), Ok(String::new())]));
+        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
+        pool.retain_recovered_recording("lost").await.expect("retain");
+        let calls = logical_calls(&runner);
+        assert_eq!(calls[2].1[3..], ["/state/cleat/default/sessions/lost", "/state/cleat/default/sessions/lost.earlier-1"]);
+    }
+
+    #[test]
+    fn expired_recovered_recordings_of_a_running_daemon_are_removed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let daemon = temp.path().join("default");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        // Cleat lists neither of the last two: one ended normally, the other runs again.
+        for id in ["expired", "unmarked", "recent", "~ended%231", "running"] {
+            let session = daemon.join("sessions").join(id);
+            std::fs::create_dir_all(&session).expect("session directory");
+            if id == "~ended%231" {
+                std::fs::write(session.join("ended"), "").expect("cleat's note");
+            }
+            std::fs::write(session.join("session.cast"), "recovery evidence").expect("recording");
+            if id != "unmarked" {
+                let marker = std::fs::File::create(session.join(".flotilla-recovered")).expect("retention marker");
+                if id != "recent" {
+                    marker.set_modified(old).expect("age marker");
+                }
+            }
+        }
+        std::fs::write(daemon.join("daemon.pid"), std::process::id().to_string()).expect("live pid");
+        let output = std::process::Command::new("sh")
+            .args(["-c", RECORDING_PRUNE_SCRIPT, "flotilla-prune-cleat-recordings"])
+            .arg(temp.path())
+            .arg("default")
+            .args(["expired", "unmarked", "recent"].map(|id| daemon.join("sessions").join(id)))
+            .output()
+            .expect("run prune script");
+        assert!(output.status.success());
+        assert!(!daemon.join("sessions/expired").exists());
+        assert!(!daemon.join("sessions/~ended%231").exists());
+        assert!(daemon.join("sessions/running/session.cast").exists());
+        assert!(daemon.join("sessions/unmarked/session.cast").exists());
+        assert!(daemon.join("sessions/recent/session.cast").exists());
+    }
+
     #[test]
     fn expired_recovered_recordings_are_removed_only_after_the_daemon_pid_is_dead() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -666,6 +790,21 @@ mod tests {
         assert_eq!(logical_calls(&runner).len(), 2);
     }
 
+    // A session launched while the inventory is shared, as a tool right after its crew's agent, is
+    // looked for afresh: its launch records its endpoint once, and cannot be opened without one.
+    #[tokio::test]
+    async fn a_session_launched_after_the_inventory_was_read_has_its_endpoint() {
+        let daemons = r#"[{"name":"work","runtime_root":"/state/cleat","alive":true}]"#;
+        let agent = r#"{"id":"agent","cwd":null,"cmd":null,"status":"Detached"}"#;
+        let tool = r#"{"id":"tool","cwd":null,"cmd":null,"status":"Detached"}"#;
+        let runner =
+            MockRunner::new(vec![Ok(daemons.into()), Ok(format!("[{agent}]")), Ok(daemons.into()), Ok(format!("[{agent},{tool}]"))]);
+        let pool = test_pool(Arc::new(runner), "cleat");
+
+        assert_eq!(pool.cleat_endpoint("agent").await.expect("agent").expect("endpoint").session, "agent");
+        assert_eq!(pool.cleat_endpoint("tool").await.expect("tool").expect("endpoint").session, "tool");
+    }
+
     #[tokio::test]
     async fn list_sessions_parses_json() {
         let json = r#"[
@@ -679,14 +818,28 @@ mod tests {
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[0].session_name, "sess-1");
         assert_eq!(sessions[0].status, flotilla_protocol::TerminalStatus::Running);
-        assert_eq!(sessions[0].command.as_deref(), Some("bash"));
         assert_eq!(sessions[0].working_directory.as_ref().map(|p| p.as_path()), Some(Path::new("/repo")));
         assert_eq!(sessions[0].screen_activity, Some(ScreenActivity::Active));
         assert_eq!(sessions[1].session_name, "sess-2");
         assert_eq!(sessions[1].status, flotilla_protocol::TerminalStatus::Disconnected);
-        assert!(sessions[1].command.is_none());
         assert_eq!(sessions[1].working_directory.as_ref().map(|p| p.as_path()), Some(Path::new("/other")));
         assert_eq!(sessions[1].screen_activity, Some(ScreenActivity::Stable));
+    }
+
+    // One listing tells the sessions that run from those cleat holds without a process and those
+    // it does not hold, for every session asked about.
+    #[tokio::test]
+    async fn one_listing_gives_every_sessions_liveness() {
+        let json = r#"[
+            {"id":"runs","cwd":"/repo","cmd":null,"argv":["/bin/sh","-c","exec claude"],"status":"Detached"},
+            {"id":"lost","cwd":"/repo","cmd":null,"status":"Detached","error":"daemon exited"}
+        ]"#;
+        let runner = Arc::new(MockRunner::new(vec![Ok(json.into())]));
+        let listing = test_pool(runner.clone(), "cleat").listing().await.expect("listing");
+        assert_eq!(listing.liveness("runs"), TerminalSessionLiveness::Running);
+        assert_eq!(listing.liveness("lost"), TerminalSessionLiveness::Lost("daemon exited".into()));
+        assert_eq!(listing.liveness("gone"), TerminalSessionLiveness::Absent);
+        assert_eq!(logical_calls(&runner).len(), 1);
     }
 
     #[tokio::test]
@@ -809,8 +962,6 @@ mod tests {
                 "exec claude --flag 'two words'",
             ]
         );
-        let sessions = pool.list_sessions().await.expect("list");
-        assert_eq!(sessions[0].command.as_deref(), Some("exec claude --flag 'two words'"));
     }
 
     // #4173: a caller's declared locale wins over the default, once on the argv.
@@ -1014,6 +1165,26 @@ mod tests {
         assert_eq!(calls.iter().map(|call| call.1.clone()).collect::<Vec<_>>(), vec![keyed.clone(), keyed]);
     }
 
+    // Behaviour: asking whether a key was accepted sends no text, under a guard no screen meets.
+    #[tokio::test]
+    async fn a_key_is_looked_up_without_writing() {
+        use flotilla_provider_runtime::CommandOutput;
+        let refused = |stderr: &str, code| CommandOutput { stdout: String::new(), stderr: stderr.into(), exit_code: Some(code) };
+        let runner = Arc::new(MockRunner::with_outputs(vec![
+            Ok(CommandOutput { stdout: "already 1763371622123\n".into(), stderr: String::new(), exit_code: Some(0) }),
+            Ok(refused("not-matched: composer did not match", 1)),
+            Ok(refused("unsupported: no recognizer", 2)),
+            Ok(refused("connection lost", 2)),
+        ]));
+        let pool = test_pool(runner.clone(), "cleat");
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(true));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(false));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(false));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Err("connection lost".into()));
+        let asked = ["send", "--paste", "--if", "composer[value='a'][value='b']", "--key", "turn-k", "--", "agent", ""];
+        assert!(logical_calls(&runner).iter().all(|call| call.1 == asked));
+    }
+
     // Behaviour: a cleat that cannot record the key refuses the send, and the turn fails with
     // its reason rather than going out unkeyed.
     #[tokio::test]
@@ -1117,7 +1288,8 @@ mod tests {
     }
 
     // Glue: launch selects the declared harness; a roll installs a missing live
-    // recognizer, and subsequent observations keep the already installed one.
+    // recognizer, and one known to run is not asked about again until the session is not listed.
+    // One lost since is set again before a turn reads the screen by it.
     #[tokio::test]
     async fn crew_recognizer_is_selected_at_launch_and_repaired_live() {
         for harness in ["codex", "claude-code"] {
@@ -1126,6 +1298,9 @@ mod tests {
                 Ok(String::new()),
                 Ok("{\"recognizer\":null}".into()),
                 Ok(String::new()),
+                Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\",\"error\":\"rules lost\"}}}}")),
+                Ok(String::new()),
+                Ok("[]".into()),
                 Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\"}}}}")),
             ]));
             let pool = test_pool(runner.clone(), "cleat");
@@ -1143,7 +1318,15 @@ mod tests {
             let calls = logical_calls(&runner);
             assert!(calls[1].1.windows(2).any(|pair| pair == ["--recognizer", harness]));
             assert_eq!(calls[3].1, ["recognizer", "set", "agent", harness]);
-            assert_eq!(calls.len(), 5);
+            assert_eq!(calls.len(), 4, "a recognizer known to run is not asked about");
+
+            assert_eq!(pool.abandoned_draft("agent").await.unwrap(), None);
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            assert!(pool.list_sessions().await.unwrap().is_empty());
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            pool.ensure_recognizer("agent", harness).await.unwrap();
+            let verbs = logical_calls(&runner)[4..].iter().map(|call| call.1[0].clone()).collect::<Vec<_>>();
+            assert_eq!(verbs, ["inspect", "recognizer", "list", "inspect"]);
         }
     }
 

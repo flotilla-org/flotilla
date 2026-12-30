@@ -8,11 +8,12 @@
   "TOOTH_COLS": 36,
   "TOOTH_ROWS": 28,
   "TEETH": 28,
+  "MOLARS_PER_SIDE": 3,
   "BUD_COLS": 22,
   "BUD_ROWS": 26,
   "BUDS": 64,
   "LIMB_COLS": 32,
   "LIMB_ROWS": 44,
-  "LIMBS": 12,
+  "LIMBS": 10,
   "LEVELS": 5
 }

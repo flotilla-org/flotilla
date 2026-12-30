@@ -62,10 +62,11 @@ The configuration (JSON):
     "forge": {"kind": "github"},                  # where pull requests are read, merged and commented on (default)
     "promote": false,                             # squash-merge a passing batch's pull requests
     "decisions": "~/.local/state/staging-lane-driver/decisions.md",   # each promotion and hold, one dated line
-    "work": "/srv/scratch/flotilla-repos/staging-lane/w",   # build-generation --work
+    "work": "/home/<user>/staging-lane-udder/w",  # build-generation --work
     "publish": "~/.config/flotilla/staging-lane-publish.json",
     "state_dir": "~/.local/state/staging-lane-driver",
     "result_minutes": 45,
+    "min_free_gib": 40, "keep_packages": 5,       # build-generation --min-free and --keep-packages (its defaults)
     "tests": {"minutes": 300},                    # how long a pass waits for the Linux tests (the default)
     "ntfy": {"url": "https://ntfy.lab.flotilla.work", "topic": "staging-lane", "token_file": "..."}   # optional
   }
@@ -718,9 +719,15 @@ def build(config, commit, state):
     # The build's Buck event logs, beside its log (`buck2 log critical-path <file>` reads one).
     command = [str(HERE / "build-generation"), "--commit", commit, "--work", config["work"],
                "--event-logs", str(log_path.with_suffix(".buck2"))]
+    for key, option in (("min_free_gib", "--min-free"), ("keep_packages", "--keep-packages")):
+        if key in config:
+            command += [option, str(config[key])]
     with open(log_path, "w") as output:
         result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT)
     lines = log_path.read_text().splitlines()
+    for line in lines:
+        if line.startswith("build-generation: "):  # what it removed, what it waited for, its times
+            log(line)
     if result.returncode != 0 or not lines:
         return None, log_path
     return lines[-1].strip(), log_path

@@ -13,7 +13,7 @@ use flotilla_resources::{
     agent_activity::AgentSessionReads,
     checkout_records::CheckoutRecords,
     clone_records::CloneRecords,
-    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords},
+    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, ListedConvoy, Over},
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords},
     feeder_records::FeederRecords,
     held_joins::HeldJoins,
@@ -185,6 +185,10 @@ impl CountedVessels {
 }
 
 impl VesselRecords for CountedVessels {
+    fn convoy_of(&self, name: &str) -> Result<Option<String>, String> {
+        self.port().convoy_of(name)
+    }
+
     fn home(&self) -> &str {
         self.port().home()
     }
@@ -216,8 +220,24 @@ impl VesselRecords for CountedVessels {
         self.port().at(home)
     }
 
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.port().live_on(host, home)
+    }
+
+    fn live(&self) -> Result<Vec<VesselRecord>, String> {
+        self.port().live()
+    }
+
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
         self.port().every()
+    }
+
+    fn readable_at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.port().readable_at(home)
+    }
+
+    fn every_of(&self, convoys: &std::collections::HashSet<String>) -> Result<Vec<VesselRecord>, String> {
+        self.port().every_of(convoys)
     }
 
     fn find(&self, name: &str) -> Result<Option<VesselRecord>, String> {
@@ -294,6 +314,21 @@ impl ConvoyRecords for CountedConvoys {
         self.records.newest_holding(role, project)
     }
 
+    fn over(&self, name: &str) -> Result<Option<(String, Over)>, String> {
+        Meter::count(&self.meter.convoys);
+        self.records.over(name)
+    }
+
+    fn holds_vessel(&self, works_over: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
+        Meter::count(&self.meter.vessels);
+        self.records.holds_vessel(works_over)
+    }
+
+    fn unretired(&self) -> Result<Vec<ListedConvoy>, String> {
+        Meter::count(&self.meter.convoy_listings);
+        self.records.unretired()
+    }
+
     fn at(&self, home: &str) -> Result<ConvoyListing, String> {
         Meter::count(&self.meter.convoy_listings);
         self.records.at(home)
@@ -302,6 +337,11 @@ impl ConvoyRecords for CountedConvoys {
     fn every(&self) -> Result<ConvoyListing, String> {
         Meter::count(&self.meter.convoy_listings);
         self.records.every()
+    }
+
+    fn open(&self) -> Result<ConvoyListing, String> {
+        Meter::count(&self.meter.convoy_listings);
+        self.records.open()
     }
 
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
@@ -355,6 +395,10 @@ impl CountedEnvironments {
 }
 
 impl EnvironmentRecords for CountedEnvironments {
+    fn vessel_of(&self, name: &str) -> Result<Option<String>, String> {
+        self.port().vessel_of(name)
+    }
+
     fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
         self.port().codes()
     }
@@ -362,6 +406,11 @@ impl EnvironmentRecords for CountedEnvironments {
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<EnvironmentRecord>, String> {
         Meter::count(&self.meter.environments);
         self.port().get(name, home)
+    }
+
+    fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
+        Meter::count(&self.meter.environments);
+        self.port().ready(name, home)
     }
 
     fn archived(&self, name: &str) -> Result<bool, String> {
@@ -420,6 +469,14 @@ impl CountedTerminals {
 }
 
 impl TerminalRecords for CountedTerminals {
+    fn start(&self, launch: &str, home: Option<&str>) -> Result<Option<flotilla_resources::terminal_records::TerminalStart>, String> {
+        self.port().start(launch, home)
+    }
+
+    fn vessels_of(&self, name: &str) -> Result<Vec<String>, String> {
+        self.port().vessels_of(name)
+    }
+
     fn home(&self) -> &str {
         self.port().home()
     }

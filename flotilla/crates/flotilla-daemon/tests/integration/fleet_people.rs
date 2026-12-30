@@ -129,6 +129,7 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         display: String::new(),
         endpoint: first.main_socket(),
         audience: None,
+        needs_caller: false,
     };
     first.account_tender().publish(&published).await;
 
@@ -172,7 +173,10 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         client
     };
     let started = first.wait_convoy("james's convoy", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
-    assert_eq!(started.launch.admission.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
+    assert_eq!(
+        started.launch.admission.as_ref().expect("started").dispatching_principal_ref,
+        Some(PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() })
+    );
     // The connection's spans and the command's record name the person and the instance.
     logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=james via studio"]).await;
     second.wait_convoy("the person's convoy followed", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
@@ -263,6 +267,7 @@ async fn a_host_whose_fleet_lists_no_homes_serves_only_its_own_machine() {
         display: String::new(),
         endpoint: host.main_socket(),
         audience: None,
+        needs_caller: false,
     };
     host.account_tender().publish(&published).await;
     let refused = refusal(&bound_to(&member, &side_door).await).await.expect("the trusted member is refused");

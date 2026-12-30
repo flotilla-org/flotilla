@@ -1,25 +1,35 @@
 //! The stall judge runs on the changes that move a judgement and at the instants one turns on
 //! time, never on a timer (#3108): driven through the leaf engine's own loop under paused time.
 
+use std::collections::BTreeSet;
+
 use super::*;
-use crate::leaf_engine::stalls::TURN_INACTIVITY_BOUND;
+use crate::leaf_engine::{schedule::StallSchedule, stalls::TURN_INACTIVITY_BOUND};
 use flotilla_messaging::{AdmittedMessage, EngineMessages, InboxChange, MessageResolution, SeatMessage, SentMessage, StallOf};
 use flotilla_resources::Clock as _;
 use flotilla_store_testkit::PausedClock;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
-struct CountedMessages {
+pub(super) struct CountedMessages {
     inner: Arc<dyn EngineMessages>,
     calls: std::sync::Mutex<BTreeMap<&'static str, usize>>,
     /// The seats each settling of stalls was asked about.
     settled: std::sync::Mutex<Vec<Vec<String>>>,
     /// The seats each read of seats' messages asked for.
     standings: std::sync::Mutex<Vec<Vec<String>>>,
+    /// Whom every seat awaits a reply from, in place of what the records say.
+    pub(super) awaited: std::sync::Mutex<Option<Result<Vec<String>, String>>>,
 }
 
 impl CountedMessages {
-    fn over(inner: Arc<dyn EngineMessages>) -> Arc<Self> {
-        Arc::new(Self { inner, calls: Default::default(), settled: Default::default(), standings: Default::default() })
+    pub(super) fn over(inner: Arc<dyn EngineMessages>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            calls: Default::default(),
+            settled: Default::default(),
+            standings: Default::default(),
+            awaited: Default::default(),
+        })
     }
 
     fn count(&self, call: &'static str) {
@@ -30,7 +40,7 @@ impl CountedMessages {
         self.calls.lock().expect("calls").clone()
     }
 
-    fn path(self: &Arc<Self>) -> crate::ports::MessagePath {
+    pub(super) fn path(self: &Arc<Self>) -> crate::ports::MessagePath {
         Arc::clone(self) as Arc<dyn EngineMessages>
     }
 }
@@ -126,6 +136,13 @@ impl EngineMessages for CountedMessages {
     ) -> Result<bool, String> {
         self.count("await_reply");
         self.inner.await_reply(namespace, name, intent, home, kind, stall).await
+    }
+    async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
+        let awaited = self.awaited.lock().expect("awaited").clone();
+        match awaited {
+            Some(awaited) => awaited,
+            None => self.inner.awaited_people(namespace, seat).await,
+        }
     }
     async fn delivery_wait(&self, namespace: &str) -> Result<Option<String>, String> {
         self.count("delivery_wait");
@@ -439,4 +456,56 @@ async fn another_homes_reading_is_judged_when_it_goes_stale_and_when_its_home_is
     agents.heard("remote", clock.now(), Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>);
     elapse(1, &loop_task).await;
     assert!(!reported().await, "the reading was not judged again when its home was heard from");
+}
+
+// A pass reads the sessions of the convoys it judges and of the one supervising them, and no
+// other convoy's: what one change costs the judge does not grow with the convoys held.
+#[tokio::test(start_paused = true)]
+async fn a_pass_reads_only_the_sessions_it_judges_by() {
+    let (_, home) = engine_backend().await;
+    let mut launches = Vec::new();
+    for index in 0..6 {
+        let launch = create_convoy(&home, &format!("held-{index}"), single_agent("coder")).await;
+        let vessel = home.vessel(&launch, "work", "env");
+        home.session(&vessel, "coder", &format!("coder-{index}"), "env");
+        launches.push(launch);
+    }
+    let [judged, supervisor, ..] = launches.as_slice() else { panic!("two convoys") };
+    let (wake, clock) = paused_wake(&home, home.message_path(), Arc::default()).await;
+    let row = LeafSubscriptionRow {
+        id: uuid::Uuid::new_v4(),
+        namespace: "flotilla".into(),
+        leaves: Vec::new(),
+        watcher: LeafWatcher::ReconcilerWake { convoy: judged.clone() },
+        maker: LeafMaker::Supervisor { convoy: supervisor.clone(), vessel: "work".into(), role: "coder".into() },
+        freshness_demand: None,
+        created_at: clock.now(),
+        episode_key: Default::default(),
+    };
+    let convoys = wake.local_convoys().expect("convoys");
+    let mut schedule = StallSchedule::default();
+    let held = convoys.iter().map(|(name, convoy)| (name, convoy.is_over())).collect();
+    schedule.take(&held, clock.now());
+    schedule.changed(Some(&HashSet::from([judged.clone()])));
+    let pass = schedule.take(&held, clock.now());
+    let inputs = wake.read_stall_inputs("flotilla", &convoys, &pass, &[row], &mut schedule).await.expect("inputs");
+    let read: BTreeSet<_> = inputs.sessions.iter().filter_map(|session| session.convoy().map(str::to_owned)).collect();
+    assert_eq!(read, BTreeSet::from([judged.clone(), supervisor.clone()]));
+}
+
+// A convoy that reads differently has its crew told of its charter again, though no session did:
+// what its workflow briefed them with is the convoy's.
+#[tokio::test(start_paused = true)]
+async fn a_changed_convoy_tells_its_crew_of_the_charter_again() {
+    let (_, home) = engine_backend().await;
+    let launch = create_convoy(&home, "told", single_agent("coder")).await;
+    let messages = CountedMessages::over(home.message_path());
+    let (wake, _clock) = paused_wake(&home, messages.path(), Arc::default()).await;
+    let loop_task = run(&wake);
+    elapse(2, &loop_task).await;
+    let told = || messages.calls().get("charter_notices").copied().unwrap_or_default();
+    let before = told();
+    home.note(&launch, |notes| notes.branch_subject_scan_error = Some("noted".into()));
+    elapse(2, &loop_task).await;
+    assert!(told() > before, "told {before} times, and not again");
 }

@@ -1,0 +1,17 @@
+{
+  "name": "OpenCode",
+  "command": ["opencode", "acp"],
+  "env": { "OPENCODE_DISABLE_AUTOUPDATE": "1" },
+  "home": { "OPENCODE_CONFIG_DIR": "{home}", "XDG_DATA_HOME": "{home}/data", "XDG_STATE_HOME": "{home}/state" },
+  "key": "OPENCODE_API_KEY",
+  "model": "model",
+  "asking": { "OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"bash\":\"ask\",\"edit\":\"ask\",\"webfetch\":\"ask\"}}" },
+  "usageLimit": -32003,
+  "turnProbe": [{ "type": "image", "mimeType": "image/png", "data": "" }],
+  "subagents": {
+    "advertised": "opencode/child-session-updates",
+    "update": "opencode/session/child_update",
+    "asker": "opencode/child-session",
+    "started": ["metadata", "sessionID"]
+  }
+}

@@ -12,6 +12,7 @@ use crate::{
         endpoint::{Endpoint, Opened, TlsFiles},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
+        journal,
         relay::{multiplexed, read_output},
     },
     module::*,
@@ -28,6 +29,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -50,6 +52,8 @@ const ARCHIVE_HEAD: u64 = 8 << 10;
 const FOLLOWED: [&str; 6] = ["create", "start", "pause", "unpause", "die", "destroy"];
 /// How many times an exec's exit is asked for once its stream ends.
 const EXIT_POLLS: usize = 10;
+/// The exit code of a process a SIGKILL ended.
+const KILLED: i64 = 128 + 9;
 
 /// The engine says nothing of who stopped a container, nor whether a paused
 /// one will be unpaused; a created one will not start by itself.
@@ -233,7 +237,11 @@ struct ErrorDetail {
     message: Option<String>,
 }
 
-pub struct DockerEngineModule;
+#[derive(Default)]
+pub struct DockerEngineModule {
+    /// The `journalctl` that reads this machine's journal, instead of the one on the PATH.
+    pub journalctl: Option<PathBuf>,
+}
 
 /// Every key but `endpoint` has a default.
 #[derive(Deserialize)]
@@ -322,6 +330,7 @@ impl Module for DockerEngineModule {
         let base = kit::api::join(endpoint.base(), &[API_VERSION, ""])?;
         let api = Api::over(ENGINE, base, Auth::None, endpoint.clone());
         Ok(Arc::new(DockerEngine {
+            journalctl: self.journalctl.clone(),
             name: name.to_owned(),
             ownership: config.ownership,
             settings,
@@ -339,6 +348,7 @@ impl Module for DockerEngineModule {
 }
 
 pub struct DockerEngine {
+    journalctl: Option<PathBuf>,
     name: String,
     ownership: Ownership,
     settings: Settings,
@@ -351,7 +361,8 @@ pub struct DockerEngine {
     /// states none, and only an update of the container would change it.
     sizes: Mutex<BTreeMap<String, Size>>,
 }
-/// What the engine last said of itself.
+/// What the engine last said of itself. An engine that stops answering keeps
+/// its facts and loses its readiness; one that answers replaces all three.
 struct Stated {
     readiness: Readiness,
     platform: Option<Platform>,
@@ -457,6 +468,8 @@ fn resources(state: &State, host: Option<&HostConfig>) -> Resources {
         slice: host.and_then(|h| h.cgroup_parent.clone()).filter(|parent| parent.ends_with(".slice")),
         out_of_memory: state.oom_killed,
         exit_code: state.exit_code.filter(|_| matches!(&*state.status, "exited" | "dead")),
+        killed_unit: None,
+        oomd_kill: None,
     }
 }
 /// The owner of an archive's first entry.
@@ -498,6 +511,23 @@ impl DockerEngine {
             return Err(ProtocolError::not_found("not a Docker Engine container id"));
         }
         self.url(&[&["containers", id][..], rest].concat())
+    }
+    /// Starts the container made as `id`, unless it already runs, and answers it as it then is.
+    async fn started(&self, id: &str, c: &Credentials) -> std::result::Result<Environment, ProvisionFailure> {
+        let left = |e: ProtocolError, doing: &str| ProvisionFailure::made(e.context(doing), &self.name, id);
+        let start = self.container_url(id, &["start"])?;
+        let operation = operation(&Method::POST, &start);
+        let started = self.api.send(Method::POST, start, Body::None, c, true, &[]).await.and_then(|response| match response.status() {
+            // Another provision of its label started it.
+            reqwest::StatusCode::NOT_MODIFIED => Ok(()),
+            _ => self.api.answer::<IgnoredAny>(&operation, &response).map(drop),
+        });
+        started.map_err(|e| left(e, "starting the container"))?;
+        let found = match self.container(id, c).await {
+            Ok(container) => self.inspected(container, c).await,
+            Err(e) => Err(e),
+        };
+        found.map_err(|e| left(e, "inspecting the started container"))
     }
     async fn container(&self, id: &str, c: &Credentials) -> Result<Container> {
         self.api.get(self.container_url(id, &["json"])?, c).await
@@ -558,6 +588,13 @@ impl DockerEngine {
                 None
             }
         }
+    }
+    /// What the engine says of itself now: ready once it has answered both its
+    /// version and its info.
+    async fn state(&self, c: &Credentials) -> Result<Stated> {
+        let version: Version = self.api.get(self.url(&["version"])?, c).await?;
+        let info: Info = self.api.get(self.url(&["info"])?, c).await?;
+        Ok(Stated { readiness: Readiness::Ready, platform: stated_platform(version.os, version.arch), users: users(info) })
     }
     fn users(&self) -> Option<Users> {
         self.stated.lock().unwrap_or_else(PoisonError::into_inner).users
@@ -624,11 +661,20 @@ impl DockerEngine {
         if matches!(&*s.status, "running" | "paused") {
             resources.memory_bytes = self.memory_in_use(&environment.id, c).await;
         }
+        // The engine counts only the kernel's kills, so any other SIGKILL is one it does not explain.
+        if resources.exit_code == Some(KILLED) && resources.out_of_memory != Some(true) {
+            resources.killed_unit = self.scope(&environment.id, c).await;
+        }
         environment.resources = Some(resources);
         if let Some(vendor) = &mut environment.vendor {
             vendor.reason = (!words.is_empty()).then(|| words.join(", "));
         }
         Ok(environment)
+    }
+    /// The systemd scope the engine ran a container in; none under another cgroup driver.
+    async fn scope(&self, id: &str, c: &Credentials) -> Option<String> {
+        let info: Info = self.api.get(self.url(&["info"]).ok()?, c).await.ok()?;
+        (info.cgroup_driver.as_deref() == Some("systemd")).then(|| format!("docker-{id}.scope"))
     }
     /// A process made by exec, as `user`, with stdin attached or stderr. Root
     /// is uid 0 inside the container, which a user-namespaced engine maps to
@@ -702,6 +748,8 @@ impl Provider for DockerEngine {
             quota: true,
             machine_memory: true,
             storage: storage(),
+            // The engine holds a container's name once, and the name is the label's.
+            exclusive_label: true,
             remaps_users: self.users().map(|users| users != Users::Same),
             ..remote
         }
@@ -715,29 +763,30 @@ impl Provider for DockerEngine {
         vec![WayIn::Feed { heartbeat_ms: None }, WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
     }
     fn operations(&self) -> Operations<'_> {
-        Operations { exec: Some(self), files: Some(self), quota: Some(self), events: Some(self), feed: Some(self), ..Operations::default() }
+        // Only an engine at a socket this instance names itself is known to be on this machine:
+        // drydockd gives a child its parent's, which may be another.
+        let here = self.settings.endpoint.as_deref().is_some_and(|endpoint| endpoint.starts_with("unix://"));
+        Operations {
+            exec: Some(self),
+            files: Some(self),
+            quota: Some(self),
+            events: Some(self),
+            feed: Some(self),
+            journal: here.then_some(self),
+            ..Operations::default()
+        }
     }
     /// Access is the endpoint's own; no credential is delivered.
     fn readiness(&self, _: &Credentials) -> Readiness {
         self.stated.lock().unwrap_or_else(PoisonError::into_inner).readiness.clone()
     }
-    /// The engine's own version answer: whether it answers, and the platform
-    /// it runs; then its info, for whether it remaps users.
     async fn refresh_readiness(&self, c: &Credentials) {
-        let Ok(url) = self.url(&["version"]) else { return };
-        // A failed info keeps what the engine said before.
-        let known = self.users();
-        let stated = match self.api.get::<Version>(url, c).await {
-            Ok(v) => {
-                let info = match self.url(&["info"]) {
-                    Ok(url) => self.api.get::<Info>(url, c).await.ok(),
-                    Err(_) => None,
-                };
-                Stated { readiness: Readiness::Ready, platform: stated_platform(v.os, v.arch), users: info.map_or(known, users) }
-            }
-            Err(error) => Stated { readiness: Readiness::Unknown { reason: error.to_string() }, platform: self.platform(), users: known },
-        };
-        *self.stated.lock().unwrap_or_else(PoisonError::into_inner) = stated;
+        let answer = self.state(c).await;
+        let mut stated = self.stated.lock().unwrap_or_else(PoisonError::into_inner);
+        match answer {
+            Ok(now) => *stated = now,
+            Err(error) => stated.readiness = Readiness::Unknown { reason: error.to_string() },
+        }
     }
     /// The pull, read to the end of its progress stream, then the image the
     /// engine holds. The prepared form is the engine's image id.
@@ -857,13 +906,21 @@ impl Provider for DockerEngine {
                 Ok(container) => self.inspected(container, c).await,
                 Err(e) => Err(e),
             };
-            let mut found = found.map_err(|e| e.context("taking up the container the name holds"))?;
+            let found = found.map_err(|e| e.context("taking up the container the name holds"))?;
             if !r.names(&found) {
                 return Err(refused(format!("container {name} does not carry label {}", r.label)).into());
             }
-            // Its maker starts it next.
+            // Its maker may have ended before its start, so nothing else would start it.
             if found.vendor.as_ref().is_some_and(|v| v.state == "created") {
-                found.state = kit::starting();
+                // A maker refuses, unstarted, a container the engine did not give its limits.
+                let held = found.resources.as_ref();
+                let swapless = info.swap_limit != Some(true) || held.and_then(|r| r.swap_limit_bytes) == Some(0);
+                if found.granted_size.as_ref() != Some(&r.size) || held.and_then(|r| r.cpu_shares) != self.settings.cpu_shares || !swapless
+                {
+                    let reason = format!("container {name} was made and never started, without the limits asked for");
+                    return Err(ProvisionFailure::made(refused(reason), &self.name, &found.id));
+                }
+                return self.started(&found.id, c).await.map(Provisioned::Existing);
             }
             return Ok(Provisioned::Existing(found));
         }
@@ -873,15 +930,7 @@ impl Provider for DockerEngine {
         if let Some(warnings) = made.warnings.filter(|w| !w.is_empty()) {
             return Err(left(refused(format!("Docker Engine warned: {}", warnings.join("; "))), "creating the container"));
         }
-        let start = self.container_url(&made.id, &["start"])?;
-        if let Err(e) = self.api.call::<IgnoredAny>(Method::POST, start, Body::None, c).await {
-            return Err(left(e, "starting the container"));
-        }
-        let found = match self.container(&made.id, c).await {
-            Ok(container) => self.inspected(container, c).await,
-            Err(e) => Err(e),
-        };
-        found.map(Provisioned::Created).map_err(|e| left(e, "inspecting the started container"))
+        self.started(&made.id, c).await.map(Provisioned::Created)
     }
     /// Every container, stopped ones included; on a shared account only those
     /// carrying this instance's label, by the engine's own filter. The size
@@ -1072,6 +1121,13 @@ impl GuestFiles for DockerEngine {
         let deadline = Duration::from_secs(self.settings.upload_seconds);
         let body = Body::Bytes(archive.into(), "application/x-tar");
         self.api.call_within::<IgnoredAny>(Method::PUT, url, body, c, deadline).await.map(drop)
+    }
+}
+
+#[async_trait]
+impl Journal for DockerEngine {
+    async fn oomd_kill(&self, ended: &EndedUnit, _: &Credentials) -> Result<Option<String>> {
+        journal::read(self.journalctl.as_deref(), ended).await
     }
 }
 

@@ -1,21 +1,15 @@
 //! What a quiet GitHub poll allocates, and what it leaves held on the threads it ran on (#5149).
 //! Its own target, because it installs a process-wide counting allocator.
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     path::Path,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, OnceLock,
-    },
+    sync::{Arc, OnceLock},
 };
 
 use async_trait::async_trait;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag, Factory};
-use flotilla_github_providers::factories::{change_request::GitHubChangeRequestFactory, issue_tracker::GitHubIssueProviderFactory};
-use flotilla_issue_tracker::IssueProvider;
+use flotilla_github_providers::factories::change_request::GitHubChangeRequestFactory;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::IssueSource;
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 use serde_json::{json, Value};
 
@@ -24,38 +18,11 @@ use serde_json::{json, Value};
 mod testing;
 use testing::TestConfig;
 
-struct Counting;
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
-
-fn grew(size: usize) {
-    ALLOCATED.fetch_add(size, Ordering::Relaxed);
-    PEAK.fetch_max(LIVE.fetch_add(size, Ordering::Relaxed) + size, Ordering::Relaxed);
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        grew(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        grew(size);
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: rigging_alloc::PeakAllocator = rigging_alloc::PeakAllocator;
 
 const MB: usize = 1_000_000;
 const PULLS: usize = 771;
-const ISSUES: usize = 400;
-const BOARD_PULLS: usize = 100;
 const THREADS: usize = 32;
 
 /// Stand-in at the `gh` process boundary: GitHub's replies at the sizes feta's have, each with
@@ -65,8 +32,6 @@ struct QuietForge {
     pull: OnceLock<String>,
     status: OnceLock<String>,
     checks: OnceLock<String>,
-    issues: OnceLock<Vec<String>>,
-    pulls: OnceLock<String>,
 }
 
 fn filler(bytes: usize) -> String {
@@ -83,7 +48,7 @@ fn subjects<'a>(query: &'a str, selection: &'a str) -> impl Iterator<Item = usiz
 }
 
 impl QuietForge {
-    fn rest(&self, endpoint: &str) -> (&str, bool) {
+    fn rest(&self, endpoint: &str) -> &str {
         let path = endpoint.strip_prefix("repos/team/repo/").expect("this repository");
         if path.contains("/check-runs") {
             // 40 runs at the size GitHub's replies have, about 105 KB in all.
@@ -91,37 +56,24 @@ impl QuietForge {
                 let run = json!({"status": "completed", "conclusion": "success", "output": {"text": null}, "urls": filler(2500)});
                 json!({"total_count": 40, "check_runs": vec![run; 40]}).to_string()
             });
-            return (body, false);
+            return body;
         }
         if path.ends_with("/status") {
-            return (self.status.get_or_init(|| json!({"state": "success", "repository": filler(5000)}).to_string()), false);
+            return self.status.get_or_init(|| json!({"state": "success", "repository": filler(5000)}).to_string());
         }
         if number_after(path, "pulls/").is_some() {
             let body = self.pull.get_or_init(|| {
                 json!({"updated_at": "2026-12-20T00:00:00Z", "head": {"sha": "0123456789012345678901234567890123456789"}, "base": filler(20_000)})
                     .to_string()
             });
-            return (body, false);
+            return body;
         }
-        let listed = |numbers: std::ops::Range<usize>, bytes: usize| {
-            json!(numbers
-                .map(|number| json!({"number": number, "state": "open", "updated_at": "2026-12-20T00:00:00Z", "body": filler(bytes)}))
-                .collect::<Vec<_>>())
-            .to_string()
-        };
-        if path.starts_with("pulls?") {
-            return (self.pulls.get_or_init(|| listed(10_000..10_000 + BOARD_PULLS, 20_000)), false);
-        }
-        assert!(path.starts_with("issues?"), "unexpected read {endpoint}");
-        let pages = self.issues.get_or_init(|| (0..ISSUES / 100).map(|page| listed(page * 100 + 1..page * 100 + 101, 8_000)).collect());
-        let page = path.split("&page=").nth(1).and_then(|page| page.split('&').next()?.parse::<usize>().ok()).expect("page");
-        (&pages[page - 1], page < pages.len())
+        panic!("unexpected read {endpoint}")
     }
 
     fn graphql(query: &str) -> String {
         let mut repository = serde_json::Map::new();
         for number in subjects(query, "pullRequest(number:") {
-            // One node answers both the bound observation's selection and the board's.
             let contexts = json!({"nodes": vec![json!({"databaseId": 1, "name": "ci", "url": "https://github.com/team/repo/actions/runs/1",
                 "conclusion": "SUCCESS", "status": "COMPLETED"}); 40], "pageInfo": {"hasNextPage": false}});
             repository.insert(
@@ -130,16 +82,6 @@ impl QuietForge {
                     "url": format!("https://github.com/team/repo/pull/{number}"), "mergedAt": null, "mergeStateStatus": "CLEAN",
                     "headRefOid": "0123456789012345678901234567890123456789", "mergeable": "MERGEABLE", "author": {"login": "crew"},
                     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": contexts}}}]}}),
-            );
-        }
-        for number in subjects(query, "issue(number:") {
-            repository.insert(
-                format!("issue{number}"),
-                json!({"number": number, "title": format!("Issue {number}"), "state": "OPEN", "updatedAt": "2026-12-20T00:00:00Z",
-                    "url": format!("https://github.com/team/repo/issues/{number}"), "closedAt": null,
-                    "labels": {"nodes": [{"name": "ready"}], "pageInfo": {"hasNextPage": false}}, "blockedBy": {"totalCount": 0, "nodes": []},
-                    "closedByPullRequestsReferences": {"nodes": [], "pageInfo": {"hasNextPage": false}},
-                    "parent": null, "issueType": {"name": "Task"}}),
             );
         }
         json!({"data": {"rateLimit": {"cost": 1, "remaining": 4000}, "repository": Value::Object(repository)}}).to_string()
@@ -158,9 +100,7 @@ impl CommandRunner for QuietForge {
         } else if args.get(4) == Some(&"If-None-Match: quiet") {
             "HTTP/2 304 Not Modified\r\nETag: quiet\r\n\r\n".into()
         } else {
-            let (body, more) = self.rest(args[2]);
-            let link = if more { "Link: <next>; rel=\"next\"\r\n" } else { "" };
-            format!("HTTP/2 200 OK\r\nETag: quiet\r\n{link}\r\n{body}")
+            format!("HTTP/2 200 OK\r\nETag: quiet\r\n\r\n{}", self.rest(args[2]))
         };
         Ok(CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
     }
@@ -175,7 +115,6 @@ struct Host {
     config: TestConfig,
     environment: EnvironmentBag,
     changes: GitHubChangeRequestFactory,
-    issues: GitHubIssueProviderFactory,
 }
 
 impl Host {
@@ -186,23 +125,9 @@ impl Host {
         assert_eq!(tracker.observe_bound(&numbers, &Default::default(), None).await.expect("observed").len(), PULLS);
     }
 
-    async fn board_pass(&self) {
-        let issues: Arc<dyn IssueProvider> =
-            self.issues.probe(&self.environment, &self.config, &ExecutionEnvironmentPath::new("/"), self.forge.clone()).await.unwrap();
-        let source = IssueSource { service: "https://github.com".into(), scope: "team/repo".into() };
-        let board = issues.dispatch_board(&source).await.expect("board");
-        assert_eq!((board.issues.len(), board.pull_requests.len()), (ISSUES, BOARD_PULLS));
-    }
-
-    fn pass(&self, board: bool) {
+    fn pass(&self) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(async {
-            if board {
-                self.board_pass().await
-            } else {
-                self.pull_pass().await
-            }
-        });
+        runtime.block_on(self.pull_pass());
     }
 }
 
@@ -239,18 +164,17 @@ struct Measured {
     free_growth: usize,
 }
 
-fn measure(host: &Host, board: bool, directory: &Path) -> Measured {
-    let name = if board { "board" } else { "pulls" };
+fn measure(host: &Host, directory: &Path) -> Measured {
     // The first pass collects, and a second settles what the first left to it.
     std::thread::scope(|scope| {
-        scope.spawn(|| (0..2).for_each(|_| host.pass(board))).join().unwrap();
+        scope.spawn(|| (0..2).for_each(|_| host.pass())).join().unwrap();
     });
     let file = directory_bytes(directory);
-    let (allocated, live) = (ALLOCATED.load(Ordering::Relaxed), LIVE.load(Ordering::Relaxed));
-    PEAK.store(live, Ordering::Relaxed);
-    host.pass(board);
-    let allocated = ALLOCATED.load(Ordering::Relaxed) - allocated;
-    let peak = PEAK.load(Ordering::Relaxed) - live;
+    let before_pass = rigging_alloc::process().sum();
+    rigging_alloc::reset_peak();
+    host.pass();
+    let allocated = rigging_alloc::process().sum().since(&before_pass).allocated_bytes as usize;
+    let peak = (rigging_alloc::peak_bytes() - before_pass.live_bytes()) as usize;
     // One pass on each thread in turn, all still alive when the memory is read, as a daemon's are.
     let before = held();
     let done = std::sync::Barrier::new(THREADS + 1);
@@ -260,7 +184,7 @@ fn measure(host: &Host, board: bool, directory: &Path) -> Measured {
             scope.spawn(|| {
                 {
                     let _turn = turn.lock().unwrap();
-                    host.pass(board);
+                    host.pass();
                 }
                 done.wait();
                 done.wait();
@@ -274,13 +198,13 @@ fn measure(host: &Host, board: bool, directory: &Path) -> Measured {
     let free_growth = after.0.saturating_sub(before.0);
     let mb = |bytes: usize| bytes as f64 / MB as f64;
     println!(
-        "{name}: file {:.2} MB; one quiet pass allocates {:.2} MB, peak {:.2} MB; held after {THREADS} threads: free {:.2} MB, resident {:.2} MB",
+        "pulls: file {:.2} MB; one quiet pass allocates {:.2} MB, peak {:.2} MB; held after {THREADS} threads: free {:.2} MB, resident {:.2} MB",
         mb(file), mb(allocated), mb(peak), mb(free_growth), mb(after.1.saturating_sub(before.1))
     );
     Measured { file, allocated, peak, free_growth }
 }
 
-// #5149: with 771 followed pull requests, and with a full dispatch board, a quiet pass allocates
+// #5149: with 771 followed pull requests, a quiet pass allocates
 // a few MB and leaves a few MB on the 32 threads it ran on. One test owns the allocator.
 #[test]
 fn a_quiet_poll_leaves_little_memory_behind() {
@@ -293,17 +217,12 @@ fn a_quiet_poll_leaves_little_memory_behind() {
                 .with(EnvironmentAssertion::binary("gh", "/usr/bin/gh"))
                 .with(EnvironmentAssertion::remote_host("github.com", "team", "repo", "origin")),
             changes: GitHubChangeRequestFactory::default(),
-            issues: GitHubIssueProviderFactory::default(),
         };
     let cache = state.path().join("forge-cache/github");
-    let pulls = measure(&host, false, &cache.join("observations"));
-    let board = measure(&host, true, &cache.join("boards"));
+    let pulls = measure(&host, &cache.join("observations"));
     println!("rest: {:.2} MB", directory_bytes(&cache.join("rest")) as f64 / MB as f64);
     assert!(pulls.file <= 11 * MB / 10, "a followed pull request keeps hashes, not replies: {}", pulls.file);
-    for (name, measured) in [("pulls", pulls), ("board", board)] {
-        assert!(measured.file <= 2 * MB, "{name} file {}", measured.file);
-        assert!(measured.allocated <= 10 * MB, "{name} allocated {}", measured.allocated);
-        assert!(measured.peak <= 5 * MB, "{name} peak {}", measured.peak);
-        assert!(measured.free_growth <= 20 * MB, "{name} held {}", measured.free_growth);
-    }
+    assert!(pulls.allocated <= 10 * MB, "allocated {}", pulls.allocated);
+    assert!(pulls.peak <= 5 * MB, "peak {}", pulls.peak);
+    assert!(pulls.free_growth <= 20 * MB, "held {}", pulls.free_growth);
 }

@@ -13,14 +13,14 @@ use flotilla_engine_messages::MessagePrimitives;
 use flotilla_environment::environment::{
     host_direct::HostVesselAgent,
     vessel_ops::{RunnerVesselAgent, UnavailableAgent},
-    DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent,
+    DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent, VesselError,
 };
 use flotilla_state_machines::{machines::message::MessageRef, Transport};
 
 #[cfg(unix)]
 mod containers;
 
-const HOLD: Duration = Duration::from_secs(5 * 60);
+pub(super) const HOLD: Duration = Duration::from_secs(5 * 60);
 
 struct Event {
     at: DateTime<Utc>,
@@ -30,9 +30,14 @@ struct Event {
     line: Option<Value>,
 }
 
-/// A crew whose Claude Code plays back one recorded scenario.
-struct Playback {
-    crew: EngineCrew,
+/// A crew whose Claude Code, or other harness, plays back one recorded scenario.
+pub(super) struct Playback {
+    pub(super) crew: EngineCrew,
+    harness: String,
+    /// The harness session the scenario was recorded of.
+    thread: String,
+    /// Whether the harness's hooks are lost.
+    pub(super) unheard: bool,
     pool: Arc<KeyedPool>,
     home: TempDir,
     agent: flotilla_resources::terminal_records::AgentLaunch,
@@ -68,6 +73,13 @@ impl Playback {
         .map(|recording| serde_json::from_str::<Value>(recording).expect("a recording"))
         .find(|recording| recording["scenarios"].get(scenario).is_some())
         .expect("a recorded scenario");
+        // The screen looks busy throughout, which is evidence of nothing.
+        Self::of_recording(&fixture, scenario, version, ScreenActivity::Active).await
+    }
+
+    /// Plays `scenario` of recording `fixture`, over a screen that looks `screen` throughout.
+    pub(super) async fn of_recording(fixture: &Value, scenario: &str, version: Option<&str>, screen: ScreenActivity) -> Self {
+        let harness = fixture["harness"].as_str().expect("a harness").to_owned();
         let events: VecDeque<Event> = fixture["scenarios"][scenario]
             .as_array()
             .expect("a recorded scenario")
@@ -77,7 +89,8 @@ impl Playback {
                 let what = match (&hook, &line) {
                     (Some(hook), _) => hook["hook_event_name"].as_str().expect("a hook event").to_owned(),
                     (_, Some(line)) => {
-                        let source = line["operation"].as_str().or(line["promptSource"].as_str());
+                        let item = line["payload"]["item"]["type"].as_str().or(line["payload"]["type"].as_str());
+                        let source = item.or(line["operation"].as_str()).or(line["promptSource"].as_str());
                         source.or(line["type"].as_str()).expect("a line's type").to_owned()
                     }
                     _ => panic!("neither a hook nor a line: {event}"),
@@ -85,21 +98,17 @@ impl Playback {
                 Event { at: event["at"].as_str().expect("a time").parse().expect("a time"), what, hook, line }
             })
             .collect();
-        // The screen looks busy throughout, which is evidence of nothing.
+        let thread = events.iter().find_map(|event| event.hook.as_ref()?["session_id"].as_str()).expect("a session").to_owned();
         let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
         let session = |name: &str| {
-            ProviderTerminalSession::builder()
-                .session_name(name.into())
-                .status(TerminalStatus::Running)
-                .screen_activity(ScreenActivity::Active)
-                .build()
+            ProviderTerminalSession::builder().session_name(name.into()).status(TerminalStatus::Running).screen_activity(screen).build()
         };
         pool.inner.add_sessions(vec![session("agent"), session("next-agent")]).await;
         let home = TempDir::new().expect("a harness home");
         let agent = flotilla_resources::terminal_records::AgentLaunch {
             home: Some(home.path().to_string_lossy().into_owned()),
             version: version.or(fixture["version"].as_str()).map(str::to_owned),
-            ..agent_launch("claude-code")
+            ..agent_launch(&harness)
         };
         let crew = engine_crew_running(&agent, pool.clone()).await;
         let delivery = tokio::spawn(crew.delivery().run(Arc::default()));
@@ -107,6 +116,9 @@ impl Playback {
         let hooks = flotilla_agent::shared_in_memory_agent_state_store();
         Self {
             crew,
+            harness,
+            thread,
+            unheard: false,
             pool,
             home,
             agent,
@@ -123,14 +135,14 @@ impl Playback {
     }
 
     /// Plays on through the next event that is `what`.
-    async fn play_through(&mut self, what: &str) {
+    pub(super) async fn play_through(&mut self, what: &str) {
         loop {
             let event = self.events.pop_front().unwrap_or_else(|| panic!("no {what} is left in the recording"));
             match (event.at + self.shift - self.crew.now()).to_std() {
                 Ok(wait) => tokio::time::sleep(wait).await,
                 Err(_) => self.shift = self.crew.now() - event.at,
             }
-            if let Some(hook) = &event.hook {
+            if let Some(hook) = event.hook.as_ref().filter(|_| !self.unheard) {
                 self.hook(hook).await;
             }
             if let Some(line) = &event.line {
@@ -147,7 +159,7 @@ impl Playback {
         let native = payload["hook_event_name"].as_str().expect("a hook event");
         let event: String =
             native.chars().flat_map(|c| c.is_uppercase().then_some('-').into_iter().chain(c.to_lowercase())).skip(1).collect();
-        send_hook_from(&self.crew.daemon, &self.hooks, self.session, "claude-code", &event, payload).await;
+        send_hook_from(&self.crew.daemon, &self.hooks, self.session, &self.harness, &event, payload).await;
     }
 
     /// Appends `line` to its session's transcript, its times moved to virtual time.
@@ -174,9 +186,13 @@ impl Playback {
         if self.reshaped {
             line["type"] = json!({ "kind": line["type"] });
         }
-        let project = self.home.path().join("projects/-workspace");
-        fs::create_dir_all(&project).expect("the project directory");
-        let transcript = project.join(format!("{}.jsonl", line["sessionId"].as_str().expect("a session")));
+        let (directory, file) = match self.harness.as_str() {
+            "codex" => ("sessions/2026/12/30", format!("rollout-2026-12-30T00-14-15-{}.jsonl", self.thread)),
+            _ => ("projects/-workspace", format!("{}.jsonl", line["sessionId"].as_str().expect("a session"))),
+        };
+        let directory = self.home.path().join(directory);
+        fs::create_dir_all(&directory).expect("the transcript's directory");
+        let transcript = directory.join(file);
         let mut transcript = fs::File::options().create(true).append(true).open(transcript).expect("the transcript");
         writeln!(transcript, "{line}").expect("a transcript line");
     }
@@ -191,16 +207,16 @@ impl Playback {
     }
 
     /// Lets what was just played reach delivery.
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
-    async fn typed(&self) -> Vec<String> {
+    pub(super) async fn typed(&self) -> Vec<String> {
         self.pool.inner.delivered.lock().await.iter().map(|(_, text, _)| text.clone()).collect()
     }
 
     /// The operator sends message `name`, and flotilla types it.
-    async fn send(&self, name: &str, body: &str) {
+    pub(super) async fn send(&self, name: &str, body: &str) {
         let before = self.typed().await.len();
         self.crew.send(name, "principal:operator", MessageRelation::Supervisor, body).await;
         self.settle().await;
@@ -219,12 +235,21 @@ impl Playback {
         assert_eq!(self.typed().await.len(), before + 1, "{name} is typed once");
     }
 
-    async fn stop_daemon(&mut self) {
+    /// The daemon is killed: it settles nothing, what its hooks told is
+    /// forgotten, and none is heard from here on.
+    pub(super) async fn kill_daemon(&mut self) {
+        self.delivery.abort();
+        let _ = (&mut self.delivery).await;
+        self.crew.daemon.crew_progress().forget(&self.crew.launch);
+        self.unheard = true;
+    }
+
+    pub(super) async fn stop_daemon(&mut self) {
         assert!(self.crew.state.delivery_stop.settle(Duration::from_secs(10)).await, "delivery answers the stop");
         (&mut self.delivery).await.expect("delivery ends at the stop");
     }
 
-    async fn start_daemon(&mut self) {
+    pub(super) async fn start_daemon(&mut self) {
         self.start(self.crew.restarted_delivery()).await;
     }
 
@@ -283,14 +308,14 @@ impl Playback {
     }
 
     /// The crew's next launch, on the same host over the same home, in a pool session of its own.
-    fn relaunch(&self) -> String {
+    pub(super) fn relaunch(&self) -> String {
         self.launch_in(&self.environment(), "agent")
     }
 
     /// A launch of the crew in environment `environment`, as pool session `session`.
     fn launch_in(&self, environment: &str, session: &str) -> String {
         self.pool.accepted.lock().expect("keys").clear();
-        let next = request_crew_session_in(&self.crew.daemon, &self.crew.profile, environment, "claude-code", &self.crew.convoy, session);
+        let next = request_crew_session_in(&self.crew.daemon, &self.crew.profile, environment, &self.harness, &self.crew.convoy, session);
         run_crew_session(&self.crew.daemon, &self.agent, &next, session);
         next
     }
@@ -371,12 +396,12 @@ impl Playback {
     }
 
     /// Launch `launch` ends, as delivery sees.
-    async fn end(&self, launch: &str) {
+    pub(super) async fn end(&self, launch: &str) {
         engine(&self.crew.daemon).terminals.exited(launch, "killed");
         self.settle().await;
     }
 
-    async fn received_by(&self, name: &str) -> Option<String> {
+    pub(super) async fn received_by(&self, name: &str) -> Option<String> {
         let message = self.crew.primitives.view_to(NAMESPACE, &self.crew.receiver(), name).await.expect("message view")?;
         message.object.status?.resolved_receiver.map(|receiver| receiver.crew_id)
     }
@@ -1176,7 +1201,7 @@ impl ProvisionedEnvironment for Vessel {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         self.inner.observe().await
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.inner.env_vars().await
     }
     async fn destroy(&self) -> Result<(), String> {
@@ -1225,43 +1250,43 @@ impl VesselAgent for TestAgent {
     fn follows_files(&self) -> Result<bool, String> {
         Ok(!self.blind && self.inner.follows_files()?)
     }
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
         if self.is_slow(path) {
             tokio::time::sleep(SLOW_LOOK).await;
         }
         self.inner.list_dir(path).await
     }
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         self.inner.follow_file(path, start).await
     }
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         self.inner.ready().await
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.inner.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         self.inner.push_tools(tools).await
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.inner.commands()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         self.inner.writable_base().await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         self.inner.stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         self.inner.create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.inner.read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.inner.write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.inner.symlink(path, target).await
     }
 }

@@ -24,20 +24,20 @@ use flotilla_engine_store::{
     StoreLog,
 };
 use flotilla_resources::{
-    engine_records::{LogPosition, Since, UnloggedJournal},
+    engine_records::{Change, Happened, LogPosition, Since, UnloggedJournal},
     manifest_roots::{refusal_evidence, refusals, removals, root_stall, ManifestRoots, PassReport, RootDeclaration, RootView},
     unreadable::UnreadableRecord,
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
-use flotilla_schema::{Kind, KindCode, Text, Timestamp};
+use flotilla_schema::{engine::What, read::EngineRead, Kind, KindCode, Text, Timestamp};
 use flotilla_state_machines::{Home, Resource, WriteError};
 
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 
-use super::reads::{written_since, StoreReads};
+use super::reads::{joined, StoreReads, Written};
 use crate::stored::manifest_root::{
-    Act, Applied, DocumentName, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootEdge, RootRefusal, RootRequest,
-    RootState, SourceFailed, Suspend, Unsuspend,
+    Act, Applied, DocumentName, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootEdge, RootLabel, RootRefusal,
+    RootRequest, RootSpec, RootState, SourceFailed, Suspend, Unsuspend,
 };
 
 const ROOT: KindCode = <Resource<ManifestRoot> as Kind>::CODE;
@@ -125,10 +125,9 @@ impl EngineManifestRoots {
 
     /// Every generation of root `name` homed here; refused while one of them is unreadable.
     fn generations(&self, name: &str) -> Result<Vec<Arc<Resource<ManifestRoot>>>, String> {
-        let held = self.roots.log().resources_unless::<ManifestRoot>(|held| base(&held.identity.name) == name);
-        let mut held = held.map_err(|error| format!("ManifestRoot home: {error}"))?;
-        held.retain(|root| base(root.name()) == name);
-        Ok(held)
+        // Numbered from the declared name up, and none is deleted.
+        let held = (0..).map(|number| self.roots.log().get::<ManifestRoot>(&generation_name(name, number)).transpose());
+        held.map_while(|held| held).collect::<Result<_, _>>().map_err(|error| format!("ManifestRoot home: {error}"))
     }
 
     /// Root `name`'s live generation homed here, if any.
@@ -165,20 +164,31 @@ impl EngineManifestRoots {
 /// Root `name`'s (or every root's) live generation at each home, by home, then name. A read of one
 /// name is refused while a generation of it is unreadable; the listing leaves such a one out.
 fn live_roots(read: &ViewRead, name: Option<&str>) -> Result<Vec<Root>, String> {
-    let mut chosen = BTreeMap::<(String, String), Root>::new();
+    let state = read.in_place();
+    // Each root's newest bound generation, the only one read whole.
+    let mut chosen = BTreeMap::<(&str, String), String>::new();
     for home in read.homes() {
-        let roots = read.every::<Resource<ManifestRoot>>(home).unless(|held| name.is_some_and(|name| base(&held.identity.name) == name));
-        for root in roots.map_err(|error| error.to_string())? {
-            if name.is_some_and(|name| base(&root.name) != name) || !matches!(root.value.state(), RootState::Bound { .. }) {
+        for root in state.every_at::<RootSpec>(home).map_err(|error| error.to_string())? {
+            let root = root.map_err(|error| error.to_string())?;
+            if name.is_some_and(|name| base(root.name()) != name) {
                 continue;
             }
-            let key = (home.to_owned(), base(&root.name).to_owned());
-            if chosen.get(&key).is_none_or(|slot| generation(&root.name) > generation(&slot.name)) {
-                chosen.insert(key, root);
+            match read.unreadable(ROOT, root.name(), home) {
+                Some(unreadable) if name.is_some() => return Err(unreadable.error().to_string()),
+                Some(_) => continue,
+                None => {}
+            }
+            if root.get(RootSpec::STATE).map_err(|error| error.to_string())? != RootLabel::Bound {
+                continue;
+            }
+            let key = (home, base(root.name()).to_owned());
+            if chosen.get(&key).is_none_or(|slot| generation(root.name()) > generation(slot)) {
+                chosen.insert(key, root.name().to_owned());
             }
         }
     }
-    Ok(chosen.into_values().collect())
+    let roots = chosen.iter().filter_map(|((home, _), generation)| read.found(generation, home).transpose());
+    roots.collect::<Result<_, _>>().map_err(|error| error.to_string())
 }
 
 /// Applies `edge` to root `engine` of `roots`; a write that changes nothing is done.
@@ -309,7 +319,11 @@ fn view(
                 .filter_map(|(document, record)| {
                     Some((
                         key_of(document)?,
-                        Resolution { action: action(record.act), token: record.token.to_string(), requested_by: record.by.to_string() },
+                        Resolution {
+                            action: action(record.act),
+                            token: record.token.to_string(),
+                            requested_by: record.by.0.as_ref().map(Text::to_string),
+                        },
                     ))
                 })
                 .collect(),
@@ -492,7 +506,7 @@ impl ManifestRoots for EngineManifestRoots {
             ResolutionAction::Adopt => Act::Adopt,
         };
         let by = if requested_by.is_empty() { "unknown".to_owned() } else { requested_by.to_owned() };
-        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone(), by })?;
+        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone(), by: Some(by) })?;
         Ok(token)
     }
 
@@ -611,18 +625,30 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         Ok(LogPosition { homes, unlogged: Some(locked(&self.unlogged).read()) })
     }
 
+    /// A root's record is its live generation. One opens once the one before it has ended, so an
+    /// opening creates the record; a generation's end takes the record away and is an edge of it, and
+    /// what happens to it after its end is not the record's.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let (changed, homes) = match written_since(&self.reads.viewed()?, &[ROOT], position) {
+        let Written { read, entries, through } = match self.reads.written_since(&[ROOT], position).await? {
             Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
+        let mut changes: Vec<Change> = entries
+            .into_iter()
+            .filter(|(_, entry)| !matches!(entry.what, What::Delete | What::Expunge))
+            .map(|(home, entry)| Change { name: base(&entry.name).to_owned(), home, what: entry.what.into(), stored: None })
+            .collect();
+        let changed: BTreeSet<(String, String)> = changes.iter().map(|change| (change.name.clone(), change.home.clone())).collect();
+        // One with an unreadable generation may still be live.
+        let ended =
+            |(name, home): &(String, String)| live_roots(&read, Some(name)).is_ok_and(|live| live.iter().all(|root| *root.home != **home));
+        changes.extend(changed.into_iter().filter(ended).map(|(name, home)| Change { name, home, what: Happened::Deleted, stored: None }));
         let unlogged = locked(&self.unlogged);
-        let mut names = match unlogged.since(position.unlogged.as_ref()) {
-            Ok(names) => names,
+        match unlogged.since(position.unlogged.as_ref()) {
+            Ok(names) => changes.extend(joined(&self.home, names)),
             Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        names.extend(changed.iter().map(|identity| base(&identity.name).to_owned()));
-        Ok(Since::Changed { names, through: LogPosition { homes, unlogged: Some(unlogged.read()) } })
+        }
+        Ok(Since::Changed { changes, through: LogPosition { homes: through, unlogged: Some(unlogged.read()) } })
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<RootRecord>, String> {

@@ -11,7 +11,6 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - rust-toolchain.toml
-      - flotilla/ci/toolchain/**
       - .github/workflows/compose-integration.yml
       - flotilla/src/main.rs
       - flotilla/crates/flotilla-client/**
@@ -32,30 +31,10 @@ permissions:
   contents: read
 
 jobs:
-  # Compile the binaries once on the runner, where Swatinem/rust-cache keeps
-  # incremental dependency artifacts, instead of a from-scratch release build
-  # inside Docker for every compose job. The compose jobs package them with the
-  # base Dockerfile's thin `dev` target.
-  select:
-    name: Select
-    runs-on: ubuntu-latest
-    outputs:
-      selected: ${{ steps.gate.outputs.selected }}
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - id: gate
-        env:
-          EVENT: ${{ github.event_name }}
-        run: bash flotilla/ci/affected/select-project.sh flotilla
+  # Build the binaries once; the compose jobs package them (docker/base/Dockerfile).
+
 
   build-binary:
-    needs: select
-    if: needs.select.outputs.selected == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,93 +43,20 @@ jobs:
         # The rustup proxy installs it from rust-toolchain.toml.
         run: rustup show active-toolchain || rustup toolchain install
       - run: buck2/fetch-tools.sh
-      # Buck2 builds the binaries (#5004), unoptimized: flotillad sizes its own
-      # tokio worker stacks for unoptimized futures (crates/flotillad/src/main.rs;
-      # issue #2346, fixed by PR #2347). Each node runs the account's Tender
-      # beside flotillad; replication follows its Bindings.
       - name: Build flotilla, flotilla-table, flotillad and tender
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          mkdir -p flotilla/target/debug
-          buck2 build //flotilla:flotilla-bin-flotilla --out flotilla/target/debug/flotilla
-          buck2 build //flotilla:flotillad-bin-flotillad --out flotilla/target/debug/flotillad
-          buck2 build //flotilla:flotilla-table-bin-flotilla-table --out flotilla/target/debug/flotilla-table
-          buck2 build //rigging:tender-bin-tender --out flotilla/target/debug/tender
+        run: flotilla/scripts/build-binaries.sh --out "$PWD/flotilla/target/integration" flotilla flotillad flotilla-table tender
       - uses: actions/upload-artifact@v4
         with:
           name: flotilla-binaries
-          path: |
-            flotilla/target/debug/flotilla
-            flotilla/target/debug/flotillad
-            flotilla/target/debug/flotilla-table
-            flotilla/target/debug/tender
+          path: flotilla/target/integration/
           if-no-files-found: error
           retention-days: 1
 
-  # The compose jobs use the thin `dev` image, so build the cargo-in-Docker
-  # `full` target nightly to keep the local default's builder stages working.
-  # No layer cache: a whole-workspace build cache would crowd the repo's cache
-  # pool for a job that runs once a day.
-  full-image:
-    needs: select
-    if: needs.select.outputs.selected == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: flotilla
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v7
-      # The full target builds in Docker from the Cargo workspace root, which holds the lock and
-      # the toolchain: this repository's root, or the monorepo tree's with flotilla's code under
-      # flotilla/ (#4791, ci/fleet-candidates/source_layout.py). Written as expressions, which
-      # the stage-1 tool leaves as they are, rather than the paths it would put under flotilla/.
-      - name: Locate the Cargo workspace root
-        id: layout
-        run: |
-          # The tree's context has no Git history: the build names the tree commit it is (#4859),
-          # which the stdlib fearnought layer fetches. On its own, flotilla reads Cargo.lock instead.
-          if root=$(python3 ci/fleet-candidates/source_layout.py tree-of .); then
-            project=flotilla
-            tree_commit=$(git -C "$root" rev-parse --verify HEAD)
-          else
-            root=$PWD
-            project=.
-            tree_commit=
-          fi
-          {
-            echo "context=$root"
-            echo "dockerfile=$root/$project/tests/integration/docker/base/Dockerfile"
-            echo "project=$project"
-            echo "tree-commit=$tree_commit"
-          } >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v3
-      - name: Build full integration base image
-        uses: docker/build-push-action@v7
-        with:
-          context: ${{ steps.layout.outputs.context }}
-          file: ${{ steps.layout.outputs.dockerfile }}
-          build-args: |
-            FLOTILLA_PROJECT_DIR=${{ steps.layout.outputs.project }}
-            FLOTILLA_TREE_COMMIT=${{ steps.layout.outputs.tree-commit }}
-          target: full
-          push: false
-
   wedge-regressions:
     needs:
-      - select
       - build-binary
-    if: needs.select.outputs.selected == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      # Read by the compose files, so the fixtures' own `docker compose build`
-      # packages the downloaded binaries instead of compiling in Docker.
-      FLOTILLA_BASE_TARGET: dev
-      FLOTILLA_BIN_DIR: target/debug
-      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
     defaults:
       run:
         working-directory: flotilla
@@ -160,11 +66,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: flotilla-binaries
-          # FLOTILLA_BIN_DIR, written out: the stage-1 tool maps a literal path into the project's
-          # directory in the monorepo tree (#4791), but leaves an expression as it is.
-          path: flotilla/target/debug
+          path: flotilla/target/integration
       - name: Restore executable bits
-        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/flotilla-table" "$FLOTILLA_BIN_DIR/tender"
+        run: chmod +x target/integration/*
       - uses: docker/setup-docker-action@v4
         with:
           daemon-config: |
@@ -194,8 +98,6 @@ jobs:
         with:
           context: flotilla
           file: flotilla/tests/integration/docker/base/Dockerfile
-          target: ${{ env.FLOTILLA_BASE_TARGET }}
-          build-args: FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
           tags: flotilla-base
           load: true
       - uses: actions/setup-python@v5
@@ -207,12 +109,6 @@ jobs:
         run: python -m pip install ./tests/integration
       - name: Run real-boundary topology and wedge regressions
         run: |
-          # FLOTILLA_BIN_DIR names the binaries relative to the compose build context. In the
-          # monorepo tree (#4791) that context is the tree's root and CARGO_TARGET_DIR is
-          # flotilla/target, so the binaries are under flotilla/.
-          if python3 ci/fleet-candidates/source_layout.py tree-of . >/dev/null; then
-            export FLOTILLA_BIN_DIR="flotilla/$FLOTILLA_BIN_DIR"
-          fi
           python -m pytest -v --timeout=1800 \
             tests/integration/test_minimal_topology.py \
             tests/integration/test_wedge_regressions.py
@@ -221,18 +117,11 @@ jobs:
         run: docker compose -f tests/integration/docker-compose.yml logs --no-color
 
   hub-spoke:
-    if: needs.select.outputs.selected == 'true' && (github.event_name != 'pull_request')
+    if: github.event_name != 'pull_request'
     needs:
-      - select
       - build-binary
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      # Read by the compose files, so the fixtures' own `docker compose build`
-      # packages the downloaded binaries instead of compiling in Docker.
-      FLOTILLA_BASE_TARGET: dev
-      FLOTILLA_BIN_DIR: target/debug
-      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
     defaults:
       run:
         working-directory: flotilla
@@ -242,11 +131,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: flotilla-binaries
-          # FLOTILLA_BIN_DIR, written out: the stage-1 tool maps a literal path into the project's
-          # directory in the monorepo tree (#4791), but leaves an expression as it is.
-          path: flotilla/target/debug
+          path: flotilla/target/integration
       - name: Restore executable bits
-        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/flotilla-table" "$FLOTILLA_BIN_DIR/tender"
+        run: chmod +x target/integration/*
       - uses: docker/setup-docker-action@v4
         with:
           daemon-config: |
@@ -278,8 +165,6 @@ jobs:
         with:
           context: flotilla
           file: flotilla/tests/integration/docker/base/Dockerfile
-          target: ${{ env.FLOTILLA_BASE_TARGET }}
-          build-args: FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
           tags: flotilla-base
           load: true
       - uses: actions/setup-python@v5
@@ -291,12 +176,6 @@ jobs:
         run: python -m pip install ./tests/integration
       - name: Run hub-spoke topology regressions
         run: |
-          # FLOTILLA_BIN_DIR names the binaries relative to the compose build context. In the
-          # monorepo tree (#4791) that context is the tree's root and CARGO_TARGET_DIR is
-          # flotilla/target, so the binaries are under flotilla/.
-          if python3 ci/fleet-candidates/source_layout.py tree-of . >/dev/null; then
-            export FLOTILLA_BIN_DIR="flotilla/$FLOTILLA_BIN_DIR"
-          fi
           python -m pytest -v tests/integration/test_hub_spoke_topology.py
       - name: Print compose logs
         if: failure()

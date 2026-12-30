@@ -295,8 +295,10 @@ pub struct SidebarNode {
     pub has_url: bool,
     /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
     pub dismissible: bool,
-    /// How the crew it presents ended, as its row says it.
+    /// How the crew it presents ended, or that it failed, as its row says it.
     pub outcome: Option<String>,
+    /// Why the crew it presents failed, on one line.
+    pub why: Option<String>,
     /// What its close control offers: close-workspace with `keep` for
     /// detach, without it for destroy; a pin's removes the pin.
     pub close: Option<CloseKind>,
@@ -335,6 +337,7 @@ impl From<&NodeContent> for SidebarNode {
             has_url: n.has_url,
             dismissible: n.dismissible,
             outcome: n.outcome.map(|outcome| outcome.label().to_owned()),
+            why: n.why.clone(),
             close: n.close.map(Into::into),
             role: n.role.into(),
             depth: n.depth,
@@ -796,4 +799,11 @@ impl From<IntentReceipt> for Receipt {
             IntentReceipt::Refused { reason } => Self::Refused { reason },
         }
     }
+}
+
+/// A command and the keys that run it, such as `ctrl+shift+p`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+pub struct Shortcut {
+    pub command: String,
+    pub keys: String,
 }

@@ -15,7 +15,7 @@
 //! the receipt can name it.
 //!
 //! This crate holds traits and value types only. It has no resource types and
-//! no store; `ci/build-graph/check.py` refuses any edge to them.
+//! no store; `ci/boundaries/check.py` refuses any edge to them.
 
 mod choice;
 mod connector;
@@ -27,7 +27,7 @@ mod session_log;
 mod state;
 mod transport;
 
-pub use choice::{valid_token, ChosenSegments, SegmentDeclaration, SegmentKind, SegmentValues, Segments};
+pub use choice::{valid_model, valid_token, ChosenSegments, SegmentDeclaration, SegmentKind, SegmentValues, Segments};
 pub use connector::{Connector, HookReading, LaunchPlan, LaunchRequest, Launcher, Lifecycle, LiveSession, SessionShape, ShapeId};
 pub use conversation::{shorten, Conversation, Start, Translate, OUTPUT_CAP};
 pub use declaration::{

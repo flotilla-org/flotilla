@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "view": {
+    "rows": {
+      "sort": [
+        { "id": "at", "direction": "descending" },
+        { "id": "sequence", "direction": "descending" }
+      ]
+    }
+  },
+  "order": {
+    "cols": ["at", "name", "cause", "edge", "from", "to", "home", "sequence"]
+  }
+}

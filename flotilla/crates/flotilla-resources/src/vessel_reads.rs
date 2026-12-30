@@ -5,7 +5,7 @@
 //! A released launch is listed nowhere, and one that ended otherwise is listed while its convoy is
 //! live, its end shown. A read by a launch's own name finds any launch.
 
-use crate::convoy_reads::ConvoyRead;
+use crate::convoy_reads::{ConvoyRead, ConvoyReads};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
@@ -15,14 +15,14 @@ use flotilla_protocol::{ConfiguredResourceLimits, LifecycleReading};
 
 use crate::{
     checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, Launches},
-    convoy::view::ConvoyReading,
+    convoy::{launch_of, view::ConvoyReading},
     convoy_compose::phases_known,
     convoy_records::ConvoyRecord,
     crew_sessions::{self, chosen, newest_launches, CrewLaunch},
     environment_records::EnvironmentRecord,
     lifecycle_reads::LifecycleReads,
     vessel_records::{interrupted_message, VesselRecord},
-    CrewWorkPhase, RepositoryKey, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
+    vessel_resource_name, CrewWorkPhase, RepositoryKey, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
 };
 
 /// A vessel as one launch of it reads here.
@@ -89,7 +89,7 @@ impl VesselRead {
     /// The checkouts its convoy adopted of its repositories.
     pub fn adopted_checkouts(&self) -> impl Iterator<Item = (&RepositoryKey, &String)> {
         let scope = self.requirement().map(|requirement| requirement.repository_refs.as_ref());
-        let adopted = self.convoy.iter().flat_map(|convoy| &convoy.admission.adopted_checkout_refs);
+        let adopted = self.convoy.iter().flat_map(|convoy| convoy.adopted_checkouts());
         adopted.filter(move |(repository, _)| scope.is_some_and(|scope| scope.is_none_or(|scope| scope.contains(repository))))
     }
 
@@ -100,12 +100,12 @@ impl VesselRead {
 }
 
 fn requirement_of<'a>(convoy: &'a ConvoyRecord, work: &str) -> Option<&'a VesselRequirement> {
-    convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == work)
+    convoy.workflow().vessels.iter().find(|requirement| requirement.name == work)
 }
 
 /// Launch `name` at this home, else at whichever home holds it, ended or not.
 pub fn get(reads: &dyn LifecycleReads, name: &str) -> Result<Option<VesselRead>, String> {
-    Ok(of_launches(reads, reads.vessels()?.find(name)?.into_iter().collect())?.pop())
+    Ok(of_launches(reads, reads.vessels()?.find(name)?.into_iter().collect(), [])?.pop())
 }
 
 /// What vessel launch `vessel`'s work asks for in its convoy's admitted workflow: what its crews run
@@ -121,38 +121,74 @@ pub fn requirement(reads: &dyn LifecycleReads, vessel: &str) -> Result<VesselReq
         .ok_or_else(|| format!("vessel {} missing from convoy {}'s snapshot", launch.work(), convoy.name))
 }
 
-/// Every vessel listed, at every home.
-pub fn listed(reads: &dyn LifecycleReads) -> Result<Vec<VesselRead>, String> {
-    listed_among(reads, reads.vessels()?.every()?)
+/// Every vessel listed, at every home. Those of the convoys in `read` are joined with them as they
+/// are there: a caller that has read a convoy hands it over, and it is not read again.
+pub fn listed<'r>(reads: &'r dyn LifecycleReads, read: impl IntoIterator<Item = &'r ConvoyRead>) -> Result<Vec<VesselRead>, String> {
+    listed_among(reads, reads.vessels()?.every()?, read)
 }
 
 /// Those [`listed`] lists of the convoys named in `convoys`: only theirs are joined.
-pub fn listed_of(reads: &dyn LifecycleReads, convoys: &HashSet<String>) -> Result<Vec<VesselRead>, String> {
-    let mut launches = reads.vessels()?.every()?;
-    launches.retain(|launch| convoys.contains(&launch.convoy));
-    listed_among(reads, launches)
+pub fn listed_of<'r>(
+    reads: &'r dyn LifecycleReads,
+    convoys: &HashSet<String>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    listed_among(reads, reads.vessels()?.every_of(convoys)?, read)
 }
 
-/// The launches [`listed`] lists, without what they are joined with.
-pub fn listed_launches(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, String> {
-    let launches = reads.vessels()?.every()?;
-    Convoys::new(reads).listed(launches)
+/// The launches [`listed_of`] lists, without what they are joined with.
+pub fn listed_launches_of<'r>(
+    reads: &'r dyn LifecycleReads,
+    convoys: &HashSet<String>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRecord>, String> {
+    let launches = reads.vessels()?.every_of(convoys)?;
+    Convoys::given(reads, read).listed(launches)
+}
+
+/// The launches that hold a slot of their host, where `live` is every convoy not over: each that
+/// has not ended, and of a live convoy's works also the newest that ended without being released,
+/// which its work holds until its next launch. Read by index, so the launches ended earlier cost
+/// nothing.
+pub fn holding_launches(reads: &dyn LifecycleReads, live: &ConvoyReads) -> Result<Vec<VesselRecord>, String> {
+    let vessels = reads.vessels()?;
+    let mut launches = vessels.live()?;
+    for convoy in &live.convoys {
+        let name = convoy.name();
+        let work = |work: &VesselRequirement| (convoy.launch.home.clone(), vessel_resource_name(launch_of(name), &work.name));
+        launches.extend(vessels.newest_of_each(name, &convoy.workflow().vessels.iter().map(work).collect::<Vec<_>>())?);
+    }
+    // One that does not read does not say what its works are.
+    for convoy in &live.unreadable {
+        launches.extend(vessels.of_convoy(&convoy.name)?.into_iter().filter(|launch| launch.convoy_home == convoy.home));
+    }
+    Ok(newest(launches).filter(|launch| launch.reading != LifecycleReading::Released).collect())
 }
 
 /// The launches [`listed`] lists that this home holds, without what they are joined with.
 pub fn listed_launches_here(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, String> {
-    let home = reads.home()?;
-    Ok(listed_launches(reads)?.into_iter().filter(|launch| launch.home == home).collect())
+    // A work's newest launch is judged at each home apart, so no other home's launches are needed.
+    let launches = reads.vessels()?.readable_at(reads.home()?)?;
+    Convoys::new(reads).listed(launches)
 }
 
-/// The vessels listed of convoy `convoy`'s works, at every home.
-pub fn of_convoy(reads: &dyn LifecycleReads, convoy: &str) -> Result<Vec<VesselRead>, String> {
-    listed_among(reads, reads.vessels()?.of_convoy(convoy)?)
+/// The vessels listed of convoy `convoy`'s works, at every home, joined with it as it is in `read`
+/// where it is there.
+pub fn of_convoy<'r>(
+    reads: &'r dyn LifecycleReads,
+    convoy: &str,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    listed_among(reads, reads.vessels()?.of_convoy(convoy)?, read)
 }
 
 /// `launches`, each read as it is, whichever launch of its work it is.
-pub fn of_launches(reads: &dyn LifecycleReads, launches: Vec<VesselRecord>) -> Result<Vec<VesselRead>, String> {
-    let mut convoys = Convoys::new(reads);
+pub fn of_launches<'r>(
+    reads: &'r dyn LifecycleReads,
+    launches: Vec<VesselRecord>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    let mut convoys = Convoys::given(reads, read);
     launches.into_iter().map(|launch| convoys.join(launch)).collect()
 }
 
@@ -163,8 +199,12 @@ pub fn crewed<'a>(convoy: &ConvoyRead, vessels: impl IntoIterator<Item = &'a Ves
     chosen(convoy, of_convoy, |vessel| (vessel.name(), Some(&vessel.launch), vessel.here))
 }
 
-fn listed_among(reads: &dyn LifecycleReads, launches: Vec<VesselRecord>) -> Result<Vec<VesselRead>, String> {
-    let mut convoys = Convoys::new(reads);
+fn listed_among<'r>(
+    reads: &'r dyn LifecycleReads,
+    launches: Vec<VesselRecord>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    let mut convoys = Convoys::given(reads, read);
     convoys.listed(launches)?.into_iter().map(|launch| convoys.join(launch)).collect()
 }
 
@@ -184,9 +224,11 @@ fn newest(launches: Vec<VesselRecord>) -> impl Iterator<Item = VesselRecord> {
 /// or is and it or its crew's records do not read.
 type HeldConvoy = Option<(Arc<ConvoyRecord>, ConvoyReading)>;
 
-/// The convoys one read's vessels serve, each read once.
+/// The convoys one read's vessels serve, each read once, and only where its caller had not.
 struct Convoys<'a> {
     reads: &'a dyn LifecycleReads,
+    /// Those the caller had read.
+    given: BTreeMap<(&'a str, &'a str), &'a ConvoyRead>,
     held: BTreeMap<(String, String), HeldConvoy>,
     /// Those of `held` that are held here and do not read, or whose crew's records do not.
     unread: BTreeSet<(String, String)>,
@@ -194,13 +236,23 @@ struct Convoys<'a> {
 
 impl<'a> Convoys<'a> {
     fn new(reads: &'a dyn LifecycleReads) -> Self {
-        Self { reads, held: BTreeMap::new(), unread: BTreeSet::new() }
+        Self::given(reads, [])
+    }
+
+    fn given(reads: &'a dyn LifecycleReads, read: impl IntoIterator<Item = &'a ConvoyRead>) -> Self {
+        let given = read.into_iter().map(|convoy| ((convoy.name(), convoy.launch.home.as_str()), convoy)).collect();
+        Self { reads, given, held: BTreeMap::new(), unread: BTreeSet::new() }
     }
 
     fn of(&mut self, launch: &VesselRecord) -> Result<HeldConvoy, String> {
         let key = (launch.convoy.clone(), launch.convoy_home.clone());
         if let Some(held) = self.held.get(&key) {
             return Ok(held.clone());
+        }
+        if let Some(convoy) = self.given.get(&(launch.convoy.as_str(), launch.convoy_home.as_str())) {
+            let held = Some((Arc::new(convoy.launch.clone()), convoy.phases()));
+            self.held.insert(key, held.clone());
+            return Ok(held);
         }
         // One that cannot be read says nothing of its vessels, which read without it.
         let listing = self.reads.convoys()?.named(&launch.convoy, Some(&launch.convoy_home))?;
@@ -282,7 +334,7 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
     let made = requirement.map(|(convoy, _, requirement)| {
         let repositories: BTreeSet<RepositoryKey> = match &requirement.repository_refs {
             Some(repositories) => repositories.iter().cloned().collect(),
-            None => convoy.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect(),
+            None => convoy.repositories().iter().map(|repository| repository.repo_ref.clone()).collect(),
         };
         // A convoy's checkouts are held for its own launch.
         let holder = CheckoutHolder::Convoy(convoy.name.clone());
@@ -343,7 +395,7 @@ mod tests {
     use super::*;
     use crate::{
         feeder_records::FeederRecord,
-        terminal_records::{TerminalLaunchSource, TerminalRecord, PROCESS_EXITED},
+        terminal_records::{TerminalProgram, TerminalRecord, PROCESS_EXITED},
         ConvoyPhase,
     };
 
@@ -392,8 +444,7 @@ mod tests {
             role: "coder".into(),
             pool: "cleat".into(),
             cwd: "/work".into(),
-            env: BTreeMap::new(),
-            source: TerminalLaunchSource::Tool { command: "true".into() },
+            program: TerminalProgram::Tool { command: "true".into() },
             requested_at: at(10),
             since: at(30),
             reading,
@@ -408,12 +459,7 @@ mod tests {
     fn an_exited_or_lost_wanted_agent_interrupts_a_ready_vessel() {
         let ready = record("kiwi", LifecycleReading::Ready { identity: "env-c-work-2".into() });
         let mut exited = terminal(LifecycleReading::Lost { reason: Some(format!("{PROCESS_EXITED}: 0")) });
-        exited.source = TerminalLaunchSource::Agent {
-            capability: "code".into(),
-            adapter: None,
-            model: None,
-            brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
-        };
+        exited.program = TerminalProgram::Agent { capability: "code".into(), adapter: None, model: None };
         let mut lost = exited.clone();
         lost.reading = LifecycleReading::Lost { reason: Some("its pool no longer has it".into()) };
         let running = terminal(LifecycleReading::Ready { identity: "pool-1".into() });

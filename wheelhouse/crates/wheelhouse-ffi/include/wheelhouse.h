@@ -615,6 +615,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_LIST_FILE 6
 
+// Something to say about the rows after it, which does nothing.
+#define WHEELHOUSE_LIST_NOTICE 7
+
 // How a row's value is shown and changed.
 #define WHEELHOUSE_LIST_NO_CONTROL 0
 
@@ -632,6 +635,14 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // The host supplies the action, under the name `host`.
 #define WHEELHOUSE_LIST_HOST_ACTION 5
+
+// What a setting's row can do about this device differing: nothing, get a
+// value of its own here, or go back to the same as everywhere.
+#define WHEELHOUSE_LIST_HERE_NOTHING 0
+
+#define WHEELHOUSE_LIST_HERE_CAN_DIFFER 1
+
+#define WHEELHOUSE_LIST_HERE_DIFFERS 2
 
 // A local edit's kind; WheelhouseLocalIntent says which fields each reads.
 #define WHEELHOUSE_LOCAL_ADD_SECTION 0
@@ -1096,11 +1107,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_SETTING_WINDOW 3
 
-#define WHEELHOUSE_SETTING_USER 4
+// This device, for all the person's windows.
+#define WHEELHOUSE_SETTING_DEVICE 4
 
-#define WHEELHOUSE_SETTING_PROJECT 5
+// What the person changed, which WheelhouseSettings holds: `saved` has
+// nothing of theirs.
+#define WHEELHOUSE_SETTING_YOU 5
 
-#define WHEELHOUSE_SETTING_LEVELS 6
+#define WHEELHOUSE_SETTING_PROJECT 6
+
+#define WHEELHOUSE_SETTING_LEVELS 7
 
 // The type a setting is read as.
 #define WHEELHOUSE_SETTING_SWITCH 0
@@ -1110,6 +1126,24 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_SETTING_AMOUNT 2
 
 #define WHEELHOUSE_SETTING_TEXT 3
+
+// Nothing changed: the value isn't of the setting's type.
+#define WHEELHOUSE_WRITTEN_NOWHERE 0
+
+// The person's settings have it.
+#define WHEELHOUSE_WRITTEN_YOU 1
+
+// It is this device's, for the host to save.
+#define WHEELHOUSE_WRITTEN_DEVICE 2
+
+// The modifiers held with a shortcut's key.
+#define WHEELHOUSE_MODIFIER_CTRL 1
+
+#define WHEELHOUSE_MODIFIER_SHIFT 2
+
+#define WHEELHOUSE_MODIFIER_ALT 4
+
+#define WHEELHOUSE_MODIFIER_SUPER 8
 
 // A View Spec's content: a local command (argv when argc is nonzero, else
 // the shell line in command; optional cwd).
@@ -1440,6 +1474,59 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Drawn as a space, advancing to the next tab stop.
 #define WH_TEXT_CLUSTER_TAB 64
 
+#define WH_TEXT_FIELD_NOTHING 0
+
+#define WH_TEXT_FIELD_DONE 1
+
+// The text would pass the field's limit: none of it was put in.
+#define WH_TEXT_FIELD_TOO_LONG 2
+
+// Move the caret by motion.
+#define WH_TEXT_FIELD_MOVE 0
+
+// Erase the selection, or from the caret by motion.
+#define WH_TEXT_FIELD_ERASE 1
+
+// Type text over the selection.
+#define WH_TEXT_FIELD_TYPE 2
+
+// The same, as an undo step of its own.
+#define WH_TEXT_FIELD_PASTE 3
+
+// Put the caret at x and y.
+#define WH_TEXT_FIELD_POINT 4
+
+#define WH_TEXT_FIELD_SELECT_ALL 5
+
+#define WH_TEXT_FIELD_UNDO 6
+
+#define WH_TEXT_FIELD_REDO 7
+
+// Keep half-typed text as it stands.
+#define WH_TEXT_FIELD_FINISH 8
+
+#define WH_TEXT_FIELD_LEFT 0
+
+#define WH_TEXT_FIELD_RIGHT 1
+
+#define WH_TEXT_FIELD_WORD_LEFT 2
+
+#define WH_TEXT_FIELD_WORD_RIGHT 3
+
+#define WH_TEXT_FIELD_LINE_START 4
+
+#define WH_TEXT_FIELD_LINE_END 5
+
+// From the first line, to the start of the text.
+#define WH_TEXT_FIELD_UP 6
+
+// From the last line, to its end.
+#define WH_TEXT_FIELD_DOWN 7
+
+#define WH_TEXT_FIELD_TEXT_START 8
+
+#define WH_TEXT_FIELD_TEXT_END 9
+
 // A finger landed, moved, or lifted.
 #define WHEELHOUSE_TOUCH_BEGIN 0
 
@@ -1473,6 +1560,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // Safe to use from several threads at once.
 typedef struct WhText WhText;
+
+// Not safe to use from several threads at once.
+typedef struct WhTextField WhTextField;
 
 typedef struct WheelhouseAgentOutput WheelhouseAgentOutput;
 
@@ -2528,7 +2618,7 @@ typedef struct {
   WheelhouseText name;
   // The View's kind.
   WheelhouseText kind;
-  // The user's `look`, as saved.
+  // This device's own `look`, if it has one.
   WheelhouseText look;
   // By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
   WheelhouseText saved[WHEELHOUSE_SETTING_LEVELS];
@@ -2563,6 +2653,10 @@ typedef struct {
   // What an editor of the value starts with.
   WheelhouseText typed;
   WheelhouseText host;
+  // Where its value comes from: "This device", "You", "Default".
+  WheelhouseText from;
+  // WHEELHOUSE_LIST_HERE_NOTHING to _DIFFERS.
+  uint32_t here;
   float along;
   uint32_t depth;
   // A folder whose contents are listed under it.
@@ -3260,12 +3354,33 @@ typedef struct {
   uint32_t on;
   uint64_t count;
   float amount;
-  // As saved, or a default, which lives as long as the library.
+  // As saved, which for the person's own lives until it changes; or a
+  // default, which lives as long as the library.
   WheelhouseText text;
   // Set the first time a saved value can't be read, when `value` is the
   // default instead: what to tell the user. It lives until the next read.
   WheelhouseText message;
 } WheelhouseSettingValue;
+
+// A command and the keys that run it.
+typedef struct {
+  WheelhouseText command;
+  // The key's name, such as `page_up`.
+  WheelhouseText key;
+  uint32_t modifiers;
+} WheelhouseShortcut;
+
+// A setting an older file has: its name and what it saved.
+typedef struct {
+  WheelhouseText name;
+  WheelhouseText value;
+} WheelhouseOldSetting;
+
+// A theme color an older file has: its tags, and its value as 0xrrggbbaa.
+typedef struct {
+  WheelhouseText tags;
+  uint32_t value;
+} WheelhouseOldColor;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -3445,9 +3560,13 @@ typedef struct {
   uint32_t has_url;
   // Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
   uint32_t dismissible;
-  // How the crew it presents ended, in the words its row says it with
-  // (Landed, Abandoned, Finished); empty for any other node.
+  // How the crew it presents ended, or that it failed, in the words its
+  // row says it with (Landed, Abandoned, Failed, Finished); empty for any
+  // other node.
   WheelhouseText outcome;
+  // Why the crew it presents failed, on one line; empty where its fleet
+  // didn't say, and for any other node.
+  WheelhouseText why;
   // What its close control offers (WHEELHOUSE_CLOSE_*).
   uint32_t close;
   uint32_t collapsed;
@@ -3966,6 +4085,69 @@ typedef struct {
   size_t count;
 } WhTextSegments;
 
+// Only what kind says is read. Text not UTF-8 has U+FFFD for what is not.
+typedef struct {
+  // WH_TEXT_FIELD_MOVE to WH_TEXT_FIELD_FINISH.
+  uint32_t kind;
+  // WH_TEXT_FIELD_LEFT to WH_TEXT_FIELD_TEXT_END.
+  uint32_t motion;
+  // A move or a point drags the selection with it.
+  uint32_t extend;
+  WheelhouseText text;
+  float x;
+  float y;
+} WhTextFieldEdit;
+
+typedef struct {
+  // WH_TEXT_FAMILY_*.
+  uint32_t family;
+  // In points, as is line_height; the context's scale makes them pixels.
+  float size;
+  // CSS weight.
+  float weight;
+  float line_height;
+  // In pixels.
+  float width;
+  // In pixels: how much of a selected line break shows.
+  float break_width;
+} WhTextFieldShape;
+
+// What a frame draws. The arrays are the field's, until it is next changed,
+// drawn or freed.
+typedef struct {
+  WhTextLayout layout;
+  WhTextCaret caret;
+  // Bytes: the selection's end that moves, and the other.
+  size_t caret_offset;
+  size_t anchor_offset;
+  const WhTextRect *selection;
+  size_t selection_count;
+  // Half-typed text, and the part of it being converted.
+  const WhTextRect *marked;
+  size_t marked_count;
+  const WhTextRect *clause;
+  size_t clause_count;
+  // Changes whenever the text does.
+  uint64_t revision;
+  uint32_t can_undo;
+  uint32_t can_redo;
+} WhTextFieldFrame;
+
+// In UTF-16 code units, as systems' text input counts them. A start of
+// WHEELHOUSE_NONE is no range.
+typedef struct {
+  size_t start;
+  size_t len;
+} WhTextFieldRange;
+
+// What a system's text input asks of a field whenever it likes.
+typedef struct {
+  // The whole text's length.
+  size_t len;
+  WhTextFieldRange selected;
+  WhTextFieldRange marked;
+} WhTextFieldState;
+
 typedef struct {
   // WHEELHOUSE_TOUCH_POINT and the rest.
   uint32_t kind;
@@ -4284,11 +4466,11 @@ uint32_t wheelhouse_table_message_send(WheelhouseTable *table,
 // longer offered.
 uint32_t wheelhouse_table_message_sending(WheelhouseTable *table);
 
-// The table's first rows into lines, one each, as many as room lines hold, and how
-// many rows it has in all: when that is more than room, one line fewer, so that the last
-// can say how many more there are. Returns how many lines it wrote, valid until the next
-// call on table. Read each frame it is shown: an idle one allocates nothing.
+// The table's rows from first into lines, one each, as many as room lines hold, and how
+// many rows it has in all. Returns how many lines it wrote, valid until the next call on
+// table. Read each frame it is shown: an idle one allocates nothing.
 size_t wheelhouse_table_lines(WheelhouseTable *table,
+                              uint64_t first,
                               WheelhouseTableLine *lines,
                               size_t room,
                               uint64_t *total);
@@ -5039,8 +5221,10 @@ uint32_t wheelhouse_list_file(WheelhouseList *h,
                               WheelhouseText needle,
                               uint32_t depth);
 
-// Adds the settings of `scope` that are shown, for `owner`.
+// Adds the settings of `scope` that are shown, for `owner`, with what the
+// person changed from `settings`.
 void wheelhouse_list_settings(WheelhouseList *h,
+                              const WheelhouseSettings *settings,
                               WheelhouseText scope,
                               uint64_t owner,
                               WheelhouseListSaved saved,
@@ -5049,6 +5233,7 @@ void wheelhouse_list_settings(WheelhouseList *h,
 // Adds an amount declared in C code, as a setting. `range` is its least and
 // greatest, or NULL.
 void wheelhouse_list_declared(WheelhouseList *h,
+                              const WheelhouseSettings *settings,
                               const WheelhouseListItem *add,
                               float default_,
                               const float *range,
@@ -5993,8 +6178,9 @@ uint32_t wheelhouse_rich_text_reveal(WheelhouseRichText *h,
                                      uint32_t byte,
                                      char **error_out);
 
-// Reads settings, and remembers which saved values it has said it can't
-// read. Free it with wheelhouse_settings_free.
+// Reads settings, holds "You" (what a person changed, the same on every
+// device), and remembers which saved values it has said it can't read. Free
+// it with wheelhouse_settings_free.
 WheelhouseSettings *wheelhouse_settings_new(void);
 
 void wheelhouse_settings_free(WheelhouseSettings *h);
@@ -6009,6 +6195,74 @@ uint32_t wheelhouse_setting_read(WheelhouseSettings *h,
 
 // Whether `name` in `scope` holds a path.
 uint32_t wheelhouse_setting_is_path(WheelhouseText scope, WheelhouseText name);
+
+// Whether the user's setting `name` is this device's alone, not the person's.
+uint32_t wheelhouse_setting_is_devices(WheelhouseText name);
+
+// What the person changed `name` to, or empty. It lives until it changes.
+WheelhouseText wheelhouse_setting_yours(const WheelhouseSettings *h, WheelhouseText name);
+
+// Gives the user's setting `name` a value; an empty one goes back to what it
+// has without. `differs`: this device already has its own. Returns where it
+// went, a WHEELHOUSE_WRITTEN_NOWHERE to _DEVICE.
+uint32_t wheelhouse_setting_write(WheelhouseSettings *h,
+                                  WheelhouseText name,
+                                  WheelhouseText value,
+                                  uint32_t differs);
+
+// Moves whenever what the person changed does.
+uint64_t wheelhouse_you_generation(const WheelhouseSettings *h);
+
+// Starts from what the person's file holds: `text`, or NULL where there is
+// no file.
+void wheelhouse_you_load(WheelhouseSettings *h, const WheelhouseText *text);
+
+// What is wrong in the file, by line, naming it `file`; or empty. It lives
+// until the next call.
+WheelhouseText wheelhouse_you_report(WheelhouseSettings *h, WheelhouseText file);
+
+// Whether there is anything to write to the file.
+uint32_t wheelhouse_you_unsaved(const WheelhouseSettings *h);
+
+// What to write to the file, given what it holds now (NULL where there is
+// none): returns 0 for nothing, and for a file with a mistake in it. Free
+// `out` with wheelhouse_bytes_free, and say so with wheelhouse_you_saved
+// once it is written.
+uint32_t wheelhouse_you_save(WheelhouseSettings *h,
+                             const WheelhouseText *now,
+                             WheelhouseBytes *out);
+
+void wheelhouse_you_saved(WheelhouseSettings *h, WheelhouseText text);
+
+// A theme color the person changed: its tags, and its value as 0xrrggbbaa.
+// Returns 0 past the last.
+uint32_t wheelhouse_you_color(const WheelhouseSettings *h,
+                              size_t index,
+                              WheelhouseText *tags,
+                              uint32_t *value);
+
+// The shortcut at `index`: where two commands have the same keys, the first
+// has them. Returns 0 past the last. Its texts live until one changes.
+uint32_t wheelhouse_shortcut(const WheelhouseSettings *h, size_t index, WheelhouseShortcut *out);
+
+// Changes one of `command`'s shortcuts from `was` to `now`: NULL for `was`
+// adds one, NULL for `now` removes one.
+void wheelhouse_shortcut_change(WheelhouseSettings *h,
+                                WheelhouseText command,
+                                const WheelhouseShortcut *was,
+                                const WheelhouseShortcut *now);
+
+void wheelhouse_shortcuts_reset(WheelhouseSettings *h);
+
+// Reads an older file's settings into the person's, once: what differs from
+// the defaults.
+void wheelhouse_you_import(WheelhouseSettings *h,
+                           const WheelhouseOldSetting *settings,
+                           size_t setting_count,
+                           const WheelhouseOldColor *colors,
+                           size_t color_count,
+                           const WheelhouseShortcut *shortcuts,
+                           size_t shortcut_count);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,
@@ -6743,6 +6997,62 @@ uint32_t wh_text_selection_rects(const WhTextLayout *layout,
 // A run id is (Block key, line, segment, generation). Returns 0 for a
 // malformed layout or a failed allocation.
 uint32_t wh_text_segments(const WhTextLayout *layout, WhTextAllocator alloc, WhTextSegments *out);
+
+// Holds at most limit bytes of text. Free it with wh_text_field_free.
+WhTextField *wh_text_field_create(size_t limit);
+
+void wh_text_field_free(WhTextField *field);
+
+// Half-typed text and all; valid until the field next changes.
+WheelhouseText wh_text_field_text(const WhTextField *field);
+
+// Changes whenever the text does.
+uint64_t wh_text_field_revision(const WhTextField *field);
+
+// Replaces everything from outside, with no undoing it. WH_TEXT_FIELD_TOO_LONG
+// if it was, and nothing changed.
+uint32_t wh_text_field_set_text(WhTextField *field, WheelhouseText text);
+
+// Returns WH_TEXT_FIELD_NOTHING, _DONE or _TOO_LONG.
+uint32_t wh_text_field_edit(WhTextField *field, const WhText *ctx, const WhTextFieldEdit *edit);
+
+// Lays out again only when the text, the shape, the fonts or the scale
+// changed. Returns 0, leaving out alone, for a NULL argument.
+uint32_t wh_text_field_frame(WhTextField *field,
+                             const WhText *ctx,
+                             const WhTextFieldShape *shape,
+                             WhTextFieldFrame *out);
+
+// Finished text, over replace, else over the half-typed text, else over the
+// selection.
+uint32_t wh_text_field_insert(WhTextField *field, WheelhouseText text, WhTextFieldRange replace);
+
+// Half-typed text, over the same. selected and clause are within text; empty
+// text ends the composition.
+uint32_t wh_text_field_mark(WhTextField *field,
+                            WheelhouseText text,
+                            WhTextFieldRange selected,
+                            WhTextFieldRange clause,
+                            WhTextFieldRange replace);
+
+uint32_t wh_text_field_state(WhTextField *field, WhTextFieldState *out);
+
+// The text of range, cut to what there is and to whole characters, which
+// actual then says. Valid until the field next changes.
+WheelhouseText wh_text_field_substring(WhTextField *field,
+                                       WhTextFieldRange range,
+                                       WhTextFieldRange *actual);
+
+// Where range shows, from the field's top left: its first line, and actual
+// says how much of it that is. An empty range is a caret's place.
+uint32_t wh_text_field_rect(WhTextField *field,
+                            const WhText *ctx,
+                            WhTextFieldRange range,
+                            WhTextRect *out,
+                            WhTextFieldRange *actual);
+
+// The UTF-16 offset nearest a point.
+size_t wh_text_field_index_at(WhTextField *field, const WhText *ctx, float x, float y);
 
 WheelhouseTouch *wheelhouse_touch_create(void);
 

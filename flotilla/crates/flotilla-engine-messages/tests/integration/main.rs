@@ -1,3 +1,6 @@
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 mod admission;
 mod attentions_contract;
 mod awaiting_bench;
@@ -8,6 +11,8 @@ mod condition_freshness;
 mod creation_time;
 mod earlier_thread;
 mod home_order;
+mod in_place;
+mod inbox_table;
 mod person_inboxes;
 mod placeholder_identity;
 mod primitives_awaiting;

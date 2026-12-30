@@ -43,6 +43,29 @@ async fn follow_engine_home(from: &InProcessDaemon, to: &InProcessDaemon) {
     .expect("the engine home's round finishes");
 }
 
+/// Waits until `daemon` holds the provider advertisements of the Host `host_ref`, reading it again
+/// on each change to a Host. The Host itself may arrive first, without a status.
+async fn provider_advertisements_reach(daemon: &InProcessDaemon, host_ref: &str) {
+    let hosts = daemon.resource_reads().listed::<Host>();
+    // Opened before the first read, so a change after that read is not missed.
+    let mut changes = hosts.record_changes(NAMESPACE).await.expect("watch Hosts");
+    let advertised = async {
+        loop {
+            let status = match hosts.get_read(NAMESPACE, host_ref).await {
+                Ok(host) => host.object.status,
+                Err(ResourceError::NotFound { .. }) => None,
+                Err(error) => panic!("read Host {host_ref}: {error}"),
+            };
+            if status.is_some_and(|status| status.capabilities.contains_key(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY)) {
+                return;
+            }
+            // A watch that missed changes says so: the next read covers them.
+            let _ = changes.next().await.expect("the Host watch stays open");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), advertised).await.expect("the Host's provider advertisements arrive");
+}
+
 pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) {
     let temp = TempDir::new().expect("tempdir");
     let kiwi_config_path = temp.path().join("kiwi-config");
@@ -64,6 +87,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         ..manual_profile(&kiwi_host_ref, false)
     };
     let mut feta_profile = LocalProvisioningProfile {
+        display_name: "feta".to_string(),
         repo_default_dir: temp.path().join("feta-repos").display().to_string(),
         ..manual_profile(&feta_host_ref, docker)
     };
@@ -203,14 +227,10 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .expect("create remote fulfilment kind");
     // The kind is a decided record homed at kiwi: it reaches feta as kiwi's log does.
     replicate_decided_store(&kiwi, &feta);
-    // Both hosts publish their advertisements; feta's Host reaches kiwi, which places on it.
+    // Both hosts publish their advertisements; admission at kiwi reads feta's from its replica.
     apply_host_heartbeat(&kiwi, NAMESPACE, &kiwi_profile, &test_health_identity()).await.expect("kiwi heartbeat");
     apply_host_heartbeat(&feta, NAMESPACE, &feta_profile, &test_health_identity()).await.expect("feta heartbeat");
-    let host_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while let Err(error) = kiwi.canonical_host_id_internal(NAMESPACE, &feta_host_ref).await {
-        assert!(tokio::time::Instant::now() < host_deadline, "feta's Host never reached kiwi: {error}");
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    provider_advertisements_reach(&kiwi, &feta_host_ref).await;
     // Admission places the work on feta: the only host the policy names.
     let mut rx = kiwi.subscribe();
     let create_id = kiwi
@@ -245,8 +265,8 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         }
         if tokio::time::Instant::now() >= deadline {
             let kiwi_convoy = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("kiwi Convoy");
-            let kiwi_vessels = flotilla_resources::vessel_reads::listed(kiwi.lifecycle_reads().as_ref()).expect("kiwi Vessels");
-            let feta_vessels = flotilla_resources::vessel_reads::listed(feta.lifecycle_reads().as_ref()).expect("feta Vessels");
+            let kiwi_vessels = flotilla_resources::vessel_reads::listed(kiwi.lifecycle_reads().as_ref(), []).expect("kiwi Vessels");
+            let feta_vessels = flotilla_resources::vessel_reads::listed(feta.lifecycle_reads().as_ref(), []).expect("feta Vessels");
             let feta_clones = feta.lifecycle_reads().clones().and_then(|clones| clones.here());
             let feta_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here());
             let feta_terminals = sessions_here(&feta);

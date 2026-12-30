@@ -83,6 +83,8 @@ struct RecordingTurnDelivery {
     holds: AtomicUsize,
     // Boundary fake: turn delivery may fail while the agent session reconnects.
     unavailable: AtomicBool,
+    // Another writer's act: a launch that ends once a delivery about it is on its way.
+    ends: std::sync::Mutex<Option<(Arc<EngineHome>, String)>>,
 }
 
 #[async_trait]
@@ -90,6 +92,11 @@ impl TurnDeliveryActuator for RecordingTurnDelivery {
     async fn deliver(&self, request: &CrewTurnIntent) -> Result<CrewTurnAdmission, String> {
         if self.unavailable.load(Ordering::SeqCst) {
             return Err("supervisor reconnecting".into());
+        }
+        let ends = self.ends.lock().expect("the launch that ends").take();
+        if let Some((home, launch)) = ends {
+            home.end(&launch, ConvoyPhase::Abandoned).await;
+            return Err(format!("convoy `{launch}` is terminal"));
         }
         let mut requests = self.requests.lock().expect("record turn-delivery request");
         let rung = if requests.is_empty() { TurnDeliveryRung::WarmSession } else { TurnDeliveryRung::FreshAgent };
@@ -1273,7 +1280,7 @@ fn convoy_controller(
         None => reconciler,
     };
     let mut rows = table.reconciler_wakes("flotilla".into());
-    let mut edits = home.path().changes();
+    let mut edits = home.reads().convoys().expect("the convoys").changes();
     let vessels = Arc::clone(&home.fixture().vessels.vessels);
     let follower = vessels.follow(Arc::clone(home.service())).expect("follow the vessels");
     let mut vessel_changes = vessels.changes();
@@ -1304,8 +1311,8 @@ fn convoy_controller(
                     None => return Ok(()),
                 },
                 edit = edits.recv() => match edit {
-                    Ok(name) => name,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Ok(RecordChange::Changed { name, .. }) => name,
+                    Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
                 change = vessel_changes.recv() => match change {
@@ -1852,6 +1859,7 @@ mod settlement;
 mod stalls_supervision;
 mod subscriptions;
 mod turn_delivery;
+mod waiting;
 
 mod landing_stalls;
 

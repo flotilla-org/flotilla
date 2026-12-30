@@ -60,7 +60,7 @@ chrome or resize handling of its own.
 
 ## Connecting to cleat
 
-The WM links cleat's library through its C header, `cleat_provider.h`, with the
+The WM links cleat's library through its C header, `cleat_host.h`, with the
 daemon backend ([#93](https://github.com/rjwittams/katzensteg/issues/93)). It
 runs no terminal engine and does not speak cleat's packet protocol itself.
 

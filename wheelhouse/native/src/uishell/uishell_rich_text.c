@@ -3167,7 +3167,7 @@ uishell_rt_note_page(UIShell_RtBucket *b, U64 page)
 // Returns 0 if a glyph couldn't be placed this frame.
 internal B32
 uishell_rt_draw_glyphs(UIShell_RtBucket *b, UIShell_RtTheme *t, WhTextLayout *l, UIShell_RtStyleInk *inks, U64 ink_count,
-                       Vec2F32 origin, Vec4F32 *color)
+                       Vec2F32 origin, Vec4F32 *color, FNT_GlyphSynthesis synthesis)
 {
   B32 complete = 1;
   F32 scale = dr_raster_scale();
@@ -3180,7 +3180,7 @@ uishell_rt_draw_glyphs(UIShell_RtBucket *b, UIShell_RtTheme *t, WhTextLayout *l,
     FNT_GlyphParams params = {0};
     params.tag = uishell_rt_tag_from_font(run->font);
     params.size_px = run->size*scale;
-    params.synthesis = run->embolden ? FNT_GlyphSynthesis_Embolden : 0;
+    params.synthesis = synthesis | (run->embolden ? FNT_GlyphSynthesis_Embolden : 0);
     params.skew = run->skew;
     params.hinting = FNT_GlyphHinting_Vertical;
     const int16_t *coords = 0;
@@ -3202,7 +3202,7 @@ uishell_rt_draw_glyphs(UIShell_RtBucket *b, UIShell_RtTheme *t, WhTextLayout *l,
       Rng2F32 dst = r2f32p((whole + d.glyph.left)/scale, (baseline - d.glyph.top)/scale,
                            (whole + d.glyph.left + dim.x)/scale, (baseline - d.glyph.top + dim.y)/scale);
       Rng2F32 src = r2f32p(d.glyph.region.x0, d.glyph.region.y0, d.glyph.region.x1, d.glyph.region.y1);
-      Vec4F32 glyph_color = d.glyph.kind == FNT_GlyphKind_Color ? v4f32(1, 1, 1, run_color.w) : run_color;
+      Vec4F32 glyph_color = d.glyph.kind == FNT_GlyphKind_Color && !d.glyph.inked ? v4f32(1, 1, 1, run_color.w) : run_color;
       dr_img(dst, src, d.texture, glyph_color, 0, 0, 0);
     }
   }
@@ -3287,7 +3287,7 @@ uishell_rt_table_cell_text(void *user, UI_Box *box, Rng2F32 cell, Rng2F32 clip, 
   UIShell_RtBucket pages = {0};
   DR_ClipScope(intersect_2f32(dr_top_clip(), visible))
   {
-    if(!uishell_rt_draw_glyphs(&pages, t, l, 0, 0, origin, &color)) { rd_request_frame(); }
+    if(!uishell_rt_draw_glyphs(&pages, t, l, 0, 0, origin, &color, 0)) { rd_request_frame(); }
   }
 }
 
@@ -3392,7 +3392,7 @@ uishell_rt_build_bucket(UIShell_RichTextState *s, UIShell_RtBucket *b, UIShell_R
       UIShell_RtLayout *l = e->layout;
       Vec2F32 origin = v2f32(f.indent + f.inset_x, f.pad_top + f.inset_y);
       uishell_rt_draw_run_marks(t, &l->text, l->inks, l->style_count, origin, 1);
-      complete &= uishell_rt_draw_glyphs(b, t, &l->text, l->inks, l->style_count, origin, 0);
+      complete &= uishell_rt_draw_glyphs(b, t, &l->text, l->inks, l->style_count, origin, 0, 0);
       uishell_rt_draw_run_marks(t, &l->text, l->inks, l->style_count, origin, 0);
       if(l->label.line_count != 0 && l->text.line_count != 0)
       {
@@ -3406,7 +3406,7 @@ uishell_rt_build_bucket(UIShell_RichTextState *s, UIShell_RtBucket *b, UIShell_R
           F32 gap = floor_f32(uishell_rt_px(t)*0.45f);
           at = v2f32(origin.x - gap - l->label.width, origin.y + l->text.lines[0].baseline - l->label.lines[0].baseline);
         }
-        complete &= uishell_rt_draw_glyphs(b, t, &l->label, 0, 0, at, &t->weak);
+        complete &= uishell_rt_draw_glyphs(b, t, &l->label, 0, 0, at, &t->weak, 0);
       }
     }
   }
@@ -4962,9 +4962,9 @@ uishell_rt_select_point(UIShell_RichTextState *s, U64 key, U32 byte, B32 extend)
 }
 
 // A press, drag or release, a wheel or a click on a control, against what
-// was drawn last frame (`content` is where the content box was).
+// was drawn last frame.
 internal void
-uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Rng2F32 content, B32 *focus_out)
+uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UI_Key content_key, B32 *focus_out)
 {
   char *error = 0;
   UIShell_RtTheme *t = &s->theme;
@@ -4973,14 +4973,16 @@ uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Rng2F32 co
   // A control under the pointer stays, whatever it lies beside.
   UIShell_RtMarginControl controls[UISHELL_RT_MARGIN_MAX];
   U64 control_count = uishell_rt_margin_controls(s, pl, controls);
-  B32 in_content = contains_2f32(content, mouse);
+  UI_Box *content_box = ui_box_from_key(content_key);
+  Rng2F32 content = content_box->rect;
+  B32 in_content = ui_pointed_at(content_box);
   if(!in_content || !uishell_rt_margin_control_at(controls, control_count, sub_2f32(mouse, content.p0)))
   {
     s->hover_key = in_content ? uishell_rt_hovered(s, pl, sub_2f32(mouse, content.p0)) : 0;
     s->hover_code = in_content ? uishell_rt_hovered_code(s, pl, sub_2f32(mouse, content.p0)) : 0;
     control_count = uishell_rt_margin_controls(s, pl, controls);
   }
-  s->pointer_local = sub_2f32(mouse, content.p0);
+  s->pointer_local = in_content ? sub_2f32(mouse, content.p0) : v2f32(-10000, -10000);
   UIShell_RtAction actions[UISHELL_RT_ACTIONS_MAX];
   U64 action_count = uishell_rt_actions(s, pl, actions, ArrayCount(actions));
   for(UI_Event *evt = 0; ui_next_event(&evt);)
@@ -6763,7 +6765,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   //- Input, against what was drawn: where the content box was last frame,
   // and the Blocks as they are placed now.
   B32 pressed = 0;
-  uishell_rt_pointer(s, &pl, content_rect, &pressed);
+  uishell_rt_pointer(s, &pl, content_key, &pressed);
   if(pressed)
   {
     uishell_cmd("focus_panel");
@@ -6848,7 +6850,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       d->section = n->section;
       d->status = n->status;
       d->collapsed = uishell_rt_collapsed(s, n->key);
-      d->hovered = s->hover_key == n->key || contains_2f32(r2f32p(p->rect.x0, top, p->rect.x1, top + row), sub_2f32(ui_mouse(), bars.content_box->rect.p0));
+      d->hovered = s->hover_key == n->key || contains_2f32(r2f32p(p->rect.x0, top, p->rect.x1, top + row), s->pointer_local);
       d->focused = s->focus_stop >= 0 && s->focus_stop_value.key == n->key &&
                    (s->focus_stop_value.kind == UIShell_RtStop_Toggle || s->focus_stop_value.kind == UIShell_RtStop_Thread);
       d->wash = mix_4f32(t->background, t->text, 0.06f);

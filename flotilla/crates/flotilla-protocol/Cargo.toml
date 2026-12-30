@@ -9,12 +9,14 @@ license = "Apache-2.0 OR MIT"
 default = []
 
 [dependencies]
+rigging-alloc = {workspace = true, features = ["chrono"]}
 fleet-doors = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-agent-connector = {workspace = true}
 flotilla-connector-claude-code = {workspace = true}
 flotilla-connector-codex = {workspace = true}
 flotilla-connector-dummy = {workspace = true}
+flotilla-connector-opencode = {workspace = true}
 flotilla-schema = {workspace = true}
 base64 = {workspace = true}
 bon = {workspace = true}

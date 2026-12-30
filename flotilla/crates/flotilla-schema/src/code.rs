@@ -9,6 +9,7 @@
 
 use std::{cmp::Ordering, fmt};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
 /// A stored code: short text, held inline so it is `Copy` and decodes without allocating. Unused
 /// bytes are zero, so the derived equality and hash are the text's, and a code constant can be a
 /// match pattern.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, HeapBytes)]
 pub struct Code {
     len: u8,
     bytes: [u8; Code::MAX],
@@ -82,6 +83,20 @@ impl Code {
             index += 1;
         }
         Ok(Code { len: source.len() as u8, bytes })
+    }
+
+    /// The code as one integer, unused bytes zero: integers order as their codes' texts do. It is
+    /// how a packed record holds a code, so reading or comparing one compares integers.
+    pub const fn tag(self) -> u64 {
+        u64::from_be_bytes(self.bytes)
+    }
+
+    /// The code whose [`Code::tag`] is `tag`.
+    pub fn from_tag(tag: u64) -> Option<Code> {
+        let bytes = tag.to_be_bytes();
+        let len = bytes.iter().position(|byte| *byte == 0).unwrap_or(Code::MAX);
+        let code = Code::parse(std::str::from_utf8(&bytes[..len]).ok()?).ok()?;
+        (code.tag() == tag).then_some(code)
     }
 
     pub fn as_str(&self) -> &str {

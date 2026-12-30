@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
-    sync::{Arc, Mutex as StdMutex},
+    sync::{Arc, Mutex as StdMutex, Weak},
 };
 
 use async_trait::async_trait;
@@ -30,11 +30,13 @@ use flotilla_vcs::vcs::CheckoutRegistration;
 use flotilla_vcs::vcs::{GitToken, WorktreeMetadata};
 use tracing::warn;
 
+use super::credential_delivery::Delivery;
 use super::state::ControllerRuntimeState;
 use crate::resource_manifest::ResourceManifestReconciler;
 
 pub(super) struct RuntimeOperatorReconciler {
-    pub(super) state: Arc<ControllerRuntimeState>,
+    /// Weak: the daemon holds its reconciler, and the runtime's state holds the daemon.
+    pub(super) state: Weak<ControllerRuntimeState>,
     pub(super) manifests: Option<flotilla_config::ResourceManifestsConfig>,
     pub(super) local_root: String,
     /// This host's fleet, which the charter must name (#4980).
@@ -44,13 +46,14 @@ pub(super) struct RuntimeOperatorReconciler {
 #[async_trait]
 impl OperatorReconciler for RuntimeOperatorReconciler {
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
+        let state = self.state.upgrade().ok_or("the daemon's runtime has stopped")?;
         let normalized = kind.to_ascii_lowercase().replace(['_', '-'], "");
         match normalized.as_str() {
             "convoyensure" | "convoyensures" => {
-                self.state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*self.state.daemon, namespace, name, &*self.state).await
+                state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*state.daemon, namespace, name, &*state).await
             }
             "manifestroot" | "manifestroots" => {
-                let roots = self.state.daemon.manifest_roots();
+                let roots = state.daemon.manifest_roots();
                 let root = roots.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} not found"))?;
                 if root.spec.host != self.local_root {
                     return Err(format!("manifest root `{name}` is owned by another host; run `flotilla reconcile` there"));
@@ -60,12 +63,12 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                     return Err(format!("manifest root `{name}` does not match the declared source"));
                 }
                 let mut reconciler =
-                    ResourceManifestReconciler::new(self.state.daemon.resource_reads(), roots, self.state.daemon.charter_authoring(), namespace, manifests.dir.clone())
+                    ResourceManifestReconciler::new(state.daemon.resource_reads(), roots, state.daemon.charter_authoring(), namespace, manifests.dir.clone())
                         .with_declared_source(manifests.source.clone(), manifests.reconciler_root.clone())
                         .with_binding(manifests.binding.clone())
-                        .with_vcs(if manifests.binding.is_some() { self.state.daemon.local_charter_vcs()? }
-                            else { self.state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
-                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(self.state.config.state_dir().as_path()))
+                        .with_vcs(if manifests.binding.is_some() { state.daemon.local_charter_vcs()? }
+                            else { state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
+                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(state.config.state_dir().as_path()))
                         .with_fleet(self.fleet.clone());
                 let report = reconciler.reconcile_once().await?;
                 Ok(format!(
@@ -77,13 +80,13 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                 ))
             }
             "repository" | "repositories" | "repo" => {
-                self.state.daemon.refresh_strict(&RepoSelector::Query(name.to_string())).await?;
+                state.daemon.refresh_strict(&RepoSelector::Query(name.to_string())).await?;
                 Ok(format!("Repository/{name} refreshed"))
             }
             "clone" | "clones" => {
                 // An ended clone starts its next launch; a live one is tried again when what it
                 // waits on changes, so there is nothing to wake.
-                let reads = self.state.daemon.lifecycle_reads();
+                let reads = state.daemon.lifecycle_reads();
                 let clone = flotilla_resources::clone_records::launched(name).to_owned();
                 let renewal = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.clones()?.renew(&clone)))
                     .await
@@ -99,8 +102,10 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                 })
             }
             "credentialdelivery" | "workcredential" | "workcredentials" => {
-                self.state.credential_events.deliver(name).await?;
-                Ok(format!("CredentialDelivery/{name} reconciled"))
+                Ok(match state.credential_events.deliver(name).await? {
+                    Delivery::Made => format!("CredentialDelivery/{name} reconciled"),
+                    Delivery::Owed(why) => format!("CredentialDelivery/{name} is not delivered yet, and is tried again on its own: {why}"),
+                })
             }
             // Convoy is woken by the daemon itself (`InProcessDaemon::wake_convoy`).
             _ => Err(format!(
@@ -245,7 +250,7 @@ impl GitForgeDefaultBranchResolver {
 impl ForgeDefaultBranchResolver for GitForgeDefaultBranchResolver {
     #[tracing::instrument(name = "repository_default_branch_git", skip_all)]
     async fn default_branch(&self, forge: &ForgeIdentity) -> Result<Option<String>, String> {
-        let url = format!("{}/{}", forge.service_url.trim_end_matches('/'), forge.repository);
+        let url = forge.url();
         let now = tokio::time::Instant::now();
         {
             let mut resolved = self.resolved.lock().expect("default branch cache lock");
@@ -268,6 +273,9 @@ impl ForgeDefaultBranchResolver for GitForgeDefaultBranchResolver {
     }
 }
 
+/// How long one resolver may take: a start may be waiting for what it comes to.
+const DEFAULT_BRANCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The first resolver that knows the forge answers. A failing resolver does
 /// not hide a later one's answer; its error is reported only when none answers.
 pub(super) struct ChainedForgeDefaultBranchResolver(pub(super) Vec<Arc<dyn ForgeDefaultBranchResolver>>);
@@ -277,7 +285,10 @@ impl ForgeDefaultBranchResolver for ChainedForgeDefaultBranchResolver {
     async fn default_branch(&self, forge: &ForgeIdentity) -> Result<Option<String>, String> {
         let mut first_error = None;
         for resolver in &self.0 {
-            match resolver.default_branch(forge).await {
+            let answered = tokio::time::timeout(DEFAULT_BRANCH_DEADLINE, resolver.default_branch(forge)).await;
+            let answered =
+                answered.unwrap_or_else(|_| Err(format!("{} did not answer within {DEFAULT_BRANCH_DEADLINE:?}", forge.service_url)));
+            match answered {
                 Ok(Some(branch)) => return Ok(Some(branch)),
                 Ok(None) => {}
                 Err(error) => {

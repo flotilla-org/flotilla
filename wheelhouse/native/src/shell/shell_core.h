@@ -546,13 +546,6 @@ struct UIShell_CmdList
   U64 count;
 };
 
-typedef struct UIShell_DefaultBinding UIShell_DefaultBinding;
-struct UIShell_DefaultBinding
-{
-  String8 string;
-  CFG_Binding binding;
-};
-
 typedef struct UIShell_AppCmdInfo UIShell_AppCmdInfo;
 struct UIShell_AppCmdInfo
 {
@@ -572,8 +565,6 @@ struct UIShell_AppCmdInfo
 typedef U64 UIShell_CmdPackCmdCountFunction(void);
 typedef UIShell_AppCmdInfo UIShell_CmdPackCmdInfoFromIndexFunction(U64 idx);
 typedef UIShell_AppCmdInfo UIShell_CmdPackCmdInfoFromStringFunction(String8 string);
-typedef U64 UIShell_CmdPackBindingCountFunction(void);
-typedef UIShell_DefaultBinding UIShell_CmdPackBindingFromIndexFunction(U64 idx);
 typedef RD_AppMenuSpecList UIShell_CmdPackMenuSpecsFunction(void);
 typedef B32 UIShell_CmdPackDispatchFunction(String8 name);
 
@@ -586,8 +577,6 @@ struct UIShell_CmdPack
   UIShell_CmdPackCmdCountFunction *cmd_count;
   UIShell_CmdPackCmdInfoFromIndexFunction *cmd_info_from_index;
   UIShell_CmdPackCmdInfoFromStringFunction *cmd_info_from_string;
-  UIShell_CmdPackBindingCountFunction *binding_count;
-  UIShell_CmdPackBindingFromIndexFunction *binding_from_index;
   UIShell_CmdPackMenuSpecsFunction *menu_specs;
   UIShell_CmdPackDispatchFunction *dispatch;
 };
@@ -806,6 +795,11 @@ struct RD_WindowState
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
   B32 menu_bar_focused;
 
+  // What the system's text input writes in, and whether it asked again this
+  // frame (rd_claim_text_input).
+  WM_TextInput text_input;
+  B32 text_input_claimed;
+
   // Arrange mode, and what the core says of it for this frame.
   WheelhouseArrange *arrange;
   WheelhouseArrangeState arrange_state;
@@ -1020,6 +1014,21 @@ struct RD_BoundaryResize
   U64 frame_index;         // the last frame the drag was seen
 };
 
+// One frame, from its beginning to its build (rd_frame_begin).
+typedef struct RD_Turn RD_Turn;
+struct RD_Turn
+{
+  // The window manager asked for it in the middle of a wait (a live resize).
+  // It takes no events, runs no commands, saves nothing, and leaves those to
+  // the frame that is waiting.
+  B32 live;
+  B32 pumped;     // it has had a batch of events since it began or last polled
+  B32 polls_next; // the wait it last asked for ends at the idle poll's time
+  B32 was_idle;   // nothing had asked for it when it began
+  B32 allow_text_hotkeys;
+  WM_EventList events;
+};
+
 typedef struct RD_State RD_State;
 struct RD_State
 {
@@ -1027,6 +1036,11 @@ struct RD_State
   Arena *arena;
   B32 quit;
   B32 quit_after_success;
+  // The command waiting for the system's file dialog, and what it was asked
+  // with, in its own arena. One waits at a time.
+  U64 file_request;
+  Arena *file_request_arena;
+  UIShell_Regs *file_request_regs;
   // One-shot native diagnostics that need a live frame.
   B32 (*frame_diagnostic)(RD_WindowState *ws);
   U32 frame_diagnostic_defer; // set by a diagnostic to run again that many frames on
@@ -1040,7 +1054,6 @@ struct RD_State
   B32 terminal_glyph_trace_enabled;
   B32 terminal_glyph_trace_all_rows;
   U64 terminal_glyph_trace_row;
-  S32 frame_depth;
   // The immediate trees used since the last frame's end, which keeps them.
   // Held outside the config so that using a tree doesn't move its
   // generation every frame. One past the capacity keeps them all.
@@ -1128,7 +1141,10 @@ struct RD_State
   RD_AmbiguousPathNode **ambiguous_path_slots;
 
   // rjf: key map (constructed from-scratch each frame)
+  // The shortcuts by name and by keys, built again when You's generation moves.
+  Arena *key_map_arena;
   CFG_KeyMap *key_map;
+  U64 key_map_generation;
 
   // rjf: slot -> font tag map (constructed from-scratch each frame)
   FNT_Tag font_slot_table[RD_FontSlot_COUNT];
@@ -1243,11 +1259,9 @@ struct RD_State
   // rjf: bind change
   Arena *bind_change_arena;
   B32 bind_change_active;
-  CFG_ID bind_change_binding_id;
+  // The keys being changed, or none for a new shortcut.
+  CFG_Binding bind_change_binding;
   String8 bind_change_cmd_name;
-
-  // rjf: pre-stop focused window
-  WM_ExtWindow prestop_focused_window;
 };
 
 ////////////////////////////////
@@ -1445,7 +1459,13 @@ internal WheelhouseText rd_setting_text(String8 string);
 internal WheelhouseSettingQuery rd_setting_query_from_cfg(String8 name, CFG_Node *cfg);
 internal WheelhouseSettingValue rd_setting_read(WheelhouseSettingQuery *query, U32 want);
 internal RD_GlassLevel rd_glass_level(UI_Theme *theme);
-internal void rd_glass_migrate_cfg(CFG_Node *root);
+internal CFG_Node *rd_user_cfg(void);
+internal String8 rd_device_setting(CFG_Node *user, String8 name);
+internal void rd_device_setting_write(CFG_Node *user, String8 name, String8 value);
+internal void rd_user_setting_differs(CFG_Node *user, String8 name, B32 differs);
+internal String8 rd_user_setting(String8 name);
+internal void rd_shortcut_change(String8 command, CFG_Binding was, CFG_Binding now);
+internal void rd_key_map_refresh(void);
 internal U64 rd_setting_u64_from_name(String8 name);
 internal F32 rd_setting_f32_from_name(String8 name);
 
@@ -1536,7 +1556,7 @@ internal void rd_view_setting_clear(RD_ViewAddress view, String8 name);
 // View's presentation settings are its Presentation State's.
 internal CFG_Node *rd_cfg_setting_child(CFG_Node *cfg, String8 name);
 internal CFG_Node *rd_cfg_setting_home(CFG_Node *cfg, String8 name);
-internal void rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value);
+internal B32 rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value);
 // The nil state if nothing has asked for the View's yet: this makes none.
 internal RD_ViewState *rd_view_state_from_view__existing(RD_ViewAddress view);
 internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);
@@ -1630,6 +1650,7 @@ internal void rd_view_dock_set_collapsed(RD_ViewAddress host, B32 collapsed);
 internal String8List rd_view_facets(Arena *arena, RD_ViewAddress host);
 internal B32 rd_view_dock_fits(RD_ViewAddress host, F32 width);
 internal F32 rd_view_dock_share(RD_ViewAddress host);
+internal void rd_view_dock_seam_drag(RD_ViewAddress host, F32 width);
 internal F32 rd_view_dock_width(RD_ViewAddress host, F32 width, F32 share);
 internal void rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown);
 internal void rd_panel_menu_items(RD_PanelNode *panel, U64 panel_count, RD_ViewAddress view, B32 has_strip, UI_Key anchor);
@@ -1787,7 +1808,7 @@ internal void rd_window_save_presentation(RD_WindowState *ws);
 internal void rd_window_restore_presentation(RD_WindowState *ws);
 internal void rd_save_presentation(void);
 internal B32 rd_autosave(void);
-internal void rd_autosave_when_due(B32 built);
+internal void rd_autosave_when_due(B32 built, U64 now_us);
 internal void uishell_sidebar_reset_regions(CFG_Node *owner);
 internal B32 uishell_controlled_split_workspace_can_close(UIShell_ControlledSplit *split, UIShell_MaterializedWorkspace *workspace);
 internal B32 uishell_workspace_cfg_has_subject(CFG_Node *workspace);
@@ -1796,6 +1817,10 @@ internal UIShell_WorkspaceMount *uishell_controlled_split_selected_mount(UIShell
 internal Rng2F32 uishell_controlled_split_control_rect(UIShell_ControlledSplit *split, Rng2F32 rect);
 internal Rng2F32 uishell_controlled_split_workspace_rect(UIShell_ControlledSplit *split, Rng2F32 rect);
 internal void rd_window_frame(void);
+// Each build while it has the window's keys, by whatever the system's text
+// input writes in; and by it before it goes.
+internal void rd_claim_text_input(WM_TextInput *input);
+internal void rd_forget_text_input(void *user);
 
 ////////////////////////////////
 //~ Completion
@@ -1809,10 +1834,26 @@ internal void rd_set_completion(UI_Key field, String8 sources, String8 query);
 
 //- rjf: colors
 internal MD_Node *rd_theme_tree_from_name(Arena *arena, Access *access, String8 theme_name);
-internal CFG_NodePtrList rd_theme_color_cfgs_from_user_project(Arena *arena);
+// Colors laid over a theme's: the tags a color is for, and 0xrrggbbaa.
+typedef struct RD_ThemeColor RD_ThemeColor;
+struct RD_ThemeColor
+{
+  String8 tags;
+  U32 rgba;
+};
+
+typedef struct RD_ThemeColorArray RD_ThemeColorArray;
+struct RD_ThemeColorArray
+{
+  RD_ThemeColor *v;
+  U64 count;
+};
+
+internal B32 rd_theme_color_from_cfg(CFG_Node *cfg, RD_ThemeColor *color_out);
+internal RD_ThemeColorArray rd_theme_colors_from_user_project(Arena *arena);
 internal String8 rd_window_theme_name_from_settings(void);
-internal UI_Theme *rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, CFG_NodePtrList colors_cfgs, B32 fallback_to_default);
-internal UI_Theme *rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, CFG_NodePtrList colors_cfgs, UI_Theme *fallback_theme);
+internal UI_Theme *rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, RD_ThemeColorArray colors, B32 fallback_to_default);
+internal UI_Theme *rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme);
 internal Vec4F32 rd_rgba_from_code_color_slot(RD_CodeColorSlot slot);
 internal RD_CodeColorSlot rd_code_color_slot_from_txt_token_kind(TXT_TokenKind kind);
 
@@ -1896,7 +1937,14 @@ internal RD_ViewAddress rd_new_view_tab(RD_Arrangement *arrangement, RD_PanelID 
 //~ rjf: Main Layer Top-Level Calls
 
 internal void rd_init(CmdLine *cmdln);
-internal void rd_frame(void);
+// A frame in three steps, none of which waits or takes events from the
+// system: what comes before its events (settling layouts, animating); whether
+// to build it yet; and the build. rd_frame_due is called first with no batch,
+// then with each batch of events the loop's wait gave. While it returns 0,
+// `wait` says when to call it next. A live frame is only begun and built.
+internal void rd_frame_begin(RD_Turn *turn);
+internal B32 rd_frame_due(RD_Turn *turn, WM_EventList *batch, U64 now_us, WM_Wait *wait);
+internal void rd_frame_build(RD_Turn *turn);
 
 internal F32 rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_ViewAddress view, B32 *unavailable);
 internal F32 rd_panel_inset_px(F32 font_size);

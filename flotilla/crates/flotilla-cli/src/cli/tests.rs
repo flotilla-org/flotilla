@@ -191,8 +191,6 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: Vec::new(),
-        dispatch_scores: Default::default(),
-        dispatch_score_error: None,
         degraded_checkouts: Default::default(),
         naming: None,
         promises: vec![
@@ -202,6 +200,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         cascade: None,
         features: Vec::new(),
         launches: Vec::new(),
+        vessel_losses: Vec::new(),
         environment_observations: Default::default(),
         stalls: Vec::new(),
         namespace: "flotilla".into(),
@@ -456,14 +455,35 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     assert!(!output.contains("decision-ledger artifact not found"));
 }
 
+// #5669: a crew stopped with its container and running again says when and why.
+#[test]
+fn convoy_explanation_says_when_and_why_a_vessel_stopped_and_was_relaunched() {
+    let explained = |relaunched_at: Option<&str>| {
+        let explanation: ConvoyExplanation = serde_json::from_value(serde_json::json!({
+            "namespace": "flotilla", "convoy": "c", "phase": "Active", "evidence_ttl_seconds": 30, "change_request_stale_after_seconds": 30,
+            "checkouts": [], "change_requests": [], "subscriptions": [], "crew_deliveries": [], "decision_ledgers": [],
+            "settlement": {"mode": "claim_exit", "satisfied": false, "unmet": []},
+            "vessel_losses": [{"vessel": "work", "launch": "c-work#1", "lost_at": "2026-12-22T10:00:05Z",
+                "reason": "environment env-c-work#1 stopped: killed: out of memory (systemd-oomd on its host); exit code 137; signal 9",
+                "relaunched_at": relaunched_at}],
+        }))
+        .expect("an explanation");
+        format_convoy_explanation_human(&explanation)
+    };
+    let why = "environment env-c-work#1 stopped: killed: out of memory (systemd-oomd on its host); exit code 137; signal 9\n";
+    let again = "Vessel work stopped at 2026-12-22T10:00:05+00:00 and was relaunched at 2026-12-22T10:00:35+00:00: ";
+    let output = explained(Some("2026-12-22T10:00:35Z"));
+    assert!(output.contains(&format!("{again}{why}")), "{output}");
+    let output = explained(None);
+    assert!(output.contains(&format!("Vessel work stopped at 2026-12-22T10:00:05+00:00: {why}")), "{output}");
+}
+
 #[test]
 fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: vec!["issue flotilla#3397: skipped label `needs:multi-host`: invalid namespaced capability `multi-host`".into()],
-        dispatch_scores: Default::default(),
-        dispatch_score_error: None,
         degraded_checkouts: BTreeMap::from([("vessel-local/checkout-local".into(), "objects copied across filesystems".into())]),
         naming: None,
         promises: Vec::new(),
@@ -477,6 +497,7 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
             flotilla_protocol::ExplainedFeature { name: "frontier".into(), source: "dispatcher".into() },
         ],
         launches: Vec::new(),
+        vessel_losses: Vec::new(),
         environment_observations: Default::default(),
         namespace: "flotilla".into(),
         convoy: "reserved-only".into(),
@@ -688,19 +709,9 @@ fn blob_sync_diagnostics_render_in_host_list_and_status() {
             .observation_agreement(flotilla_protocol::FleetObservationAgreement::Agree)
             .blob_sync(sync.clone())
             .build()],
-        dispatch_queue: flotilla_protocol::DispatchQueueResponse {
-            unavailable: vec![flotilla_protocol::DispatchReadinessGap {
-                project: Some("widgets".into()),
-                reason: "tracker unreachable".into(),
-            }],
-            ..Default::default()
-        },
         ..Default::default()
     };
     let list = super::format_fleet_health_human(&fleet);
-    // Unread readiness is stated with its reason, never as an empty queue.
-    assert!(list.contains("widgets") && list.contains("tracker unreachable"));
-    assert!(!list.contains("No dispatchable issues"));
     assert!(list.contains("Blob Sync"));
     assert!(list.contains("2 pending; endpoint unavailable"));
 
@@ -971,6 +982,16 @@ fn fleet_root_is_visible_in_project_and_fleet_lists() {
     assert!(output.lines().any(|line| line.contains("flotilla/product") && line.contains("project-map")), "{output}");
 }
 
+#[test]
+fn an_idle_crews_attention_says_what_it_waits_for() {
+    use super::attention_label;
+    use flotilla_protocol::CrewAttention::{Idle, NeedsInput};
+    let checks = Some("checks on team/one!7");
+    assert_eq!(attention_label(Some(Idle), checks), "waiting for checks on team/one!7");
+    assert_eq!(attention_label(Some(NeedsInput), checks), "needs input");
+    assert_eq!((attention_label(Some(Idle), None).as_str(), attention_label(None, None).as_str()), ("idle", "-"));
+}
+
 // Lost backing is shown as recoverable, with its cause in human and JSON output.
 #[test]
 fn crew_list_explains_recoverable_environment_loss() {
@@ -1014,29 +1035,6 @@ fn claimed_resume_reports_information_only() {
     let result = CommandValue::ConvoyBriefInformational { message: "crew already claimed; delivered without reopening".into() };
     assert_eq!(format_command_result(&result), "crew already claimed; delivered without reopening");
     assert!(serde_json::to_string(&result).unwrap().contains("crew already claimed; delivered without reopening"));
-}
-
-// Zero-weight missions are fallback work, not a division by zero. The queue
-// and convoy explanation use the same score formatter for all share displays.
-#[test]
-fn dispatch_score_formats_fallback_and_positive_share() {
-    let mut score = flotilla_protocol::DispatchScore::builder()
-        .mission("routine".into())
-        .attributes(flotilla_protocol::MissionAttributes::default())
-        .membership("routine".into())
-        .attribute_sources(Default::default())
-        .unblock_count(0)
-        .conflict_penalty(0)
-        .project_share(1)
-        .project_active_crews(2)
-        .mission_active_crews(2)
-        .build();
-    score.attributes.weight = 0.0.try_into().expect("zero weight");
-    let output = super::format_dispatch_score(&score);
-    assert!(output.contains("next/share=fallback"), "{output}");
-    assert!(!output.contains("/0"), "{output}");
-    score.attributes.weight = 2.0.try_into().expect("positive weight");
-    assert!(super::format_dispatch_score(&score).contains("next/share=3/2"));
 }
 
 // Glue: a successful start without an attach plan prints the still-starting

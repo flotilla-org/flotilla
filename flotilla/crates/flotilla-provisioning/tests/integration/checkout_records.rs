@@ -89,8 +89,8 @@ async fn a_realised_checkout_reads_back_with_its_facts_through_each_index() {
     assert_eq!(names(fixture.checkouts.held(&fixture.holder("c1")).expect("held")), vec![held.clone()]);
     assert_eq!(names(fixture.checkouts.held(&fixture.holder("c3")).expect("held")), vec![standing.clone()]);
     assert_eq!(names(fixture.checkouts.held(&fixture.holder("c2")).expect("held")), Vec::<String>::new());
-    assert_eq!(names(fixture.checkouts.of_repository(&repository()).expect("of")), vec![held.clone(), standing.clone()]);
-    assert_eq!(names(fixture.checkouts.in_environment("host-direct-home", None).expect("in")), vec![held.clone(), standing.clone()]);
+    assert_eq!(names(fixture.checkouts.of_repository(&repository()).expect("of").found), vec![held.clone(), standing.clone()]);
+    assert_eq!(names(fixture.checkouts.in_environment("host-direct-home", None).expect("in").found), vec![held.clone(), standing.clone()]);
     assert_eq!(names(fixture.checkouts.here().expect("here")), vec![held, standing]);
     // Served through the engine's readings.
     assert!(fixture.reads.checkouts().expect("served").get("standing", None).expect("read").is_some());
@@ -111,7 +111,7 @@ async fn an_adopted_checkout_is_its_hosts_and_reads_back_observed() {
     let record = fixture.record(&adopted);
     assert_eq!(record.spec, spec);
     assert_eq!(record.path(), Some("/src/repo"));
-    assert_eq!(fixture.checkouts.in_environment("host-direct-home", None).expect("in").len(), 1);
+    assert_eq!(fixture.checkouts.in_environment("host-direct-home", None).expect("in").found.len(), 1);
 }
 
 // Behaviour: a launch read for a view or a join comes without its inspection, which is then not
@@ -125,10 +125,17 @@ async fn a_launch_read_without_its_integration_does_not_read_its_inspection() {
     assert!(fixture.checkouts.inspected(&held, Inspection { clean: Some(true), ..Inspection::default() }).expect("written"));
     let inspections = |counts: &flotilla_schema::reads::ReadCounts| counts.get("CheckoutIntegration").map_or(0, |kind| kind.keyed);
 
-    for which in [Launches::Named { name: "co", home: None }, Launches::Held(&holder), Launches::Here, Launches::Every] {
+    let selectors = [Launches::Named { name: "co", home: None }, Launches::Held(&holder), Launches::Live, Launches::Every];
+    for which in selectors {
         let (launches, counts) = flotilla_schema::reads::measure_now(|| fixture.checkouts.launches(which).expect("launches"));
         assert_eq!(launches.into_iter().map(|launch| launch.name).collect::<Vec<_>>(), std::slice::from_ref(&held), "{which:?}");
         assert_eq!(inspections(&counts), 0, "{which:?}: {counts:?}");
+    }
+    for branch in [None, Some("feature")] {
+        let read = || fixture.checkouts.live_of(&repository(), branch).expect("launches");
+        let (launches, counts) = flotilla_schema::reads::measure_now(read);
+        assert_eq!(launches.found.into_iter().map(|launch| launch.name).collect::<Vec<_>>(), std::slice::from_ref(&held));
+        assert_eq!(inspections(&counts), 0, "{counts:?}");
     }
     let (record, counts) = flotilla_schema::reads::measure_now(|| fixture.record(&held));
     assert!(record.integration.is_some());
@@ -228,4 +235,52 @@ async fn a_failing_inspection_keeps_its_values_confirmed_when_it_started_to_fail
     assert!(failing.failing_since.is_some());
     // Only this home's held launches are inspected.
     assert!(fixture.checkouts.inspected("absent#1", Inspection::default()).is_err());
+}
+
+// Behaviour (flotilla-org/flotilla#5825): a checkout that does not decode, or whose facts do not, is
+// named beside the others of its repository and its environment, and a read of one branch passes over
+// another branch's without a word of it.
+#[tokio::test]
+async fn an_unreadable_checkout_is_named_beside_those_that_read() {
+    use flotilla_engine_store::stream::Service;
+    use flotilla_provisioning::stored::decided_registry;
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = directory.path().join("engine.sqlite");
+    let open = || std::sync::Arc::new(Service::open(&file, "home", decided_registry().expect("kinds")).expect("the store"));
+    let [read, unread, factless] = {
+        let service = open();
+        let fixture = CheckoutFixture::over("home", service.store());
+        // One recorded with its whole reference: a branch is found by its name.
+        let put = |name: &str, branch: &str| fixture.put_ready(name, &worktree(branch), None);
+        [put("read", "refs/heads/feature"), put("unread", "refs/heads/broken"), put("factless", "facts")]
+    };
+    let mut later = LaterBuild::over(&file, decided_registry().expect("kinds"));
+    let record = later.record("checkout", &unread);
+    later.write("checkout", &record, &[("state", Cell::Text("zz"))]);
+    let record = later.record("checkout_facts", &factless);
+    later.write("checkout_facts", &record, &[("degraded", Cell::Int(1))]);
+    drop(later);
+
+    let service = open();
+    let fixture = CheckoutFixture::over("home", service.store());
+    let both = |found: Vec<String>, unreadable: Vec<flotilla_resources::unreadable::UnreadableRecord>| {
+        let mut unreadable: Vec<_> = unreadable.into_iter().map(|record| record.name).collect();
+        unreadable.sort();
+        (found, unreadable)
+    };
+    let live = |branch| {
+        let held = fixture.checkouts.live_of(&repository(), branch).expect("live");
+        both(held.found.into_iter().map(|launch| launch.name).collect(), held.unreadable)
+    };
+    let every = (vec![read.clone()], vec![factless.clone(), unread.clone()]);
+    assert_eq!(live(None), every);
+    assert_eq!(live(Some("feature")), (vec![read], vec![]));
+    assert_eq!(live(Some("broken")), (vec![], vec![unread]));
+    assert_eq!(live(Some("facts")), (vec![], vec![factless]));
+    assert_eq!(live(Some("none")), (vec![], vec![]));
+    for held in [fixture.checkouts.of_repository(&repository()), fixture.checkouts.in_environment("host-direct-home", None)] {
+        let held = held.expect("the rest");
+        assert_eq!(both(held.found.into_iter().map(|record| record.name).collect(), held.unreadable), every);
+    }
 }

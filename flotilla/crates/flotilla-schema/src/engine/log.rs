@@ -9,7 +9,7 @@ use std::{
 use crate::{
     event::{Cause, ChangeHeader, Event},
     time::Timestamp,
-    value::{Hash, Identity},
+    value::{Hash, Identity, KindCode},
 };
 
 /// What an entry is: the `what` its log stores beside it, which a reader skips by without
@@ -264,8 +264,14 @@ pub enum LogError {
     Unlinked { link: u64, taken: u64 },
     #[error("the log file's format is {found}, newer than this build's {known}")]
     Format { found: i64, known: i64 },
+    /// The file is not an engine log, or is a damaged one.
+    #[error("log storage: {0}")]
+    Unreadable(String),
     #[error("the log is closed")]
     Closed,
+    /// The log was opened to read alone.
+    #[error("this daemon only loads its store: nothing is written to it")]
+    ReadOnly,
     #[error("log storage: {0}")]
     Storage(String),
 }
@@ -352,6 +358,8 @@ pub struct History<'a> {
     pub name: &'a str,
     /// The first position read: the lowest, or the highest when `newest_first`.
     pub from: u64,
+    /// The lowest position read when `newest_first`.
+    pub down_to: u64,
     pub newest_first: bool,
     /// Only entries that are this.
     pub only: Option<What>,
@@ -361,7 +369,7 @@ pub struct History<'a> {
 impl<'a> History<'a> {
     /// Every entry of a record from its first, up to `limit`.
     pub fn of(log: &'a str, kind: &'a str, name: &'a str, limit: u32) -> History<'a> {
-        History { log, kind, name, from: 0, newest_first: false, only: None, limit }
+        History { log, kind, name, from: 0, down_to: 0, newest_first: false, only: None, limit }
     }
 
     pub fn from(self, from: u64) -> History<'a> {
@@ -376,6 +384,20 @@ impl<'a> History<'a> {
     pub fn newest_first(self) -> History<'a> {
         History { from: u64::MAX, newest_first: true, ..self }
     }
+
+    /// The same, going no further back than `position`.
+    pub fn down_to(self, position: u64) -> History<'a> {
+        History { down_to: position, ..self }
+    }
+}
+
+/// An entry about a record, without its body: which record, and what happened to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub position: u64,
+    pub what: What,
+    pub kind: KindCode,
+    pub name: String,
 }
 
 /// Told the log and its next position after each commit that moved it.
@@ -407,6 +429,10 @@ pub trait EntryLog: Send + Sync {
 
     /// `log`'s entries of `kind` at or after `from`, in position order, up to `limit`.
     fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError>;
+
+    /// What was written about records of `kinds` in `log` after `after`, through `through`, in
+    /// position order. No body is read.
+    fn written(&self, log: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, LogError>;
 
     /// The edges about the master `about` ([`about_text`]) in every log, by log then position, up
     /// to `limit` of those after `after`, the log and position of the last one read.
@@ -487,6 +513,9 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     }
     fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError> {
         (**self).of_kind(log, kind, from, limit)
+    }
+    fn written(&self, log: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, LogError> {
+        (**self).written(log, kinds, after, through)
     }
     fn about(&self, about: &str, after: Option<(&str, u64)>, limit: u32) -> Result<Vec<Logged>, LogError> {
         (**self).about(about, after, limit)

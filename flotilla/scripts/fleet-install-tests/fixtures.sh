@@ -76,6 +76,7 @@ if [[ "\${1:-}" == --socket && "\${3:-}" == fleet && "\${4:-}" == check ]]; then
   if [[ -n "\${FLEET_CHECK_LOG:-}" ]]; then printf '%s|%s|%s\\n' "\$0" "\$*" "\${FLOTILLA_CONTAINED_HOST_DAEMON:-}" >>"\$FLEET_CHECK_LOG"; fi
   if [[ "\${FLEET_HEALTH_FAIL_FOR:-}" == "$2" ]]; then printf 'fixture readiness failure\\n' >&2; exit 1; fi
   if [[ -n "\${FLEET_HEALTH_GATE:-}" && ! -e "\${FLEET_HEALTH_GATE:-}" ]]; then exit 1; fi
+  if [[ -n "\${FLEET_CHECK_CHARTER:-}" ]]; then printf '%s\\n' "\$FLEET_CHECK_CHARTER" >&2; exit "\${FLEET_CHECK_EXIT:-0}"; fi
   if [[ -n "\${WINDOW_FD_LOG:-}" ]] && { : >&9; } 2>/dev/null; then echo check >>"\$WINDOW_FD_LOG"; fi
   exit 0
 fi
@@ -191,6 +192,9 @@ make_generation() {
 if [[ "\${1:-}" == --socket && "\${3:-}" == validate && -n "\${FLEET_VALIDATION_LOG:-}" ]]; then
   printf '%s\\n' "\$@" >>"\$FLEET_VALIDATION_LOG"
 fi
+if [[ "\${1:-}" == --socket && "\${3:-}" == validate && "\${4:-}" == --from-daemon && -n "\${FLEET_VALIDATE_HOOK:-}" ]]; then
+  "\$FLEET_VALIDATE_HOOK"
+fi
 if [[ "\${1:-}" == --socket && "\${3:-}" == validate && "\${4:-}" == --from-daemon && "\${FLEET_VALIDATE_FAIL_FOR:-}" == "$generation" ]]; then
   exit 1
 fi
@@ -232,9 +236,12 @@ EOF
   chmod 0755 "$bundle/install.sh" "$bundle/generation_validation.py"
   cat >"$bundle/fleet-canary.py" <<'PY'
 import os
+import subprocess
 import sys
 with open(os.environ["FLEET_CANARY_LOG"], "a") as log:
     log.write(sys.argv[1] + "\n")
+if hook := os.environ.get("FLEET_CANARY_HOOK"):
+    subprocess.run([hook], check=True)
 sys.exit(int(os.environ.get("FLEET_CANARY_EXIT", "0")))
 PY
   add_test_skills "$bundle" "$skill_revision" "$skill_repository"

@@ -20,7 +20,7 @@ use flotilla_store::load_metrics::{attributed, caller};
 use futures::StreamExt;
 use tender_types::{
     api::{PublicationEntry, PublishEndpoint},
-    Availability, Fingerprint, Label, PublicationId,
+    Availability, Fingerprint, Label, Publication, PublicationId,
 };
 use tokio::{
     sync::{mpsc, Mutex},
@@ -133,17 +133,19 @@ impl FrontDoorPublisher {
             .into_iter()
             .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn);
         match held.as_ref().and_then(|entry| Some((entry, entry.endpoint.as_ref()?))) {
-            Some((entry, published)) if *published == self.socket => {
+            // One an earlier build published does not say that this needs its callers named.
+            Some((entry, published)) if *published == self.socket && (entry.needs_caller || self.tender.made(&epoch, &id)) => {
                 if let Err(error) = self.tender.admit(&control, &epoch, entry, &audience).await {
                     warn!(publication = %id, %error, "changing the front door's audience failed; retrying next pass");
                 }
                 return;
             }
-            // Tender keeps a live publication's socket: a new one replaces it by withdrawal.
+            // Tender keeps a live publication's socket and what it needs: a new one replaces it by
+            // withdrawal.
             Some((_, earlier)) => match control.withdraw(&id).await {
-                Ok(()) => info!(publication = %id, earlier = %earlier.display(), "withdrew the front door's earlier socket"),
+                Ok(()) => info!(publication = %id, earlier = %earlier.display(), "withdrew the front door's earlier publication"),
                 Err(error) => {
-                    return warn!(publication = %id, %error, "withdrawing the front door's earlier socket failed; retrying next pass");
+                    return warn!(publication = %id, %error, "withdrawing the front door's earlier publication failed; retrying next pass");
                 }
             },
             None => {}
@@ -154,8 +156,13 @@ impl FrontDoorPublisher {
             display: "flotillad HTTP front door".to_owned(),
             endpoint: self.socket.clone(),
             audience: Some(audience),
+            // A connection with no caller is taken for this machine's own (`server/tender_callers.rs`).
+            needs_caller: true,
         };
         match self.tender.publish(&control, &epoch, request).await {
+            Ok(Publication { unnamed: Some(cause), .. }) => {
+                warn!(publication = %id, "this host's Tender refuses every connection to the HTTP front door, as it can't name their callers: {cause}")
+            }
             Ok(publication) => {
                 info!(publication = %publication.id, availability = ?publication.availability, "published the HTTP front door")
             }

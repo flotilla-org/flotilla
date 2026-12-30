@@ -7,6 +7,7 @@ use std::{
     marker::PhantomData,
 };
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -27,6 +28,12 @@ pub struct Ref<K> {
     pub home: Text,
     #[serde(skip)]
     kind: PhantomData<fn() -> K>,
+}
+
+impl<K> HeapBytes for Ref<K> {
+    fn heap_bytes(&self) -> usize {
+        self.name.heap_bytes() + self.home.heap_bytes()
+    }
 }
 
 impl<K> Ref<K> {
@@ -84,6 +91,7 @@ impl<K> Hash for Ref<K> {
 // without a cycle through its own constants.
 impl<K: Kind> Columns for Ref<K> {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, required: bool) {
         layout.column(name, ColumnType::Ref, required);
@@ -103,9 +111,7 @@ impl<K: Kind> Columns for Ref<K> {
     fn decode(d: &mut Decoder) -> Result<Option<Self>, DecodeError> {
         match d.take()? {
             Value::Null => Ok(None),
-            Value::Ref(identity) if identity.kind == K::CODE => {
-                Ok(Some(Ref::new(Text::interned(identity.name), Text::interned(identity.home))))
-            }
+            Value::Ref(identity) if identity.kind == K::CODE => Ok(Some(Ref::new(Text::from(identity.name), Text::from(identity.home)))),
             Value::Ref(identity) => Err(DecodeError::RefKind { column: String::new(), expected: K::CODE, found: identity.kind }),
             other => Err(DecodeError::unexpected("reference", &other)),
         }
@@ -125,6 +131,7 @@ impl<K: Kind> KeyColumn for Ref<K> {}
 
 impl<K: Kind> Element for Ref<K> {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout_row(layout: &mut Layout) {
         <Self as Columns>::layout(layout, "", true);

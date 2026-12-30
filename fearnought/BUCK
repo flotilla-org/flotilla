@@ -49,7 +49,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("conversation-events"),
+    use_content_based_paths = not incremental("conversation-events"),
     visibility = ["PUBLIC"],
 )
 
@@ -87,7 +88,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("conversation-events"),
+    use_content_based_paths = not incremental("conversation-events"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/conversation-events",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -168,7 +170,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     visibility = ["PUBLIC"],
 )
 
@@ -228,7 +231,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     run_env = {
         "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
         "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
@@ -297,7 +301,8 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -368,7 +373,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     run_env = {
         "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
         "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
@@ -437,7 +443,8 @@ rust_binary(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -508,7 +515,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     run_env = {
         "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
         "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
@@ -581,7 +589,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     run_env = {
         "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
         "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
@@ -654,7 +663,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     run_env = {
         "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
         "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
@@ -727,7 +737,8 @@ rust_test(
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought"),
+    use_content_based_paths = not incremental("fearnought"),
     run_env = {
         "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
         "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
@@ -797,7 +808,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-client"),
+    use_content_based_paths = not incremental("fearnought-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -846,7 +858,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-client"),
+    use_content_based_paths = not incremental("fearnought-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -904,7 +917,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-client"),
+    use_content_based_paths = not incremental("fearnought-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -962,7 +976,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-client"),
+    use_content_based_paths = not incremental("fearnought-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1028,7 +1043,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-wasm"),
+    use_content_based_paths = not incremental("fearnought-wasm"),
     visibility = ["PUBLIC"],
 )
 
@@ -1071,7 +1087,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-wasm"),
+    use_content_based_paths = not incremental("fearnought-wasm"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-wasm",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1131,7 +1148,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-wasm-host"),
+    use_content_based_paths = not incremental("fearnought-wasm-host"),
     visibility = ["PUBLIC"],
 )
 
@@ -1168,7 +1186,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("fearnought-wasm-host"),
+    use_content_based_paths = not incremental("fearnought-wasm-host"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-wasm-host",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1233,7 +1252,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rich-text"),
+    use_content_based_paths = not incremental("rich-text"),
     visibility = ["PUBLIC"],
 )
 
@@ -1267,6 +1287,7 @@ rust_test(
     deps = [
         "//fearnought:conversation-events",
         "//fearnought:surface",
+        "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:hegeltest",
         "//third-party:insta",
@@ -1277,7 +1298,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rich-text"),
+    use_content_based_paths = not incremental("rich-text"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/rich-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1337,7 +1359,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("surface"),
+    use_content_based_paths = not incremental("surface"),
     visibility = ["PUBLIC"],
 )
 
@@ -1375,7 +1398,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("surface"),
+    use_content_based_paths = not incremental("surface"),
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/surface",
         "INSTA_WORKSPACE_ROOT": ".",

@@ -1,10 +1,10 @@
 use std::{
-    io::Write,
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
+use cleat_client::handshake::HandshakeError;
 use cleat_protocol::{
     protocol::{AttachmentIdentity, SessionInfo, SessionStatus},
     vt::VtEngineKind,
@@ -14,11 +14,8 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     http_uds,
-    platform::{
-        daemon::is_session_daemon_alive,
-        ipc::{set_stream_read_timeout, try_connect_session_stream, SessionStream},
-    },
-    runtime::{discoverable_runtime_roots, validate_daemon_name, DaemonCoordinates, RuntimeLayout, TerminalSize},
+    platform::ipc::{set_stream_read_timeout, try_connect_session_stream, SessionStream},
+    runtime::{discoverable_runtime_roots, DaemonCoordinates, RuntimeLayout, TerminalSize},
     session::{
         attach_foreground, attach_packet_foreground, ensure_session_started, run_session_daemon, start_session_in_running_daemon,
         watch_foreground, ForegroundAttach, SessionStartOptions,
@@ -121,45 +118,25 @@ pub struct SessionService {
     hosting_epoch: Option<u64>,
 }
 
-/// Options for [`SessionService::transfer`].
-#[derive(Debug, Clone, Default)]
-pub struct TransferOptions {
-    /// Drop attached clients whose protocol the target refuses, instead of
-    /// refusing the transfer.
-    pub drop_incompatible: bool,
-    /// Bound on everything before the target is ready; defaults to 10 s.
-    pub timeout: Option<Duration>,
-}
-
+/// One side of an update.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct DrainGeneration {
+pub struct HandoverProcess {
+    /// The daemon's name: the same on both sides.
     pub name: String,
-    pub generation: Option<u64>,
+    pub pid: Option<u32>,
     pub build: Option<cleat_protocol::build_info::BuildInfo>,
     pub session_count: usize,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct DrainReport {
-    pub changed: bool,
-    pub installed: cleat_protocol::build_info::BuildInfo,
-    pub old: DrainGeneration,
-    pub current: DrainGeneration,
-    pub warning: Option<String>,
-}
-
-#[derive(Default)]
-struct RetirementOutcome {
-    warning: Option<String>,
-    session_count: Option<usize>,
-    live_session_ids: Vec<String>,
-}
-
-/// Per-session outcomes are retained even when only part of a handover succeeds.
+/// What an update did. Per-session outcomes are kept even when only part of it
+/// succeeded.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct HandoverReport {
-    #[serde(flatten)]
-    pub drain: DrainReport,
+    pub changed: bool,
+    pub installed: cleat_protocol::build_info::BuildInfo,
+    pub old: HandoverProcess,
+    pub current: HandoverProcess,
+    pub warning: Option<String>,
     pub moved: Vec<cleat_protocol::protocol::TransferResult>,
     pub stayed: Vec<HandoverStayed>,
 }
@@ -173,7 +150,6 @@ pub struct HandoverStayed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonInstance {
     name: String,
-    pid: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -187,10 +163,6 @@ pub struct AttachOptions {
 
 impl DaemonInstance {
     pub fn name(&self) -> &str {
-        self.name.split('@').next().unwrap_or(&self.name)
-    }
-
-    pub fn address(&self) -> &str {
         &self.name
     }
 }
@@ -220,82 +192,53 @@ impl SessionService {
         Ok(Self::new(self.layout.clone().with_daemon(daemon_name)?).with_hosting_epoch(self.hosting_epoch))
     }
 
-    /// Resolve an id through the logical alias. Prefer live claims; retain dead
-    /// recordings as recreatable husks when no live generation claims the id.
+    /// The daemon that has the session: this one, or else another on this root
+    /// that it was moved to by name.
     pub fn for_session(&self, id: &str) -> Result<Self, String> {
         crate::session_name::validate_session_name(id)?;
-        if self.layout.daemon_name().contains('@') {
+        let earlier = crate::numbered_layout::before_import(&self.layout);
+        let mut found: Vec<_> = earlier.into_iter().filter(|layout| layout.session_dir(id).is_dir()).map(Self::new).collect();
+        if !found.is_empty() {
+            let hosts = |service: &Self| service.inspect(id).is_ok();
+            let index = if found.len() == 1 { 0 } else { found.iter().position(hosts).unwrap_or(0) };
+            return Ok(found.swap_remove(index).with_hosting_epoch(self.hosting_epoch));
+        }
+        if self.layout.session_dir(id).is_dir() {
             return Ok(self.clone());
         }
-        let names: Vec<_> = self
-            .layout
-            .generation_names()?
-            .into_iter()
-            .filter(|name| self.with_daemon(name.clone()).is_ok_and(|candidate| candidate.session_dir(id).is_dir()))
-            .collect();
-        // A single candidate needs no connection probe (and existing-only attach
-        // must leave its first HTTP response untouched).
-        if names.len() == 1 {
-            return self.with_daemon(names[0].clone());
-        }
-        if names.is_empty() {
-            // Missed in the named daemon: a transferred session lives on in
-            // another daemon on this root. Only a live owner is followed.
-            return match self.daemon_owning_session(id) {
-                Ok(owner) => self.with_daemon(owner.address().to_string()),
-                Err(_) => Ok(self.clone()),
-            };
-        }
-        let mut live = Vec::new();
-        let mut husks = Vec::new();
-        for name in names {
-            let candidate = self.with_daemon(name.clone())?;
-            if daemon_control_is_unavailable(&candidate.layout) {
-                husks.push(name);
-                continue;
+        match self.daemon_owning_session(id) {
+            Ok(owner) => self.with_daemon(owner.name),
+            // While sessions move, the daemon knows where each is; only one it
+            // does not have can be with a numbered process it has not met.
+            Err(_) => {
+                let numbered = self.numbered_beside().into_iter().find(|numbered| numbered.layout.session_dir(id).is_dir());
+                Ok(numbered.filter(|_| self.inspect(id).is_err()).unwrap_or_else(|| self.clone()).with_hosting_epoch(self.hosting_epoch))
             }
-            let directory: http_uds::SessionListResponse = candidate.http_json_daemon(Method::GET, "/sessions", &())?;
-            if directory.sessions.iter().any(|session| session.session.id == id) {
-                live.push(name);
-            } else {
-                husks.push(name);
-            }
-        }
-        let candidates = if live.is_empty() { husks } else { live };
-        match candidates.as_slice() {
-            [] => Ok(self.clone()),
-            [name] => self.with_daemon(name.clone()),
-            _ => Err(format!(
-                "session {id} exists in multiple daemons ({}); use --server to select the target daemon instead",
-                candidates.join(", ")
-            )),
         }
     }
 
-    /// Recreate a dead generation's retained session on the current generation.
-    /// Live sessions still resolve to their existing host; explicit addresses
-    /// remain pinned and cannot silently change generations.
-    pub fn for_recreation(&self, id: &str) -> Result<Self, String> {
-        let source = self.for_session(id)?;
-        if self.layout.daemon_name().contains('@') || !source.session_dir(id).is_dir() || !daemon_control_is_unavailable(&source.layout) {
-            return Ok(source);
+    /// Processes of the previous release that run beside this daemon. The
+    /// daemon answers for those it took over from. Others are there where a
+    /// host went back to that release, until the next update.
+    fn numbered_beside(&self) -> Vec<Self> {
+        let numbered = crate::numbered_layout::not_absorbed(&self.layout).into_iter();
+        numbered.filter(|layout| !daemon_control_is_unavailable(layout)).map(Self::new).collect()
+    }
+
+    /// Where to attach to the session, creating it if nothing runs it.
+    pub fn for_attach(&self, id: &str) -> Result<Self, String> {
+        let service = self.for_session(id)?;
+        // A recording of a dead process is continued by the daemon.
+        Ok(if daemon_control_is_unavailable(&service.layout) { self.clone() } else { service })
+    }
+
+    /// Refuse an id that nothing here has. While a daemon runs, it is the one
+    /// to say so: a session's directory can be on its way between processes.
+    fn require_session(&self, id: &str) -> Result<(), String> {
+        if self.layout.session_dir(id).exists() || crate::session::connect_daemon(&self.layout).is_ok() {
+            return Ok(());
         }
-        let target = Self::new(self.layout.prepare_generation()?);
-        let source_dir = source.session_dir(id);
-        let target_dir = target.session_dir(id);
-        if source_dir != target_dir && source_dir.exists() {
-            if target_dir.exists() {
-                return Err(format!("session {id} exists in multiple daemons; use --server to select the target daemon instead"));
-            }
-            std::fs::rename(&source_dir, &target_dir).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("session {id} retained state changed during recreation; retry the attach")
-                } else {
-                    format!("adopt retained session {id} for recreation: {e}")
-                }
-            })?;
-        }
-        Ok(target)
+        Err(format!("missing session {id}"))
     }
 
     /// Move a live session to the daemon `to` names (Transfer). The source
@@ -305,19 +248,17 @@ impl SessionService {
         &self,
         id: &str,
         to: &SessionService,
-        options: TransferOptions,
+        timeout: Option<Duration>,
     ) -> Result<cleat_protocol::protocol::TransferResult, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         crate::session::ensure_daemon_started(&to.layout)?;
-        let target = to.layout.resolved()?;
-        let runtime_root = std::path::absolute(target.root()).map_err(|err| format!("resolve target runtime root: {err}"))?;
-        let timeout = options.timeout.unwrap_or(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT);
+        let runtime_root = std::path::absolute(to.layout.root()).map_err(|err| format!("resolve target runtime root: {err}"))?;
+        let timeout = timeout.unwrap_or(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT);
         let request = http_uds::SessionTransferRequest {
             runtime_root: runtime_root.display().to_string(),
-            daemon: target.daemon_name().to_string(),
-            drop_incompatible: options.drop_incompatible,
+            daemon: to.layout.daemon_name().to_string(),
+            // Only a daemon of the previous release asks.
+            drop_incompatible: true,
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         };
         self.http_json_with_read_timeout(
@@ -339,11 +280,7 @@ impl SessionService {
     }
 
     pub(crate) fn daemon_build_status(&self) -> Result<crate::build_info::DaemonBuildStatus, String> {
-        self.daemon_status_at("/")
-    }
-
-    fn daemon_status_at(&self, endpoint: &str) -> Result<crate::build_info::DaemonBuildStatus, String> {
-        let response = self.daemon_request(Method::GET, endpoint)?;
+        let response = self.daemon_request(Method::GET, "/")?;
         if response.status != StatusCode::OK {
             return Err(http_error_message(response));
         }
@@ -352,265 +289,98 @@ impl SessionService {
         Ok(status)
     }
 
-    /// Roll the logical alias to this binary without moving any live sessions.
-    pub fn drain(&self) -> Result<DrainReport, String> {
-        self.drain_using(
-            |layout| crate::platform::daemon::spawn_daemon_process(layout.root(), layout.daemon_name()),
-            Duration::from_secs(10),
-        )
-    }
-
-    /// Upgrade the logical daemon and transfer every live session (Unix).
-    #[cfg(unix)]
-    pub fn handover(&self, options: TransferOptions) -> Result<HandoverReport, String> {
-        let mut moved = Vec::new();
-        let mut stayed = Vec::new();
-        let mut drain = self.roll_using(
-            |layout| crate::platform::daemon::spawn_daemon_process(layout.root(), layout.daemon_name()),
-            Duration::from_secs(10),
-            |old, new| {
-                let protocol = crate::transfer::probe_target(&new.layout.socket_path(), Instant::now() + Duration::from_secs(2))?;
-                let body = serde_json::to_vec(&protocol).map_err(|err| format!("serialize protocol: {err}"))?;
-                let response = old.daemon_request_body(Method::POST, "/transfer-check", &body)?;
-                if response.status == StatusCode::NOT_FOUND || response.status == StatusCode::METHOD_NOT_ALLOWED {
-                    return Err("source daemon does not support handover; use server drain; alias unchanged".into());
-                }
-                if response.status != StatusCode::OK {
-                    return Err(format!("handover preflight failed; alias unchanged: {}", http_error_message(response)));
-                }
-                let incompatible: Vec<String> =
-                    serde_json::from_slice(&response.body).map_err(|err| format!("parse handover preflight: {err}"))?;
-                if !options.drop_incompatible && !incompatible.is_empty() {
-                    return Err(format!(
-                        "handover refused; alias unchanged: attached clients cannot follow:\n{}\nrerun with --drop-incompatible",
-                        incompatible.join("\n")
-                    ));
-                }
-                Ok(())
-            },
-            |old, new, mut ids| {
-                ids.sort();
-                // Bound worker count while allowing the daemon's asynchronous
-                // transfer machinery to service several handshakes together.
-                for batch in ids.chunks(16) {
-                    thread::scope(|scope| {
-                        let workers: Vec<_> = batch
-                            .iter()
-                            .map(|id| {
-                                let options = options.clone();
-                                (
-                                    id,
-                                    thread::Builder::new()
-                                        .name(format!("handover:{id}"))
-                                        .spawn_scoped(scope, move || old.transfer(id, new, options)),
-                                )
-                            })
-                            .collect();
-                        for (id, worker) in workers {
-                            let outcome = match worker {
-                                Ok(worker) => worker
-                                    .join()
-                                    .unwrap_or_else(|_| Err("transfer worker panicked; inspect the session's current holder".into())),
-                                Err(err) => Err(format!("start transfer worker: {err}")),
-                            };
-                            match outcome {
-                                Ok(result) => moved.push(result),
-                                Err(reason) => stayed.push(HandoverStayed { session_id: id.clone(), reason }),
-                            }
-                        }
-                    });
-                }
-                Ok(())
-            },
-        )?;
-        if drain.changed {
-            drain.old.session_count = drain.old.session_count.saturating_sub(moved.len());
-            drain.current.session_count += moved.len();
-        }
-        Ok(HandoverReport { drain, moved, stayed })
-    }
-
-    fn drain_using(
-        &self,
-        start: impl FnOnce(&RuntimeLayout) -> Result<(), String>,
-        health_deadline: Duration,
-    ) -> Result<DrainReport, String> {
-        self.roll_using(start, health_deadline, |_, _| Ok(()), |_, _, _| Ok(()))
-    }
-
-    fn roll_using(
-        &self,
-        start: impl FnOnce(&RuntimeLayout) -> Result<(), String>,
-        health_deadline: Duration,
-        preflight: impl FnOnce(&Self, &Self) -> Result<(), String>,
-        transfer: impl FnOnce(&Self, &Self, Vec<String>) -> Result<(), String>,
-    ) -> Result<DrainReport, String> {
-        if self.layout.daemon_name().contains('@') {
-            return Err("server upgrade requires a logical name; use --server without @generation".into());
-        }
-        let generation_lock = self.layout.lock_generations()?;
-        let mut recovery = crate::generation_recovery::GenerationRecovery::load(&self.layout)?;
-        let recovered = self.resume_retirement(&mut recovery)?;
-        recovery.reclaim(&self.layout)?;
-        let old_service = Self::new(self.layout.resolved()?);
-        let old_status = old_service.daemon_build_status()?;
+    /// Update the daemon to this build: start a process that takes its address,
+    /// and have it take over every session of the processes before it. The same
+    /// call finishes an update that left sessions behind.
+    pub fn handover(&self, drop_incompatible: bool) -> Result<HandoverReport, String> {
+        let _update = self.layout.lock_update()?;
+        // Finish an update whose new process died, if that is what is left.
+        crate::session::connect_daemon(&self.layout).map_err(|err| format!("connect daemon: {err}"))?;
+        let before = self.daemon_build_status()?;
         let installed = crate::build_info::current();
         if installed.git_sha.is_none() {
-            return Err("installed client has no git SHA; rebuild with revision metadata before draining".into());
+            return Err("installed client has no git SHA; rebuild with revision metadata before updating".into());
         }
-        let old = DrainGeneration {
-            name: old_service.layout.daemon_name().to_string(),
-            generation: old_service.layout.generation(),
-            build: old_status.build,
-            session_count: old_status.session_count,
-        };
-        if old
-            .build
-            .as_ref()
-            .is_some_and(|build| build.git_sha == installed.git_sha && build.protocol_version == installed.protocol_version)
-        {
-            return Ok(DrainReport { changed: false, installed, current: old.clone(), old, warning: recovered.warning });
-        }
-        // Query the count separately: pre-drain daemons don't include it in status.
-        let response = old_service.daemon_request(Method::GET, "/sessions")?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        #[derive(serde::Deserialize)]
-        struct SessionCount {
-            sessions: Vec<serde::de::IgnoredAny>,
-        }
-        let sessions: SessionCount = serde_json::from_slice(&response.body).map_err(|e| format!("read old sessions: {e}"))?;
-        let mut old = DrainGeneration { session_count: sessions.sessions.len(), ..old };
-        let successor = self.layout.allocate_unpublished_generation()?;
-        let new_service = Self::new(successor.clone());
-        let startup = (|| {
-            start(&successor)?;
-            let deadline = Instant::now() + health_deadline;
-            let status = loop {
-                match new_service.daemon_status_at("/healthz") {
-                    Ok(status) => break status,
-                    Err(err) if Instant::now() >= deadline => {
-                        return Err(format!("successor {} failed health check; alias unchanged: {err}", successor.daemon_name()));
-                    }
-                    Err(_) => thread::sleep(Duration::from_millis(20)),
-                }
-            };
-            if status
+        let is_installed = |status: &crate::build_info::DaemonBuildStatus| {
+            status
                 .build
                 .as_ref()
-                .is_none_or(|build| build.git_sha != installed.git_sha || build.protocol_version != installed.protocol_version)
-            {
-                return Err("successor build does not match installed client; alias unchanged".into());
-            }
-            preflight(&old_service, &new_service)?;
-            Ok(status)
-        })();
-        let status = match startup {
-            Ok(status) => status,
-            Err(error) => {
-                // A started daemon owns its lifetime lock; leave it to idle exit.
-                // Reclamation is retried by the next drain if it is still alive.
-                let cleanup = crate::generation_recovery::GenerationRecovery::load(&self.layout)
-                    .and_then(|mut recovery| recovery.reclaim(&self.layout));
-                return Err(match cleanup {
-                    Ok(()) => error,
-                    Err(cleanup) => format!("{error}; cleanup deferred: {cleanup}"),
-                });
-            }
+                .is_some_and(|build| build.git_sha == installed.git_sha && build.protocol_version == installed.protocol_version)
         };
-        let generation = successor.generation().ok_or("missing successor generation")?;
-        let mut recovery = crate::generation_recovery::GenerationRecovery::load(&self.layout)?;
-        // Write intent before publishing. Recovery distinguishes the two sides of
-        // publication by the alias, including a crash before the next write.
-        recovery.retirement = Some(crate::generation_recovery::Retirement { old: old.name.clone(), successor: generation });
-        recovery.save(&self.layout)?;
-        self.layout.set_current_generation(generation)?;
-        recovery.unpublished.remove(&generation);
-        recovery.save(&self.layout)?;
-        let retirement = self.resume_retirement(&mut recovery)?;
-        if let Some(session_count) = retirement.session_count {
-            old.session_count = session_count;
+        // Only a process of this layout reports its number.
+        let replaced = before.pid.is_none() || !is_installed(&before);
+        if replaced {
+            crate::platform::daemon::spawn_daemon_process(self.layout.root(), self.layout.daemon_name(), true)?;
+            self.wait_for_successor(before.pid, is_installed)?;
         }
-        let warning = match (recovered.warning, retirement.warning) {
-            (Some(recovered), Some(retirement)) => Some(format!("{recovered}; {retirement}")),
-            (recovered, retirement) => retirement.or(recovered),
+        let update = |drop_incompatible| -> Result<http_uds::UpdateReport, String> {
+            let body = serde_json::to_vec(&http_uds::UpdateRequest { drop_incompatible }).map_err(|err| err.to_string())?;
+            // The daemon bounds every move, and answers when all have ended.
+            let response = self.daemon_exchange(Method::POST, "/update", &body, None)?;
+            if response.status != StatusCode::OK {
+                return Err(http_error_message(response));
+            }
+            serde_json::from_slice(&response.body).map_err(|err| format!("read the update's outcome: {err}"))
         };
-        // Relocation takes this same logical-name lock in the source daemon.
-        // The alias and retirement are settled; release it before any transfer.
-        drop(generation_lock);
-        transfer(&old_service, &new_service, retirement.live_session_ids)?;
-        let current = DrainGeneration {
-            name: successor.daemon_name().to_string(),
-            generation: successor.generation(),
-            build: status.build,
-            session_count: status.session_count,
-        };
-        Ok(DrainReport { changed: true, installed, old, current, warning })
+        let report = update(drop_incompatible)?;
+        let after = self.daemon_build_status()?;
+        let name = self.layout.daemon_name();
+        Ok(HandoverReport {
+            changed: replaced || !report.moved.is_empty(),
+            installed,
+            old: HandoverProcess { name: name.into(), pid: before.pid, build: before.build, session_count: report.stayed.len() },
+            current: HandoverProcess { name: name.into(), pid: after.pid, build: after.build, session_count: after.session_count },
+            warning: (!report.warnings.is_empty()).then(|| report.warnings.join("; ")),
+            moved: report.moved,
+            stayed: report
+                .stayed
+                .into_iter()
+                .map(|stayed| HandoverStayed { session_id: stayed.session_id, reason: stayed.reason })
+                .collect(),
+        })
     }
 
-    fn resume_retirement(&self, recovery: &mut crate::generation_recovery::GenerationRecovery) -> Result<RetirementOutcome, String> {
-        let Some(retirement) = &recovery.retirement else { return Ok(RetirementOutcome::default()) };
-        if self.layout.generation().is_none_or(|current| current < retirement.successor) {
-            // Publication did not happen. Never drain the still-current host.
-            recovery.retirement = None;
-            return recovery.save(&self.layout).map(|()| RetirementOutcome::default());
+    fn wait_for_successor(
+        &self,
+        before: Option<u32>,
+        is_installed: impl Fn(&crate::build_info::DaemonBuildStatus) -> bool,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = self.daemon_build_status();
+            if status.as_ref().is_ok_and(|status| status.pid.is_some() && status.pid != before && is_installed(status)) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "the new process of daemon {} did not start; the one before it still serves",
+                    self.layout.daemon_name()
+                ));
+            }
+            thread::sleep(Duration::from_millis(20));
         }
-        let old_layout = self.layout.clone().with_daemon(retirement.old.clone())?;
-        if old_layout.logical_name() != self.layout.logical_name() || old_layout.generation() >= Some(retirement.successor) {
-            return Err("invalid pending daemon retirement".into());
-        }
-        let old_service = Self::new(old_layout);
-        let mut outcome = RetirementOutcome::default();
-        outcome.warning = match old_service.daemon_request(Method::POST, "/drain") {
-            Ok(response) if response.status == StatusCode::OK => {
-                #[derive(serde::Deserialize)]
-                struct RetiringSessions {
-                    #[serde(flatten)]
-                    status: crate::build_info::DaemonBuildStatus,
-                    #[serde(default)]
-                    live_session_ids: Vec<String>,
-                }
-                let retiring: RetiringSessions =
-                    serde_json::from_slice(&response.body).map_err(|e| format!("alias moved, but invalid drain response: {e}"))?;
-                outcome.session_count = Some(retiring.status.session_count);
-                outcome.live_session_ids = retiring.live_session_ids;
-                None
-            }
-            Ok(response) if response.status == StatusCode::NOT_FOUND || response.status == StatusCode::METHOD_NOT_ALLOWED => Some(format!(
-                "{} cannot be told to drain; left serving. New sessions use {}@{}",
-                retirement.old,
-                self.layout.logical_name(),
-                retirement.successor
-            )),
-            Ok(response) => {
-                return Err(format!("alias moved, but old daemon drain failed (retry server drain): {}", http_error_message(response)))
-            }
-            Err(_)
-                if !old_service.layout.daemon_dir().exists()
-                    || !is_session_daemon_alive(old_service.layout.root(), old_service.layout.daemon_name()) =>
-            {
-                None
-            }
-            Err(err) => return Err(format!("alias moved, but old daemon drain failed (retry server drain): {err}")),
-        };
-        recovery.unpublished.remove(&retirement.successor);
-        recovery.retirement = None;
-        recovery.save(&self.layout)?;
-        Ok(outcome)
     }
 
     fn daemon_request(&self, method: Method, path: &str) -> Result<http_uds::HttpResponse, String> {
-        self.daemon_request_body(method, path, &[])
+        self.daemon_exchange(method, path, &[], Some(Duration::from_secs(2)))
     }
 
-    fn daemon_request_body(&self, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
+    fn daemon_exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: &[u8],
+        timeout: Option<Duration>,
+    ) -> Result<http_uds::HttpResponse, String> {
         let mut stream = try_connect_session_stream(&self.layout.socket_path()).map_err(|err| format!("connect daemon: {err}"))?;
-        set_stream_read_timeout(&stream, Some(Duration::from_secs(2)))?;
+        set_stream_read_timeout(&stream, timeout)?;
         crate::platform::ipc::set_stream_write_timeout(&stream, Some(Duration::from_secs(2)))?;
         http_uds::write_request(&mut stream, method, path, body).map_err(|err| format!("write daemon request: {err}"))?;
-        let mut reader = DaemonResponseReader { stream: &mut stream, deadline: Instant::now() + Duration::from_secs(2) };
-        http_uds::read_response(&mut reader).map_err(|err| format!("read daemon response: {err}"))
+        match timeout {
+            Some(timeout) => http_uds::read_response(&mut DaemonResponseReader { stream: &mut stream, deadline: Instant::now() + timeout }),
+            None => http_uds::read_response(&mut stream),
+        }
+        .map_err(|err| format!("read daemon response: {err}"))
     }
 
     pub fn discover_daemons(&self) -> Vec<DaemonCoordinates> {
@@ -621,33 +391,15 @@ impl SessionService {
 
         let mut daemons = Vec::new();
         for root in roots {
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_symlink() || !path.is_dir() || !path.join("sessions").is_dir() {
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                    continue;
-                };
-                if validate_daemon_name(name).is_err() {
-                    continue;
-                }
-                let address = if name.contains('@') { name.to_string() } else { format!("{name}@legacy") };
-                let layout = RuntimeLayout::new(root.clone()).with_daemon(address.clone()).expect("validated daemon");
-                let service = Self::new(layout.clone());
-                let status = service.daemon_build_status();
+            for name in daemon_names(&root).unwrap_or_default() {
+                let layout = RuntimeLayout::new(root.clone()).with_daemon(name.clone()).expect("validated daemon");
+                let status = Self::new(layout.clone()).daemon_build_status();
                 daemons.push(DaemonCoordinates {
-                    name: address,
+                    name,
                     runtime_root: root.clone(),
-                    generation: layout.generation(),
                     alive: status.is_ok(),
-                    drain_state: status.as_ref().map(|s| s.drain_state.clone()).unwrap_or_else(|_| {
-                        std::fs::read_to_string(layout.daemon_dir().join("drain-state")).unwrap_or_else(|_| "serving".into())
-                    }),
-                    build: status.ok().and_then(|s| s.build).or_else(|| {
+                    drain_state: status.as_ref().map_or_else(|_| crate::build_info::serving_state(), |status| status.drain_state.clone()),
+                    build: status.ok().and_then(|status| status.build).or_else(|| {
                         std::fs::read(layout.daemon_dir().join("build.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     }),
                 });
@@ -720,14 +472,10 @@ impl SessionService {
         cmd: Option<String>,
         options: SessionStartOptions,
     ) -> Result<SessionInfo, String> {
-        if self.layout.logical_name() != daemon.name() {
-            return Err(format!("daemon instance {} does not match target {}", daemon.name, self.layout.daemon_name()));
+        if self.layout.daemon_name() != daemon.name() {
+            return Err(format!("daemon {} does not match target {}", daemon.name, self.layout.daemon_name()));
         }
-        let layout = self.layout.resolved()?;
-        if layout.daemon_name() != daemon.address() {
-            return Err("source daemon instance changed".into());
-        }
-        let session = start_session_in_running_daemon(&layout, daemon.pid, name, vt_engine, cwd, cmd, options)?;
+        let session = start_session_in_running_daemon(&self.layout, name, vt_engine, cwd, cmd, options)?;
         Ok(self.session_info_after_create(session))
     }
 
@@ -774,26 +522,20 @@ impl SessionService {
         }
         let mut owners = Vec::new();
         let mut candidate_errors = Vec::new();
-        for daemon_name in self.daemon_names(ListScope::All)? {
-            let daemon_service = self.with_daemon(daemon_name.clone())?;
-            if !daemon_service.session_dir(id).is_dir() {
+        for daemon_name in daemon_names(self.layout.root())? {
+            let candidate = self.with_daemon(daemon_name.clone())?;
+            // This daemon answers even for a session on its way between two of
+            // its processes, whose directory may be missing for a moment.
+            if (daemon_name != self.layout.daemon_name() && !candidate.session_dir(id).is_dir())
+                || daemon_control_is_unavailable(&candidate.layout)
+            {
                 continue;
             }
-            if daemon_control_is_unavailable(&daemon_service.layout) {
-                continue;
-            }
-            let pid_before = daemon_service.registered_daemon_pid();
-            match daemon_service.http_json::<_, cleat_protocol::protocol::InspectResult>(
-                id,
-                Method::GET,
-                &format!("/sessions/{}", crate::session_name::path_segment(id)),
-                &(),
-            ) {
-                Ok(_) => match (pid_before, daemon_service.registered_daemon_pid()) {
-                    (Ok(before), Ok(after)) if before == after => owners.push(DaemonInstance { name: daemon_name, pid: after }),
-                    (Ok(_), Ok(_)) => candidate_errors.push(format!("{daemon_name}: daemon changed while resolving session")),
-                    (_, Err(err)) | (Err(err), _) => candidate_errors.push(format!("{daemon_name}: {err}")),
-                },
+            let path = format!("/sessions/{}", crate::session_name::path_segment(id));
+            match candidate.http_request(id, Method::GET, &path, &()) {
+                Ok(response) if response.status == StatusCode::OK => owners.push(DaemonInstance { name: daemon_name }),
+                Ok(response) if response.status == StatusCode::NOT_FOUND => {}
+                Ok(response) => candidate_errors.push(format!("{daemon_name}: {}", http_error_message(response))),
                 Err(err) => candidate_errors.push(format!("{daemon_name}: {err}")),
             }
         }
@@ -809,114 +551,118 @@ impl SessionService {
         }
     }
 
-    fn registered_daemon_pid(&self) -> Result<u32, String> {
-        let path = self.layout.daemon_pid_path();
-        let value = std::fs::read_to_string(&path).map_err(|err| format!("read daemon registration {}: {err}", path.display()))?;
-        value.trim().parse().map_err(|err| format!("parse daemon registration {}: {err}", path.display()))
-    }
-
     fn list_daemons(&self, selectors: &[String], scope: ListScope) -> Result<Vec<SessionInfo>, String> {
         if !self.layout.root().exists() {
             return Ok(vec![]);
         }
-
+        let names = match scope {
+            ListScope::Current => vec![self.layout.daemon_name().to_string()],
+            ListScope::All => daemon_names(self.layout.root())?,
+        };
         let mut sessions = Vec::new();
-        for daemon_name in self.daemon_names(scope)? {
-            let mut daemon_service = self.with_daemon(daemon_name)?;
-            if daemon_service.layout.daemon_name().ends_with("@legacy") {
-                let logical = self.with_daemon(daemon_service.layout.logical_name().to_string())?;
-                // Preserve pre-generation adoption on list, but never follow the
-                // logical alias when enumerating a retired legacy host.
-                if logical.layout.generation().is_none() {
-                    daemon_service = logical;
+        for daemon_name in names {
+            let service = self.with_daemon(daemon_name)?;
+            // A process that is replaced while it is asked no longer has every
+            // session. The one the address leads to since then knows them all.
+            sessions.extend(loop {
+                let address = crate::numbered_layout::address(&service.layout);
+                let listed = service.list_processes();
+                if crate::numbered_layout::address(&service.layout) == address {
+                    break listed?;
                 }
-            }
-            sessions.extend(daemon_service.list_one_daemon_with_selectors(selectors)?);
+            });
         }
-        sessions.sort_by(|a, b| a.id.cmp(&b.id));
+        sessions.retain(|session| session_matches_selectors(session, selectors));
+        sessions.sort_by(|a, b| (&a.id, a.error.is_some()).cmp(&(&b.id, b.error.is_some())));
         Ok(sessions)
     }
 
-    fn daemon_names(&self, scope: ListScope) -> Result<Vec<String>, String> {
-        match scope {
-            ListScope::Current => self.layout.generation_names(),
-            ListScope::All => {
-                let entries = std::fs::read_dir(self.layout.root())
-                    .map_err(|err| format!("read runtime root {}: {err}", self.layout.root().display()))?;
-                let mut names = Vec::new();
-                for entry in entries {
-                    let entry = entry.map_err(|err| format!("read runtime entry: {err}"))?;
-                    let path = entry.path();
-                    if path.is_symlink() || !path.is_dir() || !path.join("sessions").is_dir() {
-                        continue;
-                    }
-                    if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|name| validate_daemon_name(name).is_ok()) {
-                        names.push(if name.contains('@') { name.to_string() } else { format!("{name}@legacy") });
-                    }
-                }
-                names.sort();
-                Ok(names)
+    fn list_processes(&self) -> Result<Vec<SessionInfo>, String> {
+        let earlier = crate::numbered_layout::before_import(&self.layout);
+        if earlier.is_empty() {
+            return self.list_one_daemon();
+        }
+        let mut sessions = Vec::new();
+        for layout in earlier {
+            if daemon_control_is_unavailable(&layout) {
+                let lost = recordings(&layout).unwrap_or_default().into_iter().filter(|(_, path)| !crate::numbered_layout::has_ended(path));
+                sessions.extend(lost.map(|(id, path)| lost_session(id, path)));
+            } else {
+                sessions.extend(Self::new(layout).list_hosted()?);
             }
+        }
+        Ok(sessions)
+    }
+
+    fn list_hosted(&self) -> Result<Vec<SessionInfo>, String> {
+        let listed: http_uds::SessionListResponse = self.http_json_daemon(Method::GET, "/sessions", &())?;
+        Ok(self.hosted_sessions(listed))
+    }
+
+    /// What this numbered process has, asked of it even while the daemon
+    /// answers in its place: nothing when it is gone. One that runs and does not
+    /// answer fails the list: its sessions are not known to have ended.
+    fn list_numbered(&self) -> Result<Vec<SessionInfo>, String> {
+        let listed = self.daemon_exchange(Method::GET, "/sessions", &[], None).and_then(json_body);
+        match listed {
+            Ok(listed) => Ok(self.hosted_sessions(listed)),
+            Err(_) if daemon_control_is_unavailable(&self.layout) => Ok(Vec::new()),
+            Err(err) => Err(format!("{}: {err}", self.layout.daemon_name())),
         }
     }
 
-    fn list_one_daemon_with_selectors(&self, selectors: &[String]) -> Result<Vec<SessionInfo>, String> {
+    fn hosted_sessions(&self, listed: http_uds::SessionListResponse) -> Vec<SessionInfo> {
+        let info = |result: cleat_protocol::protocol::InspectResult| {
+            let status = if has_controller_attachment(&result.attachments) { SessionStatus::Attached } else { SessionStatus::Detached };
+            let directory = Some(self.layout.session_dir(&result.session.id));
+            SessionInfo { directory, ..session_info_from_inspect(result, status) }
+        };
+        listed.sessions.into_iter().map(info).collect()
+    }
+
+    fn list_one_daemon(&self) -> Result<Vec<SessionInfo>, String> {
         if !self.layout.sessions_dir().is_dir() {
             return Ok(vec![]);
         }
-        let dead = || self.layout.daemon_name().contains('@') && !is_session_daemon_alive(self.layout.root(), self.layout.daemon_name());
-        // A generation can die between this liveness read and the one inside
-        // `ensure_daemon_started`; a daemon that is mid-death is dead, not an error.
-        let started = if dead() { Err(String::new()) } else { crate::session::ensure_daemon_started(&self.layout) };
-        if let Err(err) = started {
-            if !dead() {
-                return Err(err);
+        if daemon_control_is_unavailable(&self.layout) {
+            if let Some(sessions) = sweep_dead_daemon_sessions(&self.layout)? {
+                return Ok(sessions);
             }
-            let mut sessions = sweep_dead_daemon_sessions(&self.layout, "daemon generation is dead; session is recreatable".into())?;
-            sessions.retain(|session| session_matches_selectors(session, selectors));
-            return Ok(sessions);
+            // An older process still runs without a newer one in front of it.
+            crate::session::ensure_daemon_started(&self.layout)?;
         }
-
-        match self.http_json_daemon::<_, http_uds::SessionListResponse>(Method::GET, "/sessions", &()) {
-            Ok(result) => {
-                let mut sessions = Vec::new();
-                for result in result.sessions {
-                    let status =
-                        if has_controller_attachment(&result.attachments) { SessionStatus::Attached } else { SessionStatus::Detached };
-                    let directory = Some(self.layout.session_dir(&result.session.id));
-                    let info = SessionInfo {
-                        id: result.session.id,
-                        vt_engine: parse_vt_engine_kind(&result.session.vt_engine),
-                        vt_engine_status: result.session.vt_engine_status,
-                        functional_vt_available: result.session.functional_vt_available,
-                        cwd: result.session.cwd,
-                        cmd: result.session.cmd,
-                        argv: result.session.argv,
-                        tags: result.session.tags,
-                        status,
-                        screen_activity: result.screen_activity,
-                        stable_since: result.stable_since,
-                        last_output_at: result.last_output_at,
-                        controller: controller_identity(&result.attachments),
-                        conpty: result.session.conpty,
-                        error: None,
-                        directory,
-                    };
-                    if session_matches_selectors(&info, selectors) {
-                        sessions.push(info);
-                    }
-                }
-                Ok(sessions)
-            }
-            Err(err) => {
-                if daemon_control_is_unavailable(&self.layout) {
-                    sweep_dead_daemon_sessions(&self.layout, err)
-                        .map(|sessions| sessions.into_iter().filter(|session| session_matches_selectors(session, selectors)).collect())
-                } else {
-                    Err(err)
-                }
+        // Read before the list is asked for: a session created since is not
+        // taken for one that no process has.
+        // The import empties numbered directories into the root, so in this
+        // order a recording on its way is seen in one of them.
+        let mut found = std::collections::BTreeMap::new();
+        for numbered in crate::numbered_layout::not_absorbed(&self.layout) {
+            for (id, path) in recordings(&numbered).unwrap_or_default() {
+                found.entry(id).or_insert(path);
             }
         }
+        found.extend(recordings(&self.layout)?);
+        // Sessions only move into the daemon, so it is asked last: one that
+        // moves meanwhile is in both lists, never in neither.
+        let mut beside = Vec::new();
+        for numbered in self.numbered_beside() {
+            beside.extend(numbered.list_numbered()?);
+        }
+        let mut sessions = self.list_hosted()?;
+        let mut hosted: std::collections::HashSet<_> = sessions.iter().map(|session| session.id.clone()).collect();
+        sessions.extend(beside.into_iter().filter(|session| hosted.insert(session.id.clone())));
+        // A session that ended is over. One whose process died under it is
+        // reported as lost.
+        let lost = found.into_iter().map(|(id, path)| {
+            // It may have been moved into the root since.
+            let path = if path.is_dir() { path } else { self.layout.session_dir(&id) };
+            (id, path)
+        });
+        let lost = lost.filter(|(id, path)| {
+            !hosted.contains(id) && crate::recreate::session_is_recreatable(path) && !crate::numbered_layout::has_ended(path)
+        });
+        sessions.extend(lost.map(|(id, path)| lost_session(id, path)));
+        Ok(sessions)
     }
 
     /// Request termination through the daemon without waiting or local cleanup.
@@ -931,31 +677,30 @@ impl SessionService {
     }
 
     pub fn kill_with_purge(&self, id: &str, purge: bool) -> Result<(), String> {
-        #[cfg(unix)]
-        if crate::embedded_transfer::held_elsewhere(&self.layout.session_dir(id)) {
-            return Err(format!("session {id} is hosted-elsewhere; its holder owns its lifetime"));
-        }
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
-        if self.layout.socket_path().exists()
-            && self.http_no_content(id, Method::DELETE, &format!("/sessions/{}", crate::session_name::path_segment(id)), &()).is_ok()
-        {
-            self.wait_for_session_shutdown(id)?;
+        self.require_session(id)?;
+        if crate::session::connect_daemon(&self.layout).is_ok() {
+            let path = format!("/sessions/{}", crate::session_name::path_segment(id));
+            let response = self.http_request(id, Method::DELETE, &path, &())?;
+            match response.status {
+                StatusCode::NO_CONTENT => self.wait_for_session_shutdown(id)?,
+                // What a dead session left behind.
+                StatusCode::NOT_FOUND if self.layout.session_dir(id).exists() => {}
+                _ => return Err(http_error_message(response)),
+            }
             // The daemon owns normal exit cleanup. Never remove metadata or
             // recordings merely because termination was requested.
-            if !purge || !self.layout.session_dir(id).exists() {
+            if response.status == StatusCode::NO_CONTENT && !purge {
                 return Ok(());
             }
+        } else if sweep_dead_daemon_sessions(&self.layout)?.is_none() {
+            return Err(format!("session {id} is with a process that nothing leads to; run cleat list, then try again"));
         }
-        if daemon_control_is_unavailable(&self.layout) {
-            let _ = sweep_dead_daemon_sessions(&self.layout, "daemon control socket is unavailable".to_string())?;
-            if purge && self.layout.session_dir(id).exists() {
-                return self.layout.remove_session(id);
-            }
-            return Ok(());
+        let directory = self.layout.session_dir(id);
+        #[cfg(unix)]
+        if crate::embedded_transfer::held_elsewhere(&directory) {
+            return Err(format!("session {id} is hosted-elsewhere; its holder owns its lifetime"));
         }
-        if purge || !crate::recreate::session_is_recreatable(&self.layout.session_dir(id)) {
+        if purge || !crate::recreate::session_is_recreatable(&directory) {
             self.layout.remove_session(id)
         } else {
             self.remove_volatile_session_files(id);
@@ -969,15 +714,14 @@ impl SessionService {
         let deadline = Instant::now() + crate::session::SESSION_TERMINATION_GRACE + Duration::from_secs(1);
         loop {
             // Shutdown polling must never auto-start the daemon it is waiting on.
-            if !self.layout.session_dir(id).exists()
-                || self
-                    .http_json::<_, cleat_protocol::protocol::InspectResult>(
-                        id,
-                        Method::GET,
-                        &format!("/sessions/{}", crate::session_name::path_segment(id)),
-                        &(),
-                    )
-                    .is_err()
+            if self
+                .http_json::<_, cleat_protocol::protocol::InspectResult>(
+                    id,
+                    Method::GET,
+                    &format!("/sessions/{}", crate::session_name::path_segment(id)),
+                    &(),
+                )
+                .is_err()
             {
                 return Ok(());
             }
@@ -993,18 +737,13 @@ impl SessionService {
     }
 
     pub fn detach(&self, id: &str) -> Result<(), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
 
         self.http_no_content(id, Method::POST, &format!("/sessions/{}/detach", crate::session_name::path_segment(id)), &())
     }
 
     pub fn capture(&self, id: &str) -> Result<String, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
-        crate::session::ensure_daemon_started(&self.layout)?;
+        self.require_session(id)?;
 
         let response: http_uds::ScreenResponse =
             self.http_json(id, Method::GET, &format!("/sessions/{}/screen", crate::session_name::path_segment(id)), &())?;
@@ -1104,9 +843,7 @@ impl SessionService {
     }
 
     pub fn send_keys(&self, id: &str, bytes: &[u8]) -> Result<(), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
 
         self.http_no_content(
             id,
@@ -1117,9 +854,7 @@ impl SessionService {
     }
 
     pub fn send_keys_with_mark(&self, id: &str, bytes: &[u8], marker_name: &str) -> Result<u64, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::MarkResponse = self.http_json(
             id,
             Method::POST,
@@ -1156,18 +891,14 @@ impl SessionService {
 
     #[cfg(all(test, unix))]
     pub(crate) fn send_input(&self, id: &str, input: &http_uds::InputRequest) -> Result<(), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
 
         self.http_no_content(id, Method::POST, &format!("/sessions/{}/input", crate::session_name::path_segment(id)), input)
     }
 
     #[cfg(all(test, unix))]
     pub(crate) fn send_paste_with_mark(&self, id: &str, text: &str, marker_name: &str) -> Result<u64, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
 
         let response: http_uds::MarkResponse = self.http_json(
             id,
@@ -1190,9 +921,7 @@ impl SessionService {
         let info = if no_create {
             let id = name.ok_or_else(|| "attach --no-create requires a session id".to_string())?;
             crate::session_name::validate_session_name(&id)?;
-            if !self.layout.session_dir(&id).exists() {
-                return Err(format!("missing session {id}"));
-            }
+            self.require_session(&id)?;
             // inspect() may auto-start a daemon. An existing-only attachment
             // must neither start a replacement nor clean up retained state on
             // a connection, permission, protocol or session lookup failure.
@@ -1254,9 +983,7 @@ impl SessionService {
     }
 
     pub fn watch(&self, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let vt_engine = self.inspect(id)?.session.vt_engine;
         if vt_engine == VtEngineKind::Passthrough.as_str() {
             watch_foreground(&self.layout, id, identity)
@@ -1269,9 +996,7 @@ impl SessionService {
         &self,
         id: &str,
     ) -> Result<(cleat_protocol::packet::PacketClient<SessionStream>, cleat_protocol::packet::DirectorySnapshot), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         self.connect_directory(&[]).and_then(|(client, directory)| {
             if directory.sessions.iter().any(|entry| entry.session_id == id) {
                 Ok((client, directory))
@@ -1336,49 +1061,21 @@ impl SessionService {
     > {
         crate::session::ensure_daemon_started(&self.layout)?;
 
-        let socket_path = self.layout.socket_path();
-        let mut stream = connect_session_socket(&socket_path)?;
         let output_context = crate::output_admission::client_header()?;
-        let body = serde_json::to_vec(&http_uds::PacketSubscribeRequest {
-            recognizer_roles,
-            program_status,
-            selectors: selectors.to_vec(),
-            screen_activity_stable_ms,
-            virtual_placements: false,
-            views: false,
-        })
-        .map_err(|err| format!("serialize packet subscription request: {err}"))?;
-        write!(
-            stream,
-            "POST /connect HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-packet/1\r\nx-cleat-output-context: {output_context}\r\n\r\n",
-            body.len()
+        let (stream, directory) = crate::daemon_connection::connect_command_line(
+            || connect_session_socket(&self.layout),
+            &cleat_protocol::packet::PacketSubscribeRequest {
+                recognizer_roles,
+                program_status,
+                selectors: selectors.to_vec(),
+                screen_activity_stable_ms,
+                virtual_placements: false,
+                views: false,
+            },
+            &output_context,
         )
-        .map_err(|err| format!("write packet upgrade request: {err}"))?;
-        stream.write_all(&body).map_err(|err| format!("write packet subscription request: {err}"))?;
-        let response = http_uds::read_response_head(&mut stream).map_err(|err| format!("read packet upgrade response: {err}"))?;
-        if response.status != StatusCode::SWITCHING_PROTOCOLS {
-            return Err(http_uds::upgrade_error(&mut stream, response.status));
-        }
-        let _ = response.write_output_warning(&mut std::io::stderr());
-
+        .map_err(HandshakeError::into_reason)?;
         let mut client = cleat_protocol::packet::PacketClient::new(stream);
-        let hello = client.read_frame().map_err(|err| format!("read packet hello: {err}"))?;
-        if hello.channel != cleat_protocol::packet::CHANNEL_CONTROL || hello.msg_type != cleat_protocol::packet::MSG_CONTROL_HELLO {
-            return Err("packet stream did not start with control hello".to_string());
-        }
-        let hello = hello.decode::<cleat_protocol::packet::ControlHello>().map_err(|err| format!("decode packet hello: {err}"))?;
-        if !hello.compatible_with_current() {
-            return Err(format!("unsupported packet protocol version {}", hello.version));
-        }
-
-        let directory = client.read_frame().map_err(|err| format!("read packet directory: {err}"))?;
-        if directory.channel != cleat_protocol::packet::CHANNEL_CONTROL
-            || directory.msg_type != cleat_protocol::packet::MSG_CONTROL_DIRECTORY_SNAPSHOT
-        {
-            return Err("packet stream did not send a directory snapshot after hello".to_string());
-        }
-        let directory =
-            directory.decode::<cleat_protocol::packet::DirectorySnapshot>().map_err(|err| format!("decode packet directory: {err}"))?;
         let activity = if screen_activity_stable_ms.is_some() {
             let frame = client.read_frame().map_err(|err| format!("read packet activity snapshot: {err}"))?;
             if frame.channel != cleat_protocol::packet::CHANNEL_CONTROL
@@ -1411,17 +1108,12 @@ impl SessionService {
     }
 
     pub fn inspect(&self, id: &str) -> Result<cleat_protocol::protocol::InspectResult, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
-        crate::session::ensure_daemon_started(&self.layout)?;
+        self.require_session(id)?;
         self.http_json(id, Method::GET, &format!("/sessions/{}", crate::session_name::path_segment(id)), &())
     }
 
     pub fn update_tags(&self, id: &str, add: Vec<String>, remove: Vec<String>) -> Result<Vec<String>, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::TagResponse = self.http_json(
             id,
             Method::POST,
@@ -1433,9 +1125,7 @@ impl SessionService {
 
     /// Attach or replace the session's recognizer live; returns the new tags.
     pub fn set_recognizer(&self, id: &str, recognizer: &str) -> Result<Vec<String>, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::TagResponse = self.http_json(
             id,
             Method::POST,
@@ -1446,9 +1136,7 @@ impl SessionService {
     }
 
     pub fn signal(&self, id: &str, signal: i32, target: crate::protocol::SignalTarget) -> Result<(), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         self.http_no_content(
             id,
             Method::POST,
@@ -1466,9 +1154,7 @@ impl SessionService {
     }
 
     fn mark_impl(&self, id: &str, name: Option<&str>) -> Result<u64, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::MarkResponse = self.http_json(
             id,
             Method::POST,
@@ -1479,9 +1165,7 @@ impl SessionService {
     }
 
     pub fn resolve_marker(&self, id: &str, name: &str) -> Result<u64, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::MarkResponse = self.http_json(
             id,
             Method::POST,
@@ -1492,9 +1176,7 @@ impl SessionService {
     }
 
     pub fn resolve_next_marker_after(&self, id: &str, after: u64) -> Result<Option<u64>, String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::ResolveNextMarkerResponse = self.http_json(
             id,
             Method::POST,
@@ -1505,9 +1187,7 @@ impl SessionService {
     }
 
     pub fn record(&self, id: &str, enable: bool) -> Result<(), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         self.http_no_content(
             id,
             Method::POST,
@@ -1531,9 +1211,7 @@ impl SessionService {
         conditions: Vec<crate::protocol::WaitCondition>,
         timeout_ms: u64,
     ) -> Result<(crate::protocol::WaitStatus, u64, Option<serde_json::Value>), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let conditions = conditions.into_iter().map(wait_condition_to_http).collect();
         let response: http_uds::WaitResultResponse = self.http_json_with_read_timeout(
             id,
@@ -1550,9 +1228,7 @@ impl SessionService {
     }
 
     pub fn expect(&self, id: &str, text: &str, since_offset: u64, timeout_ms: u64) -> Result<(crate::protocol::WaitStatus, u64), String> {
-        if !self.layout.session_dir(id).exists() {
-            return Err(format!("missing session {id}"));
-        }
+        self.require_session(id)?;
         let response: http_uds::WaitResultResponse = self.http_json_with_read_timeout(
             id,
             Method::POST,
@@ -1563,16 +1239,14 @@ impl SessionService {
         Ok((wait_status_from_http(response.status), response.elapsed_ms))
     }
 
-    pub fn serve(&self) -> Result<(), String> {
-        run_session_daemon(self.layout.root(), self.layout.daemon_name())
+    /// Serve in this process. With `replace`, take over from one that serves.
+    pub fn serve(&self, replace: bool) -> Result<(), String> {
+        run_session_daemon(self.layout.root(), self.layout.daemon_name(), replace)
     }
 
     fn http_json<T: serde::Serialize, R: DeserializeOwned>(&self, id: &str, method: Method, path: &str, body: &T) -> Result<R, String> {
         let response = self.http_request(id, method.clone(), path, body)?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        json_body(response)
     }
 
     fn http_json_with_read_timeout<T: serde::Serialize, R: DeserializeOwned>(
@@ -1584,10 +1258,7 @@ impl SessionService {
         read_timeout: Duration,
     ) -> Result<R, String> {
         let response = self.http_request_with_read_timeout(id, method, path, body, Some(read_timeout))?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        json_body(response)
     }
 
     fn http_no_content<T: serde::Serialize>(&self, id: &str, method: Method, path: &str, body: &T) -> Result<(), String> {
@@ -1605,68 +1276,104 @@ impl SessionService {
 
     fn http_json_daemon<T: serde::Serialize, R: DeserializeOwned>(&self, method: Method, path: &str, body: &T) -> Result<R, String> {
         let response = self.http_request_with_read_timeout("", method, path, body, None)?;
-        if response.status != StatusCode::OK {
-            return Err(http_error_message(response));
-        }
-        serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        json_body(response)
     }
 
     fn http_request_with_read_timeout<T: serde::Serialize>(
         &self,
-        _id: &str,
+        id: &str,
         method: Method,
         path: &str,
         body: &T,
         read_timeout: Option<Duration>,
     ) -> Result<http_uds::HttpResponse, String> {
-        let socket_path = self.layout.socket_path();
-        let mut stream = connect_session_socket(&socket_path)?;
-        if let Some(timeout) = read_timeout {
-            set_stream_read_timeout(&stream, Some(timeout))?;
-        }
         let body = if method == Method::GET || method == Method::DELETE {
             Vec::new()
         } else {
             serde_json::to_vec(body).map_err(|err| format!("serialize HTTP request: {err}"))?
         };
-        http_uds::write_request_with_epoch(&mut stream, method, path, &body, self.hosting_epoch)
-            .map_err(|err| format!("write HTTP request: {err}"))?;
-        http_uds::read_response(&mut stream).map_err(|err| format!("read HTTP response: {err}"))
+        crate::session::ask_newest(|| {
+            let mut stream = match crate::session::connect_daemon(&self.layout) {
+                Err(err) if !id.is_empty() && crate::session::is_unavailable(&err) => {
+                    return Err(format!("missing session {id}: no process serves daemon {}", self.layout.daemon_name()));
+                }
+                connected => connected.map_err(|err| format!("connect {}: {err}", self.layout.socket_path().display()))?,
+            };
+            if let Some(timeout) = read_timeout {
+                set_stream_read_timeout(&stream, Some(timeout))?;
+            }
+            http_uds::write_request_with_epoch(&mut stream, method.clone(), path, &body, self.hosting_epoch)
+                .map_err(|err| format!("write HTTP request: {err}"))?;
+            http_uds::read_response(&mut stream).map_err(|err| format!("read HTTP response: {err}"))
+        })
     }
+}
+
+/// The body of a successful answer, or the error of any other.
+fn json_body<R: DeserializeOwned>(response: http_uds::HttpResponse) -> Result<R, String> {
+    if response.status != StatusCode::OK {
+        return Err(http_error_message(response));
+    }
+    serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
 }
 
 fn session_matches_selectors(session: &SessionInfo, selectors: &[String]) -> bool {
     selectors.iter().all(|selector| session.tags.contains(selector))
 }
 
-fn session_socket_is_stale(socket_path: &Path) -> bool {
-    try_connect_session_stream(socket_path).is_err()
+/// Every daemon on `root` by its one name.
+fn daemon_names(root: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(root).map_err(|err| format!("read runtime root {}: {err}", root.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("read runtime entry: {err}"))?;
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        // A leading dot marks the daemons' lock files and unfinished imports.
+        if name.starts_with('.') {
+            continue;
+        }
+        if RuntimeLayout::new(root.to_path_buf()).with_daemon(name.clone()).is_ok_and(|layout| layout.sessions_dir().is_dir()) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 fn daemon_control_is_unavailable(layout: &RuntimeLayout) -> bool {
-    if !is_session_daemon_alive(layout.root(), layout.daemon_name()) {
-        return true;
-    }
-    if !layout.socket_path().exists() {
-        return !layout.daemon_pid_path().exists();
-    }
-    session_socket_is_stale(&layout.socket_path())
+    try_connect_session_stream(&layout.socket_path()).is_err_and(|err| crate::session::is_unavailable(&err))
 }
 
-fn sweep_dead_daemon_sessions(layout: &RuntimeLayout, err: String) -> Result<Vec<SessionInfo>, String> {
-    let mut sessions = Vec::new();
-    let entries = std::fs::read_dir(layout.sessions_dir()).map_err(|read_err| {
-        format!("read daemon sessions directory {} after inspect failure ({err}): {read_err}", layout.sessions_dir().display())
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|read_err| format!("read daemon session entry: {read_err}"))?;
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
+/// Every session directory that holds a recording, by id.
+fn recordings(layout: &RuntimeLayout) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let mut found = session_directories(layout)?;
+    found.retain(|(_, path)| crate::recreate::session_is_recreatable(path));
+    Ok(found)
+}
+
+fn session_directories(layout: &RuntimeLayout) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let failed = |err| format!("read daemon sessions directory {}: {err}", layout.sessions_dir().display());
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(layout.sessions_dir()).map_err(failed)? {
+        let path = entry.map_err(failed)?.path();
+        let id = path.file_name().and_then(|name| name.to_str()).and_then(crate::session_name::name_from_directory);
+        if let Some(id) = id.filter(|_| path.is_dir()) {
+            found.push((id, path));
         }
-        let Some(id) = path.file_name().and_then(|name| name.to_str()).and_then(crate::session_name::name_from_directory) else {
-            continue;
-        };
+    }
+    Ok(found)
+}
+
+/// Clean up after a daemon none of whose processes run, and list the sessions
+/// they died under. `None` when one does run after all.
+fn sweep_dead_daemon_sessions(layout: &RuntimeLayout) -> Result<Option<Vec<SessionInfo>>, String> {
+    // No process of this daemon can start while its leftovers are removed.
+    let _takeover = layout.lock_takeover()?;
+    if !daemon_control_is_unavailable(layout) || crate::session::has_process(layout) {
+        return Ok(None);
+    }
+    let mut sessions = Vec::new();
+    for (id, path) in session_directories(layout)? {
         #[cfg(unix)]
         if crate::embedded_transfer::held_elsewhere(&path) {
             continue;
@@ -1676,30 +1383,35 @@ fn sweep_dead_daemon_sessions(layout: &RuntimeLayout, err: String) -> Result<Vec
             continue;
         }
         let _ = std::fs::remove_file(layout.foreground_path(&id));
-        sessions.push(SessionInfo {
-            id,
-            vt_engine: crate::vt::default_vt_engine_kind(),
-            vt_engine_status: String::new(),
-            functional_vt_available: false,
-            cwd: None,
-            cmd: None,
-            argv: None,
-            tags: Vec::new(),
-            status: SessionStatus::Detached,
-            screen_activity: cleat_protocol::screen_activity::ScreenActivity::Stable,
-            stable_since: None,
-            last_output_at: None,
-            controller: None,
-            conpty: None,
-            error: Some(err.clone()),
-            directory: Some(path),
-        });
+        if !crate::numbered_layout::has_ended(&path) {
+            sessions.push(lost_session(id, path));
+        }
     }
     remove_stale_daemon_file(layout.socket_path(), "socket")?;
-    if layout.generation().is_none() {
-        remove_stale_daemon_file(layout.daemon_pid_path(), "pid")?;
+    remove_stale_daemon_file(layout.daemon_pid_path(), "pid")?;
+    Ok(Some(sessions))
+}
+
+/// A recording whose session no process has.
+fn lost_session(id: String, directory: std::path::PathBuf) -> SessionInfo {
+    SessionInfo {
+        id,
+        vt_engine: crate::vt::default_vt_engine_kind(),
+        vt_engine_status: String::new(),
+        functional_vt_available: false,
+        cwd: None,
+        cmd: None,
+        argv: None,
+        tags: Vec::new(),
+        status: SessionStatus::Detached,
+        screen_activity: cleat_protocol::screen_activity::ScreenActivity::Stable,
+        stable_since: None,
+        last_output_at: None,
+        controller: None,
+        conpty: None,
+        error: Some("the process that hosted it is gone; session is recreatable".into()),
+        directory: Some(directory),
     }
-    Ok(sessions)
 }
 
 fn remove_stale_daemon_file(path: std::path::PathBuf, label: &str) -> Result<(), String> {
@@ -1824,25 +1536,15 @@ fn http_error_message(response: http_uds::HttpResponse) -> String {
     format!("HTTP request returned {}", response.status)
 }
 
-fn connect_session_socket(socket_path: &Path) -> Result<SessionStream, String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match try_connect_session_stream(socket_path) {
-            Ok(stream) => return Ok(stream),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound && Instant::now() < deadline => {
-                // Socket not yet created — daemon may still be starting up.
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => return Err(format!("connect {}: {err}", socket_path.display())),
-        }
-    }
+fn connect_session_socket(layout: &RuntimeLayout) -> Result<SessionStream, String> {
+    crate::session::connect_daemon(layout).map_err(|err| format!("connect {}: {err}", layout.socket_path().display()))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use std::{
         fs,
-        os::unix::net::UnixListener,
+        os::unix::net::{UnixListener, UnixStream},
         path::Path,
         process::Command,
         sync::mpsc,
@@ -1864,6 +1566,23 @@ mod tests {
         let session_dir = layout.session_dir(id);
         fs::create_dir_all(&session_dir).expect("create session dir");
         session_dir
+    }
+
+    /// Whether the peer connected only to see that something listens.
+    fn is_probe(stream: &UnixStream) -> bool {
+        use std::os::fd::AsRawFd;
+        let mut byte = 0u8;
+        // SAFETY: the one byte written to is live for the call.
+        (unsafe { libc::recv(stream.as_raw_fd(), (&raw mut byte).cast(), 1, libc::MSG_PEEK) }) == 0
+    }
+
+    fn accept_request(listener: &UnixListener) -> UnixStream {
+        loop {
+            let (stream, _) = listener.accept().expect("accept connection");
+            if !is_probe(&stream) {
+                return stream;
+            }
+        }
     }
 
     #[test]
@@ -1989,7 +1708,7 @@ mod tests {
         let reader = thread::spawn(move || {
             use std::io::Write;
 
-            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut stream = accept_request(&listener);
             let request = read_http_request_for_test(&mut stream);
             tx.send(request).expect("send request");
             stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("write response");
@@ -2031,6 +1750,9 @@ mod tests {
                     }
                     Err(err) => panic!("accept: {err}"),
                 };
+                if is_probe(&stream) {
+                    continue;
+                }
                 let request = read_http_request_for_test(&mut stream);
                 if request.starts_with("DELETE ") {
                     http_uds::write_no_content(&mut stream).unwrap();
@@ -2063,7 +1785,7 @@ mod tests {
     }
 
     #[test]
-    fn list_starts_dead_daemon_without_sweeping_retained_sessions() {
+    fn listing_a_dead_daemon_starts_nothing_and_keeps_recordings() {
         let temp = tempfile::tempdir().expect("tempdir");
         let layout = RuntimeLayout::new(temp.path().to_path_buf());
         let kept_dir = create_test_session_dir(temp.path(), "kept");
@@ -2075,13 +1797,11 @@ mod tests {
         let service = SessionService::new(layout.clone());
         let sessions = service.list_all_with_selectors(&[]).expect("list all");
 
-        assert!(sessions.is_empty(), "new daemon has no live sessions");
-        assert!(kept_dir.exists(), "recreatable session should be preserved");
+        assert_eq!(sessions.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), ["kept"]);
+        assert!(sessions[0].error.as_deref().is_some_and(|error| error.contains("recreatable")), "{sessions:?}");
         assert!(kept_dir.join(crate::recording::CAST_FILE_NAME).exists(), "recording should remain");
-        assert!(layout.foreground_path("kept").exists(), "list should not mutate retained session state");
-        assert!(discarded_dir.exists(), "list should not remove retained session state");
-        assert_ne!(fs::read_to_string(layout.daemon_pid_path()).expect("read daemon pid"), "999999999");
-        crate::platform::daemon::terminate_session_daemon_if_expected(temp.path(), crate::runtime::DEFAULT_DAEMON_NAME);
+        assert!(!discarded_dir.exists(), "a session without a recording has nothing to return to");
+        assert!(!layout.daemon_pid_path().exists() && !layout.socket_path().exists(), "no daemon runs");
     }
 
     #[test]
@@ -2105,28 +1825,94 @@ mod tests {
 
         let listener = UnixListener::bind(layout.socket_path()).expect("bind socket");
         let reader = thread::spawn(move || {
-            for index in 0..3 {
-                use std::io::Write;
+            use std::io::Write;
 
-                let (mut stream, _) = listener.accept().expect("accept connection");
-                if index == 1 {
-                    let _request = read_http_request_for_test(&mut stream);
-                    stream
-                        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops")
-                        .expect("write error response");
-                }
-            }
+            let mut stream = accept_request(&listener);
+            let _request = read_http_request_for_test(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops")
+                .expect("write error response");
+            listener
         });
 
         let service = SessionService::new(layout.clone());
         let err = service.list_all_with_selectors(&[]).expect_err("live daemon HTTP error should propagate");
 
-        reader.join().expect("join reader");
+        let _listener = reader.join().expect("join reader");
         assert!(err.contains("500 Internal Server Error"), "{err}");
         assert!(kept_dir.exists(), "recreatable session should remain");
         assert!(discarded_dir.exists(), "non-recreatable live session should not be swept");
         assert!(layout.socket_path().exists(), "daemon socket should remain reachable");
         assert!(layout.daemon_pid_path().exists(), "daemon pid should remain");
+    }
+
+    /// A daemon, and beside it a process that a host started when it went back
+    /// to the previous release, with a recorded session in its directory.
+    fn daemon_with_a_numbered_process(root: &Path) -> (RuntimeLayout, UnixListener, UnixListener) {
+        let layout = RuntimeLayout::new(root.to_path_buf());
+        layout.ensure_daemon_dirs().unwrap();
+        let session = root.join("default@1/sessions/crew");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join(crate::recording::CAST_FILE_NAME), "{\"version\":3}\n").unwrap();
+        let daemon = UnixListener::bind(layout.socket_path()).unwrap();
+        (layout, daemon, UnixListener::bind(root.join("default@1/socket")).unwrap())
+    }
+
+    fn inspected(id: &str) -> cleat_protocol::protocol::InspectResult {
+        serde_json::from_value(serde_json::json!({
+            "session": { "id": id, "state": "running", "vt_engine": "passthrough" },
+            "terminal": { "cols": 80, "rows": 24 },
+            "process": { "leader_pid": 1, "foreground_pgid": null },
+            "attachments": [],
+            "recording": { "active": true, "bytes_written": 0, "markers": {} },
+        }))
+        .unwrap()
+    }
+
+    /// Answer every list with the ids `hosted` gives at that moment.
+    fn answer_lists(listener: UnixListener, hosted: impl Fn() -> Vec<&'static str> + Send + 'static) {
+        thread::spawn(move || loop {
+            let mut stream = accept_request(&listener);
+            let request = read_http_request_for_test(&mut stream);
+            let _ = if request.starts_with("GET /sessions ") {
+                let sessions = hosted().into_iter().map(inspected).collect();
+                http_uds::write_json(&mut stream, http::StatusCode::OK, &http_uds::SessionListResponse { sessions })
+            } else {
+                http_uds::write_json(&mut stream, http::StatusCode::OK, &serde_json::json!({ "drain_state": "serving" }))
+            };
+        });
+    }
+
+    // It runs, and does not say what it has. That is not the end of its session.
+    #[test]
+    fn a_list_fails_when_a_numbered_process_does_not_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let (layout, daemon, numbered) = daemon_with_a_numbered_process(temp.path());
+        answer_lists(daemon, Vec::new);
+        thread::spawn(move || numbered.incoming().for_each(drop));
+        let listed = SessionService::new(layout).list();
+        assert!(listed.is_err(), "{listed:?}");
+    }
+
+    // The next update moves its session into the daemon. Here that happens as
+    // soon as either of the two has been asked.
+    #[test]
+    fn a_list_has_a_session_that_leaves_a_numbered_process_meanwhile() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering::SeqCst},
+            Arc,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let (layout, daemon, numbered) = daemon_with_a_numbered_process(temp.path());
+        let moved = Arc::new(AtomicBool::new(false));
+        let has = |here_once_moved: bool| {
+            let moved = Arc::clone(&moved);
+            move || if moved.swap(true, SeqCst) == here_once_moved { vec!["crew"] } else { Vec::new() }
+        };
+        answer_lists(daemon, has(true));
+        answer_lists(numbered, has(false));
+        let listed = SessionService::new(layout).list().unwrap();
+        assert_eq!(listed.iter().map(|session| (session.id.as_str(), &session.error)).collect::<Vec<_>>(), [("crew", &None)]);
     }
 
     #[test]
@@ -2225,5 +2011,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "server_drain_tests.rs"]
-mod drain_tests;
+#[path = "server_handover_tests.rs"]
+mod handover_tests;

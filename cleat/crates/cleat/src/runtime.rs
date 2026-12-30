@@ -8,11 +8,13 @@ use uuid::Uuid;
 
 const SESSION_ROOT_DIR: &str = "cleat";
 const SESSIONS_DIR: &str = "sessions";
+const PROCESS_SOCKET_PREFIX: &str = "s.";
 pub const RUNTIME_DIR_ENV: &str = "CLEAT_RUNTIME_DIR";
 pub const AMBIENT_DAEMON_ENV: &str = "CLEAT_DAEMON";
 pub const AMBIENT_SESSION_ENV: &str = "CLEAT_SESSION";
-pub const OUTPUT_DAEMON_ENV: &str = "CLEAT_OUTPUT_DAEMON";
-pub const AMBIENT_COORDINATE_ENV_NAMES: [&str; 4] = [RUNTIME_DIR_ENV, AMBIENT_DAEMON_ENV, AMBIENT_SESSION_ENV, OUTPUT_DAEMON_ENV];
+/// Coordinates a session's program never inherits from outside. The last is the
+/// previous release's, which carried a process number.
+pub const AMBIENT_COORDINATE_ENV_NAMES: [&str; 4] = [RUNTIME_DIR_ENV, AMBIENT_DAEMON_ENV, AMBIENT_SESSION_ENV, "CLEAT_OUTPUT_DAEMON"];
 pub const DEFAULT_DAEMON_NAME: &str = "default";
 pub const DEFAULT_TERMINAL_COLS: u16 = 80;
 pub const DEFAULT_TERMINAL_ROWS: u16 = 24;
@@ -141,7 +143,6 @@ pub struct RuntimeLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmbientSessionCoordinates {
-    output_daemon: String,
     runtime_root: PathBuf,
     daemon_name: String,
     session_id: String,
@@ -149,7 +150,6 @@ pub struct AmbientSessionCoordinates {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DaemonCoordinates {
-    pub generation: Option<u64>,
     pub alive: bool,
     pub drain_state: String,
     pub build: Option<cleat_protocol::build_info::BuildInfo>,
@@ -166,33 +166,31 @@ impl AmbientSessionCoordinates {
         &self.daemon_name
     }
 
-    pub fn output_daemon_name(&self) -> &str {
-        &self.output_daemon
-    }
-
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
 
-    pub fn child_environment(&self) -> [(&'static str, &std::ffi::OsStr); 4] {
+    pub fn child_environment(&self) -> [(&'static str, &std::ffi::OsStr); 3] {
         [
             (RUNTIME_DIR_ENV, self.runtime_root.as_os_str()),
             (AMBIENT_DAEMON_ENV, std::ffi::OsStr::new(&self.daemon_name)),
             (AMBIENT_SESSION_ENV, std::ffi::OsStr::new(&self.session_id)),
-            (OUTPUT_DAEMON_ENV, std::ffi::OsStr::new(&self.output_daemon)),
         ]
     }
 }
 
+/// The daemon the environment names, or the default. A value from before one
+/// name per daemon may carry a process number, which says nothing now.
+pub(crate) fn ambient_daemon_name(value: Option<String>) -> String {
+    let mut name = value.unwrap_or_else(|| DEFAULT_DAEMON_NAME.to_owned());
+    name.truncate(name.find('@').unwrap_or(name.len()));
+    name
+}
+
 pub fn ambient_session_coordinates() -> Result<Option<AmbientSessionCoordinates>, String> {
     let Some(id) = std::env::var(AMBIENT_SESSION_ENV).ok().filter(|id| !id.is_empty()) else { return Ok(None) };
-    let daemon = std::env::var(AMBIENT_DAEMON_ENV).unwrap_or_else(|_| DEFAULT_DAEMON_NAME.to_owned());
-    let mut coordinates = RuntimeLayout::discover()?.with_daemon(daemon)?.session_coordinates(&id)?;
-    if let Ok(physical) = std::env::var(OUTPUT_DAEMON_ENV) {
-        validate_daemon_name(&physical)?;
-        coordinates.output_daemon = physical;
-    }
-    Ok(Some(coordinates))
+    let daemon = ambient_daemon_name(std::env::var(AMBIENT_DAEMON_ENV).ok());
+    RuntimeLayout::discover()?.with_daemon(daemon)?.session_coordinates(&id).map(Some)
 }
 
 impl RuntimeLayout {
@@ -213,6 +211,11 @@ impl RuntimeLayout {
         Ok(self)
     }
 
+    /// The layout of one directory of the import, whose name no daemon can have.
+    pub(crate) fn numbered(&self, name: String) -> Self {
+        Self { root: self.root.clone(), daemon_name: name }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -227,207 +230,39 @@ impl RuntimeLayout {
         } else {
             env::current_dir().map_err(|err| format!("resolve relative runtime root {}: {err}", self.root.display()))?.join(&self.root)
         };
-        Ok(AmbientSessionCoordinates {
-            output_daemon: self.resolved()?.daemon_name,
-            runtime_root,
-            daemon_name: self.logical_name().to_string(),
-            session_id: session_id.to_string(),
-        })
+        Ok(AmbientSessionCoordinates { runtime_root, daemon_name: self.daemon_name.clone(), session_id: session_id.to_string() })
     }
 
-    /// The logical name remains stable across daemon generations.
-    pub fn logical_name(&self) -> &str {
-        self.daemon_name.split('@').next().unwrap_or(&self.daemon_name)
-    }
-
-    pub fn generation(&self) -> Option<u64> {
-        generation_from_daemon_dir(&self.daemon_dir())
-    }
-
+    /// The daemon's one directory. Every process that serves the daemon works in it.
     pub fn daemon_dir(&self) -> PathBuf {
-        if self.daemon_name.ends_with("@legacy") {
-            return self.root.join(self.logical_name());
-        }
-        let path = self.alias_path();
-        if self.daemon_name.contains('@') {
-            return path;
-        }
-        let target = fs::read_link(&path)
-            .ok()
-            .and_then(|p| p.to_str().map(str::to_owned))
-            .or_else(|| fs::read_to_string(&path).ok().map(|s| s.trim().to_string()));
-        if let Some(target) = target {
-            if validate_daemon_name(&target).is_ok() && target.starts_with(&format!("{}@", self.daemon_name)) {
-                return self.root.join(target);
-            }
-        }
-        path
+        let directory = self.root.join(&self.daemon_name);
+        // Until the first update, an alias of the previous release is here.
+        #[cfg(windows)]
+        let directory = crate::numbered_layout::follow_alias(directory);
+        directory
     }
 
-    /// Freeze a resolved alias before a host begins using its paths.
-    pub fn resolved(&self) -> Result<Self, String> {
-        let name = self.daemon_dir().file_name().and_then(|n| n.to_str()).ok_or("invalid daemon path")?.to_string();
-        self.clone().with_daemon(if name.contains('@') { name } else { format!("{name}@legacy") })
+    /// Serializes the processes that take over this daemon, and nothing else.
+    pub(crate) fn lock_takeover(&self) -> Result<fs::File, String> {
+        self.lock(&format!(".{}.lock", self.daemon_name))
     }
 
-    pub fn generation_names(&self) -> Result<Vec<String>, String> {
-        let mut names = Vec::new();
-        if !self.root.exists() {
-            return Ok(names);
-        }
-        for entry in fs::read_dir(&self.root).map_err(|e| format!("read runtime root: {e}"))? {
-            let entry = entry.map_err(|e| format!("read runtime entry: {e}"))?;
-            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() || !entry.path().join(SESSIONS_DIR).is_dir() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if validate_daemon_name(&name).is_ok()
-                && (name == self.daemon_name
-                    || (self.daemon_name.ends_with("@legacy") && name == self.logical_name())
-                    || (!self.daemon_name.contains('@') && name.starts_with(&format!("{}@", self.daemon_name))))
-            {
-                names.push(if name.contains('@') { name } else { format!("{name}@legacy") });
-            }
-        }
-        names.sort();
-        Ok(names)
+    /// Held by an update command from start to report.
+    pub(crate) fn lock_update(&self) -> Result<fs::File, String> {
+        self.lock(&format!(".{}.update.lock", self.daemon_name))
     }
 
-    /// Serialize adoption/allocation, while the socket bind still elects the host.
-    pub fn prepare_generation(&self) -> Result<Self, String> {
-        crate::platform::ipc::validate_session_socket_path(&self.socket_path())?;
+    fn lock(&self, name: &str) -> Result<fs::File, String> {
         self.ensure_root()?;
-        if self.daemon_name.contains('@') {
-            let lease = self.try_lock_daemon_lifetime()?;
-            crate::generation_recovery::GenerationRecovery::load(self)?.check_start(self)?;
-            if lease.is_some() {
-                self.ensure_daemon_dirs()?;
-            }
-            return Ok(self.clone());
-        }
-        let _lock = self.lock_generations()?;
-        let alias = self.root.join(&self.daemon_name);
-        let sidecar = self.root.join(format!(".{}.current", self.logical_name()));
-        let legacy = alias.is_dir() && !alias.is_symlink() && !sidecar.exists() && !sidecar.is_symlink();
-        let mut current = self.resolved()?;
-        // Recover an absent alias without starting a successor to a live host.
-        if !legacy && current.generation().is_none() {
-            if let Some(generation) = self.generation_names()?.iter().filter_map(|n| n.rsplit_once('@')?.1.parse::<u64>().ok()).max() {
-                self.set_current_generation(generation)?;
-                current = self.resolved()?;
-            }
-        }
-        if legacy {
-            let alive =
-                current.daemon_pid_path().exists() && crate::platform::daemon::is_session_daemon_alive(self.root(), current.daemon_name());
-            if alive || crate::platform::ipc::try_connect_session_stream(&current.socket_path()).is_ok() {
-                return Ok(current);
-            }
-            let adopted = self.root.join(format!("{}@1", self.daemon_name));
-            if adopted.exists() {
-                return Err(format!("cannot adopt legacy daemon: {} already exists", adopted.display()));
-            }
-            fs::rename(&alias, &adopted).map_err(|e| format!("adopt legacy daemon: {e}"))?;
-            // Its stale registration must not immediately advance the adopted generation.
-            let _ = fs::remove_file(adopted.join("daemon.pid"));
-            self.set_current_generation(1)?;
-            return self.resolved();
-        }
-        if current.generation().is_some()
-            && current.daemon_dir().is_dir()
-            && crate::platform::daemon::is_session_daemon_alive(self.root(), current.daemon_name())
-        {
-            return Ok(current);
-        }
-        let next_layout = self.allocate_generation()?;
-        self.set_current_generation(next_layout.generation().ok_or("missing allocated generation")?)?;
-        Ok(next_layout)
-    }
-
-    /// Held across allocation, startup, health verification and alias publication.
-    pub(crate) fn lock_generations(&self) -> Result<fs::File, String> {
-        self.ensure_root()?;
+        let path = self.root.join(name);
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(self.root.join(format!(".{}.generation.lock", self.logical_name())))
-            .map_err(|e| format!("open generation lock: {e}"))?;
-        lock.lock().map_err(|e| format!("lock generation: {e}"))?;
+            .open(&path)
+            .map_err(|err| format!("open {}: {err}", path.display()))?;
+        lock.lock().map_err(|err| format!("lock {}: {err}", path.display()))?;
         Ok(lock)
-    }
-
-    /// Reserve the next directory without publishing it. Caller holds the layout lock.
-    pub(crate) fn allocate_generation(&self) -> Result<Self, String> {
-        self.allocate_generation_using(false)
-    }
-
-    pub(crate) fn allocate_unpublished_generation(&self) -> Result<Self, String> {
-        self.allocate_generation_using(true)
-    }
-
-    fn allocate_generation_using(&self, unpublished: bool) -> Result<Self, String> {
-        let mut recovery = crate::generation_recovery::GenerationRecovery::load(self)?;
-        let next = self
-            .generation_names()?
-            .iter()
-            .filter_map(|n| n.rsplit_once('@')?.1.parse::<u64>().ok())
-            .chain(self.generation())
-            .chain(Some(recovery.high_water))
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or("daemon generation exhausted")?;
-        recovery.high_water = next;
-        if unpublished {
-            recovery.unpublished.insert(next);
-        }
-        recovery.save(self)?;
-        let next_layout = self.clone().with_daemon(format!("{}@{next}", self.logical_name()))?;
-        next_layout.ensure_daemon_dirs()?;
-        Ok(next_layout)
-    }
-
-    // A live legacy host owns <name>/ and may keep reopening files there. Never
-    // move it. Use a sidecar alias while that directory exists.
-    fn alias_path(&self) -> PathBuf {
-        let path = self.root.join(&self.daemon_name);
-        if !self.daemon_name.contains('@') && path.is_dir() && !path.is_symlink() {
-            let sidecar = self.root.join(format!(".{}.current", self.logical_name()));
-            if sidecar.exists() || sidecar.is_symlink() {
-                return sidecar;
-            }
-        }
-        path
-    }
-
-    /// Publish a current generation atomically. The caller serializes generation changes.
-    pub fn set_current_generation(&self, generation: u64) -> Result<(), String> {
-        if generation == 0 {
-            return Err("generation must be positive".into());
-        }
-        let target = format!("{}@{generation}", self.logical_name());
-        let temporary = self.root.join(format!(".alias-{}", Uuid::new_v4()));
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &temporary).map_err(|e| format!("create daemon alias: {e}"))?;
-        #[cfg(not(unix))]
-        fs::write(&temporary, format!("{target}\n")).map_err(|e| format!("write daemon alias: {e}"))?;
-        let mut alias = self.root.join(self.logical_name());
-        if alias.is_dir() && !alias.is_symlink() {
-            alias = self.root.join(format!(".{}.current", self.logical_name()));
-        }
-        let result = fs::rename(&temporary, alias).map_err(|e| format!("publish daemon alias: {e}"));
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
-        }
-        result?;
-        // Retirement may be acknowledged immediately after this returns. Make
-        // publication durable before its recovery intent can be cleared.
-        #[cfg(unix)]
-        fs::File::open(&self.root).and_then(|dir| dir.sync_all()).map_err(|e| format!("sync daemon alias: {e}"))?;
-        Ok(())
     }
 
     pub fn sessions_dir(&self) -> PathBuf {
@@ -435,11 +270,48 @@ impl RuntimeLayout {
     }
 
     pub fn session_dir(&self, id: &str) -> PathBuf {
-        self.sessions_dir().join(crate::session_name::directory_for(id))
+        crate::numbered_layout::follow(self.sessions_dir().join(crate::session_name::directory_for(id)))
     }
 
+    /// The daemon's one public socket.
     pub fn socket_path(&self) -> PathBuf {
         self.daemon_dir().join("socket")
+    }
+
+    /// The socket only the process `pid` listens on.
+    pub(crate) fn process_socket_path(&self, pid: u32) -> PathBuf {
+        self.daemon_dir().join(format!("{PROCESS_SOCKET_PREFIX}{pid}"))
+    }
+
+    /// Every process that left a private socket here, alive or not.
+    pub(crate) fn process_ids(&self) -> Vec<u32> {
+        let Ok(entries) = fs::read_dir(self.daemon_dir()) else { return Vec::new() };
+        let mut pids: Vec<u32> =
+            entries.flatten().filter_map(|entry| entry.file_name().to_str()?.strip_prefix(PROCESS_SOCKET_PREFIX)?.parse().ok()).collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    /// Point the public socket at the process `pid`, atomically.
+    pub(crate) fn publish_process(&self, pid: u32) -> Result<(), String> {
+        let private = self.process_socket_path(pid);
+        let temporary = self.daemon_dir().join(format!(".socket-{}", Uuid::new_v4()));
+        #[cfg(unix)]
+        let prepared = std::os::unix::fs::symlink(private.file_name().expect("process socket name"), &temporary);
+        // The marker file already names the pipe; a copy names the same one.
+        #[cfg(not(unix))]
+        let prepared = fs::copy(&private, &temporary).map(|_| ());
+        prepared.and_then(|()| fs::rename(&temporary, self.socket_path())).map_err(|err| {
+            let _ = fs::remove_file(&temporary);
+            format!("publish {}: {err}", self.socket_path().display())
+        })?;
+        // Read by clients of the previous release, which take a missing or
+        // stale registration for a dead daemon.
+        let temporary = self.daemon_dir().join(format!(".daemon.pid-{}", Uuid::new_v4()));
+        fs::write(&temporary, pid.to_string()).and_then(|()| fs::rename(&temporary, self.daemon_pid_path())).map_err(|err| {
+            let _ = fs::remove_file(&temporary);
+            format!("write daemon pid: {err}")
+        })
     }
 
     pub fn daemon_pid_path(&self) -> PathBuf {
@@ -570,25 +442,11 @@ fn platform_state_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute()).map(|home| home.join(".local/state"))
 }
 
-pub(crate) fn generation_from_daemon_dir(dir: &Path) -> Option<u64> {
-    dir.file_name()?.to_str()?.rsplit_once('@')?.1.parse().ok()
-}
-
-/// Validate a logical daemon name or an explicit positive generation.
 pub fn validate_daemon_name(name: &str) -> Result<(), String> {
-    if let Some((logical, generation)) = name.rsplit_once('@') {
-        validate_runtime_name(logical)?;
-        if generation == "legacy" {
-            return Ok(());
-        }
-        let value = generation.parse::<u64>().map_err(|_| format!("invalid daemon generation: {name}"))?;
-        if value == 0 || value.to_string() != generation {
-            return Err(format!("invalid daemon generation: {name}"));
-        }
-        Ok(())
-    } else {
-        validate_runtime_name(name)
+    if let Some((logical, _)) = name.split_once('@') {
+        return Err(format!("invalid daemon name {name}: a daemon has one name, without a number; use {logical}"));
     }
+    validate_runtime_name(name)
 }
 
 pub fn hosting_epoch(dir: &Path) -> Result<u64, String> {
@@ -612,14 +470,12 @@ pub(crate) fn ensure_hosting_epoch(dir: &Path) -> Result<(), String> {
 mod tests {
     use std::{ffi::OsString, path::PathBuf};
 
-    use super::{
-        discover_runtime_root, validate_environment, RuntimeLayout, AMBIENT_DAEMON_ENV, AMBIENT_SESSION_ENV, OUTPUT_DAEMON_ENV,
-        RUNTIME_DIR_ENV,
-    };
+    use super::{discover_runtime_root, validate_environment, RuntimeLayout, AMBIENT_DAEMON_ENV, AMBIENT_SESSION_ENV, RUNTIME_DIR_ENV};
 
     #[test]
     fn session_environment_rejects_reserved_ambient_coordinates() {
-        for name in [RUNTIME_DIR_ENV, AMBIENT_DAEMON_ENV, AMBIENT_SESSION_ENV, OUTPUT_DAEMON_ENV, "cleat_daemon", "cleat_output_daemon"] {
+        for name in [RUNTIME_DIR_ENV, AMBIENT_DAEMON_ENV, AMBIENT_SESSION_ENV, "CLEAT_OUTPUT_DAEMON", "cleat_daemon", "cleat_output_daemon"]
+        {
             let err = validate_environment(&[(name.to_string(), "spoofed".to_string())]).expect_err("reject reserved environment");
             assert!(err.contains("managed by cleat"), "{err}");
         }
@@ -641,7 +497,6 @@ mod tests {
                 (RUNTIME_DIR_ENV, coordinates.runtime_root().display().to_string()),
                 (AMBIENT_DAEMON_ENV, "agent-loop".to_string()),
                 (AMBIENT_SESSION_ENV, "worker".to_string()),
-                (OUTPUT_DAEMON_ENV, "agent-loop@legacy".to_string()),
             ]
         );
     }

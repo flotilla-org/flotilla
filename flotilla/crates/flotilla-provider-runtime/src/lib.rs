@@ -1,6 +1,7 @@
 //! Flotilla process policy and helper scripts over Rigging's shared runtime.
 pub mod blocking_probe;
 pub mod observation_error;
+pub mod reply_field;
 pub mod weak_registry;
 pub use observation_error::ObservationError;
 pub mod execution_context;
@@ -180,11 +181,34 @@ mod guarded_process_tests {
 }
 
 /// The caller a forge call is made for, as its `forge_call` trace names it (#3710, #4853 D11): the
-/// span current where the call is made, else the read caller current there (which spawned work
+/// traced span current where the call is made, else the read caller current there (which spawned work
 /// inherits where a span does not follow it), else `unattributed`.
 pub fn forge_caller() -> std::sync::Arc<str> {
-    match tracing::Span::current().metadata() {
-        Some(metadata) => std::sync::Arc::from(metadata.name()),
-        None => flotilla_schema::reads::current_name(),
+    flotilla_tracing::in_traced_span(|_, metadata, _| metadata.name())
+        .map_or_else(flotilla_schema::reads::current_name, std::sync::Arc::from)
+}
+
+#[cfg(test)]
+mod forge_caller_tests {
+    use flotilla_schema::reads;
+
+    use super::forge_caller;
+
+    // A named scope's own span only counts what the scope allocates: it names no caller, and hides
+    // neither the scope's name nor a span the scope runs in.
+    #[test]
+    fn a_named_scope_is_the_caller_unless_it_runs_in_a_span() {
+        tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+            let scoped = || reads::within(&reads::caller("a loop"), forge_caller);
+            assert_eq!(&*forge_caller(), reads::UNATTRIBUTED);
+            assert_eq!(&*scoped(), "a loop");
+            assert_eq!(&*reads::operation("GET /a").in_scope(forge_caller), reads::UNATTRIBUTED);
+            tracing::info_span!("pass").in_scope(|| {
+                assert_eq!(&*forge_caller(), "pass");
+                assert_eq!(&*scoped(), "pass");
+            });
+            let nearest = || tracing::info_span!("call").in_scope(forge_caller);
+            assert_eq!(&*reads::within(&reads::caller("a loop"), nearest), "call");
+        });
     }
 }

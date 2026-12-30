@@ -1,3 +1,4 @@
+use cleat_protocol::protocol::ChildExit;
 use std::{
     env,
     ffi::{CString, OsStr, OsString},
@@ -41,13 +42,13 @@ pub struct PtyChild {
     ownership: ChildOwnership,
 }
 
-/// Who answers for the child's lifetime. Only the forking host can reap; a
-/// transfer leaves reaping (and status forwarding) with it.
+/// Who answers for the child's lifetime. Only the forking host can reap,
+/// and does so for as long as it runs; after that the system's init does.
 enum ChildOwnership {
     /// Forked by this host, which reaps it.
     Owned,
-    /// Handed to another host. The releasing daemon's servicing loop reaps it
-    /// and forwards the status; this handle must never signal or reap it.
+    /// Handed to another host, and reaped by a thread if this one forked it.
+    /// This handle must never signal it.
     Released,
     /// Adopted from another host: observed, never reaped.
     Adopted(AdoptedChild),
@@ -55,22 +56,16 @@ enum ChildOwnership {
 
 struct AdoptedChild {
     observer: Option<crate::child_observation::ChildObserver>,
-    /// Read end of the source's exit-status forwarding stream.
-    status: Option<std::os::unix::net::UnixStream>,
     /// False until the transfer commits. An uncommitted adoption must leave
     /// the child alone when it is discarded.
     armed: bool,
 }
 
-/// How long an adopter waits for the forwarded status once it has observed
-/// the exit itself. The source reaps on its next servicing tick.
-const FORWARDED_STATUS_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// Serializes `forkpty` + `FD_CLOEXEC` below: a concurrent spawn on another
 /// thread must not fork in the window where the new master fd exists without
 /// close-on-exec, or its child inherits a copy of this master past its exec
 /// and this master's close is never the PTY's last close. The daemon
-/// serializes session creates in practice, but `provider_ffi` embedders may
+/// serializes session creates in practice, but `host_ffi` embedders may
 /// spawn sessions from multiple threads.
 static SPAWN_CLOEXEC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -102,17 +97,9 @@ impl PtyChild {
 
     /// Take over a live PTY and child transferred from another host. The child
     /// stays unarmed (never signalled on drop) until [`Self::arm`].
-    pub fn adopt(
-        master_fd: OwnedFd,
-        pid: u32,
-        observer: Option<crate::child_observation::ChildObserver>,
-        status: Option<std::os::unix::net::UnixStream>,
-    ) -> Result<Self, String> {
+    pub fn adopt(master_fd: OwnedFd, pid: u32, observer: Option<crate::child_observation::ChildObserver>) -> Result<Self, String> {
         let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0).ok_or_else(|| format!("invalid child pid {pid}"))?;
-        if let Some(status) = &status {
-            status.set_nonblocking(true).map_err(|err| format!("set child status stream nonblocking: {err}"))?;
-        }
-        Ok(Self { master_fd, pid: Pid::from_raw(pid), ownership: ChildOwnership::Adopted(AdoptedChild { observer, status, armed: false }) })
+        Ok(Self { master_fd, pid: Pid::from_raw(pid), ownership: ChildOwnership::Adopted(AdoptedChild { observer, armed: false }) })
     }
 
     /// Commit an adoption: from here this host answers for the session.
@@ -122,26 +109,11 @@ impl PtyChild {
         }
     }
 
-    /// Hand the child to another host. Returns the pid the caller must keep
-    /// reaping when this host forked it.
-    pub fn release(&mut self) -> Option<u32> {
-        let owned = matches!(self.ownership, ChildOwnership::Owned);
-        self.ownership = ChildOwnership::Released;
-        owned.then(|| self.leader_pid())
-    }
-
-    pub fn forked_here(&self) -> bool {
-        matches!(self.ownership, ChildOwnership::Owned)
-    }
-
-    /// A duplicate of the exit-status stream an adopted child arrived with, to
-    /// pass on when this host transfers it again.
-    pub fn duplicate_status_stream(&self) -> Result<Option<OwnedFd>, String> {
-        match &self.ownership {
-            ChildOwnership::Adopted(AdoptedChild { status: Some(status), .. }) => {
-                status.try_clone().map(|stream| Some(stream.into())).map_err(|err| format!("duplicate child status stream: {err}"))
-            }
-            _ => Ok(None),
+    /// Hand the child to another host. If this one forked it, a thread reaps it
+    /// at its exit: only then can the new host read the status.
+    pub fn release(&mut self) {
+        if matches!(std::mem::replace(&mut self.ownership, ChildOwnership::Released), ChildOwnership::Owned) {
+            reap_when_ended(self.pid);
         }
     }
 
@@ -156,10 +128,10 @@ impl PtyChild {
     }
 
     /// The child's exit, if it has ended. Owned children are reaped here;
-    /// adopted ones combine the forwarded status with local observation.
-    pub fn exit_state(&self) -> Result<Option<super::ChildExit>, String> {
+    /// adopted ones are observed.
+    pub fn exit_state(&self) -> Result<Option<ChildExit>, String> {
         match &self.ownership {
-            ChildOwnership::Owned => Ok(self.exited()?.as_ref().map(|status| super::ChildExit::Code(exit_code_from_wait_status(status)))),
+            ChildOwnership::Owned => Ok(self.exited()?.as_ref().map(|status| ChildExit::Code(exit_code_from_wait_status(status)))),
             ChildOwnership::Released => Ok(None),
             ChildOwnership::Adopted(adopted) if !adopted.armed => Ok(None),
             ChildOwnership::Adopted(adopted) => adopted.exit_state(self.pid),
@@ -290,54 +262,17 @@ fn killpg_ignoring_dead(pgid: Pid, signal: Signal) -> Result<(), String> {
 }
 
 impl AdoptedChild {
-    fn exit_state(&self, pid: Pid) -> Result<Option<super::ChildExit>, String> {
-        use super::ChildExit;
-        match self.poll_forwarded_status() {
-            ForwardedStatus::Status(code) => return Ok(Some(ChildExit::Code(code))),
-            ForwardedStatus::SourceGone => {
-                // Nobody will forward a status any more: report the exit as
-                // unknown once it is observable, never a fabricated code.
-                return Ok(self.observed_exit(pid).then_some(ChildExit::Unknown));
-            }
-            ForwardedStatus::Pending => {}
-        }
-        if !self.observed_exit(pid) {
-            return Ok(None);
-        }
-        // Exit observed first; the live source reaps and forwards shortly.
-        Ok(Some(match self.wait_forwarded_status() {
-            Some(code) => ChildExit::Code(code),
-            None => ChildExit::Unknown,
-        }))
-    }
-
-    fn poll_forwarded_status(&self) -> ForwardedStatus {
-        let Some(stream) = &self.status else {
-            return ForwardedStatus::SourceGone;
+    fn exit_state(&self, pid: Pid) -> Result<Option<ChildExit>, String> {
+        let Some(observer) = &self.observer else {
+            // A vanished pid is the only evidence, and says nothing of a status.
+            return Ok(self.observed_exit(pid).then_some(ChildExit::Unknown));
         };
-        let mut frame = [0u8; 4];
-        // SAFETY: recv writes at most frame.len() bytes into the live buffer.
-        let peeked = unsafe { libc::recv(stream.as_raw_fd(), frame.as_mut_ptr().cast(), frame.len(), libc::MSG_PEEK | libc::MSG_DONTWAIT) };
-        let peeked = if peeked < 0 { Err(io::Error::last_os_error()) } else { Ok(peeked as usize) };
-        match peeked {
-            Ok(0) => ForwardedStatus::SourceGone,
-            Ok(4) => match crate::child_observation::receive_status(&mut &*stream) {
-                Ok(Some(status)) => ForwardedStatus::Status(exit_code_from_exit_status(status)),
-                _ => ForwardedStatus::SourceGone,
-            },
-            Ok(_) => ForwardedStatus::Pending,
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::Interrupted => ForwardedStatus::Pending,
-            Err(_) => ForwardedStatus::SourceGone,
+        match observer.wait(std::time::Duration::ZERO) {
+            Ok(Some(status)) => Ok(Some(ChildExit::Code(exit_code_from_exit_status(status)))),
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => Ok(None),
+            // Ended, but nothing here can say how: never a fabricated code.
+            Ok(None) | Err(_) => Ok(Some(ChildExit::Unknown)),
         }
-    }
-
-    fn wait_forwarded_status(&self) -> Option<i32> {
-        let stream = self.status.as_ref()?;
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(FORWARDED_STATUS_GRACE));
-        let status = crate::child_observation::receive_status(&mut &*stream).ok().flatten();
-        let _ = stream.set_nonblocking(true);
-        status.map(exit_code_from_exit_status)
     }
 
     fn observed_exit(&self, pid: Pid) -> bool {
@@ -350,12 +285,6 @@ impl AdoptedChild {
             None => matches!(nix::sys::signal::kill(pid, None), Err(Errno::ESRCH)),
         }
     }
-}
-
-enum ForwardedStatus {
-    Status(i32),
-    SourceGone,
-    Pending,
 }
 
 fn exit_code_from_exit_status(status: std::process::ExitStatus) -> i32 {
@@ -392,18 +321,19 @@ impl Drop for PtyChild {
             // open("/dev/tty")). Signaling the leader pid directly is safe even
             // if the child has not called setsid yet.
             let _ = nix::sys::signal::kill(self.pid, Signal::SIGHUP);
-            let pid = self.pid;
-            let spawned = std::thread::Builder::new()
-                .name(format!("cleat-reap-{pid}"))
-                .spawn(move || while let Err(Errno::EINTR) = waitpid(pid, None) {});
-            if let Err(err) = spawned {
-                // A failed spawn (thread/resource exhaustion) leaves this child
-                // as a zombie until the daemon exits — plausible exactly under
-                // the pressure this Drop exists to relieve, so make it
-                // observable rather than silent.
-                eprintln!("cleat: failed to spawn reaper thread for pid {pid}: {err}");
-            }
+            reap_when_ended(self.pid);
         }
+    }
+}
+
+/// Collect a child of ours on its own thread, so nothing waits for its exit.
+fn reap_when_ended(pid: Pid) {
+    let spawned =
+        std::thread::Builder::new().name(format!("cleat-reap-{pid}")).spawn(move || while let Err(Errno::EINTR) = waitpid(pid, None) {});
+    if let Err(err) = spawned {
+        // The child stays a zombie until this process exits; plausible exactly
+        // under resource pressure, so say so.
+        eprintln!("cleat: failed to spawn reaper thread for pid {pid}: {err}");
     }
 }
 
@@ -1117,7 +1047,7 @@ mod tests {
         // A new terminal, which no session has taken as its controlling one.
         let pty = nix::pty::openpty(None, None).expect("open pty");
         let mut leader = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("spawn leader");
-        let mut child = super::PtyChild::adopt(pty.master, leader.id(), None, None).expect("adopt leader");
+        let mut child = super::PtyChild::adopt(pty.master, leader.id(), None).expect("adopt leader");
         child.arm();
         assert_eq!(child.foreground_pgid(), None);
         assert!(child.dispatch_signal(libc::SIGTERM, crate::protocol::SignalTarget::Foreground).is_err());

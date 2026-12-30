@@ -12,6 +12,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bin="$root/.tools/bin"
 mkdir -p "$bin"
+# shellcheck source=buck2/fetch.sh
+source "$root/buck2/fetch.sh"
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
@@ -34,6 +36,11 @@ pins() {
       echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-x86_64-unknown-linux-musl.zst 88dc8b2b8374a6a68feca479327246fd06f685e14f608c598e940b96be0e8f63"
       echo "reindeer https://github.com/facebookincubator/reindeer/releases/download/$REINDEER_RELEASE/reindeer-x86_64-unknown-linux-musl.zst ec3c126c5e40e6f781d77470796053c1e3021d2cbcba71a009cfbce0e930f20f"
       ;;
+    aarch64-unknown-linux-gnu)
+      echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-aarch64-unknown-linux-musl.zst 04c830e3bd83c28fcb1c3d5b0d60edae699f1f02e61f04ddfdfc59acce91fa5d"
+      echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-aarch64-unknown-linux-musl.zst b24ef20b25e887f177d3a8038f240bbda987765e306d9e3548aab704553c11ab"
+      echo "reindeer https://github.com/facebookincubator/reindeer/releases/download/$REINDEER_RELEASE/reindeer-aarch64-unknown-linux-musl.zst 103e1e7bd218f1dc519abcf0ad6cae58f4032714375abbb13fb5d5c1cb864123"
+      ;;
     aarch64-apple-darwin)
       echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-$triple.zst 4bc5ccbb9bb5362391b5009735e6afb30f59b3b22407ddaf5819b566d678f937"
       echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-$triple.zst 4df108a93a59515984681c4c5b91ff0f8668cd67a7c2aa669926874f39a8803f"
@@ -46,14 +53,6 @@ pins() {
       ;;
     *) echo "fetch-tools: no digests pinned for $triple yet" >&2; exit 1 ;;
   esac
-}
-
-check_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    echo "$1  $2" | sha256sum --check --quiet -
-  else
-    echo "$1  $2" | shasum -a 256 --check --quiet -
-  fi
 }
 
 # Where no zstd is installed, buck2/unzstd.c is built from zstd's pinned
@@ -73,9 +72,8 @@ unzstd_to() {
     fi
     local src
     src="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 --output "$src/zstd.tar.gz" \
-      "https://github.com/facebook/zstd/releases/download/v$ZSTD_RELEASE/zstd-$ZSTD_RELEASE.tar.gz"
-    check_sha256 "$ZSTD_SOURCE_SHA256" "$src/zstd.tar.gz"
+    fetch_checked "https://github.com/facebook/zstd/releases/download/v$ZSTD_RELEASE/zstd-$ZSTD_RELEASE.tar.gz" \
+      "$ZSTD_SOURCE_SHA256" "$src/zstd.tar.gz"
     tar -xzf "$src/zstd.tar.gz" -C "$src"
     local lib="$src/zstd-$ZSTD_RELEASE/lib"
     cc -O2 -DZSTD_DISABLE_ASM -I"$lib" -o "$src/unzstd" "$root/buck2/unzstd.c" \
@@ -94,8 +92,7 @@ while read -r name url digest; do
     continue
   fi
   tmp="$(mktemp -d)"
-  curl --fail --location --silent --show-error --retry 3 --output "$tmp/$name.zst" "$url"
-  check_sha256 "$digest" "$tmp/$name.zst"
+  fetch_checked "$url" "$digest" "$tmp/$name.zst"
   unzstd_to "$tmp/$name.zst" "$tmp/$name"
   chmod +x "$tmp/$name"
   mv "$tmp/$name" "$bin/$name"

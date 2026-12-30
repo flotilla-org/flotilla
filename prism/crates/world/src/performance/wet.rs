@@ -232,6 +232,7 @@ impl<'a> Ground<'a> {
             single_bank: None,
             travel: 0.,
             banks: None,
+            walls: None,
             basin: false,
             sea: false,
             launch: false,
@@ -255,6 +256,7 @@ impl<'a> Ground<'a> {
             single_bank: None,
             travel: 0.,
             banks: None,
+            walls: None,
             basin: true,
             sea: false,
             launch: false,
@@ -309,6 +311,18 @@ impl<'a> Ground<'a> {
     }
 
     pub fn height(&self, x: f32, z: f32) -> f32 {
+        self.height_with(x, z, || crate::twin::outcrop(x, z + self.travel))
+    }
+
+    fn spectral_row(&self, z: f32, bed: &mut Vec<f32>) {
+        let rock = crate::twin::outcrops(z + self.travel);
+        for (i, value) in rock.iter().enumerate() {
+            let x = (i as i32 - crate::twin::HALF as i32) as f32 * crate::twin::DX;
+            bed.push(self.height_with(x, z, || *value));
+        }
+    }
+
+    fn height_with(&self, x: f32, z: f32, rock: impl FnOnce() -> f32) -> f32 {
         if self.sea {
             return -2.;
         }
@@ -319,7 +333,7 @@ impl<'a> Ground<'a> {
         let u = ((z + 12.) * 5.).clamp(0., 255.);
         let i = (u as usize).min(254);
         if let Some(twin) = self.twin {
-            return twin.height(x, i, u - i as f32, z + self.travel);
+            return twin.height(x, i, u - i as f32, rock);
         }
         let wave = self.wave[i] + (self.wave[i + 1] - self.wave[i]) * (u - i as f32);
         let road = -0.19 + 0.23 * wave;
@@ -333,7 +347,7 @@ impl<'a> Ground<'a> {
         let base = road + bank * 0.45 + (ridge + outer * 1.35) * (0.7 + 4.8 * wave);
         if let Some(profile) = self.single_bank.filter(|_| bank > 1.125) {
             let blend = ((bank - 1.125) / 0.75).min(1.);
-            let cliff = profile.height(x, i, u - i as f32, z + self.travel);
+            let cliff = profile.height(x, i, u - i as f32, rock);
             return base + (cliff - base) * blend;
         }
         base
@@ -643,27 +657,96 @@ fn pulse(
     let right = (((x + 6. + reach) / step) as usize).min(width - 1);
     let top = ((z + 12. - reach) / step) as usize;
     let bottom = (((z + 12. + reach) / step) as usize).min(water.len() / width - 1);
-    if left > right {
+    if left > right || top > bottom {
         return;
     }
-    for j in top..=bottom {
-        let dz2 = (j as f32 * step - 12. - z).powi(2);
-        // A contiguous row with no conditional stores lets LLVM evaluate
-        // the leading lip and trailing trough in SIMD lanes.
-        for (offset, height) in water[j * width + left..=j * width + right]
-            .iter_mut()
-            .enumerate()
-        {
-            let distance = (((left + offset) as f32 * step - 6. - x).powi(2) + dz2).sqrt();
-            let q = ((distance - front) / half).clamp(-1., 1.);
-            *height += amplitude * 3.5 * q * (1. - q * q).powi(2);
+    // Reuse each column's squared distance across the rows. A tyre
+    // wake fits in one block at road pitch. Denser grids use more.
+    const BLOCK: usize = 64;
+    for left in (left..=right).step_by(BLOCK) {
+        let right = right.min(left + BLOCK - 1);
+        let mut scratch = [0.; BLOCK];
+        let dx2 = &mut scratch[..right + 1 - left];
+        for (k, d) in dx2.iter_mut().enumerate() {
+            *d = ((left + k) as f32 * step - 6. - x).powi(2);
+        }
+        for j in top..=bottom {
+            let dz2 = (j as f32 * step - 12. - z).powi(2);
+            let row = &mut water[j * width + left..=j * width + right];
+            for (height, &dx_squared) in row.iter_mut().zip(dx2.iter()) {
+                let distance = (dx_squared + dz2).sqrt();
+                let q = ((distance - front) / half).clamp(-1., 1.);
+                *height += amplitude * 3.5 * q * (1. - q * q).powi(2);
+            }
         }
     }
 }
 
+// Use the descending branch between the apex and the mean waterline.
+// The archived origin already includes course travel. A common bracket for
+// all ages keeps the landing tied to the road as the camera passes it.
+fn asphalt_hit(ground: &Ground, origin: Vec3, launch: Vec3, flight: f32) -> Option<(Vec3, f32)> {
+    let at = |t: f32| origin + launch * t - Vec3::Y * (4.905 * t * t);
+    let mut upper = flight;
+    let mut lower = flight * 0.5;
+    let end = at(upper);
+    if end.x.abs() >= 4.5 || ground.height(end.x, end.z) <= 0. {
+        return None;
+    }
+    // A low sheet already below the raised road at its apex has no
+    // descending intersection bracket. Do not paint a fictitious hit.
+    let apex = at(lower);
+    if apex.y <= ground.height(apex.x, apex.z) {
+        return None;
+    }
+    for _ in 0..6 {
+        let t = 0.5 * (lower + upper);
+        let p = at(t);
+        if p.y > ground.height(p.x, p.z) {
+            lower = t;
+        } else {
+            upper = t;
+        }
+    }
+    Some((at(upper), upper))
+}
+
 impl Fluid {
+    // Only shade local vertices. Roughness stores the accumulated coverage,
+    // so repeated overlapping deposits saturate without another grid.
+    fn wet_asphalt(&self, bed: &mut [crate::Vertex], width: usize, dx: f32) {
+        let rows = bed.len() / width;
+        for &[x, z, radius, alpha] in &self.film {
+            let column = |u: f32| ((u / dx + (width / 2) as f32) as usize).min(width - 1);
+            let row = |v: f32| (((v + 12.) * 5.) as usize).min(rows - 1);
+            let first = column(x - radius);
+            let end = column(x + radius) + 1;
+            for j in row(z - radius)..=row(z + radius) {
+                for v in &mut bed[j * width + first..j * width + end] {
+                    let [vx, y, vz, _] = v.position;
+                    if y <= 0. || vx.abs() >= 4.5 || v.color[3] != 0. {
+                        continue;
+                    }
+                    let distance2 = (vx - x).powi(2) + (vz - z).powi(2);
+                    if distance2 >= radius * radius {
+                        continue;
+                    }
+                    let coverage = alpha * (1. - distance2 / (radius * radius)).powi(2);
+                    let before = v.normal[3];
+                    let after = before - (before - 0.22) * coverage;
+                    // From .72 dry to .22 wet, diffuse reflectance halves.
+                    for channel in &mut v.color[..3] {
+                        *channel *= (after + 0.28) / (before + 0.28);
+                    }
+                    v.normal[3] = after;
+                }
+            }
+        }
+    }
+
     pub fn solve(&mut self, ground: &Ground, probes: &[Probe], tick: u64) {
         self.foam.clear();
+        self.film.clear();
         self.drops.clear();
         self.spray.clear();
         self.landings.clear();
@@ -680,6 +763,9 @@ impl Fluid {
         {
             let depth = -sole.y;
             let vertical = velocity.x == 0. && velocity.z == 0.;
+            if vertical && ground.walls.is_some_and(|w| !w.contains(sole.x, sole.z)) {
+                continue;
+            }
             let lifetime = if vertical { 1.6 } else { 0.6 };
             let trace = ground.sea && !vertical && (0.0..1.2).contains(&age);
             if depth <= 0. || (!trace && !(0.0..lifetime).contains(&age)) {
@@ -742,7 +828,14 @@ impl Fluid {
             let across = Vec3::Y.cross(velocity).try_normalize();
             if road {
                 if let Some(axis) = across {
-                    self.spindrift(ground, (sole, step, axis), age, power, birth);
+                    Self::spindrift(
+                        &mut self.spray,
+                        ground,
+                        (sole.with_y(0.), step, axis),
+                        age,
+                        power,
+                        birth,
+                    );
                     // Entrained air in the tread and two lateral sheets. Contacts
                     // are already advected by the course. The width spans the
                     // distance between successive samples at 60 Hz.
@@ -778,6 +871,22 @@ impl Fluid {
                 // Solve the descending crossing of the mean surface. The
                 // emitter already includes the moving world's displacement.
                 let flight = launch.y / 4.905;
+                if road && !vertical && age >= flight * 0.5 {
+                    if let Some((hit, time)) = asphalt_hit(ground, sole.with_y(0.), launch, flight)
+                    {
+                        let elapsed = age - time;
+                        if elapsed >= 0. {
+                            // Fan out on impact and fade before the source leaves
+                            // history. A deposited parcel cannot also excite the pool.
+                            let fade = ((lifetime - age) / 0.12).min(1.);
+                            let spread = (elapsed / 0.12).min(1.);
+                            let area = radius * (4. + 2. * spread);
+                            let coverage = (power * radius * 17.).min(1.) * fade;
+                            self.film.push([hit.x, hit.z, area, coverage]);
+                            continue;
+                        }
+                    }
+                }
                 let elapsed = age - flight;
                 let surface = if ground.sea {
                     ground.swell(sole.x, sole.z)
@@ -800,7 +909,9 @@ impl Fluid {
                     }
                     if age < lifetime && elapsed < 0.4 {
                         let hit = origin + launch * flight;
-                        if ground.height(hit.x, hit.z) < 0. {
+                        if ground.height(hit.x, hit.z) < 0.
+                            && ground.walls.is_none_or(|w| w.contains(hit.x, hit.z))
+                        {
                             // Normal momentum relative to a 5 cm drop at 2 m/s.
                             let momentum = (radius * power / 0.05).powi(3) * launch.y * 0.5;
                             let fade = ((lifetime - age) / 0.08).min(1.);
@@ -840,8 +951,8 @@ impl Fluid {
 
     // The thin edge of each sheet breaks into small drops. Air drag
     // limits their range. Only the heavier primary drops excite the pool.
-    fn spindrift(
-        &mut self,
+    pub(super) fn spindrift(
+        spray: &mut Vec<crate::Spray>,
         ground: &Ground,
         (sole, step, axis): (Vec3, Vec3, Vec3),
         age: f32,
@@ -862,7 +973,7 @@ impl Fluid {
             let sign = if j % 2 == 0 { -1. } else { 1. };
             let fraction = (j as f32 + 0.5) / 32.;
             let time = age + fraction / 60.;
-            let start = sole.with_y(0.) - step * fraction + axis * sign * 0.115;
+            let start = sole - step * fraction + axis * sign * 0.115;
             let cloud = j % 8 < 2;
             let drag = if cloud { 7.5 } else { 4.8 };
             let launch =
@@ -882,7 +993,7 @@ impl Fluid {
                 (0.007 + 0.003 * a, 2.1)
             };
             let velocity = (launch - terminal) * decay + terminal;
-            self.spray.push(crate::Spray {
+            spray.push(crate::Spray {
                 center_radius: p.extend(radius).to_array(),
                 velocity_density: velocity.extend(density * power * fade).to_array(),
             });
@@ -929,8 +1040,13 @@ impl Fluid {
             let width = half * 2 + 1;
             let mut bed = Vec::with_capacity(width * 256);
             for j in 0..256 {
-                for i in -(half as i32)..=half as i32 {
-                    bed.push(ground.height(i as f32 * dx, j as f32 * 0.2 - 12.));
+                let z = j as f32 * 0.2 - 12.;
+                if spectral {
+                    ground.spectral_row(z, &mut bed);
+                } else {
+                    for i in -(half as i32)..=half as i32 {
+                        bed.push(ground.height(i as f32 * dx, z));
+                    }
                 }
             }
             let start = mesh.vertices.len();
@@ -949,6 +1065,7 @@ impl Fluid {
                     vertex.position[3] = -5.;
                 }
             }
+            self.wet_asphalt(&mut mesh.vertices[start..], width, dx);
         }
 
         let mut pool = self.pool(ground);
@@ -1077,35 +1194,40 @@ impl Fluid {
                 pulse(lattice, &mut water, x, z, front, half, amplitude);
             }
         }
-        for &[x, z, age, momentum] in &self.landings {
-            // Small depressions push a rim outwards. Saturate to bound
-            // overlapping impacts from neighbouring tyre probes.
-            let front = 0.09 + age * 1.5;
-            let rise = (age * 40.).min(1.);
-            let amplitude = 0.035 * momentum / (1. + momentum) * rise * (1. - age / 0.4).powi(2);
-            pulse(lattice, &mut water, x, z, front, 0.21, amplitude);
-        }
-        for &[x, z, age, power] in &self.strikes {
-            // Damped cylindrical waves, 4 m/s and 5 Hz (8 samples per cycle).
-            // Smooth the leading lip and taper before the history expires.
-            let front = age * Pool::FRONT_SPEED;
-            let reach = front + 0.2;
-            let amplitude = 0.065 * power * ((1.6 - age) / 0.5).min(1.).powi(2);
-            let left = ((x + 6. - reach) / step) as usize;
-            let right = (((x + 6. + reach) / step) as usize).min(width - 1);
-            let top = ((z + 12. - reach) / step) as usize;
-            let bottom = (((z + 12. + reach) / step) as usize).min(rows - 1);
-            for j in top..=bottom {
-                let dz2 = (j as f32 * step - 12. - z).powi(2);
-                for i in left..=right {
-                    let r = ((i as f32 * step - 6. - x).powi(2) + dz2).sqrt();
-                    let lag = front - r;
-                    if (-0.2..3.2).contains(&lag) {
-                        let edge = (1. + lag * 5.).min(1.);
-                        let tail = (1. - (lag.max(0.) / 3.2).powi(2)).powi(2);
-                        let crest = (lag * std::f32::consts::TAU / 0.8).cos();
-                        water[j * width + i] +=
-                            amplitude * edge * tail * crest / (1. + 3. * r).sqrt();
+        if let Some(walls) = ground.walls {
+            walls.solve(&self.strikes, &self.landings, &mut water);
+        } else {
+            for &[x, z, age, momentum] in &self.landings {
+                // Small depressions push a rim outwards. Saturate to bound
+                // overlapping impacts from neighbouring tyre probes.
+                let front = 0.09 + age * 1.5;
+                let rise = (age * 40.).min(1.);
+                let amplitude =
+                    0.035 * momentum / (1. + momentum) * rise * (1. - age / 0.4).powi(2);
+                pulse(lattice, &mut water, x, z, front, 0.21, amplitude);
+            }
+            for &[x, z, age, power] in &self.strikes {
+                // Damped cylindrical waves, 4 m/s and 5 Hz (8 samples per cycle).
+                // Smooth the leading lip and taper before the history expires.
+                let front = age * Pool::FRONT_SPEED;
+                let reach = front + 0.2;
+                let amplitude = 0.065 * power * ((1.6 - age) / 0.5).min(1.).powi(2);
+                let left = ((x + 6. - reach) / step) as usize;
+                let right = (((x + 6. + reach) / step) as usize).min(width - 1);
+                let top = ((z + 12. - reach) / step) as usize;
+                let bottom = (((z + 12. + reach) / step) as usize).min(rows - 1);
+                for j in top..=bottom {
+                    let dz2 = (j as f32 * step - 12. - z).powi(2);
+                    for i in left..=right {
+                        let r = ((i as f32 * step - 6. - x).powi(2) + dz2).sqrt();
+                        let lag = front - r;
+                        if (-0.2..3.2).contains(&lag) {
+                            let edge = (1. + lag * 5.).min(1.);
+                            let tail = (1. - (lag.max(0.) / 3.2).powi(2)).powi(2);
+                            let crest = (lag * std::f32::consts::TAU / 0.8).cos();
+                            water[j * width + i] +=
+                                amplitude * edge * tail * crest / (1. + 3. * r).sqrt();
+                        }
                     }
                 }
             }
@@ -1122,6 +1244,67 @@ impl Fluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rock_rows_match_point_samples_along_both_roads() {
+        let wave = std::array::from_fn(|i| 0.5 + 0.45 * (i as f32 * 0.11).sin());
+        let banks = crate::TwinRoad::new([
+            (&wave, &[[0., 0.35, 0.4]; 256]),
+            (&wave, &[[0.4, 0.1, 0.]; 256]),
+        ]);
+        let mut row = Vec::new();
+        for twin in [false, true] {
+            let mut ground = Ground::road(&wave);
+            if twin {
+                ground.twin = Some(&banks);
+            } else {
+                ground.single_bank = Some(&banks);
+            }
+            for travel in [-15.2, 0., 9.51, 3521.38] {
+                ground.travel = travel;
+                for j in 0..256 {
+                    let z = j as f32 * 0.2 - 12.;
+                    row.clear();
+                    ground.spectral_row(z, &mut row);
+                    assert_eq!(row.len(), 2 * crate::twin::HALF + 1);
+                    for (i, y) in row.iter().enumerate() {
+                        let x = (i as i32 - crate::twin::HALF as i32) as f32 * crate::twin::DX;
+                        assert_eq!(y.to_bits(), ground.height(x, z).to_bits());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pulse_matches_radial_profile_at_both_pitches() {
+        for lattice in [STANDARD, ROAD] {
+            let Lattice { width, step, .. } = lattice;
+            let mut levels = vec![0.; width * 67];
+            let mut expected = levels.clone();
+            // Include clipped and overlapping wakes and columns on either
+            // side of the pulse. Compare the entire accumulated field.
+            for (x, z, front, half) in [
+                (-6.03, -11.93, 0.19, 0.23),
+                (5.7, -10.28, 1.18, 0.31),
+                (0.27, -9.35, 1.43, 0.32),
+                (0.33, -9.42, 1.41, 0.32),
+                (0., -9., 0.27, 0.21),
+                (0., -9., 3.9, 0.28),
+                (1., 2., 0.25, 0.23),
+            ] {
+                pulse(lattice, &mut levels, x, z, front, half, 0.085);
+                for (k, y) in expected.iter_mut().enumerate() {
+                    let dx = (k % width) as f32 * step - 6. - x;
+                    let dz = (k / width) as f32 * step - 12. - z;
+                    let distance = (dx * dx + dz * dz).sqrt();
+                    let q = ((distance - front) / half).clamp(-1., 1.);
+                    *y += 0.085 * 3.5 * q * (1. - q * q).powi(2);
+                }
+                assert_eq!(levels, expected);
+            }
+        }
+    }
 
     #[test]
     fn solved_basin_rebuilds_water_and_foam_for_an_independent_observer() {
@@ -1271,6 +1454,85 @@ mod tests {
                 / 3.;
             assert!((center.y - actual.height(center.x, center.z)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn wet_tyre_fan_stains_exposed_road_without_moving_it() {
+        let dry = Ground::road(&[1.; 256]);
+        let mut fluid = Fluid::default();
+        let mut reference = Mesh::default();
+        fluid.surfaces(&dry, &mut reference);
+        let mut sample = |tick: u64, depth: f32| {
+            let age = tick as f32 / 60.;
+            // A wet contact on an earlier road profile, now behind the axle.
+            let contact = Probe {
+                sole: Vec3::new(-1.5, -depth, -12. * age),
+                velocity: Vec3::Z * 12.,
+                age,
+            };
+            fluid.solve(&dry, &[contact], tick);
+            let mut mesh = Mesh::default();
+            let after = fluid.surfaces(&dry, &mut mesh);
+            // A historical impact still sends waves through the pool.
+            // Rendering its film must leave that same impact field untouched.
+            let deposits = std::mem::take(&mut fluid.film);
+            let uncoated = fluid.surfaces(&dry, &mut Mesh::default());
+            assert!(uncoated.levels == after.levels);
+            let mut marks = vec![];
+            for (a, b) in reference.vertices.iter().zip(&mesh.vertices) {
+                if a.position[3] != -5. {
+                    continue;
+                }
+                assert_eq!(a.position, b.position);
+                assert_eq!(a.normal[..3], b.normal[..3]);
+                if a.normal[3] != b.normal[3] {
+                    assert!(b.normal[3] < a.normal[3] && b.color[0] < a.color[0]);
+                    assert!(deposits
+                        .iter()
+                        .any(|&[x, z, r, _]| { (b.position[0] - x).hypot(b.position[2] - z) < r }));
+                    marks.push((b.position[0], b.position[2], b.normal[3]));
+                }
+            }
+            marks
+        };
+        assert!(sample(5, 0.09).is_empty());
+        let first = sample(32, 0.09);
+        assert!(!first.is_empty());
+        assert_eq!(first, sample(32, 0.09));
+        let moved = sample(33, 0.09);
+        let mean_z =
+            |marks: &[(f32, f32, f32)]| marks.iter().map(|m| m.1).sum::<f32>() / marks.len() as f32;
+        assert!((mean_z(&first) - mean_z(&moved) - 0.2).abs() < 0.01);
+        assert!(sample(36, 0.09).is_empty());
+        assert!(sample(32, -0.04).is_empty());
+        assert_eq!(first, sample(32, 0.09));
+    }
+
+    #[test]
+    fn film_leaves_twin_lights_and_submerged_lane_intact() {
+        let low = (&[0.; 256], &[[0.; 3]; 256]);
+        let high = (&[1.; 256], &[[0.6; 3]; 256]);
+        let twin = crate::TwinRoad::new([low, high]);
+        let ground = Ground::road(low.0).with_twin(Some(&twin));
+        let mut fluid = Fluid::default();
+        let mut before = Mesh::default();
+        fluid.surfaces(&ground, &mut before);
+        fluid.film.extend([[-2., 0., 1.2, 1.], [2., 0., 1.2, 1.]]);
+        let mut after = Mesh::default();
+        fluid.surfaces(&ground, &mut after);
+        let mut changed = false;
+        for (a, b) in before.vertices.iter().zip(&after.vertices) {
+            if a.position[3] != -4. {
+                continue;
+            }
+            if a.position[1] <= 0. || a.color[3] != 0. {
+                assert_eq!(a.color, b.color);
+                assert_eq!(a.normal, b.normal);
+            } else {
+                changed |= a.color != b.color;
+            }
+        }
+        assert!(changed);
     }
 
     #[test]
@@ -1475,6 +1737,61 @@ mod tests {
         assert!(residual(29, &wet) > 0.001);
         assert_eq!(residual(29, &dry), 0.);
         assert_eq!(residual(80, &wet), 0.);
+    }
+
+    #[test]
+    fn spray_only_lands_on_open_water_in_a_mounted_basin() {
+        let wall = super::super::BasinWalls::new(|x, _| x < 0.05);
+        let mounted = Ground {
+            walls: Some(&wall),
+            ..Ground::basin()
+        };
+        let run = |ground: &Ground| {
+            let mut fluid = Fluid::default();
+            fluid.solve(
+                ground,
+                &[Probe {
+                    sole: Vec3::NEG_Y * 0.15,
+                    velocity: Vec3::NEG_Y * 4.,
+                    age: 0.6,
+                }],
+                36,
+            );
+            fluid.landings
+        };
+        let mut expected = run(&Ground::basin());
+        assert!(expected.iter().any(|hit| !wall.contains(hit[0], hit[1])));
+        expected.retain(|hit| wall.contains(hit[0], hit[1]));
+        assert!(!expected.is_empty());
+        assert_eq!(run(&mounted), expected);
+    }
+
+    #[test]
+    fn spray_ripples_displace_water_without_crossing_a_thin_divider() {
+        let wall = super::super::BasinWalls::new(|x, _| x.abs() > 0.05);
+        let ground = Ground {
+            walls: Some(&wall),
+            ..Ground::basin()
+        };
+        for tick in [0, 3, 12, 23, 24] {
+            let age = tick as f32 / 60.;
+            let fluid = Fluid {
+                landings: vec![[-0.1, 0., age, 1.], [-0.1, 0.6, age, 1.]],
+                ..Fluid::default()
+            };
+            let pool = fluid.pool(&ground);
+            assert!(pool
+                .levels
+                .chunks_exact(STANDARD.width)
+                .all(|row| row[STANDARD.width / 2..].iter().all(|&y| y == 0.)));
+            assert!(pool.levels.iter().sum::<f32>().abs() < 1e-6);
+            if tick == 0 {
+                for z in [0., 0.6] {
+                    assert!((pool.height(-0.1, z) + 0.0045).abs() < 1e-6);
+                }
+            }
+            assert_eq!(pool.levels.iter().any(|&y| y != 0.), tick < 24);
+        }
     }
 
     #[test]

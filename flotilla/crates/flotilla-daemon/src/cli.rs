@@ -13,10 +13,13 @@ use flotilla_config::{
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_policy::PathPolicy;
+use flotilla_tracing::allocations::{self, traced};
 use flotilla_tracing::TracerProvider as _;
 use flotilla_tracing::{KeyValue, QueueIdGenerator, Resource, Sampler, SdkTracerProvider};
 use tracing::{info, Subscriber};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt, registry::LookupSpan, util::SubscriberInitExt, Layer as _,
+};
 
 use crate::{
     blobs::FleetStore,
@@ -46,22 +49,28 @@ impl Settings {
         };
         // A host names its fleet (#4980).
         daemon_config.fleet()?;
-        // Hardcoded directives are appended after RUST_LOG and take precedence,
-        // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
-        let filter_builder =
-            tracing_subscriber::EnvFilter::builder().with_default_directive(tracing_subscriber::filter::LevelFilter::DEBUG.into());
-        let filter = match daemon_config.logging.filter.as_deref() {
-            Some(directives) => filter_builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
-            None => filter_builder.from_env_lossy(),
-        };
-        let filter = ["h2=info", "hyper=info", "reqwest=info", "rustls=info"]
-            .into_iter()
-            .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive")));
+        let filter = log_filter(daemon_config.logging.filter.as_deref())?;
         let host_name =
             daemon_config.host_name.clone().map(flotilla_protocol::HostName::new).unwrap_or_else(flotilla_protocol::HostName::local);
         let trace_provider = trace_provider(daemon_config.tracing.as_ref(), host_name.as_str())?;
         Ok(Self { daemon_config, http_listen, filter, trace_provider })
     }
+}
+
+/// What is logged: `directives`, or `RUST_LOG`'s without them.
+pub(crate) fn log_filter(directives: Option<&str>) -> Result<tracing_subscriber::EnvFilter, String> {
+    // Hardcoded directives are appended after RUST_LOG and take precedence,
+    // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
+    let builder = tracing_subscriber::EnvFilter::builder().with_default_directive(tracing_subscriber::filter::LevelFilter::DEBUG.into());
+    let filter = match directives {
+        Some(directives) => builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
+        None => builder.from_env_lossy(),
+    };
+    // An operation's span is never logged; it is what its allocations are counted by.
+    let operations = format!("{}=info", flotilla_tracing::allocations::OPERATION_TARGET);
+    Ok(["h2=info", "hyper=info", "reqwest=info", "rustls=info", operations.as_str()]
+        .into_iter()
+        .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive"))))
 }
 
 /// The rest of what a start refuses on in this host's configuration, read before the store is
@@ -102,11 +111,12 @@ pub async fn run(
     // Detached daemons redirect stderr to an unrotated panic log. Keep the
     // human-readable layer for interactive runs without duplicating the
     // structured stream into that file.
-    let trace_layer = flotilla_tracing::layer().with_tracer(trace_provider.tracer("flotilla-daemon"));
-    let stderr_layer = std::io::stderr().is_terminal().then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr));
-    let file_layer = flotilla_tracing::json_layer(file_appender);
+    let stderr_layer = std::io::stderr()
+        .is_terminal()
+        .then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_filter(filter_fn(traced)));
+    let subscriber = subscriber(filter, &trace_provider, file_appender).with(stderr_layer);
     with_trace_shutdown(trace_provider, async {
-        init_daemon_tracing(tracing_subscriber::registry().with(filter).with(trace_layer).with(stderr_layer).with(file_layer))?;
+        init_daemon_tracing(subscriber)?;
         raise_file_descriptor_limit();
 
         let timeout = if timeout_secs == 0 { Duration::from_secs(u64::MAX) } else { Duration::from_secs(timeout_secs) };
@@ -172,6 +182,23 @@ pub async fn run(
     .await
 }
 
+/// The daemon's subscriber: what each operation allocates, its spans exported through `traces`, and
+/// its log written to `log`.
+pub fn subscriber<W>(
+    filter: tracing_subscriber::EnvFilter,
+    traces: &SdkTracerProvider,
+    log: W,
+) -> impl for<'a> LookupSpan<'a> + Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(allocations::layer())
+        .with(flotilla_tracing::layer().with_tracer(traces.tracer("flotilla-daemon")).with_filter(filter_fn(traced)))
+        .with(flotilla_tracing::json_layer(log))
+}
+
 /// Always flush after the operation, including initialization errors. The SDK's
 /// bounded blocking shutdown must never occupy a Tokio worker.
 async fn with_trace_shutdown<T>(
@@ -222,7 +249,7 @@ fn stable_socket_discovery_path() -> PathBuf {
     home_policy.config_dir.into_path_buf().join(DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH)
 }
 
-fn init_daemon_tracing(subscriber: impl Subscriber + Send + Sync) -> Result<(), String> {
+pub(crate) fn init_daemon_tracing(subscriber: impl Subscriber + Send + Sync) -> Result<(), String> {
     subscriber.try_init().map_err(|error| format!("initialize daemon logging: {error}"))
 }
 

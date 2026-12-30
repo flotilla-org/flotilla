@@ -15,6 +15,7 @@ use flotilla_messaging::DeliveryHold;
 use flotilla_protocol::{LeafAddress, Subject};
 use flotilla_resources::address::record_name;
 use flotilla_resources::attentions::{Attention, Attentions, Fact};
+use flotilla_resources::capabilities::CapabilityDeclarations;
 use flotilla_resources::convoy::engine::{
     checkout_holder, deciding, note, Actor, Delivery, EngineConvoyPath, EngineConvoys, SettlementEvidence,
 };
@@ -22,9 +23,10 @@ use flotilla_resources::convoy::promises;
 use flotilla_resources::convoy::reconcile::*;
 use flotilla_resources::convoy_notes::NotePatch;
 use flotilla_resources::convoy_reads::ConvoyRead;
-use flotilla_resources::host_records::HostRecords;
+use flotilla_resources::host_records::{HostFacts, HostRecords};
+use flotilla_resources::vessel_records::{LeaseRealisation, LeasingHost, VesselRecord, WaitingWork};
 use flotilla_resources::*;
-use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector};
+use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector, PreparedSnapshots};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -51,6 +53,9 @@ pub struct ConvoyReconciler {
     namespace: String,
     /// Where a person is told of a convoy that failed with its vessel; none tells no one.
     attentions: Option<Arc<dyn Attentions>>,
+    /// The fulfilment kinds a lease's realisation is read from, and the units its needs take:
+    /// without them a lease is judged by its host's free space alone.
+    lease_terms: Option<(Arc<dyn KindKeyed<FulfilmentKind>>, Arc<CapabilityDeclarations>)>,
 }
 
 /// What one pass did to the launch, and the deadline at which it must look again without a change.
@@ -90,7 +95,15 @@ impl ConvoyReconciler {
             lifecycle_reads,
             namespace: namespace.to_owned(),
             attentions: None,
+            lease_terms: None,
         }
+    }
+
+    /// Judges what a waiting vessel's lease asks of its host by its kind in `kinds`, and by the units
+    /// `declared` says its needs take.
+    pub fn with_lease_terms(mut self, kinds: Arc<dyn KindKeyed<FulfilmentKind>>, declared: Arc<CapabilityDeclarations>) -> Self {
+        self.lease_terms = Some((kinds, declared));
+        self
     }
 
     pub fn with_attentions(mut self, attentions: Arc<dyn Attentions>) -> Self {
@@ -172,33 +185,65 @@ impl ConvoyReconciler {
         Ok(until)
     }
 
-    /// The capacity `convoy` waits for, if it does. Host, vessel, environment and convoy changes wake
-    /// it; a sleeping host also by the time it sleeps until.
-    async fn capacity(&self, convoy: &ConvoyRead) -> Result<Option<CapacityWait>, ResourceError> {
-        for selected in chosen_candidates(convoy) {
-            // Admission names the candidate's host by its canonical name, the name its changes carry.
-            let waits_on = BTreeSet::from([selected.host.clone()]);
-            let host = self.hosts.get(&selected.host).map_err(ResourceError::other)?;
-            let status = host.and_then(|host| host.status).map(|mut status| {
-                status.apply_heartbeat_readiness(self.clock.now());
+    /// What the `waiting` works wait for of the hosts they were placed on, and when to look again
+    /// without a change. Host, vessel, environment and convoy changes wake the convoy; a sleeping
+    /// host also by the time it sleeps until, and any other when its last heartbeat goes stale, which
+    /// nothing writes.
+    async fn capacity(&self, waiting: &[WaitingWork<'_>]) -> Result<Capacity, ResourceError> {
+        let mut capacity = Capacity::default();
+        let mut reasons = Vec::new();
+        for work in waiting {
+            let now = self.clock.now();
+            let (reference, kind) = (work.decision.target_host.reference.as_str(), work.kind());
+            let host = self.hosts.get(reference).map_err(ResourceError::other)?;
+            let status = host.as_ref().and_then(|host| host.status.clone()).map(|mut status| {
+                status.apply_heartbeat_readiness(now);
                 status
             });
-            let sleeping_until = status.as_ref().and_then(|status| status.sleeping_until).filter(|until| *until > self.clock.now());
-            let sleeping = sleeping_until.is_some();
-            if status.as_ref().is_none_or(|status| !status.ready) || sleeping {
-                return Ok(Some(CapacityWait {
-                    reason: format!(
-                        "capacity for fulfilment `{}` on host `{}` is unavailable{}",
-                        selected.kind,
-                        selected.host,
-                        if sleeping { " (sleeping)" } else { "" }
-                    ),
-                    until: sleeping_until,
-                    hosts: waits_on,
-                }));
-            }
+            let sleeping_until = status.as_ref().and_then(|status| status.sleeping_until).filter(|until| *until > now);
+            let ready = status.as_ref().is_some_and(|status| status.ready);
+            let silent_at = host.as_ref().and_then(HostFacts::silent_at).filter(|silent| *silent > now);
+            let (reason, until) = match (&host, &status) {
+                (Some(host), Some(status)) if ready && sleeping_until.is_none() => (self.refusal(work, host, status).await?, silent_at),
+                _ => {
+                    let why = match &status {
+                        _ if sleeping_until.is_some() => " (sleeping)",
+                        Some(status) if !status.heartbeat_is_fresh(now) => " (it has gone silent)",
+                        _ => "",
+                    };
+                    (
+                        Some(format!("capacity for fulfilment `{kind}` on host `{reference}` is unavailable{why}")),
+                        sleeping_until.or(silent_at),
+                    )
+                }
+            };
+            reasons.extend(reason.filter(|reason| !reasons.contains(reason)));
+            capacity.until = capacity.until.into_iter().chain(until).min();
         }
-        Ok(None)
+        // Each on a line of its own: the starter is told each once, whichever others hold with it.
+        capacity.reason = (!reasons.is_empty()).then(|| reasons.join("\n"));
+        Ok(capacity)
+    }
+
+    /// Why ready `host`'s home refuses `work`'s lease, judged from the records it decides on as they
+    /// are held here: a refusal is written nowhere.
+    async fn refusal(&self, work: &WaitingWork<'_>, host: &HostFacts, status: &HostStatus) -> Result<Option<String>, ResourceError> {
+        let (mut realisation, mut units) = (None, BTreeMap::new());
+        if let Some((kinds, declared)) = &self.lease_terms {
+            realisation = match kinds.get_read(&self.namespace, &work.kind()).await {
+                Ok(read) => LeaseRealisation::of(&read.object.spec.realisation),
+                Err(ResourceError::NotFound { .. }) => None,
+                Err(error) => return Err(error),
+            };
+            units = declared.units(work.requirement.every_need());
+        }
+        let (reads, name, home) = (Arc::clone(&self.lifecycle_reads), host.name.clone(), host.home.clone());
+        let leases = tokio::task::spawn_blocking(carry(move || reads.vessels()?.live_on(&name, &home)))
+            .await
+            .map_err(|error| ResourceError::other(format!("read the host's leases: {error}")))?
+            .map_err(ResourceError::other)?;
+        let leasing = LeasingHost { below_floor: status.below_free_space_floor, units: &host.units, cap: host.lease_cap(realisation) };
+        Ok(work.held_by(leasing, &units, &leases).map(|hold| hold.refusal(&work.decision.target_host.display_name)))
     }
 
     /// Notes `wait` as the convoy's capacity stall, or clears a capacity stall that has passed. The
@@ -253,26 +298,13 @@ impl ConvoyReconciler {
     }
 
     /// Every vessel launch of `convoy`'s works, at any home, ended or not.
-    async fn launch_vessels(&self, convoy: &ConvoyRead) -> Result<Vec<flotilla_resources::vessel_records::VesselRecord>, ResourceError> {
+    async fn launch_vessels(&self, convoy: &ConvoyRead) -> Result<Vec<VesselRecord>, ResourceError> {
         let reads = Arc::clone(&self.lifecycle_reads);
         let name = convoy.name().to_owned();
         tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
             .await
             .map_err(|error| ResourceError::other(format!("read the convoy's vessels: {error}")))?
             .map_err(ResourceError::other)
-    }
-
-    /// Whether a vessel of `convoy` is placed at any home: the newest launch of one of its works at a
-    /// home that is not released, as the vessel listing shows a live convoy's vessels.
-    async fn has_vessel(&self, convoy: &ConvoyRead) -> Result<bool, ResourceError> {
-        let mut newest = BTreeMap::<(String, String, String), flotilla_resources::vessel_records::VesselRecord>::new();
-        for record in self.launch_vessels(convoy).await? {
-            let work = (record.home.clone(), record.convoy_home.clone(), record.launch_of.clone());
-            if newest.get(&work).is_none_or(|held| held.launch_number() < record.launch_number()) {
-                newest.insert(work, record);
-            }
-        }
-        Ok(newest.values().any(|record| record.reading != flotilla_protocol::LifecycleReading::Released))
     }
 
     /// Notes and traces each repository of `convoy` whose change request landed on a target other
@@ -338,7 +370,9 @@ impl ConvoyReconciler {
             return Ok(());
         }
         if let Some(collector) = &self.prepared_snapshot_gc {
-            collector.collect(convoy.name()).await?;
+            if let Some(admission) = &convoy.launch.admission {
+                collector.release(convoy.name(), &PreparedSnapshots::of(admission)).await?;
+            }
         }
         engine.memory().forget(convoy.name());
         Ok(())
@@ -417,12 +451,24 @@ impl ConvoyReconciler {
     }
 }
 
-/// The capacity a convoy waits for: why, when a sleeping host it waits on wakes, and the
-/// references of the host it waits on, whose changes wake it.
-struct CapacityWait {
-    reason: String,
+/// The capacity a convoy waits for: why, if it does, and when to look again without a change.
+#[derive(Default)]
+struct Capacity {
+    reason: Option<String>,
     until: Option<DateTime<Utc>>,
-    hosts: BTreeSet<String>,
+}
+
+/// Whether a vessel is placed at any home, among a convoy's `launches`: the newest launch of one of
+/// its works at a home that is not released, as the vessel listing shows a live convoy's vessels.
+fn has_vessel(launches: &[VesselRecord]) -> bool {
+    let mut newest = BTreeMap::<(&str, &str, &str), &VesselRecord>::new();
+    for record in launches {
+        let work = (record.home.as_str(), record.convoy_home.as_str(), record.launch_of.as_str());
+        if newest.get(&work).is_none_or(|held| held.launch_number() < record.launch_number()) {
+            newest.insert(work, record);
+        }
+    }
+    newest.values().any(|record| record.reading != flotilla_protocol::LifecycleReading::Released)
 }
 
 /// Why a convoy that reads Failed failed: the first failed work's reason, as its vessel
@@ -439,16 +485,6 @@ pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
         }
     }
     format!("the convoy's work {:?}", convoy.phase)
-}
-
-/// The candidate each of `convoy`'s placement decisions chose: the convoy's and each vessel pin's.
-fn chosen_candidates(convoy: &ConvoyRead) -> Vec<flotilla_protocol::FulfilmentAllocationCandidate> {
-    flotilla_resources::convoy::placement_decisions(convoy)
-        .filter_map(|decision| {
-            let allocation = decision.allocation.as_ref()?;
-            allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind).cloned()
-        })
-        .collect()
 }
 
 /// The convoy, homed at `here`, that session launch `name` at `home` is held for, if it is a
@@ -508,22 +544,19 @@ impl ConvoyReconciler {
             memory.note_evidence_unread(convoy.name(), ChangeRequest::API_PATHS.kind, convoy_change_request_names(convoy, &[]));
         }
 
-        // A convoy waits for capacity until its first vessel is placed. The hosts its placement
-        // chose are noted before they are read, so a change of one after the read wakes it, and
-        // after the read only the host it waits on stays noted.
-        let capacity = if !self.has_vessel(convoy).await? {
-            let chosen = chosen_candidates(convoy).into_iter().map(|candidate| candidate.host).collect();
-            memory.note_evidence(convoy.name(), Host::API_PATHS.kind, chosen);
-            self.capacity(convoy).await?
-        } else {
-            None
-        };
-        memory.note_evidence(convoy.name(), Host::API_PATHS.kind, capacity.as_ref().map(|wait| wait.hosts.clone()).unwrap_or_default());
-        self.note_capacity(convoy, capacity.as_ref().map(|wait| &wait.reason), now).map_err(ResourceError::other)?;
-        if let Some(wait) = capacity {
-            // A waiting convoy reads no change request.
+        // A work waits for capacity until its vessel is leased. The hosts such works were placed on
+        // are noted before they are read, so a change of one after the read wakes the convoy.
+        let launches = self.launch_vessels(convoy).await?;
+        let waiting = WaitingWork::of(convoy, &launches);
+        let hosts = waiting.iter().map(|work| work.decision.target_host.reference.as_str().to_owned()).collect();
+        memory.note_evidence(convoy.name(), Host::API_PATHS.kind, hosts);
+        let capacity = self.capacity(&waiting).await?;
+        self.note_capacity(convoy, capacity.reason.as_ref(), now).map_err(ResourceError::other)?;
+        let look_again = capacity.until.map(|until| until.signed_duration_since(now).to_std().unwrap_or_default());
+        if capacity.reason.is_some() && !has_vessel(&launches) {
+            // A convoy waiting for its first vessel reads no change request.
             memory.settle_evidence(convoy.name(), ChangeRequest::API_PATHS.kind);
-            return Ok(ConvoyPass { requeue_after: wait.until.and_then(|until| until.signed_duration_since(now).to_std().ok()) });
+            return Ok(ConvoyPass { requeue_after: look_again });
         }
 
         let is_landing = convoy.phase == ConvoyPhase::Landing;
@@ -592,13 +625,12 @@ impl ConvoyReconciler {
             }
         }
 
-        let mut pass = ConvoyPass::default();
-        let launch_vessels = if is_landing { self.launch_vessels(convoy).await? } else { Vec::new() };
+        let mut pass = ConvoyPass { requeue_after: look_again };
         let settlement = is_landing.then(|| {
             evaluate_landing_settlement_with_disposition(
                 convoy,
                 &checkouts,
-                &launch_vessels,
+                &launches,
                 &change_requests,
                 &forges,
                 self.change_request_stale_after,
@@ -610,7 +642,8 @@ impl ConvoyReconciler {
             engine.memory().update(convoy.name(), |notes| notes.delivery_held_until = held_until);
             if let Some(until) = held_until {
                 // A Message change wakes it sooner; the hold's end is its one deadline.
-                pass.requeue_after = Some(until.signed_duration_since(now).to_std().unwrap_or_default());
+                let held = until.signed_duration_since(now).to_std().unwrap_or_default();
+                pass.requeue_after = Some(pass.requeue_after.map_or(held, |again| again.min(held)));
             } else {
                 evidence.checkouts = checkouts.values().map(|checkout| checkout.name.clone()).collect();
                 evidence.change_requests = change_request_names;

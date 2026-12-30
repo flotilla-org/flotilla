@@ -6,11 +6,13 @@
       layer on a crew image, then runs the shipped look and probe in containers
       with the card and without it.
 
-  scripts/accept-graphics-card fleet EVIDENCE_DIR --issue N --cardless KIND
+  scripts/accept-graphics-card fleet EVIDENCE_DIR --issue N --cardless KIND [--drawing KIND]
       Needs this host's flotillad to run a build of this branch, and an issue
       labelled `needs:gpu:vulkan`. Starts three convoys: one from the issue,
       which draws; one that needs no card; one that must wait for the first.
-      KIND is a fulfilment kind of a host with no card. The convoys started
+      --cardless is a fulfilment kind of a host with no card. --drawing is this
+      host's, which all three starts then take; without it the two that need no
+      card, or none yet, may be placed on another host. The convoys started
       here are abandoned at the end, the drawing one once its film is stored.
 
 Each check prints PASS or FAIL with what it saw, and EVIDENCE_DIR (new) keeps
@@ -38,9 +40,10 @@ NO_CARD = "ls /dev/nvidia* /dev/dri 2>/dev/null; true"
 PROJECT = "flotilla"
 
 INSTRUCTION = """This convoy only proves that a crew can draw with the host's card. Change no code and open no pull request.
-In the prism checkout run, with their output going to draw.log as well as the terminal:
-  cargo run --release --locked -p prism-fathom --example fathom-film -- stills at=5,21,46,95 size=1920x1080
-  cargo run --release --locked -p prism-fathom --example fathom-film -- fathom.mp4 size=1280x720 fps=30 from=40 to=50
+At the tree's root run, with the output of the last two going to draw.log as well as the terminal:
+  buck2/fetch-tools.sh
+  .tools/bin/buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- stills at=5,21,46,95 size=1920x1080
+  .tools/bin/buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- fathom.mp4 size=1280x720 fps=30 from=40 to=50
 Then store the film and the log: `flotilla artifact put --kind recording --about fathom-film fathom.mp4` and
 `flotilla artifact put --kind raw-test-output --about fathom-film draw.log`.
 Then stop and wait; the operator ends the convoy."""
@@ -120,10 +123,11 @@ def card(acceptance, base):
         run("docker", "image", "rm", image)
 
 
-def fleet(acceptance, issue, cardless):
+def fleet(acceptance, issue, cardless, here):
     run, check, until = acceptance.run, acceptance.check, acceptance.until
     stamp = int(time.time()) % 100000
     draws, plain, waits = (f"{role}-{stamp}@{PROJECT}" for role in ("card-draws", "card-plain", "card-waits"))
+    placed = ("--fulfilment", here) if here else ()
     started = []
 
     def table(name, where, columns):
@@ -132,7 +136,7 @@ def fleet(acceptance, issue, cardless):
 
     def start(convoy, *options):
         role = convoy.split("@")[0]
-        status, output = run("flotilla", "convoy", "start", "--project", PROJECT, "--name", role, "--no-attach", *options, timeout=300)
+        status, output = run("flotilla", "convoy", "start", "--project", PROJECT, "--name", role, "--no-attach", *placed, *options, timeout=300)
         if status == 0:
             started.append(convoy)
         return status, output
@@ -178,7 +182,7 @@ def fleet(acceptance, issue, cardless):
         status, output = start(plain, "--instruction", "Do nothing: this convoy only shows what a crew without a card sees.")
         check("a convoy that needs no card starts beside it", status == 0, output)
         beside = until(lambda: container(plain), 1200)
-        if check("its container runs here", beside, beside or "it may have been placed on another host; run this again"):
+        if check("its container runs here", beside, beside or "it may have been placed on another host; name this one with --drawing"):
             _, output = run("docker", "exec", beside, "sh", "-c", NO_CARD)
             check("a crew without the need sees no /dev/nvidia* or /dev/dri", output == "", output or "nothing listed")
 
@@ -192,7 +196,7 @@ def fleet(acceptance, issue, cardless):
         check("no container of its runs meanwhile", not container(waits), "none")
 
         def stored(kind):
-            _, output = run("flotilla", "artifact", "list", "--convoy", record(draws) or draws, "--kind", kind, "--json")
+            _, output = run("flotilla", "artifact", "list", "--convoy", draws, "--kind", kind, "--json")
             try:
                 return "fathom-film" in json.dumps(json.loads(output)) and output
             except ValueError:
@@ -225,12 +229,13 @@ def main():
     two.add_argument("evidence", type=pathlib.Path)
     two.add_argument("--issue", required=True, help="an open issue labelled needs:gpu:vulkan")
     two.add_argument("--cardless", required=True, help="a fulfilment kind of a host without a card")
+    two.add_argument("--drawing", help="the fulfilment kind of this host, for all three convoys (default: wherever each is placed)")
     options = parser.parse_args()
     acceptance = Acceptance(options.evidence)
     if options.part == "card":
         card(acceptance, options.base)
     else:
-        fleet(acceptance, options.issue, options.cardless)
+        fleet(acceptance, options.issue, options.cardless, options.drawing)
     print(f"\n{len(acceptance.failed)} failed; every command's output is in {options.evidence}")
     sys.exit(bool(acceptance.failed))
 

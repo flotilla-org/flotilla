@@ -47,6 +47,7 @@ uishell_suite_link_tools(void)
   }
   U32 linked = 0;
   char *said = wheelhouse_suite_link_tools(uishell_suite.handle, &linked);
-  wm_graphical_message(!linked, linked ? str8_lit("Command-line tools installed") : str8_lit("Not every command-line tool was installed"), str8_cstring(said));
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window));
+  wm_request_message(ws->os, !linked, linked ? str8_lit("Command-line tools installed") : str8_lit("Not every command-line tool was installed"), str8_cstring(said));
   wheelhouse_string_free(said);
 }

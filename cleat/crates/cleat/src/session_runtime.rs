@@ -8,6 +8,7 @@ use std::{
 };
 
 use cleat_protocol::{
+    protocol::ChildExit,
     protocol::InspectResult,
     provider::{
         DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, ViewportCommand,
@@ -19,7 +20,7 @@ use cleat_protocol::{
 use crate::{
     conpty_startup::{ConptyStartup, StartupStep},
     da::DeviceAttributeTracker,
-    platform::{pty::PtyChild, ChildExit},
+    platform::pty::PtyChild,
     protocol::SignalTarget,
     recording::SessionRecorder,
     runtime::{normalize_tags, AmbientSessionCoordinates, SessionMetadata},
@@ -102,10 +103,6 @@ pub(crate) struct TransferSource {
     pub program_reported: bool,
     pub pty_master: std::os::fd::OwnedFd,
     pub recording: Option<std::fs::File>,
-    /// This host forked the child (and so reaps it).
-    pub forked_here: bool,
-    /// The status stream this host adopted from the child's forker, if any.
-    pub upstream_status: Option<std::os::fd::OwnedFd>,
 }
 
 /// The adopting half: descriptors and state received in a transfer manifest.
@@ -369,8 +366,6 @@ impl SessionRuntime {
             program_reported: self.vt_engine.program_status_tracker().is_some_and(|tracker| tracker.program_reported()),
             pty_master,
             recording,
-            forked_here: self.pty_child.forked_here(),
-            upstream_status: self.pty_child.duplicate_status_stream()?,
         })
     }
 
@@ -398,7 +393,7 @@ impl SessionRuntime {
     /// recording descriptor, and give up the child without signalling it.
     /// Returns the pid this host must keep reaping.
     #[cfg(unix)]
-    pub(crate) fn commit_transfer(&mut self, epoch: u64, address: &str) -> Option<u32> {
+    pub(crate) fn commit_transfer(&mut self, epoch: u64, address: &str) {
         if let Some(mut recorder) = self.recorder.take() {
             recorder.flush_final();
             recorder.transferred(epoch, address, self.epoch.elapsed());
@@ -701,7 +696,6 @@ impl SessionRuntime {
             program_status: self.vt_engine.program_status().unwrap_or_default(),
             program_status_available: self.vt_engine.program_status().is_some(),
             title: self.vt_engine.title(),
-            generation: self.session_dir.parent().and_then(|p| p.parent()).and_then(crate::runtime::generation_from_daemon_dir),
             hosting_epoch: self.hosting_epoch,
             session: cleat_protocol::protocol::SessionInspect {
                 id: self.session.id.clone(),
@@ -889,7 +883,7 @@ impl SessionRuntime {
         self.vt_engine.clipboard_supported()
     }
 
-    pub(crate) fn drain_clipboard(&mut self) -> (Vec<crate::clipboard::ClipboardEvent>, u64) {
+    pub(crate) fn drain_clipboard(&mut self) -> (Vec<cleat_protocol::clipboard::ClipboardEvent>, u64) {
         self.vt_engine.drain_clipboard()
     }
 

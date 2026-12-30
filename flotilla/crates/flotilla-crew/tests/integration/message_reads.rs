@@ -130,8 +130,8 @@ impl Home {
             .build();
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).role("coder".into()).build();
         let mut generation = convoy("standing", spec, single_agent("coder"));
-        Arc::make_mut(&mut generation.admission).ensure_admission = Some(ensure);
-        Arc::make_mut(&mut generation.admission).provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
+        generation.admission_mut().expect("started").ensure_admission = Some(ensure);
+        generation.admission_mut().expect("started").provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
         self.home.convoys.launch(generation).await
     }
 
@@ -141,8 +141,7 @@ impl Home {
     }
 
     fn meters(&self) -> (u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts) {
-        let mut gets = self.home.convoys.keyed_gets();
-        gets.convoys += self.engine().vessels.vessels.convoys_read();
+        let gets = self.home.convoys.keyed_gets();
         let reads = self.reads.snapshot();
         (self.engine().terminals.terminals.launches_read(), self.engine().vessels.vessels.launches_read(), gets, reads)
     }

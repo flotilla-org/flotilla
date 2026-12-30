@@ -624,7 +624,7 @@ fn record_flags_explicit_record_enables() {
 fn serve_parses_as_daemon_scoped_command() {
     let cli = Cli::try_parse_from(["cleat", "--server", "alternate", "serve"]).expect("parse serve");
     assert_eq!(cli.server.as_deref(), Some("alternate"));
-    assert!(matches!(cli.command, Command::Serve));
+    assert!(matches!(cli.command, Command::Serve { replace: false }));
 }
 
 #[test]
@@ -1270,10 +1270,10 @@ fn version_json_reports_client_without_starting_daemon() {
 }
 
 #[test]
-fn drain_parses_nested_command_and_global_server_option() {
-    let cli = Cli::try_parse_from(["cleat", "server", "drain", "--server", "fleet", "--json"]).unwrap();
+fn handover_parses_nested_command_and_global_server_option() {
+    let cli = Cli::try_parse_from(["cleat", "server", "handover", "--server", "fleet", "--json"]).unwrap();
     assert_eq!(cli.server.as_deref(), Some("fleet"));
-    assert_eq!(cli.command, Command::Server { command: cli::ServerCommand::Drain { json: true } });
+    assert_eq!(cli.command, Command::Server { command: cli::ServerCommand::Handover { drop_incompatible: false, json: true } });
 }
 
 // Socket mode is restricted to existing sessions and cannot mix local targets

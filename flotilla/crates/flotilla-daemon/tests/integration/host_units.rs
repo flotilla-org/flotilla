@@ -86,6 +86,8 @@ async fn a_second_crew_waits_for_the_one_unit_and_starts_when_the_first_ends() {
     let waiting = explain(&daemon, &second).await.waiting_vessels;
     let [reason] = waiting.values().collect::<Vec<_>>()[..] else { panic!("one vessel waits: {waiting:?}") };
     assert!(reason.contains(LOOM), "it says what for: {reason}");
+    let convoy = daemon.convoy(&second).expect("the second");
+    assert!(convoy.stalls().any(|stall| stall.evidence.contains(LOOM)), "its home notes it: {:?}", convoy.notes.stalls);
     assert!(explain(&daemon, &first).await.waiting_vessels.is_empty(), "a running crew waits for nothing");
 
     let abandoned = daemon.execute(CommandAction::ConvoyAbandon { namespace: None, name: first, reason: "done".into() }).await;

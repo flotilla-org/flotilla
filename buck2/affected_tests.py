@@ -38,6 +38,9 @@ first-party Rust targets (libraries, binaries, tests) instead, which
 buck2.yml's Clippy job checks (buck2/lint.py). `--build` prints every target
 instead (libraries, binaries, tests, generated files), which buck2.yml
 builds: on a pull request only what the change can affect, by the same rules.
+`--touches //<project>: BASE` prints true or false: whether what changed from
+BASE to the checkout can affect a target of that project, and true when BASE is
+not a commit this checkout has (a new branch, or one pushed over).
 What was changed is said on stderr.
 
 Run it from the tree's root with buck2 on PATH. <head> must be the commit
@@ -106,7 +109,9 @@ def load_tree(tree):
 def load_commit(commit):
     """load_tree of a commit, or None if Buck cannot load it."""
     root = git("rev-parse", "--show-toplevel").strip()
-    with tempfile.TemporaryDirectory(prefix="affected-", ignore_cleanup_errors=True) as tmp:
+    # The lab's Mac runner has Python 3.9, which lacks this option.
+    lenient = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
+    with tempfile.TemporaryDirectory(prefix="affected-", **lenient) as tmp:
         tmp = os.path.realpath(tmp)
         tree = os.path.join(tmp, "tree")
         os.mkdir(tree)
@@ -232,6 +237,13 @@ def affected(base, head, template, drivers=()):
     return everything(whole) if whole else selected & uquery(template.format("//..."))
 
 
+def touches(pattern, base):
+    """Whether a change from `base` to the checkout can affect a target of `pattern`."""
+    if subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], capture_output=True).returncode:
+        return True
+    return bool(affected(base, "HEAD", "{}") & uquery(pattern))
+
+
 def affected_by_each(changes):
     """For each (base, head) of `changes`, the targets of the checkout it can
     affect. The checkout holds all of them, one on top of another: a staging
@@ -261,6 +273,9 @@ BUILD = "{}"
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args[:1] == ["--touches"] and len(args) == 3:
+        print("true" if touches(*args[1:]) else "false")
+        sys.exit()
     template, drivers = TESTS, ()
     if args[:1] == ["--rust"]:
         template, drivers, args = RUST, ("buck2/lint.py",), args[1:]

@@ -1032,7 +1032,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
     c->cap_shown = c->cap_drawn = 0;
     UI_Key reveal_key = ui_key_from_stringf(ui_key_zero(), "card_cap_reveal_%p", c);
     UI_Box *box = ui_box_from_key(c->mask.key);
-    B32 eligible = c->open && sidebar_visible && !state->drag_card && !state->row_drag_key.size && !rd_drag_is_active() &&
+    B32 eligible = c->open && sidebar_visible && !state->drag_card && !state->row_drag_key.size &&
       !ui_box_is_nil(box) && box->last_touched_build_index+1 >= ui_state->build_index;
     Rng2F32 visible = {0};
     if(eligible)
@@ -1047,7 +1047,9 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
     if(eligible)
     {
       Rng2F32 title = r2f32p(visible.x0, visible.y0, visible.x1, Min(visible.y1, visible.y0+ui_top_font_size()*2.f));
-      over = had_cap ? (contains_2f32(visible, mouse) || contains_2f32(c->cap.rect, mouse)) : contains_2f32(title, mouse);
+      over = ui_pointed_at(box) && contains_2f32(had_cap ? visible : title, mouse);
+      UI_Box *cap = ui_box_from_key(c->cap.key);
+      over |= had_cap && ui_engaged(cap);
       over |= !ui_key_match(c->menu, ui_key_zero()) && ui_ctx_menu_is_open(c->menu);
       // Not while a card above it has the pointer.
       for(U64 i = 0; i < ArrayCount(state->cards); i++)

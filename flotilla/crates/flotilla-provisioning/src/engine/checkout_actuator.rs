@@ -23,23 +23,22 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_engine_store::store::StoreError;
-use flotilla_engine_store::views::{Held, ResourceLog};
+use flotilla_engine_store::views::ResourceLog;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     clone_records::gave_up,
-    convoy::admission::AdmissionDocument,
-    vessel_resource_name, CheckoutSpec, CloneCredentials,
+    CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
+use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, ReadError as Unread, Text};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel},
-        lifecycle::{Lifecycle, LifecycleState},
+        convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel, ConvoySpec},
+        lifecycle::{Lifecycle, LifecycleLabel, LifecycleState},
         vessel::{VesselKind, VesselSpec},
     },
-    Cause, CauseCategory, Resource, StateValue,
+    Cause, CauseCategory, Resource,
 };
 use flotilla_vcs::vcs::{CheckoutMaterialisationError, LocalCloneIntent, LocalCloneRequest};
 use tracing::warn;
@@ -48,9 +47,9 @@ use super::{
     checkouts::spec_of,
     clone_actuator::{classify, environment_host_name, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::{live, state_of},
+    environment_actuator::{environment_realised, live},
     launch_log::StagedFacts,
-    reads::{ReadError, Reading, StoreReads},
+    reads::{failures_of, keyed, newest_found, ReadError, Reading, StoreReads, View},
 };
 use crate::{
     checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
@@ -69,6 +68,11 @@ pub trait CheckoutProvider: Send + Sync + 'static {
     /// Why nothing can be made in `environment` yet, such as a running vessel this host has still
     /// to take up after a restart; its host names the checkouts there again once it can.
     fn waits_for(&self, _environment: &str) -> Option<String> {
+        None
+    }
+    /// Why a checkout that could not be made in `environment` waits rather than fails: the
+    /// environment is gone, or stopped answering. None where it runs and answers.
+    async fn gone_or_silent(&self, _environment: &str) -> Option<String> {
         None
     }
     /// Whether `path` exists in `environment`; `None` where it is not on this host, as in a vessel.
@@ -127,6 +131,12 @@ pub trait BranchValidation: Send + Sync + 'static {
         continuing: bool,
         asking: &str,
     ) -> Result<Option<String>, BranchLookupError>;
+
+    /// Returns once a home other than `home`, which a lookup never reached, looks up `repository`'s
+    /// branches.
+    async fn looked_up_elsewhere(&self, _repository: &str, _home: &str) {
+        std::future::pending().await
+    }
 }
 
 /// Why a branch was not validated.
@@ -134,7 +144,7 @@ pub trait BranchValidation: Send + Sync + 'static {
 pub enum BranchLookupError {
     /// The lookup never reached `home`, whose forge observer looks the branch up in forge
     /// repository `repository` (`<forge> <repository>`): nothing is learned of the branch until
-    /// `home` is heard again.
+    /// `home` is heard again, or another home looks it up.
     /// `host` names `home` to a person.
     Unreached { home: String, host: String, repository: String, reason: String },
     /// The lookup was asked and is not answered yet (#4800): request `message`, held at
@@ -231,7 +241,6 @@ const MESSAGE: KindCode = <Resource<flotilla_state_machines::machines::message::
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const CONVOY: KindCode = <Resource<EngineConvoy> as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
-const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 
 /// How many log entries of a holder are read at a time.
 const PAGE: u32 = 64;
@@ -252,29 +261,36 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
         warn!(checkout = name, convoy = %record.name, revision = ?item.revision, "a checkout's holder has no version read; it is held open");
         return Ok(Holding::followed(false, record));
     };
-    let held = read.views().held(CONVOY, &record.name, &record.home)?;
-    let ended = read.history(&record, |log| ended_since(log, held, read_at))?;
+    let held = held_convoy(read, &record)?;
+    let ended = read.history(&record, |log| ended_since(log, &held, read_at))?;
     Ok(Holding::followed(ended, record))
 }
 
-/// The live terminal sessions held for engine Convoy `convoy`'s vessels: those of each work its
-/// admission names.
+/// The live terminal sessions held for engine Convoy `convoy`'s vessels.
 fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
-    let Some(found) = read.get::<Resource<EngineConvoy>>(&convoy.name, &convoy.home)? else { return Ok(Vec::new()) };
-    let admission = found
-        .value
-        .admission(|bytes| AdmissionDocument::decode(&convoy.name, bytes))
-        .map_err(|error| ReadError::new(format!("convoy {}'s admission: {error}", convoy.name)))?;
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
-    let mut sessions = Vec::new();
-    for work in &admission.workflow_snapshot.vessels {
-        let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
-        for vessel in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of.into()), VESSEL)? {
-            let held = TerminalSessionRequest::by_holder(&Holder::vessel(&vessel.name));
-            sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
-        }
+    let (mut sessions, read) = (Vec::new(), &read.in_place());
+    for vessel in live::<VesselKind>(read, VesselSpec::of_convoy(&of))? {
+        let holder = Holder::vessel(&vessel.name);
+        sessions.extend(live::<TerminalSessionKind>(read, TerminalSessionRequest::by_holder(&holder))?);
     }
     Ok(sessions)
+}
+
+/// What the views hold of a convoy a checkout is held for.
+struct HeldConvoy {
+    version: u64,
+    label: ConvoyLabel,
+    /// Where in its home's log the change its state came from is.
+    written: Option<u64>,
+}
+
+fn held_convoy(read: &Reading, convoy: &Identity) -> Result<Option<HeldConvoy>, ReadError> {
+    read.readable(convoy)?;
+    let state = read.views().in_place();
+    let Some(held) = state.get::<ConvoySpec>(&convoy.name, &convoy.home)? else { return Ok(None) };
+    let written = read.views().cause(CONVOY, &convoy.name, &convoy.home).map(|cause| cause.seq);
+    Ok(Some(HeldConvoy { version: held.version()?, label: held.get(ConvoySpec::STATE)?, written }))
 }
 
 /// Whether an engine Convoy has ended since version `read_at`, over its own `log`: an entry after it
@@ -285,7 +301,7 @@ fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, Rea
 /// Entries the log does not hold, because it holds the Convoy from a snapshot taken after
 /// `read_at`, are judged from `held`, its record as the views hold it, instead
 /// (`ended_in_snapshot`).
-fn ended_since(log: &mut dyn ResourceLog, held: Option<&Held>, read_at: u64) -> Result<bool, StoreError> {
+fn ended_since(log: &mut dyn ResourceLog, held: &Option<HeldConvoy>, read_at: u64) -> Result<bool, StoreError> {
     let mut after = read_at;
     let mut first = true;
     loop {
@@ -295,10 +311,10 @@ fn ended_since(log: &mut dyn ResourceLog, held: Option<&Held>, read_at: u64) -> 
             Some(entry) if first => entry.prev_seq > read_at,
             Some(_) => false,
             // Nothing after `read_at`: unless the record itself is newer, nothing happened.
-            None if first => held.is_some_and(|held| held.version > read_at),
+            None if first => held.as_ref().is_some_and(|held| held.version > read_at),
             None => return Ok(false),
         };
-        if missing && held.is_some_and(|held| ended_in_snapshot(held, read_at)) {
+        if missing && held.as_ref().is_some_and(|held| ended_in_snapshot(held, read_at)) {
             return Ok(true);
         }
         first = false;
@@ -320,11 +336,8 @@ fn ends_convoy(entry: &flotilla_schema::Event) -> bool {
 /// entries before the snapshot it was restored from that the log never received. Its cause, the
 /// change its state came from, says whether anything was written after `read_at`; if so, the state
 /// says whether it was delivered or abandoned.
-fn ended_in_snapshot(held: &Held, read_at: u64) -> bool {
-    if held.cause.as_ref().is_some_and(|cause| cause.seq <= read_at) {
-        return false;
-    }
-    held.value.downcast_ref::<Resource<EngineConvoy>>().is_some_and(|convoy| convoy.state().label() != ConvoyLabel::Open)
+fn ended_in_snapshot(held: &HeldConvoy, read_at: u64) -> bool {
+    held.written.is_none_or(|written| written > read_at) && held.label != ConvoyLabel::Open
 }
 
 /// How a checkout is removed, with its clone at `clone_path` when it is a worktree's and the clone
@@ -350,7 +363,7 @@ fn clone_launch(read: &Reading, name: &str, home: &str) -> Result<Option<(String
     let found = if launched(name) != name {
         read.get::<Resource<Lifecycle<CloneKind>>>(name, home)?
     } else {
-        read.query_at::<_, Resource<Lifecycle<CloneKind>>>(&CloneKind::by_launch(name), home)?.pop()
+        newest_found::<Resource<Lifecycle<CloneKind>>, _>(read, &CloneKind::by_launch(name), home)?
     };
     Ok(found.map(|found| (found.name, found.value.state().clone(), found.value.spec().clone())))
 }
@@ -385,13 +398,63 @@ fn supersedes(
     Ok((created_at(read, other, other_home)?, other) < (created_at(read, name, home)?, name))
 }
 
+/// The checkouts of `repository`'s `branch` that have not ended, at every home.
+pub(super) fn on_branch(read: &impl EngineRead, repository: &str, branch: &str) -> Result<Vec<Identity>, Unread> {
+    live_of(read, repository, |held| held == branch)?.into_iter().map(|held| held.state.map(|_| held.checkout)).collect()
+}
+
+/// A checkout that has not ended, or whose `state` does not read, so that it may not have.
+pub(super) struct Live {
+    pub(super) checkout: Identity,
+    state: Result<LifecycleLabel, Unread>,
+}
+
+/// The checkouts of `repository` that have not ended and whose branch `wanted` takes, at every home,
+/// from the index of the live ones: no ended checkout is looked at. One of a state this build does
+/// not declare is in no such index, and is added to them.
+pub(super) fn live_of(read: &impl EngineRead, repository: &str, wanted: impl Fn(&str) -> bool) -> Result<Vec<Live>, Unread> {
+    let mut checkouts = Vec::new();
+    for held in read.walk(CheckoutRequest::live())?.chain(read.undeclared()?) {
+        let held = held?;
+        if held.get(CheckoutRequest::REPOSITORY)? == repository && wanted(held.get(CheckoutRequest::BRANCH)?) {
+            checkouts.push(Live { checkout: held.identity(), state: held.get(CheckoutRequest::STATE) });
+        }
+    }
+    checkouts.sort_unstable_by(|left, right| left.checkout.cmp(&right.checkout));
+    Ok(checkouts)
+}
+
+/// [`on_branch`] of the branch `request` names, each as a reader sees it: the repository's others are
+/// passed over undecoded.
+fn beside(read: &Reading, request: &CheckoutRequest) -> Result<Vec<View<CheckoutKind>>, ReadError> {
+    let checkouts = on_branch(&read.in_place(), &request.repository, &request.branch)?;
+    checkouts.iter().filter_map(|checkout| keyed(read, &checkout.name, &checkout.home).transpose()).collect()
+}
+
+/// Whether a realised launch other than `name`, held for `holder`, has the branch `request` names in a
+/// local clone.
+pub(super) fn cloned_already(read: &impl EngineRead, holder: &Holder, name: &str, request: &CheckoutRequest) -> Result<bool, Unread> {
+    for other in read.walk(CheckoutRequest::by_holder(holder))? {
+        let other = other?;
+        if other.name() != name
+            && other.get(CheckoutRequest::STATE)? == LifecycleLabel::Realised
+            && other.get(CheckoutRequest::REPOSITORY)? == &*request.repository
+            && other.get(CheckoutRequest::BRANCH)? == &*request.branch
+            && other.get(CheckoutRequest::SOURCE)? == Source::FRESHCLONE
+            && other.get(CheckoutRequest::CLONE)?.is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The live checkout that supersedes checkout `name` at `home`, requested as `request`, if one does.
 fn superseded_by(read: &Reading, name: &str, home: &str, request: &CheckoutRequest) -> Result<Option<Identity>, ReadError> {
     if request.holder.is_none() {
         return Ok(None);
     }
-    let others = super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))?;
-    for other in others {
+    for other in beside(read, request)? {
         if !matches!(other.state, LifecycleState::Requested { .. } | LifecycleState::Realised { .. }) {
             continue;
         }
@@ -475,6 +538,89 @@ impl<P> CheckoutActuator<P> {
 }
 
 impl<P: CheckoutProvider> CheckoutActuator<P> {
+    /// Makes checkout launch `name` in its environment.
+    async fn make(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
+        let environment = &request.environment.name;
+        let spec = spec_of(request);
+        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let inputs =
+            self.inputs.inputs(holder.as_ref(), &spec).await.map_err(|error| transient(format!("read checkout inputs: {error}")))?;
+        let reason = managed_checkout_reason(inputs.owner.as_deref(), launched(name));
+        let degraded = match &request.source {
+            Source::Adopted => {
+                return match self.provider.path_exists(environment, &request.path).await {
+                    Ok(Some(true)) => {
+                        self.staged.stage(name, CheckoutFacts { degraded: None });
+                        Ok(request.path.to_string())
+                    }
+                    Ok(Some(false)) => Err(ProviderFailure::new(
+                        Cause::new(CauseCategory::Misconfigured, format!("no checkout at {}", request.path)),
+                        false,
+                    )),
+                    Ok(None) => Err(transient(format!("{} cannot be observed from this host", request.path))),
+                    Err(error) => Err(transient(error)),
+                };
+            }
+            Source::Worktree => {
+                let clone_path = self.clone_path(request)?.ok_or_else(|| transient("a worktree names no clone"))?;
+                if request.holder.is_some() {
+                    self.admit_branch(name, request, inputs.continuing, false).await?;
+                }
+                let made = if inputs.continuing {
+                    self.provider.continue_worktree(environment, &clone_path, &request.branch, &request.path, &reason).await
+                } else {
+                    let base = request.base.as_deref();
+                    self.provider.create_worktree(environment, &clone_path, &request.branch, base, &request.path, &reason).await
+                };
+                made.map_err(materialisation_failure)?;
+                None
+            }
+            Source::FreshClone { url } => match self.clone_path(request)? {
+                Some(source) => {
+                    let sharing = self.sharing_ready_branch(name, request)?;
+                    if request.holder.is_some() {
+                        self.admit_branch(name, request, inputs.continuing, sharing).await?;
+                    }
+                    let intent = if inputs.continuing {
+                        LocalCloneIntent::ContinueBranch
+                    } else if sharing {
+                        LocalCloneIntent::ShareConvoyBranch
+                    } else {
+                        LocalCloneIntent::NewBranch
+                    };
+                    let local = LocalCloneRequest::builder()
+                        .source(&source)
+                        .url(url)
+                        .branch(&request.branch)
+                        .maybe_base_ref(request.base.as_deref())
+                        .target(&request.path)
+                        .intent(intent)
+                        .build();
+                    let (_, degraded) = self.provider.create_local_clone(environment, local).await.map_err(creation_failure)?;
+                    degraded
+                }
+                None => {
+                    if request.holder.is_some() {
+                        self.admit_branch(name, request, inputs.continuing, false).await?;
+                    }
+                    let clone = FreshClone {
+                        url,
+                        branch: &request.branch,
+                        base: request.base.as_deref(),
+                        target: &request.path,
+                        credentials: &inputs.credentials,
+                        continuing: inputs.continuing,
+                    };
+                    self.provider.create_fresh_clone(environment, clone).await.map_err(creation_failure)?;
+                    None
+                }
+            },
+        };
+        self.staged.stage(name, CheckoutFacts { degraded: degraded.map(Text::from) });
+        // Realised under its path, where the branch was checked out.
+        Ok(request.path.to_string())
+    }
+
     /// The clone launch `request` is made from: its path, once realised in the checkout's
     /// environment. A clone in another environment is a wrong input.
     fn clone_path(&self, request: &CheckoutRequest) -> Result<Option<String>, ProviderFailure> {
@@ -482,7 +628,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let (found, host) = self
             .reads
             .read(|read| {
-                let host = environment_host_name(read, &request.environment.name, &request.environment.home)?;
+                let host = environment_host_name(&read.in_place(), &request.environment.name, &request.environment.home)?;
                 Ok((clone_launch(read, &clone.name, &clone.home)?, host.unwrap_or_else(|| clone.home.to_string())))
             })
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
@@ -530,18 +676,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         if request.clone.is_none() {
             return Ok(false);
         }
-        let others = self
-            .reads
-            .read(|read| super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_holder(holder)))
-            .map_err(|error| transient(format!("read the checkouts held for {}: {error}", holder.0)))?;
-        Ok(others.iter().any(|other| {
-            other.name != name
-                && matches!(other.state, LifecycleState::Realised { .. })
-                && other.request.repository == request.repository
-                && other.request.branch == request.branch
-                && matches!(other.request.source, Source::FreshClone { .. })
-                && other.request.clone.is_some()
-        }))
+        self.reads
+            .read(|read| Ok(cloned_already(&read.in_place(), holder, name, request)?))
+            .map_err(|error| transient(format!("read the checkouts held for {}: {error}", holder.0)))
     }
 
     /// The checkout that already holds this launch's branch, if one does: another live launch of
@@ -555,11 +692,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let home = self.home.clone();
         self.reads
             .read(|read| {
-                let others = super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))?;
+                let others = beside(read, request)?;
                 let own = created_at(read, name, &home)?;
                 for other in others {
                     if launched(&other.name) == launched(name)
-                        || other.request.branch != request.branch
                         || !(continuing || other.request.environment == request.environment)
                         || (local(request) && local(&other.request) && other.request.holder == request.holder)
                     {
@@ -642,7 +778,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             Ok(Some(conflict)) => Err(refused(conflict)),
             Err(BranchLookupError::Unreached { home, host, repository, reason }) => Err(ProviderFailure::unreached(
                 transient_cause(format!(
-                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host}'s front door changes",
+                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host}'s front door changes or another host observes them",
                     request.branch
                 )),
                 home,
@@ -666,14 +802,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
 
     /// The counted failures of launch `name`, homed here, so far.
     fn failures(&self, name: &str) -> Result<u32, ProviderFailure> {
-        let (home, owned) = (self.home.clone(), name.to_owned());
         self.reads
-            .read(move |read| Ok(super::reads::keyed::<CheckoutKind>(read, &owned, &home)?.map(|view| view.state)))
+            .read(|read| Ok(failures_of::<CheckoutKind>(&read.in_place(), name, &self.home)?))
             .map_err(|error| transient(format!("read checkout {name}: {error}")))
-            .map(|state| match state {
-                Some(LifecycleState::Requested { failures, .. }) => failures,
-                _ => 0,
-            })
     }
 
     /// Restores a present worktree's registration protection, as the old reconciler did on every
@@ -808,6 +939,10 @@ impl<P> Actuator<CheckoutKind> for CheckoutActuator<P>
 where
     P: CheckoutProvider,
 {
+    async fn asked_elsewhere(&self, request: &CheckoutRequest, home: &str) {
+        self.validation.looked_up_elsewhere(&request.repository, home).await
+    }
+
     async fn observe(&self, name: &str, request: &CheckoutRequest) -> Result<Backing, Cause> {
         match self.provider.path_exists(&request.environment.name, &request.path).await {
             Ok(Some(true)) => {
@@ -827,88 +962,18 @@ where
 
     async fn realise(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
         let environment = &request.environment.name;
-        if let Some(missing) = self.provider.waits_for(environment) {
+        let awaiting = |missing: String| {
             let record = Identity { kind: ENVIRONMENT, name: environment.to_string(), home: request.environment.home.to_string() };
-            return Err(ProviderFailure::awaiting(transient_cause(missing), record));
-        }
-        let spec = spec_of(request);
-        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
-        let inputs =
-            self.inputs.inputs(holder.as_ref(), &spec).await.map_err(|error| transient(format!("read checkout inputs: {error}")))?;
-        let reason = managed_checkout_reason(inputs.owner.as_deref(), launched(name));
-        let degraded = match &request.source {
-            Source::Adopted => {
-                return match self.provider.path_exists(environment, &request.path).await {
-                    Ok(Some(true)) => {
-                        self.staged.stage(name, CheckoutFacts { degraded: None });
-                        Ok(request.path.to_string())
-                    }
-                    Ok(Some(false)) => Err(ProviderFailure::new(
-                        Cause::new(CauseCategory::Misconfigured, format!("no checkout at {}", request.path)),
-                        false,
-                    )),
-                    Ok(None) => Err(transient(format!("{} cannot be observed from this host", request.path))),
-                    Err(error) => Err(transient(error)),
-                };
-            }
-            Source::Worktree => {
-                let clone_path = self.clone_path(request)?.ok_or_else(|| transient("a worktree names no clone"))?;
-                if request.holder.is_some() {
-                    self.admit_branch(name, request, inputs.continuing, false).await?;
-                }
-                let made = if inputs.continuing {
-                    self.provider.continue_worktree(environment, &clone_path, &request.branch, &request.path, &reason).await
-                } else {
-                    let base = request.base.as_deref();
-                    self.provider.create_worktree(environment, &clone_path, &request.branch, base, &request.path, &reason).await
-                };
-                made.map_err(materialisation_failure)?;
-                None
-            }
-            Source::FreshClone { url } => match self.clone_path(request)? {
-                Some(source) => {
-                    let sharing = self.sharing_ready_branch(name, request)?;
-                    if request.holder.is_some() {
-                        self.admit_branch(name, request, inputs.continuing, sharing).await?;
-                    }
-                    let intent = if inputs.continuing {
-                        LocalCloneIntent::ContinueBranch
-                    } else if sharing {
-                        LocalCloneIntent::ShareConvoyBranch
-                    } else {
-                        LocalCloneIntent::NewBranch
-                    };
-                    let local = LocalCloneRequest::builder()
-                        .source(&source)
-                        .url(url)
-                        .branch(&request.branch)
-                        .maybe_base_ref(request.base.as_deref())
-                        .target(&request.path)
-                        .intent(intent)
-                        .build();
-                    let (_, degraded) = self.provider.create_local_clone(environment, local).await.map_err(creation_failure)?;
-                    degraded
-                }
-                None => {
-                    if request.holder.is_some() {
-                        self.admit_branch(name, request, inputs.continuing, false).await?;
-                    }
-                    let clone = FreshClone {
-                        url,
-                        branch: &request.branch,
-                        base: request.base.as_deref(),
-                        target: &request.path,
-                        credentials: &inputs.credentials,
-                        continuing: inputs.continuing,
-                    };
-                    self.provider.create_fresh_clone(environment, clone).await.map_err(creation_failure)?;
-                    None
-                }
-            },
+            ProviderFailure::awaiting(transient_cause(missing), record)
         };
-        self.staged.stage(name, CheckoutFacts { degraded: degraded.map(Text::from) });
-        // Realised under its path, where the branch was checked out.
-        Ok(request.path.to_string())
+        if let Some(missing) = self.provider.waits_for(environment) {
+            return Err(awaiting(missing));
+        }
+        match self.make(name, request).await {
+            // What failed in an environment that is going says nothing of the checkout.
+            Err(failure) if !failure.retryable => Err(self.provider.gone_or_silent(environment).await.map_or(failure, awaiting)),
+            made => made,
+        }
     }
 
     async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Cause> {
@@ -948,8 +1013,8 @@ where
             return Ok(Vec::new());
         }
         let mut superseded = Vec::new();
-        for other in super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))? {
-            if other.state.live() && supersedes(read, &changed.name, &changed.home, request, &other.name, &other.home, &other.request)? {
+        for other in beside(read, request)? {
+            if supersedes(read, &changed.name, &changed.home, request, &other.name, &other.home, &other.request)? {
                 superseded.push(other.name);
             }
         }
@@ -974,8 +1039,7 @@ where
 
     fn usability(&self, read: &Reading, request: &CheckoutRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+        let realised = environment_realised(read, environment)?;
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,

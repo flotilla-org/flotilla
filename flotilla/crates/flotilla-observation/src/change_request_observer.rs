@@ -28,7 +28,7 @@ use flotilla_store::{
 
 use crate::{
     engine_observers::EngineObservers,
-    forge_observation::{elect, SourceOwnership},
+    forge_observation::{elect, until, SourceOwnership},
 };
 
 const KIND: &str = "ChangeRequest";
@@ -45,6 +45,11 @@ const RELAYED_REFRESH_FLOOR: Duration = Duration::from_secs(15 * 60);
 /// request: the forge observer's edge probe (#3108). The webhook relay's change request hints are
 /// to replace this cadence.
 const BRANCH_PROBE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+/// How many confirmed records the leaf engine may fall behind by before it judges every row again.
+/// Each is told of after a write or a read of its own, and with sixty convoys running it was at most
+/// 7 behind.
+const CONFIRMATIONS: usize = 64;
 
 // Deadline arithmetic on the judge path must remain total even for a cadence
 // outside chrono's duration range or an observation near its final timestamp.
@@ -117,10 +122,13 @@ impl ConvoyDemands {
 }
 
 /// What woke the convoy demand watch.
+#[derive(Clone)]
 enum DemandEvent {
     /// What resolves the convoys' change requests changed, or the convoys moved unseen: every
     /// convoy is read again.
     Convoys,
+    /// What decides which home observes a change request changed: no convoy wants anything else.
+    Ownership,
     /// Convoy launch `name`, or a record about it, was written: it alone is read again.
     Convoy(String),
     /// A checkout changed: an ended convoy may have had its last checkout released.
@@ -184,6 +192,7 @@ struct ChangeRequestRefresherInner {
     /// Each record name as the observer confirms it: a read that changes no value writes nothing
     /// to the store, so no watch sees it, yet it makes the record current (run 5 R5-1).
     confirmations: broadcast::Sender<String>,
+    _confirmations_held: rigging_alloc::held::Claim,
 }
 
 impl ChangeRequestRefresher {
@@ -204,6 +213,8 @@ impl ChangeRequestRefresher {
         cadence: ChangeRequestRefreshCadence,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let (confirmations, _confirmations_held) =
+            rigging_alloc::held::made("change request confirmations being told", || broadcast::channel(CONFIRMATIONS).0);
         Self {
             inner: Arc::new(ChangeRequestRefresherInner {
                 reads,
@@ -224,7 +235,8 @@ impl ChangeRequestRefresher {
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 lifecycle: std::sync::OnceLock::new(),
                 clock,
-                confirmations: broadcast::channel(1024).0,
+                confirmations,
+                _confirmations_held,
             }),
         }
     }
@@ -290,19 +302,19 @@ impl ChangeRequestRefresher {
             }
             let reads = &self.inner.reads;
             let declarations = [
-                ("Project", reads.ownership.projects.changes()),
-                ("Repository", reads.ownership.repositories.changes()),
-                ("Host", reads.ownership.hosts.changes()),
-                ("Forge", reads.ownership.forges.changes()),
+                ("Project", DemandEvent::Ownership, reads.ownership.projects.changes()),
+                ("Repository", DemandEvent::Ownership, reads.ownership.repositories.changes()),
+                ("Host", DemandEvent::Ownership, Box::pin(async { reads.ownership.hosts.changes().await.map_err(ResourceError::other) })),
+                ("Forge", DemandEvent::Convoys, reads.ownership.forges.changes()),
             ];
-            for (kind, subscribe) in declarations {
+            for (kind, event, subscribe) in declarations {
                 if subscription_error.is_some() {
                     break;
                 }
                 match subscribe.await {
                     Ok(changes) => streams.push(
                         changes
-                            .map(|()| Ok(DemandEvent::Convoys))
+                            .map(move |()| Ok(event.clone()))
                             .chain(futures::stream::once(
                                 async move { Err(ResourceError::other(format!("{kind} convoy demand watch closed"))) },
                             ))
@@ -326,8 +338,8 @@ impl ChangeRequestRefresher {
                 let mut election_due = false;
                 'reconcile: loop {
                     // A convoy whose last checkout was released wants its change requests no more.
-                    if !checkout_changes.is_empty() && self.recheck_holding(&mut demands, &checkout_changes).await {
-                        convoys_changed = true;
+                    if !checkout_changes.is_empty() {
+                        changed.extend(self.recheck_holding(&mut demands, &checkout_changes).await);
                     }
                     let reconciled = if convoys_changed {
                         self.reconcile_convoy_demands(namespace, &mut demands).await
@@ -357,14 +369,19 @@ impl ChangeRequestRefresher {
                     };
                     match event {
                         Some(Ok(event)) => {
-                            absorb(event, &demands, &mut convoys_changed, &mut changed, &mut checkout_changes);
+                            absorb(event, &demands, &mut convoys_changed, &mut election_due, &mut changed, &mut checkout_changes);
                             // Collapse bursts into one re-list without delaying isolated
                             // changes. Bound the drain so a busy source cannot starve it.
                             for _ in 0..64 {
                                 match events.next().now_or_never() {
-                                    Some(Some(Ok(event))) => {
-                                        absorb(event, &demands, &mut convoys_changed, &mut changed, &mut checkout_changes)
-                                    }
+                                    Some(Some(Ok(event))) => absorb(
+                                        event,
+                                        &demands,
+                                        &mut convoys_changed,
+                                        &mut election_due,
+                                        &mut changed,
+                                        &mut checkout_changes,
+                                    ),
                                     Some(Some(Err(error))) => {
                                         tracing::warn!(%error, "change request convoy demand watch failed; relisting");
                                         break 'reconcile;
@@ -415,9 +432,9 @@ impl ChangeRequestRefresher {
         .map_err(|error| error.to_string())?
     }
 
-    /// Reads again the checkouts of each holding convoy that `changes` may concern. True when one
-    /// of them now holds none to be released, so wants its change requests no more.
-    async fn recheck_holding(&self, demands: &mut ConvoyDemands, changes: &[RecordChange]) -> bool {
+    /// Reads again the checkouts of each holding convoy that `changes` may concern. Those that now
+    /// hold none to be released, so want their change requests no more.
+    async fn recheck_holding(&self, demands: &mut ConvoyDemands, changes: &[RecordChange]) -> Vec<String> {
         let rescanned = changes.iter().any(|change| matches!(change, RecordChange::Rescanned));
         let changed: HashSet<&str> = changes
             .iter()
@@ -432,7 +449,7 @@ impl ChangeRequestRefresher {
             .filter(|(_, launches)| rescanned || launches.iter().any(|launch| changed.contains(launch.as_str())))
             .map(|(convoy, _)| convoy.clone())
             .collect::<Vec<_>>();
-        let mut released = false;
+        let mut released = Vec::new();
         for convoy in concerned {
             match self.unreleased_launches(&convoy).await {
                 Ok(launches) if !launches.is_empty() => {
@@ -440,8 +457,8 @@ impl ChangeRequestRefresher {
                 }
                 Ok(_) => {
                     demands.holding.remove(&convoy);
-                    demands.released.insert(convoy);
-                    released = true;
+                    demands.released.insert(convoy.clone());
+                    released.push(convoy);
                 }
                 // Kept as it was: the next change to one of its checkouts reads it again.
                 Err(error) => tracing::warn!(%convoy, %error, "an ended convoy's checkouts could not be read"),
@@ -1230,25 +1247,19 @@ fn earliest(one: Option<DateTime<Utc>>, other: Option<DateTime<Utc>>) -> Option<
     one.into_iter().chain(other).min()
 }
 
-/// Waits until `at` on the daemon's clock; forever without one.
-async fn until(at: Option<DateTime<Utc>>) {
-    match at {
-        Some(at) => tokio::time::sleep((at - flotilla_resources::clock::now()).to_std().unwrap_or_default()).await,
-        None => std::future::pending().await,
-    }
-}
-
 /// Takes `event` into the next pass: a convoy change lists the convoys again, and a checkout
 /// change is kept only while an ended convoy holds checkouts to be released.
 fn absorb(
     event: DemandEvent,
     demands: &ConvoyDemands,
     convoys_changed: &mut bool,
+    election_due: &mut bool,
     changed: &mut BTreeSet<String>,
     checkout_changes: &mut Vec<RecordChange>,
 ) {
     match event {
         DemandEvent::Convoys => *convoys_changed = true,
+        DemandEvent::Ownership => *election_due = true,
         DemandEvent::Convoy(name) => {
             changed.insert(name);
         }
@@ -1293,7 +1304,7 @@ fn convoy_events(
 }
 
 fn unproduced_branches(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(Address, String)> {
-    let Some(branch) = convoy.launch.admission.r#ref.as_ref() else { return Vec::new() };
+    let Some(branch) = convoy.launch.branch() else { return Vec::new() };
     let active_without_change_request = convoy.phase == ConvoyPhase::Active
         && !convoy
             .launch
@@ -1305,11 +1316,10 @@ fn unproduced_branches(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(Addres
     }
     convoy
         .launch
-        .admission
-        .repositories
+        .repositories()
         .iter()
         .filter_map(|repository| flotilla_resources::address::repository_address(&repository.url, forges).ok())
-        .map(|repository| (repository, branch.clone()))
+        .map(|repository| (repository, branch.to_owned()))
         .collect()
 }
 
@@ -1427,6 +1437,7 @@ mod tests {
 
     use async_trait::async_trait;
     use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
+    use flotilla_resources::checkout_records::CheckoutsFound;
     use flotilla_resources::{
         convoy::engine::{Actor, EngineConvoyPath},
         promises::{PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
@@ -1458,7 +1469,7 @@ mod tests {
             namespace: NS.into(),
             change_requests: home.listed(),
             convoys: Arc::clone(home.convoys.reads()),
-            ownership: ownership(home, at),
+            ownership: ownership(&home.engine),
         };
         ChangeRequestRefresher::new(reads, at.into(), source, cadence)
     }
@@ -1595,10 +1606,21 @@ mod tests {
         fn of_repository(
             &self,
             _: &flotilla_resources::RepositoryKey,
-        ) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
+        ) -> Result<CheckoutsFound<flotilla_resources::checkout_records::CheckoutRecord>, String> {
             unreachable!("the observer reads checkouts by holder")
         }
-        fn in_environment(&self, _: &str, _: Option<&str>) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
+        fn live_of(
+            &self,
+            _: &flotilla_resources::RepositoryKey,
+            _: Option<&str>,
+        ) -> Result<CheckoutsFound<flotilla_resources::checkout_records::CheckoutLaunch>, String> {
+            unreachable!("the observer reads checkouts by holder")
+        }
+        fn in_environment(
+            &self,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<CheckoutsFound<flotilla_resources::checkout_records::CheckoutRecord>, String> {
             unreachable!("the observer reads checkouts by holder")
         }
         fn here(&self) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
@@ -1710,13 +1732,17 @@ mod tests {
 
         // Another checkout's change reads nothing; this one's, still live, keeps it.
         let changed = |name: &str| [RecordChange::Changed { name: name.into(), home: "node".into() }];
-        assert!(!refresher.recheck_holding(&mut demands, &changed("other#1")).await);
+        assert!(refresher.recheck_holding(&mut demands, &changed("other#1")).await.is_empty());
         assert_eq!(reads.0.reads(), 1);
-        assert!(!refresher.recheck_holding(&mut demands, &changed("co#1")).await);
+        assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await.is_empty());
         assert_eq!(reads.0.reads(), 2);
 
         reads.0.set("co#1", &launch, LifecycleReading::Released);
-        assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await, "its last checkout was released");
+        assert_eq!(
+            refresher.recheck_holding(&mut demands, &changed("co#1")).await,
+            std::slice::from_ref(&launch),
+            "its last checkout was released"
+        );
         refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert!(demanded(&demands).is_empty(), "the release ended the demand: {demands:?}");
         assert_eq!(refresher.active_demands().await, 0);
@@ -1946,6 +1972,71 @@ mod tests {
         )
         .expect("subject")
     }
+    fn open_source() -> Arc<MutableSource> {
+        let open = r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[],"mergeable":"MERGEABLE"}"#;
+        let status = parse_gh_observation(open, flotilla_resources::clock::now()).expect("open");
+        Arc::new(MutableSource(Mutex::new(status), AtomicUsize::new(0)))
+    }
+
+    // Behaviour: one election answers for every change request of its source, so the Host
+    // records read do not grow with the change requests watched.
+    #[tokio::test(start_paused = true)]
+    async fn the_hosts_read_do_not_grow_with_the_change_requests_watched() {
+        let home = home("node");
+        own_host(&home, NS, "node", true).await;
+        let source = open_source();
+        let observer = observer(&home, source.clone());
+        let mut hosts_read = Vec::new();
+        for watched in [1, 20] {
+            // The next election is made anew.
+            let hosts = home.keyed::<flotilla_resources::Host>();
+            let host = hosts.get(NS, "node").await.expect("the Host");
+            let spec = flotilla_resources::HostSpec { max_vessels: Some(watched), ..host.spec };
+            hosts.update(NS, &InputMeta::from(&host.metadata), &host.metadata.resource_version, spec).await.expect("a Host write");
+            let (refreshed, reads) = flotilla_store::load_metrics::measure(async {
+                for number in 1..=u64::from(watched) {
+                    observer.refresh_once(&test_subject(number)).await?;
+                }
+                Ok::<_, ObservationError>(())
+            })
+            .await;
+            refreshed.expect("each is refreshed");
+            hosts_read.push(["Host", "HostObservation"].map(|kind| reads.get(kind).copied().unwrap_or_default()));
+        }
+        assert_eq!(source.1.load(Ordering::SeqCst), 21, "each refresh observes the forge");
+        assert!(hosts_read[0].iter().all(|reads| reads.keyed > 0 && reads.whole_kind == 0 && reads.decoded == 0), "{hosts_read:?}");
+        assert_eq!(hosts_read[0], hosts_read[1]);
+    }
+
+    // Behaviour: a source's records move to another home once the elected one is silent, and
+    // back once it is heard from again. Neither writes anything, and the election is held meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn records_move_to_another_home_when_the_elected_one_stops_and_back_when_it_returns() {
+        let (elected, other) = (home("elected"), home("other"));
+        own_host(&elected, NS, "elected", true).await;
+        flotilla_provisioning_testkit::replicate_home(&elected.engine.service, "elected", &other.engine.service);
+        own_host(&other, NS, "other", true).await;
+        let _hearing = other.engine.ports.hosts.follow().expect("the Hosts followed");
+        let source = open_source();
+        let observer = observer(&other, source.clone());
+        let subject = test_subject(7);
+        observer.refresh_once(&subject).await.expect("left to the elected home");
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (0, 0));
+
+        tokio::time::sleep(Duration::from_secs(179)).await;
+        observer.refresh_once(&subject).await.expect("still left to it");
+        assert_eq!(source.1.load(Ordering::SeqCst), 0);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        observer.refresh_once(&subject).await.expect("taken over");
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await), (1, vec![subject.record_name()]));
+
+        let mut told = flotilla_resources::host_records::HostRecords::changes(other.engine.ports.hosts.as_ref());
+        flotilla_provisioning_testkit::replicate_home_tail(&elected.engine.service, "elected", &other.engine.service);
+        told.recv().await.expect("the Hosts of the home heard from again");
+        observer.refresh_once(&subject).await.expect("given back");
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (1, 0));
+    }
+
     // #3710: an already merged demanded record never reaches the forge, even
     // after ten minutes or when explicitly refreshed for completion.
     #[tokio::test(start_paused = true)]

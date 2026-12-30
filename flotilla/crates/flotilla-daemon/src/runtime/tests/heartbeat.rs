@@ -794,7 +794,9 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         .await
         .expect("Docker kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
+    let listings = tokio::sync::Mutex::new(ProbeListings::default());
     let observe = |previous: BTreeMap<String, FulfilmentFacts>| {
+        let listings = &listings;
         let (surface, lifecycles) = (daemon.resource_reads(), daemon.lifecycle_reads());
         let host_id = host_id.clone();
         let runner = runner.clone();
@@ -816,7 +818,7 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
                     harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                     pinned_harnesses: &Default::default(),
                     capabilities: &Default::default(),
-                    listings: &mut ProbeListings::default(),
+                    listings: &mut *listings.lock().await,
                 },
                 &mut ModelProbeState::default(),
             )
@@ -849,11 +851,17 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         flotilla_resources::ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("missing".to_string()).build(),
         flotilla_engine_convoys_testkit::single_agent("coder"),
     );
-    Arc::make_mut(&mut convoy.admission).placement_decision = Some(decision);
+    convoy.admission_mut().expect("started").placement_decision = Some(decision);
     admit_convoy(&daemon, convoy).await;
-    let reused = observe(first.clone()).await;
+    let (reused, reads) = flotilla_store::load_metrics::measure(observe(first.clone())).await;
+    assert!(reads.contains_key("Vessel") && reads.contains_key("Convoy"), "the slots are counted again: {reads:?}");
     assert_eq!(reused["docker-feta"].observed_at, first["docker-feta"].observed_at, "the recent probe is reused");
     assert_eq!(reused["docker-feta"].free_vessel_slots, Some(1));
+
+    // With no vessel or convoy changed since, the next check reads none of them.
+    let (unchanged, reads) = flotilla_store::load_metrics::measure(observe(reused.clone())).await;
+    assert_eq!(unchanged["docker-feta"].free_vessel_slots, Some(1));
+    assert!(!reads.contains_key("Vessel") && !reads.contains_key("Convoy"), "{reads:?}");
 
     // Removing the cap from daemon.toml clears it from the Host on the next
     // registration, and the kind is unbounded again.
@@ -911,7 +919,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
 
 /// What `tick` cost: its output, its reads of Hosts by kind, and the entries this home's log
 /// gained while it ran. The port's reads are its calls; a stored kind's are the records decoded
-/// from the store, which the views read only for this home's new entries.
+/// from the store: one for each a read of the port returns.
 async fn host_tick_cost<F: std::future::Future>(daemon: &InProcessDaemon, tick: F) -> (F::Output, HostReads, u64) {
     let store = daemon.decided_store();
     let logged = || store.last_sequence(store.home()).expect("this home's sequence");
@@ -936,6 +944,11 @@ async fn host_tick_cost<F: std::future::Future>(daemon: &InProcessDaemon, tick: 
 struct HostReads(BTreeMap<String, u64>);
 
 impl HostReads {
+    /// Whether nothing was read more than once: a read of the port decodes each record it returns.
+    fn once(&self) -> bool {
+        self.0.values().all(|reads| *reads <= 1)
+    }
+
     fn total(&self) -> u64 {
         self.0.values().sum()
     }
@@ -956,7 +969,7 @@ async fn an_idle_heartbeat_reads_the_hosts_once_and_writes_nothing() {
     assert!(written > 0, "the first heartbeat registers the Host and writes its observation");
 
     let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("idle heartbeat") }).await;
-    assert!(reads.total() <= 1, "an idle heartbeat read the Hosts more than once: {reads:?}");
+    assert!(reads.once(), "an idle heartbeat read the Hosts more than once: {reads:?}");
     assert_eq!(written, 0, "an idle heartbeat wrote");
 }
 
@@ -1074,7 +1087,7 @@ async fn a_floor_crossing_publishes_once() {
     // unchanged tick reads nothing.
     let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("heartbeat below the floor") }).await;
     assert_eq!(written, 0, "a tick still below the floor published again");
-    assert!(reads.total() <= 1, "{reads:?}");
+    assert!(reads.once(), "{reads:?}");
     let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("idle heartbeat") }).await;
     assert_eq!((reads.total(), written), (0, 0), "an unchanged tick read or wrote: {reads:?}");
 }
@@ -1178,8 +1191,53 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
     assert!(status.fulfilment_facts.contains_key("host-direct-idle-probe"), "{:?}", status.fulfilment_facts);
 
     let ((), reads, written) = host_tick_cost(&daemon, probe.tick()).await;
-    assert!(reads.total() <= 1, "an idle probe read the Hosts more than once: {reads:?}");
+    assert!(reads.once(), "an idle probe read the Hosts more than once: {reads:?}");
     assert_eq!(written, 0, "an idle probe wrote");
+}
+
+/// A Docker that answers nothing, and what it was asked.
+#[derive(Default)]
+struct UnansweringDocker(std::sync::Mutex<Vec<Vec<String>>>);
+
+#[async_trait]
+impl CommandRunner for UnansweringDocker {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await.map(|output| output.stdout)
+    }
+    async fn run_output(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.0.lock().expect("asked").push(args.iter().map(|arg| (*arg).to_owned()).collect());
+        Err("no answer".into())
+    }
+    async fn exists(&self, _: &str, _: &[&str]) -> bool {
+        false
+    }
+}
+
+// Behaviour: the fulfilment probe's first pass has Docker look for the observation containers this
+// host's earlier runs left, before it starts one, and a pass that gets no answer is followed by
+// another look.
+#[tokio::test(start_paused = true)]
+async fn a_fulfilment_probe_first_clears_what_this_hosts_earlier_runs_left() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"clearing-probe-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    let docker = Arc::new(UnansweringDocker::default());
+    let probe = LocalFulfilmentProbe::new(
+        Arc::clone(&daemon),
+        NAMESPACE.to_string(),
+        LocalHost::fixed(detection_registry(docker.clone()), manual_profile(&host_id, false)),
+        None,
+        temp.path().join("probe-cwd"),
+        RuntimeHealth::default().host_observations.clone(),
+    );
+    let its_own = format!("label=flotilla.observation.owner={host_id}");
+    for passes in 1..=2 {
+        probe.tick().await;
+        let asked = docker.0.lock().expect("asked").clone();
+        assert!(asked[0].contains(&its_own), "{asked:?}");
+        assert_eq!(asked.iter().filter(|args| args.contains(&its_own)).count(), passes, "{asked:?}");
+    }
 }
 
 fn host_direct_kind_spec(host_id: &str, platform: &str) -> FulfilmentKindSpec {

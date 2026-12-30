@@ -12,10 +12,7 @@
 //! change. One reason is one change: a root's pass at one revision joins the change its first write
 //! opened, and a record declared again for a new reason, unchanged, is written again under it.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
@@ -36,7 +33,7 @@ use futures::stream::BoxStream;
 use chrono::{DateTime, Utc};
 
 use super::provenance;
-use super::reads::{by_name, names_at, resolvable, resolved, written_since, StoreReads};
+use super::reads::{by_name, joined, names_at, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::definition::{
     ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition,
@@ -136,30 +133,27 @@ impl Defined for WorkflowTemplate {
 /// root's change re-reads its home's definitions.
 const ROOT: KindCode = <flotilla_state_machines::Resource<ManifestRoot> as Kind>::CODE;
 
-/// The codes the records are read from: the definition kinds, and the root.
-fn followed() -> Vec<KindCode> {
-    vec![
-        ForgeDefinition::CODE,
-        FleetDesignationDefinition::CODE,
-        CredentialSpecDefinition::CODE,
-        CredentialGrantDefinition::CODE,
-        CrewDefaultsDefinition::CODE,
-        ImageLayerDefinition::CODE,
-        WorkflowTemplateDefinition::CODE,
-        ConvoyEnsureDefinition::CODE,
-        DispatchWeightsDefinition::CODE,
-        ROOT,
-    ]
-}
+/// The codes of the definition kinds. Each is read with the root's.
+const KINDS: [KindCode; 9] = [
+    ForgeDefinition::CODE,
+    FleetDesignationDefinition::CODE,
+    CredentialSpecDefinition::CODE,
+    CredentialGrantDefinition::CODE,
+    CrewDefaultsDefinition::CODE,
+    ImageLayerDefinition::CODE,
+    WorkflowTemplateDefinition::CODE,
+    ConvoyEnsureDefinition::CODE,
+    DispatchWeightsDefinition::CODE,
+];
 
 /// One kind's records at every home, by name and home.
 type Held<R> = BTreeMap<(String, String), Record<R>>;
 
 /// Every name of kind `K` as several homes' declarations resolve from `home`.
-fn resolved_at<K: Definition>(read: &ViewRead, home: &str) -> BTreeMap<String, Record<K::Resource>> {
+fn resolved_at<K: Definition>(read: &ViewRead, home: &str) -> Result<BTreeMap<String, Record<K::Resource>>, String> {
     let roots = &mut provenance::Roots::default();
-    let held: Held<K::Resource> = resolvable::<K>(read, home).into_iter().map(|(key, found)| (key, record(read, roots, &found))).collect();
-    resolved(&held, home).into_iter().map(|(name, _, record)| (name.to_owned(), record.clone())).collect()
+    let held = resolvable::<K>(read, home).map_err(|error| error.to_string())?;
+    Ok(held.into_iter().map(|found| (found.name.clone(), record(read, roots, &found))).collect())
 }
 
 /// Keeps in `now` what `before` last read of a record of `K` that is held and no longer reads: it was
@@ -185,8 +179,8 @@ fn forges_changed(
 }
 
 /// The forges as several homes' declarations resolve from `home`, by name.
-fn forges(read: &ViewRead, home: &str) -> BTreeMap<String, flotilla_resources::ForgeSpec> {
-    resolved_at::<ForgeDefinition>(read, home).into_iter().map(|(name, record)| (name, record.spec)).collect()
+fn forges(read: &ViewRead, home: &str) -> Result<BTreeMap<String, flotilla_resources::ForgeSpec>, String> {
+    Ok(resolved_at::<ForgeDefinition>(read, home)?.into_iter().map(|(name, record)| (name, record.spec)).collect())
 }
 
 /// `value`, created at `created_at`, as the resource, stamped as `origin`'s writer stamps it.
@@ -210,17 +204,18 @@ fn record<K: Definition>(read: &ViewRead, roots: &mut provenance::Roots, found: 
 }
 
 /// Every home's records of kind `K`, by name and home.
-fn records<K: Definition>(read: &ViewRead) -> Held<K::Resource> {
+fn records<K: Definition>(read: &ViewRead) -> Result<Held<K::Resource>, String> {
     // One read of each root the definitions name, whatever their number.
     let roots = &mut provenance::Roots::default();
-    by_name::<K>(read).into_iter().map(|(key, found)| (key, record(read, roots, &found))).collect()
+    let every = by_name::<K>(read).map_err(|error| error.to_string())?;
+    Ok(every.into_iter().map(|(key, found)| (key, record(read, roots, &found))).collect())
 }
 
 /// Every home's record `name` of kind `K`, in its homes' order, as read at `home`
 /// ([`Selected::resolving`](flotilla_engine_store::unreadable::Selected::resolving)).
 fn named<K: Definition>(read: &ViewRead, name: &str, home: &str) -> Result<Vec<Record<K::Resource>>, String> {
     let roots = &mut provenance::Roots::default();
-    let copies = read.named::<K>(name).resolving(home).map_err(|error| error.to_string())?;
+    let copies = read.named::<K>(name).and_then(|held| held.resolving(home)).map_err(|error| error.to_string())?;
     Ok(copies.iter().map(|found| record(read, roots, found)).collect())
 }
 
@@ -236,8 +231,11 @@ pub struct EngineDefinitions {
     home: String,
     log: PlainLog,
     reads: StoreReads,
-    // One follower for every watcher of these records on this daemon.
-    changes: SharedChanges,
+    // One follower of each kind for every watcher of it on this daemon, by the kind's code: a write
+    // of one kind wakes no reader of another.
+    changes: BTreeMap<KindCode, SharedChanges>,
+    // The credential declarations and their grants, which are read together.
+    credential_changes: SharedChanges,
     clock: Arc<dyn flotilla_resources::Clock>,
 }
 
@@ -253,7 +251,12 @@ impl EngineDefinitions {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
         Ok(Self {
-            changes: SharedChanges::new(Arc::clone(&service), followed(), "definitions"),
+            changes: KINDS.into_iter().map(|kind| (kind, SharedChanges::new(Arc::clone(&service), [kind, ROOT], "definitions"))).collect(),
+            credential_changes: SharedChanges::new(
+                Arc::clone(&service),
+                [CredentialSpecDefinition::CODE, CredentialGrantDefinition::CODE, ROOT],
+                "credential definitions",
+            ),
             reads: StoreReads::new(service.store()),
             home,
             log,
@@ -263,6 +266,12 @@ impl EngineDefinitions {
 
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
+    }
+
+    /// A tick for each pass that finds `kind`, or a manifest root, changed after this call.
+    fn ticks(&self, kind: KindCode) -> Result<BoxStream<'static, ()>, String> {
+        let changes = self.changes.get(&kind).ok_or_else(|| format!("no definitions are followed for kind {kind:?}"))?;
+        changes.subscribe().map_err(|error| error.to_string())
     }
 
     fn write<K: Definition>(
@@ -354,7 +363,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
     }
 
     async fn list(&self) -> Result<Vec<Record<R>>, String> {
-        Ok(resolved_at::<R::Stored>(&self.reads.viewed()?, &self.home).into_values().collect())
+        Ok(resolved_at::<R::Stored>(&self.reads.viewed()?, &self.home)?.into_values().collect())
     }
 
     async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
@@ -362,12 +371,12 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
     }
 
     async fn sources(&self) -> Result<Vec<Record<R>>, String> {
-        Ok(records::<R::Stored>(&self.reads.viewed()?).into_values().collect())
+        Ok(records::<R::Stored>(&self.reads.viewed()?)?.into_values().collect())
     }
 
     async fn positioned(&self) -> Result<(Vec<Record<R>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        Ok((records::<R::Stored>(&read).into_values().collect(), LogPosition::logged(read.watermarks())))
+        Ok((records::<R::Stored>(&read)?.into_values().collect(), LogPosition::logged(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
@@ -376,20 +385,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
 
     /// A root's change names every record of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let read = self.reads.viewed()?;
-        let (changed, through) = match written_since(&read, &[R::Stored::CODE, ROOT], position) {
-            Ok(written) => written,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        let mut names = BTreeSet::new();
-        for identity in changed {
-            if identity.kind == ROOT {
-                names.extend(names_at::<R::Stored>(&read, &identity.home));
-            } else {
-                names.insert(identity.name);
-            }
-        }
-        Ok(Since::Changed { names, through: LogPosition::logged(through) })
+        self.reads.joined_since(&[R::Stored::CODE, ROOT], position, |read, home, _| joined(home, names_at::<R::Stored>(read, home))).await
     }
 
     /// Every home's record `name`.
@@ -418,7 +414,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
-        self.changes.subscribe().map_err(|error| error.to_string())
+        self.ticks(<R::Stored as Kind>::CODE)
     }
 }
 
@@ -432,22 +428,23 @@ impl flotilla_resources::forge_records::ForgeRecords for EngineDefinitions {
     /// Of two forges at one service URL, the last by name.
     async fn at_service_url(&self, service_url: &str) -> Result<Option<flotilla_resources::ForgeSpec>, String> {
         let key = forge_service_url_key(service_url);
-        Ok(forges(&self.reads.viewed()?, &self.home).into_values().rev().find(|spec| forge_service_url_key(&spec.https_url) == key))
+        Ok(forges(&self.reads.viewed()?, &self.home)?.into_values().rev().find(|spec| forge_service_url_key(&spec.https_url) == key))
     }
 
     async fn changes(&self) -> Result<BoxStream<'_, Result<flotilla_resources::ForgeSpec, String>>, String> {
         use futures::StreamExt;
-        let ticks = self.changes.subscribe().map_err(|error| error.to_string())?;
-        let known = forges(&self.reads.viewed()?, &self.home);
+        let ticks = self.ticks(ForgeDefinition::CODE)?;
+        let known = forges(&self.reads.viewed()?, &self.home)?;
         Ok(futures::stream::unfold((ticks, known), move |(mut ticks, mut known)| async move {
             loop {
                 ticks.next().await?;
-                let now = match self.reads.viewed() {
-                    Ok(read) => {
-                        let mut now = forges(&read, &self.home);
-                        keep_unreadable::<ForgeDefinition, _>(&read, &known, &mut now);
-                        now
-                    }
+                let now = self.reads.viewed().and_then(|read| {
+                    let mut now = forges(&read, &self.home)?;
+                    keep_unreadable::<ForgeDefinition, _>(&read, &known, &mut now);
+                    Ok(now)
+                });
+                let now = match now {
+                    Ok(now) => now,
                     // The next tick reads again.
                     Err(error) => return Some((futures::stream::iter(vec![Err(error)]), (ticks, known))),
                 };
@@ -471,11 +468,11 @@ struct CredentialView {
 }
 
 impl CredentialView {
-    fn of(read: &ViewRead, home: &str) -> Self {
-        Self {
-            specs: resolved_at::<CredentialSpecDefinition>(read, home).into_iter().map(|(name, record)| (name, record.spec)).collect(),
-            grants: resolved_at::<CredentialGrantDefinition>(read, home).into_iter().map(|(name, record)| (name, record.spec)).collect(),
-        }
+    fn of(read: &ViewRead, home: &str) -> Result<Self, String> {
+        Ok(Self {
+            specs: resolved_at::<CredentialSpecDefinition>(read, home)?.into_iter().map(|(name, record)| (name, record.spec)).collect(),
+            grants: resolved_at::<CredentialGrantDefinition>(read, home)?.into_iter().map(|(name, record)| (name, record.spec)).collect(),
+        })
     }
 
     /// What differs from `before`: each declared or changed record as it now reads, each withdrawn
@@ -502,18 +499,19 @@ impl CredentialView {
 impl flotilla_resources::credential_records::CredentialRecords for EngineDefinitions {
     async fn changes(&self) -> Result<BoxStream<'_, Result<flotilla_resources::credential_records::CredentialChange, String>>, String> {
         use futures::StreamExt;
-        let ticks = self.changes.subscribe().map_err(|error| error.to_string())?;
-        let known = CredentialView::of(&self.reads.viewed()?, &self.home);
+        let ticks = self.credential_changes.subscribe().map_err(|error| error.to_string())?;
+        let known = CredentialView::of(&self.reads.viewed()?, &self.home)?;
         Ok(futures::stream::unfold((ticks, known), move |(mut ticks, mut known)| async move {
             loop {
                 ticks.next().await?;
-                let now = match self.reads.viewed() {
-                    Ok(read) => {
-                        let mut now = CredentialView::of(&read, &self.home);
-                        keep_unreadable::<CredentialSpecDefinition, _>(&read, &known.specs, &mut now.specs);
-                        keep_unreadable::<CredentialGrantDefinition, _>(&read, &known.grants, &mut now.grants);
-                        now
-                    }
+                let now = self.reads.viewed().and_then(|read| {
+                    let mut now = CredentialView::of(&read, &self.home)?;
+                    keep_unreadable::<CredentialSpecDefinition, _>(&read, &known.specs, &mut now.specs);
+                    keep_unreadable::<CredentialGrantDefinition, _>(&read, &known.grants, &mut now.grants);
+                    Ok(now)
+                });
+                let now = match now {
+                    Ok(now) => now,
                     // The next tick reads again.
                     Err(error) => return Some((futures::stream::iter(vec![Err(error)]), (ticks, known))),
                 };

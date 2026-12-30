@@ -10,6 +10,7 @@ use flotilla_engine_store::follow::Followed;
 use flotilla_resources::checkout_records::latest_launches;
 use flotilla_resources::{
     credential_records::{CredentialChange, CredentialRecords},
+    default_branch_lookups::DefaultBranchLookups,
     discovered_checkouts::DiscoveredCheckouts,
     forge_records::ForgeRecords,
     lifecycle_reads::LifecycleReads,
@@ -57,9 +58,15 @@ impl RepositoryObserver {
     /// What this home observes of repository `name`, declared as `spec`: its checkouts by host and
     /// the default branch each source reports.
     pub async fn observe(&self, name: &str, spec: &RepositorySpec) -> Result<RepositoryStatus, ResourceError> {
+        self.look(name, spec).await.map(|(status, _)| status)
+    }
+
+    /// [`Self::observe`], with why no default branch was read where none was.
+    async fn look(&self, name: &str, spec: &RepositorySpec) -> Result<(RepositoryStatus, Option<String>), ResourceError> {
         let repository_key = RepositoryKey(name.to_owned());
         spec.verify_key(&repository_key).map_err(ResourceError::invalid)?;
         let mut status = RepositoryStatus::default();
+        let mut unread = Vec::new();
 
         if let (Some(forge), Some(resolver)) = (spec.forge(), &self.forge_default_branch_resolver) {
             match resolver.default_branch(forge).await {
@@ -67,7 +74,10 @@ impl RepositoryObserver {
                     status.default_branch_observations.push(DefaultBranchObservation { branch, provenance: DefaultBranchProvenance::Forge })
                 }
                 Ok(None) => {}
-                Err(diagnostic) => status.diagnostics.push(format!("forge default branch observation failed: {diagnostic}")),
+                Err(diagnostic) => {
+                    status.diagnostics.push(format!("forge default branch observation failed: {diagnostic}"));
+                    unread.push(diagnostic);
+                }
             }
         }
 
@@ -75,11 +85,15 @@ impl RepositoryObserver {
         // finder's, a made one its holder's. The discovered ones are as the refresh found them.
         let reads = Arc::clone(&self.lifecycle_reads);
         let key = repository_key.clone();
-        let engine = tokio::task::spawn_blocking(carry(move || reads.checkouts().and_then(|checkouts| checkouts.of_repository(&key))))
+        let engine = tokio::task::spawn_blocking(carry(move || reads.checkouts().and_then(|checkouts| checkouts.live_of(&key, None))))
             .await
             .map_err(|error| ResourceError::other(format!("engine read: {error}")))?
             .map_err(ResourceError::other)?;
-        let engine = latest_launches(engine).into_values().filter(|record| !record.reading.ended()).map(|record| {
+        // One that does not read has no known host, and may be what would have shown the default branch.
+        let unreadable = engine.unreadable.iter().map(ToString::to_string).collect::<Vec<_>>();
+        unread.extend(unreadable.iter().cloned());
+        status.diagnostics.extend(unreadable);
+        let engine = latest_launches(engine.found).into_values().filter(|record| !record.reading.ended()).map(|record| {
             let authority =
                 if matches!(record.spec, CheckoutSpec::Observed(_)) { LifecycleAuthority::Adopted } else { LifecycleAuthority::Managed };
             (record.checkout_name().to_owned(), record.spec, authority)
@@ -133,10 +147,15 @@ impl RepositoryObserver {
         status.default_branch_observations.dedup();
         let (default_branch, diagnostics) = resolve_default_branch(&status.default_branch_observations);
         status.default_branch = default_branch;
+        unread.extend(diagnostics.iter().cloned());
         status.diagnostics.extend(diagnostics);
         status.diagnostics.sort();
         status.diagnostics.dedup();
-        Ok(status)
+        let unread = status.default_branch.is_none().then(|| match unread.is_empty() {
+            true => "its forge names none, and no checkout or clone of it here shows one".to_owned(),
+            false => unread.join("; "),
+        });
+        Ok((status, unread))
     }
 
     async fn checkout_host(&self, checkout: &CheckoutSpec) -> Result<String, String> {
@@ -183,6 +202,8 @@ impl RepositoryObserver {
 pub struct RepositoryPolicy {
     observer: Arc<RepositoryObserver>,
     records: Arc<dyn RepositoryObservations>,
+    /// Where a lookup that read no default branch says why.
+    lookups: DefaultBranchLookups,
     reads: Arc<dyn LifecycleReads>,
     /// The home whose records it observes.
     home: String,
@@ -204,8 +225,20 @@ pub enum RepositoryWake {
     Lost(String),
 }
 
-/// What one observation found: none when the repository is no longer held here.
-type Observed = Result<Option<()>, String>;
+/// What one observation came to.
+pub struct Observed {
+    /// The version of the record it was of; none where no record was read.
+    version: Option<u64>,
+    found: Result<Found, String>,
+}
+
+enum Found {
+    /// The repository is no longer held here.
+    Gone,
+    Branch,
+    /// No default branch, for this reason.
+    NoBranch(String),
+}
 
 const CHECKOUT: KindCode = <Resource<Checkout> as Kind>::CODE;
 const CLONE: KindCode = <Resource<EngineClone> as Kind>::CODE;
@@ -214,10 +247,20 @@ impl RepositoryPolicy {
     pub fn new(
         observer: RepositoryObserver,
         records: Arc<dyn RepositoryObservations>,
+        lookups: DefaultBranchLookups,
         reads: Arc<dyn LifecycleReads>,
         home: String,
     ) -> Self {
-        Self { observer: Arc::new(observer), records, reads, home, lost: Arc::default(), failures: BTreeMap::new(), again: BTreeSet::new() }
+        Self {
+            observer: Arc::new(observer),
+            records,
+            lookups,
+            reads,
+            home,
+            lost: Arc::default(),
+            failures: BTreeMap::new(),
+            again: BTreeSet::new(),
+        }
     }
 
     /// Where why the controller ended is told, once a source of its wakes stopped.
@@ -250,25 +293,32 @@ impl RepositoryPolicy {
                 continue;
             }
             runner.unschedule(&name);
+            self.lookups.clear(&name);
             let (observer, records, owned) = (Arc::clone(&self.observer), Arc::clone(&self.records), name.clone());
             let span = tracing::info_span!("engine_controller.pass", kind = "Repository", name = %name);
             runner.spawn(
                 &name,
                 tracing::Instrument::instrument(
                     async move {
-                        let read = Arc::clone(&records);
-                        let held = owned.clone();
-                        let Some(record) =
-                            tokio::task::spawn_blocking(carry(move || read.here(&held))).await.map_err(|error| error.to_string())??
-                        else {
-                            return Ok(None);
-                        };
-                        let status = observer.observe(&owned, &record.spec).await.map_err(|error| error.to_string())?;
-                        tokio::task::spawn_blocking(carry(move || records.observe(&owned, record.version, &status)))
-                            .await
-                            .map_err(|error| error.to_string())?
-                            .map_err(|error| error.to_string())?;
-                        Ok(Some(()))
+                        let mut version = None;
+                        let found = async {
+                            let read = Arc::clone(&records);
+                            let held = owned.clone();
+                            let Some(record) =
+                                tokio::task::spawn_blocking(carry(move || read.here(&held))).await.map_err(|error| error.to_string())??
+                            else {
+                                return Ok(Found::Gone);
+                            };
+                            version = Some(record.version);
+                            let (status, unread) = observer.look(&owned, &record.spec).await.map_err(|error| error.to_string())?;
+                            tokio::task::spawn_blocking(carry(move || records.observe(&owned, record.version, &status)))
+                                .await
+                                .map_err(|error| error.to_string())?
+                                .map_err(|error| error.to_string())?;
+                            Ok(unread.map_or(Found::Branch, Found::NoBranch))
+                        }
+                        .await;
+                        Observed { version, found }
                     },
                     span,
                 ),
@@ -321,13 +371,17 @@ impl Policy for RepositoryPolicy {
         self.observe(runner, touched.into_keys());
     }
 
-    async fn landed(&mut self, runner: &mut Runner<Observed>, name: String, observed: Observed) {
-        match observed {
-            Ok(None) => {
+    async fn landed(&mut self, runner: &mut Runner<Observed>, name: String, Observed { version, found }: Observed) {
+        // A repository woken meanwhile is looked up once more, so this lookup is not its last word.
+        if let (Some(version), Ok(Found::NoBranch(reason)) | Err(reason), false) = (version, &found, self.again.contains(&name)) {
+            self.lookups.failed(&name, version, reason.clone());
+        }
+        match found {
+            Ok(Found::Gone) => {
                 self.failures.remove(&name);
                 runner.forget(&name);
             }
-            Ok(Some(())) => {
+            Ok(Found::Branch | Found::NoBranch(_)) => {
                 self.failures.remove(&name);
             }
             Err(error) => {

@@ -22,6 +22,7 @@ use flotilla_resources::{
 };
 use tracing::{info, warn};
 
+use super::credential_delivery::Delivery;
 use super::state::ControllerRuntimeState;
 
 /// Staging and launch resolve the same adapter defaults, delivered values, and
@@ -103,13 +104,16 @@ impl WorkCredentialReconciler for RuntimeWorkCredentialReconciler {
         if state.credential_store.is_none() {
             return Ok(());
         }
-        state.credential_events.deliver_once_started(environment_ref).await
+        // One owed is answered: the turn it is for waits for it.
+        state.credential_events.deliver_once_started(environment_ref).await.map(|_| ())
     }
 
-    async fn ledger_delivery_environment(&self, namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
-        self.reconcile(namespace, environment_ref).await?;
+    async fn ledger_delivery_environment(&self, _namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
         let state = self.state.upgrade().ok_or_else(|| "credential controller is unavailable".to_string())?;
         let store = state.credential_store.as_ref().ok_or("credential store is unavailable")?;
+        if let Delivery::Owed(why) = state.credential_events.deliver_once_started(environment_ref).await? {
+            return Err(format!("the credentials of environment {environment_ref} are not delivered yet: {why}"));
+        }
         store.ledger_delivery_environment(environment_ref).await
     }
 }
@@ -196,7 +200,7 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     let failing: Vec<_> = if failed.is_empty() {
         Vec::new()
     } else {
-        let mut held = vessel_reads::of_launches(lifecycles, vessel_reads::listed_launches_here(lifecycles)?)?;
+        let mut held = vessel_reads::of_launches(lifecycles, vessel_reads::listed_launches_here(lifecycles)?, [])?;
         held.retain(|vessel| vessel.environment_name().is_some_and(|environment| failed.contains(environment)));
         held
     };

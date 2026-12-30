@@ -19,6 +19,7 @@
 //!   retired seats are the spec's; its workflow, admission document and kinds
 //!   are fixed and it holds no branches, none of which the spec models.
 //!   `Unconfigured` is none.
+//! - `Start{seats, duties}`: the [`Start`] edge, its configuration as a roll's is.
 //! - `Deliver`: the `deliver` edge, with its disposition.
 //! - `Retire(holds)`: the `retire` edge; `Read(set)` puts the set in the
 //!   world, and `Unread` leaves it absent.
@@ -29,9 +30,9 @@
 //! - The project, a promise's target, a submission's reference and a
 //!   supervisor are addresses ([`address`]).
 //! - A subject is an address; the spec's link source `ByOperator` is
-//!   [`LinkSource::Operator`], and its abandon causes `WorkFailed` and
-//!   `OperatorDecision` are [`AbandonCause::Failed`] and
-//!   [`AbandonCause::Operator`].
+//!   [`LinkSource::Operator`], and its abandon causes `WorkFailed`,
+//!   `OperatorDecision` and `NoLongerDeclared` are [`AbandonCause::Failed`],
+//!   [`AbandonCause::Operator`] and [`AbandonCause::NotDeclared`].
 //! - A duty's terms are its note.
 //! - A submission's revision is fixed: the spec's reference is all it compares.
 //!
@@ -52,14 +53,14 @@
 //!
 //! The frozen promise kinds and each row's stamps and times are not in the spec.
 
-use flotilla_quint_testkit::convoy::{authority_of, id, kinds, request_of, seat, seat_of, seat_text};
+use flotilla_quint_testkit::convoy::{authority_of, duty_of, id, kinds, request_of, seat, seat_of, seat_text};
 use flotilla_schema::{Frozen, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmissionBytes, Configuration, Convoy, ConvoyRefusal, ConvoyRequest, ConvoySpec, ConvoyState,
         Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Progress, PromiseId, PromiseSource,
         Reassign, Reject, Relaunch, RelaunchCause, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName,
-        Submit, Unlink,
+        Start, Submit, Unlink,
     },
     Home, Ref, Resource, WriteError,
 };
@@ -97,6 +98,7 @@ fn cause_of(v: &Value) -> AbandonCause {
     match tag(v) {
         "WorkFailed" => AbandonCause::Failed,
         "OperatorDecision" => AbandonCause::Operator,
+        "NoLongerDeclared" => AbandonCause::NotDeclared,
         other => panic!("abandon cause {other}"),
     }
 }
@@ -105,6 +107,7 @@ fn cause_name(cause: AbandonCause) -> &'static str {
     match cause {
         AbandonCause::Failed => "WorkFailed",
         AbandonCause::Operator => "OperatorDecision",
+        AbandonCause::NotDeclared => "NoLongerDeclared",
     }
 }
 
@@ -169,6 +172,8 @@ fn refusal_of(refusal: ConvoyRefusal) -> Value {
         ConvoyRefusal::NotEnded => "NotEnded",
         ConvoyRefusal::Held(holds) => return variant("Held", set_of(holds.iter().map(|hold| json!(hold)))),
         ConvoyRefusal::HoldsUnread => "HoldsUnread",
+        ConvoyRefusal::NotStarted => "NotStarted",
+        ConvoyRefusal::Started => "Started",
     };
     bare(name)
 }
@@ -198,7 +203,7 @@ fn parts(spec: &ConvoySpec, state: &ConvoyState) -> Value {
         ConvoyState::Abandoned { cause, reason, .. } => {
             variant("Abandoned", json!({ "cause": bare(cause_name(*cause)), "reason": reason }))
         }
-        ConvoyState::Retired => bare("Retired"),
+        ConvoyState::Retired { .. } => bare("Retired"),
     };
     let promises = spec.promises.iter().map(|row| {
         let promise = &row.record;
@@ -229,7 +234,8 @@ fn parts(spec: &ConvoySpec, state: &ConvoyState) -> Value {
         "duties": map_of(duties),
         "retired": set_of(state.retired().iter().map(|d| int(d.0.into()))),
         "promises": map_of(promises),
-        "seats": Value::Object(seats),
+        // A map with no entry has no text key either, so it reads as any empty map does.
+        "seats": if seats.is_empty() { map_of([]) } else { Value::Object(seats) },
         "subjects": subjects,
     })
 }
@@ -290,6 +296,18 @@ fn projects(request: &ConvoyRequest, known: bool) -> MemoryConvoyWorld {
 /// The convoy under test: a create names it as a launch of [`LAUNCH_OF`].
 fn convoy(home: &Home<Convoy>) -> std::sync::Arc<Resource<Convoy>> {
     home.newest_launch(LAUNCH_OF, None).expect("the log reads").expect("exists")
+}
+
+/// A configuration bringing the spec's new `seats` in order and retiring `retire`.
+fn configuration(seats: &Value, retire: Vec<SeatName>) -> Configuration {
+    Configuration {
+        workflow_ref: "w".into(),
+        admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+        kinds: kinds(),
+        seats: list(seats).iter().map(|new| seat_of(text(&new["seat"]), new)).collect(),
+        retire,
+        branches: Vec::new(),
+    }
 }
 
 struct ConvoyConformance;
@@ -391,14 +409,7 @@ impl Conformance for ConvoyConformance {
                     "Unconfigured" => None,
                     _ => {
                         let c = payload(&o["configuration"]);
-                        Some(Configuration {
-                            workflow_ref: "w".into(),
-                            admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
-                            kinds: kinds(),
-                            seats: list(&c["seats"]).iter().map(|new| seat_of(text(&new["seat"]), new)).collect(),
-                            retire: list(&c["retire"]).iter().map(seat).collect(),
-                            branches: Vec::new(),
-                        })
+                        Some(configuration(&c["seats"], list(&c["retire"]).iter().map(seat).collect()))
                     }
                 };
                 let relaunch = Relaunch {
@@ -409,14 +420,18 @@ impl Conformance for ConvoyConformance {
                 };
                 outcome(home.apply(&name, relaunch, &world, at))
             }
+            "Start" => {
+                let duties = pairs(&o["duties"]).iter().map(|p| (DutyId(id(&p[0])), duty_of(&p[1]))).collect();
+                outcome(home.apply(&name, Start { configuration: configuration(&o["seats"], Vec::new()), duties }, &world, at))
+            }
             "Link" => {
-                let link = Link { subject: address(&o["subject"]), source: link_source_of(&o["source"]), by, authority };
+                let link = Link { subject: address(&o["subject"]), source: link_source_of(&o["source"]), by: Some(by), authority };
                 outcome(home.apply(&name, link, &world, at))
             }
-            "Unlink" => outcome(home.apply(&name, Unlink { subject: address(&o["subject"]), by, authority }, &world, at)),
+            "Unlink" => outcome(home.apply(&name, Unlink { subject: address(&o["subject"]), by: Some(by), authority }, &world, at)),
             "Deliver" => outcome(home.apply(&name, Deliver { disposition: text(&o["disposition"]).into() }, &world, at)),
             "Abandon" => {
-                let abandon = Abandon { by, cause: cause_of(&o["cause"]), reason: text(&o["reason"]).into(), authority };
+                let abandon = Abandon { by: Some(by), cause: cause_of(&o["cause"]), reason: text(&o["reason"]).into(), authority };
                 outcome(home.apply(&name, abandon, &world, at))
             }
             "Retire" => {

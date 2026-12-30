@@ -94,13 +94,29 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # another package here, whose own features Cargo would drop for the platform.
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
-    # As a browser or a phone builds it (//cleat:protocol-wasm32 and -ios).
+    # As a browser or a phone builds them (//cleat:client-wasm32 and -ios).
+    "cleat-client": {"no-local-images": {"remove": ["local-images"], "deps": {"cleat-protocol": "no-local-images"}}},
+    "cleat-client-web": {"no-local-images": {"deps": {"cleat-client": "no-local-images", "cleat-protocol": "no-local-images"}, "tests": []}},
     "cleat-protocol": {"no-local-images": {"remove": ["local-images"]}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
         # The GPU tests (#[ignore]d), which //prism:dx12-gpu runs on WARP by hand (#5404).
         "gpu": {"add": ["performance", "surface-map", "lakeside-shaders"], "platforms": ["windows"], "tests": ["unittest"]},
+        # What the overview takes of it in the app: with no optional part, then with any of them.
+        "rehearsal": {"add": ["rehearsal"], "platforms": ["linux", "macos"], "tests": ["unittest"]},
+        "overview": {"add": ["rehearsal", "surface-map", "equipment"], "platforms": ["linux", "macos"], "tests": []},
+    },
+    "prism-panels": {"study": {"add": ["study"], "platforms": ["linux", "macos"], "tests": [], "deps": {"prism-world": "overview"}}},
+    # The overview as `wheelhouse-ffi`'s variants take it: alone, and with its
+    # world pages, its control panel, or both. Only a Mac uses the pages.
+    "prism-overview": {"rehearsal": {"add": ["rehearsal"], "platforms": ["linux", "macos"], "tests": ["unittest"],
+                                     "deps": {"prism-world": "rehearsal"}}} | {
+        name: {"add": ["rehearsal", *features], "platforms": platforms, "tests": ["unittest"],
+               "deps": {"prism-world": "overview", "prism-panels": "study"}}
+        for name, features, platforms in (
+            ("pages", ["world-pages"], ["macos"]), ("controls", ["control-study"], ["linux", "macos"]),
+            ("pages-controls", ["world-pages", "control-study"], ["macos"]))
     },
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
     # libvpx from Homebrew on macOS (`brew install libvpx`).
@@ -120,9 +136,16 @@ VARIANTS = {
         "buildscript_env": {"DRYDOCK_TOOLS_IMAGE": "registry.example/test/drydock-tools@sha256:" + "a" * 64},
         "tests": ["cli"],
     }},
-    # The overview's panels, which only the optional Prism client calls. The
-    # calls that hand it a Metal texture are the Mac's (ci/check-prism.sh).
-    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux"], "tests": ["unittest", "overview_allocations"]}},
+    # The overview's panels, which only the optional Prism client
+    # (//wheelhouse:wheelhouse-prism, a Mac's) calls.
+    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux", "macos"], "tests": ["unittest", "overview_allocations"],
+                                 "deps": {"prism-overview": "rehearsal"}}} | {
+        # native/build.sh's WHEELHOUSE_PRISM_PAGES and WHEELHOUSE_PRISM_CONTROLS.
+        f"prism-{name}": {"add": features, "platforms": platforms, "tests": [], "deps": {"prism-overview": name}}
+        for name, features, platforms in (
+            ("pages", ["world-pages"], ["macos"]), ("controls", ["prism-controls"], ["linux", "macos"]),
+            ("pages-controls", ["world-pages", "prism-controls"], ["macos"]))
+    },
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
@@ -149,7 +172,6 @@ BUILDSCRIPT_INPUTS = {
 TEST_INPUTS = {
     "drydock-host": ["tools/**"],  # `python3 -m unittest discover -s tools`
     "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
-    "jackstay": ["scripts/swift/**"],  # scripts/smoke-swift.sh compiles it
     # tests/image/corpus.txt names them
     "wheelhouse-ffi": ["data/logo.ico", "data/NotoColorEmoji.ttf"],
     "xtask": ["apps/macos/bundle/**"],
@@ -201,7 +223,7 @@ TEST_RUN_ENV = {
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},
-    "xtask": WORKSPACE_GRAPH,
+    "rigging-text": {"RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data"},
     # A variant's own entry (`<package>--<variant>`) replaces its package's.
     # The SSH proof drives the tree's Cleat.
     "tender--ssh-cleat-proof": {"TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)"},
@@ -217,6 +239,10 @@ EXPORTED_FILES = {
         "claude-code-recordings": ["crates/conversation-events/fixtures/claude-code/**"],
         "feeders": ["feeders/**"],
     },
+    # wheelhouse.h is generated from its types too.
+    "rigging": {"rigging-text-sources": ["crates/rigging-text/src/**"]},
+    # rigging-text's tests shape with the fonts Wheelhouse bundles.
+    "wheelhouse": {"bundled-fonts": ["data/*.ttf"]},
 }
 # Programs a crate's tests expect to fail to compile, with rustc's diagnostics
 # in a directory of `<case>.txt` (buck2/defs.bzl): trybuild's cases under Cargo.
@@ -245,12 +271,17 @@ BUILDSCRIPT_ENV = {
     "flotilla": BUILD_ID_ENV,
     # The vessel CLI, `flotilla-cli`'s binary, hands off to the same siblings (#5116).
     "flotilla-cli": BUILD_ID_ENV,
-    "flotillad": BUILD_ID_ENV,
+    "flotillad": BUILD_ID_ENV | {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
-    "flotilla-resources": {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
+    # The same for every commit, as most of flotilla is above this crate: `flotillad` puts the
+    # commit in its place (`flotilla_resources::stdlib::initialize_tree_commit`).
+    "flotilla-resources": {"FLOTILLA_TREE_COMMIT": '"' + "0" * 40 + '"'},
 }
+# Variables a crate's build script gets only when a setting names them. `-c drydock.tools_image=<ref>`
+# stamps the tools image of a release; without it the script reads the checked-in address.
+BUILDSCRIPT_ENV_IF_SET = {"drydock": {"DRYDOCK_TOOLS_IMAGE": ("drydock", "tools_image")}}
 # The binaries that share one build id (flotilla/crates/build_identity.rs).
 BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
 
@@ -339,7 +370,7 @@ PLATFORMS = {
     "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
 }
 # The members built for wasm32 whose dependencies there are not Linux's.
-WASM32 = {"tender-types"}
+WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-types"}
 WASM32_PLATFORM = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 
@@ -744,6 +775,11 @@ for pid, variant in jobs:
         for i in inputs:
             if not i.startswith(proj + "/"):
                 manifest += f' | {{{q(i)}: "//:{i}"}}'
+        # A dict of the setting's variable, empty when the setting is.
+        env_if_set = "".join(
+            f' | ({{{q(var)}: read_config({q(section)}, {q(key)})}} if read_config({q(section)}, {q(key)}, "") else {{}})'
+            for var, (section, key) in BUILDSCRIPT_ENV_IF_SET.get(pkg, {}).items()
+            if var not in spec.get("buildscript_env", {}))
         bs_srcs = lib_srcs
         if local_inputs:
             bs_srcs += " + glob(" + json.dumps([i[len(proj) + 1:] for i in local_inputs]) + ")"
@@ -776,7 +812,7 @@ buildscript_run(
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
     features = {features},
-    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)},
+    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)}{env_if_set},
     version = {q(p['version'])},
     rustc_link_lib = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},
     rustc_link_search = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},{variant_compat}
@@ -847,7 +883,7 @@ buildscript_run(
 )
 """)
 
-    incremental = "\n    incremental_enabled = incremental(),"
+    incremental = f'\n    incremental_enabled = incremental("{pkg}"),\n    use_content_based_paths = not incremental("{pkg}"),'
     # A test runs from the tree's root. Cargo also sets CARGO_MANIFEST_DIR when
     # it runs one; insta finds its snapshots from INSTA_WORKSPACE_ROOT instead
     # of running `cargo metadata`.

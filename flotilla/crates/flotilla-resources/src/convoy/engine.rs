@@ -256,11 +256,6 @@ pub trait EngineConvoys: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// The names of this home's convoys as their engine records change. No
-    /// old record is written for an engine edge, so the convoy reconciler
-    /// follows these to run again (#3587 layer 8).
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<String>;
-
     /// This home's notes on the launches it holds: what it observes of them, in memory.
     fn memory(&self) -> &crate::convoy_records::ConvoyMemory;
 }

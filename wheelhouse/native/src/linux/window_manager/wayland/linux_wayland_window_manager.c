@@ -84,7 +84,7 @@ way_wm_moveresize_code_from_pos(WAY_WM_Window *w, Vec2F32 pos)
   {
     in_client_area |= contains_2f32(w->client_areas[idx], pos);
   }
-  Rng2F32 rect = wm_client_rect_from_window(way_wm_handle_from_window(w));
+  Rng2F32 rect = r2f32p(0, 0, (F32)w->size.x, (F32)w->size.y);
   return lnx_wm_moveresize_code_from_border(rect, w->custom_edge_thickness, w->custom_title_bar_thickness,
                                             w->maximized || w->fullscreen, in_client_area, pos);
 }
@@ -998,6 +998,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   // A surface may show a buffer only once its first configure is acked.
   wl_surface_commit(w->surface);
   while(!w->configured && wl_display_roundtrip(s->display) != -1) {}
+  way_wm_read_facts();
   return way_wm_handle_from_window(w);
 }
 
@@ -1018,6 +1019,7 @@ way_wm_popup_unmap(WAY_WM_Window *w)
     top->popup = 0;
     top->xdg_surface = 0;
     top->configured = 0;
+    top->facts.shown = top->facts.visible = 0;
     if(top == w) { break; }
   }
 }
@@ -1043,6 +1045,7 @@ wm_window_close(WM_Window handle)
   if(s->pointer_window == w)  { s->pointer_window = 0; }
   if(s->keyboard_window == w) { s->keyboard_window = 0; }
   if(s->keyboard_left == w) { s->keyboard_left = 0; }
+  w->facts = wm_window_facts_nil;
   DLLRemove(s->first_window, s->last_window, w);
   SLLStackPush(s->free_window, w);
   wl_display_flush(s->display);
@@ -1059,9 +1062,10 @@ wm_window_set_title(WM_Window handle, String8 title)
 }
 
 // The icon comes from wheelhouse.desktop, matched by app id.
-internal void
+internal B32
 wm_set_application_icon(Vec2S32 dim, U8 *rgba)
 {
+  return 0;
 }
 
 // The first frame's buffer maps the window.
@@ -1071,61 +1075,36 @@ wm_window_first_paint(WM_Window handle)
 }
 
 // Raising a window needs an xdg-activation token (ADR 0015).
-internal void
+internal B32
 wm_window_focus(WM_Window handle)
-{
-}
-
-internal B32
-wm_window_is_focused(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  return way_wm_window_from_handle(handle)->activated;
-}
-
-internal B32
-wm_window_is_fullscreen(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  return way_wm_window_from_handle(handle)->fullscreen;
-}
-
-internal void
-wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return;}
-  WAY_WM_Window *w = way_wm_window_from_handle(handle);
-  if(fullscreen) { xdg_toplevel_set_fullscreen(w->toplevel, 0); }
-  else           { xdg_toplevel_unset_fullscreen(w->toplevel); }
-}
-
-internal B32
-wm_window_is_maximized(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  return way_wm_window_from_handle(handle)->maximized;
-}
-
-internal void
-wm_window_set_maximized(WM_Window handle, B32 maximized)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return;}
-  WAY_WM_Window *w = way_wm_window_from_handle(handle);
-  if(maximized) { xdg_toplevel_set_maximized(w->toplevel); }
-  else          { xdg_toplevel_unset_maximized(w->toplevel); }
-}
-
-// Wayland does not tell a client it is minimized, nor let it restore itself.
-internal B32
-wm_window_is_minimized(WM_Window handle)
 {
   return 0;
 }
 
-internal void
+internal B32
+wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
+{
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
+  WAY_WM_Window *w = way_wm_window_from_handle(handle);
+  if(fullscreen) { xdg_toplevel_set_fullscreen(w->toplevel, 0); }
+  else           { xdg_toplevel_unset_fullscreen(w->toplevel); }
+  return 1;
+}
+
+internal B32
+wm_window_set_maximized(WM_Window handle, B32 maximized)
+{
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
+  WAY_WM_Window *w = way_wm_window_from_handle(handle);
+  if(maximized) { xdg_toplevel_set_maximized(w->toplevel); }
+  else          { xdg_toplevel_unset_maximized(w->toplevel); }
+  return 1;
+}
+
+internal B32
 wm_window_set_minimized(WM_Window handle, B32 minimized)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return;}
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
   if(minimized)
   {
     WAY_WM_Window *w = way_wm_window_from_handle(handle);
@@ -1133,20 +1112,17 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
     while(w->popup_top) { way_wm_popup_unmap(w->popup_top); }
     xdg_toplevel_set_minimized(w->toplevel);
   }
-}
-
-internal void
-wm_window_bring_to_front(WM_Window handle)
-{
+  return minimized;
 }
 
 // The compositor places windows; only a fullscreen one picks its output.
-internal void
+internal B32
 wm_window_set_monitor(WM_Window handle, WM_Monitor monitor)
 {
-  if(wm_window_match(handle, wm_window_zero()) || monitor.u64[0] == 0) {return;}
+  if(wm_window_match(handle, wm_window_zero()) || monitor.u64[0] == 0) {return 0;}
   WAY_WM_Window *w = way_wm_window_from_handle(handle);
   if(w->fullscreen) { xdg_toplevel_set_fullscreen(w->toplevel, ((WAY_WM_Output *)monitor.u64[0])->output); }
+  return w->fullscreen;
 }
 
 internal void
@@ -1181,52 +1157,37 @@ wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect)
   if(w->client_area_count < WAY_WM_MAX_CLIENT_AREAS) { w->client_areas[w->client_area_count++] = rect; }
 }
 
-internal B32
-wm_window_should_draw_custom_title_bar_controls(WM_Window handle)
+// Everything here is what the compositor last told us, so reading costs
+// nothing. Layout is in points, as on macOS; the backing scale turns them
+// into pixels. Wayland has no global positions: a window's rect starts at its
+// own origin. It doesn't tell a client it is minimized.
+internal void
+way_wm_read_window_facts(WAY_WM_Window *w)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return 1;}
-  return !way_wm_window_from_handle(handle)->server_decorated;
+  WM_WindowFacts *facts = &w->facts;
+  facts->client_rect = facts->window_rect = r2f32p(0, 0, (F32)w->size.x, (F32)w->size.y);
+  facts->layout_scale = 1.f;
+  facts->backing_scale = (F32)w->scale;
+  facts->monitor.u64[0] = (U64)w->output;
+  facts->refresh_hz = w->output != 0 ? w->output->refresh_rate : 0;
+  facts->draw_title_bar_controls = !w->server_decorated;
+  facts->focused = w->activated;
+  facts->fullscreen = w->fullscreen;
+  facts->maximized = w->maximized;
+  facts->shown = facts->visible = w->configured;
 }
 
-internal F32
-wm_window_native_title_bar_left_padding(WM_Window window)
+internal void
+way_wm_read_facts(void)
 {
-  return 0;
+  for(WAY_WM_Window *w = way_wm_state->first_window; w != 0; w = w->next) { way_wm_read_window_facts(w); }
 }
 
-// Wayland has no global positions: a window's rect starts at its own origin.
-internal Rng2F32
-wm_rect_from_window(WM_Window handle)
+internal WM_WindowFacts *
+wm_window_facts(WM_Window handle)
 {
-  return wm_client_rect_from_window(handle);
-}
-
-internal Rng2F32
-wm_client_rect_from_window(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return r2f32p(0, 0, 0, 0);}
   WAY_WM_Window *w = way_wm_window_from_handle(handle);
-  return r2f32p(0, 0, (F32)w->size.x, (F32)w->size.y);
-}
-
-internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  return 96.f*wm_backing_scale_from_window(handle);
-}
-
-// Layout is in points, as on macOS; the backing scale turns them into pixels.
-internal F32
-wm_layout_scale_from_window(WM_Window handle)
-{
-  return 1.f;
-}
-
-internal F32
-wm_backing_scale_from_window(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 1.f;}
-  return (F32)way_wm_window_from_handle(handle)->scale;
+  return w != 0 ? &w->facts : &wm_window_facts_nil;
 }
 
 internal WM_NativeSurface
@@ -1298,10 +1259,11 @@ wm_window_popup_open(WM_Window owner, U32 layer)
   w->scale = w->owner->scale;
   w->surface = wl_compositor_create_surface(way_wm_state->compositor);
   wl_surface_add_listener(w->surface, &way_wm_surface_listener, w);
+  way_wm_read_window_facts(w);
   return way_wm_handle_from_window(w);
 }
 
-internal void
+internal B32
 wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
 {
   WAY_WM_State *s = way_wm_state;
@@ -1311,11 +1273,11 @@ wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, 
   {
     way_wm_popup_unmap(w);
     w->popup_dismissed = 0;
-    return;
+    return 1;
   }
-  if(w->popup_dismissed || owner->minimize_requested) { return; }
+  if(w->popup_dismissed || owner->minimize_requested) { return 1; }
   if(w->popup && MemoryMatchStruct(&rect, &w->popup_request) &&
-     MemoryMatchStruct(&anchor, &w->popup_anchor) && adjust == w->popup_adjust) { return; }
+     MemoryMatchStruct(&anchor, &w->popup_anchor) && adjust == w->popup_adjust) { return 1; }
 
   w->popup_request = rect;
   w->popup_anchor = anchor;
@@ -1384,6 +1346,7 @@ wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, 
     wl_surface_commit(w->surface);
   }
   xdg_positioner_destroy(positioner);
+  return 1;
 }
 
 internal Rng2F32
@@ -1393,13 +1356,25 @@ wm_window_popup_rect(WM_Window popup)
   return w->configured ? w->popup_rect : (Rng2F32){0};
 }
 
-internal void
+internal B32
 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
+{
+  return 0;
+}
+
+internal B32
+wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
+{
+  return 0;
+}
+
+internal void
+wm_window_open_text_menu(WM_Window window, WM_Menu *menu, Vec2F32 pos)
 {
 }
 
 internal void
-wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
+wm_window_set_text_input(WM_Window window, WM_TextInput *input)
 {
 }
 
@@ -1429,21 +1404,6 @@ wm_window_presented(WM_Window handle)
 }
 
 ////////////////////////////////
-//~ @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
-}
-
-////////////////////////////////
 //~ @os_hooks Monitors (Implemented Per-OS)
 
 internal WM_MonitorArray
@@ -1461,14 +1421,6 @@ internal WM_Monitor
 wm_primary_monitor(void)
 {
   WM_Monitor result = {(U64)way_wm_state->first_output};
-  return result;
-}
-
-internal WM_Monitor
-wm_monitor_from_window(WM_Window handle)
-{
-  WM_Monitor result = {0};
-  if(!wm_window_match(handle, wm_window_zero())) { result.u64[0] = (U64)way_wm_window_from_handle(handle)->output; }
   return result;
 }
 
@@ -1537,6 +1489,12 @@ way_wm_frame_wait_end_us(U64 now)
   return result;
 }
 
+internal B32
+wm_send_frame_ready_event(WM_Window window)
+{
+  return 0;
+}
+
 internal WM_EventList
 wm_get_events(Arena *arena, B32 wait)
 {
@@ -1598,6 +1556,7 @@ wm_get_events(Arena *arena, B32 wait)
   wl_display_flush(s->display);
   s->events = 0;
   s->events_arena = 0;
+  way_wm_read_facts();
   return evts;
 }
 
@@ -1624,9 +1583,10 @@ wm_mouse_from_window(WM_Window handle)
 ////////////////////////////////
 //~ @os_hooks Application Menu (Implemented Per-OS)
 
-internal void
+internal B32
 wm_set_main_menu(WM_MenuArray menu_array)
 {
+  return 0;
 }
 
 internal B32
@@ -1635,14 +1595,16 @@ wm_application_menu_bar_is_native(void)
   return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_window_decorations(B32 enabled)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_native_menu_bar(B32 enabled)
 {
+  return 0;
 }
 
 ////////////////////////////////
@@ -1669,24 +1631,40 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   fprintf(stderr, "%.*s\n\n", str8_varg(message));
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+// Neither X11 nor Wayland has a dialog of its own.
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
 {
-  return str8_zero();
+  wm_graphical_message(error, title, message);
+  return 0;
+}
+
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  return 0;
 }
 
 ////////////////////////////////
 //~ @os_hooks Shell Operations
 
-internal void
+internal B32
 wm_show_in_filesystem_ui(String8 path)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_open_in_browser(String8 url)
 {
   lnx_wm_open_in_browser(url);
+  return 1;
+}
+
+internal B32
+wm_quit_finished(void)
+{
+  return 0;
 }
 
 internal B32

@@ -22,7 +22,7 @@ Licensed under either of Apache License 2.0 or MIT, at your option.
 Build and install `drydock`, `drydockd`, `drydock-host` and `drydock-agent` together:
 
 ```sh
-cargo build -p drydock -p drydock-host -p drydock-agent --locked
+scripts/build-binaries.sh   # with Buck2, into target/debug (--release: target/release)
 # Install the four binaries beside one another on PATH.
 ```
 
@@ -246,6 +246,10 @@ fills in: a provision that states a `caller` is refused.
   publication. Tender connects from a client socket it names, one per connection,
   and drydockd asks the account's Tender whose that is, once per connection. When
   Tender does not answer, or knows no caller there, the connection gets 403.
+  drydockd publishes itself as needing its callers named, so a Tender that can't
+  name them refuses the connection itself, and `GET /v1/hello` gives the
+  publication as `failed`, with why. A Tender older than that connects unnamed,
+  which drydockd takes for the local caller.
 
 Each environment's caller is recorded where its module keeps its label, as
 `drydock.caller` in the vendor's tags or in the vessel's record, so it outlives
@@ -666,20 +670,14 @@ ADR 0070, including its API-review amendment. It has no flotilla dependency and
 no HTTP server or client implementation. Language hosts should generate their
 models from [`openapi.json`](openapi.json).
 
-Run these from `drydock/`, as CI does. The flotilla-org tree has one Cargo workspace at its
-root, so `--workspace` would cover every project in it; scope each command to drydock's
-packages. The transport crate's SSH contract tests start a loopback `sshd`.
+Run these from the tree's root, with Buck2 on `PATH` (`buck2/README.md`). The transport crate's
+SSH contract tests start a loopback `sshd`.
 
 ```sh
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project drydock))
-cargo run --locked -p drydock-client --bin generate-openapi > openapi.json
-cargo fmt "${pkgs[@]}" --check
-cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
-cargo test "${pkgs[@]}" --locked
-uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator openapi.json
-corepack pnpm --dir hosts/typescript install --frozen-lockfile
-corepack pnpm --dir hosts/typescript check
-corepack pnpm --dir hosts/typescript pack:companion
+buck2 run //drydock:drydock-client-bin-generate-openapi > /tmp/openapi.json && mv /tmp/openapi.json drydock/openapi.json
+buck2/lint.py fmt //drydock:
+buck2/lint.py clippy //drydock:
+buck2 test //drydock:   # the TypeScript host's and the OpenAPI document's checks included
 ```
 
 The drift test compares deterministic generation with the checked-in document.
@@ -1206,7 +1204,8 @@ state, fails at once with `left` naming it, until the client destroys it. That
 holds for a module that declares `exclusive_label` too: a `local` or `ssh_host`
 vessel taken up stopped fails where it was once answered. A successful
 provision is a usable environment. The module's own steps after create (a module that starts the
-agent, for one) do not run again; drydockd's own agent upload runs again where
+agent, for one) do not run again, except that `docker_engine` starts a container a provision made
+and never started, having ended between the two; drydockd's own agent upload runs again where
 it is the bootstrap, putting the agent in only when it is absent. It uploads
 the agent under another name and moves it into place once it is whole, so an
 upload cut off by a client that hung up is never taken for the agent: a retry

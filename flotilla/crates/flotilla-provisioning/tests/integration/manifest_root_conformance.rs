@@ -145,7 +145,7 @@ impl Conformance for RootConformance {
                     document: document(),
                     act: act_of(&o["act"]),
                     token: text(&o["token"]).to_owned(),
-                    by: text(&o["by"]).to_owned(),
+                    by: Some(text(&o["by"]).to_owned()),
                 },
                 &(),
                 at,
@@ -180,7 +180,7 @@ impl Conformance for RootConformance {
                     Act::Sync => "Sync",
                     Act::Adopt => "Adopt",
                 };
-                (key(document), json!({ "act": variant(act, unit()), "token": record.token, "by": record.by, "outcome": outcome_value(&record.outcome) }))
+                (key(document), json!({ "act": variant(act, unit()), "token": record.token, "by": record.by.0, "outcome": outcome_value(&record.outcome) }))
             })),
         });
         match state {

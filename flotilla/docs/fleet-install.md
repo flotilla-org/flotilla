@@ -70,19 +70,26 @@ follower continues as the new generation's installer. It:
 2. reads the channel file with a conditional GET on the Forgejo raw-file API;
 3. when this platform's generation differs from current and the sequence is
    newer, runs the install path, then posts the result to the ntfy topic
-   `fleet-status`: `HEALTHY`, or `UNHEALTHY` with the tail of the install log;
+   `fleet-status`: `HEALTHY`, with any [`ATTENTION` lines](#host-refusal-and-startup-confirmation) of the
+   install, or `UNHEALTHY` with the tail of the install log;
 4. waits for the next message, and reads the channel again on each one.
 
 A dropped stream ends the process and its service manager reconnects it after
 a few seconds; every connect reads the channel again. There is no timer and no
 fixed poll. A failed install is not retried until the channel moves: the
-sequence is recorded once the pinned manifest is verified. While the hold file
-exists the follower reads nothing and installs nothing; remove it and restart the
+sequence is recorded once the install has succeeded or failed. One stopped by a
+signal before it switched has done neither, so the next message or restart starts
+it again. While the hold file exists the follower reads nothing and installs
+nothing. A hold placed during a step stops that step too: the follower reads the
+file again after [a canary](#the-canary-stage), before it moves `to`, and after an
+install's validation, before it activates the generation. It then says so in its
+log, leaves the channel and the current generation as they are, and carries on
+from there once released. Remove the file and restart the
 follower (`systemctl --user restart fleet-follow.service`, or `launchctl
 kickstart -k gui/$(id -u)/work.flotilla.fleet-follow`), or the next channel
-message resumes it. A manual install while following restarts the follower so it
-runs the installer now current; the follower does not move the host until the
-channel moves again.
+message resumes it. An install run by hand ignores the hold. A manual install
+while following restarts the follower so it runs the installer now current; the
+follower does not move the host until the channel moves again.
 
 Configuration is `~/.config/flotilla/fleet-follow.json` (override the path with
 `FLEET_INSTALL_FOLLOW_CONFIG`), a JSON object whose keys all default:
@@ -481,6 +488,16 @@ with no generation switched. A start makes the same checks before it opens the
 store, so a start refused on its configuration leaves the store as the previous
 generation wrote it, and rollback can start that generation over it.
 
+A charter needing attention never rolls a host back. `flotilla fleet check`
+exits 3, not 1, when the daemon serves the host and only its charter is refused,
+and names the document or the source's error; a charter whose source could not
+be fetched it names and exits 0, since what was last applied stands.
+Confirmation takes either as a running build: it prints each as
+`fleet-install: ATTENTION: …`, keeps the new generation and goes on. It prints
+what the daemon has recorded by then; run `flotilla fleet check` later for a
+refusal the new build makes after it. The follower's `HEALTHY` status carries
+these lines, or, when they are too long for ntfy, how many there are.
+
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured
 `daemon startup phase remains pending` warning written since this activation
@@ -656,16 +673,16 @@ the host configured as the canary runner, never chosen by host name. Its
 Its follower, still following its own channel, also reads `from` on every
 message. When `from` names a generation at a sequence it has not probed (the
 sequence is recorded in `~/.local/opt/flotilla-fleet/canary.json` once the
-pinned manifest verifies, so a failure is not retried until `from` moves or an
+canary has its result, so a failure is not retried until `from` moves or an
 operator [runs it again](#running-a-refused-canary-again)), it
 stages that generation without activating it and runs the generation's own
 `fleet-canary.py`. On a pass it commits `channels/<to>.json` to `push_url`
 naming the same generations at its next sequence, with the deploy key (one that
 can push only to `lab/fleet-channels`) and the pinned host keys; every host
 following `to`, the runner included, then installs it. On a failure `to` stays
-put. Either result is posted to `fleet-status` as `fleet-canary <host>`, a
-failure as `UNHEALTHY` with the tail of the log. Hosts installing a generation
-run no canary. The runner needs the existing package reader token, Docker setup
+put. It stays put too when the hold file appeared while the canary ran; once
+released, the runner probes that generation again. Either result is posted to `fleet-status` as `fleet-canary <host>`, a failure as
+`UNHEALTHY` with the tail of the log. Hosts installing a generation run no canary. The runner needs the existing package reader token, Docker setup
 (including registry authentication), and enough memory for the regular
 contained-crew policy.
 
@@ -747,7 +764,8 @@ It probes the generation `from` names now, whether or not this host has probed i
 and does what the follower does with the result: it moves `to` on a pass and posts
 to `fleet-status`. It exits non-zero unless `to` moved. The probe inherits its
 environment, so `FLEET_CANARY_IMAGE=<digest>` before the command selects the image
-for that one run. No file needs editing. It runs even while following is held.
+for that one run. No file needs editing. It runs, and moves `to`, even while
+following is held.
 
 `fleet-install --canary <generation>` stages and probes a named generation
 without activation, for an operator, and moves no channel. Rollback does not run a canary. The real-Codex optional probe is not implemented.
@@ -832,26 +850,11 @@ if lab tools change. The script never installs or changes the active
 generation.
 
 The gate also refuses a generation whose manifest (`generation.json`) pins a
-Cleat its Flotilla does not pair with. The rule follows the layout of the
-generation source checkout the gate runs from
-(`ci/fleet-candidates/source_layout.py`); that checkout is the generation's own
-source revision, so its layout is the generation's. A tree checkout (#4791) is
-`flotilla/` beside `cleat/` in one root Cargo workspace, with no `.git` of its
-own in `flotilla/`:
-
-- From flotilla's own repository, the pinned Cleat must be the checkout's
-  `CLEAT_NEW_REVISION` (`ci/cleat-environment/revisions.sh`) or a descendant of
-  it, naming both revisions. The `fleet-candidates` build applies the same rule
-  to `cleat_sha`, which defaults to `CLEAT_NEW_REVISION` when empty.
-- From a tree checkout, one tree commit builds every program, Cleat included,
-  so `sources.cleat` must equal `sources.flotilla` (the tree commit), naming
-  both otherwise. A tree build refuses a `cleat_sha` other than its tree
-  commit, and promotion of a run without a `cleat_sha` input records the tree
-  commit as its Cleat source.
-
-The manifest itself carries no layout field: generation manifests keep their
-four-source shape in both layouts, so older readers and the Darwin
-finalization, which rewrites `generation.json`, need no change.
+Cleat other than the one built with its Flotilla: one tree commit builds every
+program, so `sources.cleat` must equal `sources.flotilla`. Promotion of a run
+without a `cleat_sha` input records the tree commit as its Cleat source, and
+generation manifests keep their four-source shape for older readers and the
+Darwin finalization, which rewrites `generation.json`.
 
 The release tools no longer depend on hand-installed copies (#4862). Raclette
 and comte keep only `lab-release-bootstrap`, which runs promote, finalize and
@@ -970,13 +973,20 @@ A native macOS dylib is not a Linux Docker vessel runtime asset.
 Local Docker binds the provider-owned `environment-tools/fleet` directories
 `tools`, `bin`, `lib`, and `share/terminfo` to matching `/opt/flotilla` children,
 read-only to the vessel. This preserves the image's sibling harness paths. The
-provider publishes immutable `tools/<content-generation>/` trees containing
-`bin`, `lib`, and `share/terminfo`. Relative entries in the stable real delivery
+provider publishes immutable `tools/<version>/` trees containing
+`bin`, `lib` and `share/terminfo`. A version is named by the
+checksums in the release's guest catalog, which the installer verified, so one
+already published is not read or copied again. Relative entries in the stable real delivery
 directories follow one atomically replaced `tools/current` link. CLI invocations see the new generation immediately. Cleat's candidate RPATH
 (`$ORIGIN/../lib`) selects its own generation's library even during a link flip;
 tool delivery does not override that with a current-link library search path. A per-root filesystem
 lock serializes publication and pruning. Mounting a resolved child directory
 would pin Docker to that inode and is forbidden by the tools contract.
+
+A vessel elsewhere (drydock, SSH hosts, the cloud) cannot share those directories,
+nor can a container made before #5626. Its agent is asked which version
+`/opt/flotilla/tools/current` names. If it is not the published one, that version's
+files are streamed there and `current` is replaced last.
 
 `fleet post-install` publishes the complete incoming tools before invoking
 `cleat server handover --json` through every registered local environment runner.
@@ -985,6 +995,10 @@ leave the old daemon and its sessions running, preserve diagnostics, and report
 advisory `CleatBuildSkew` until retry or environment relaunch. Vessels created
 before this tools contract retain their old mounts and may refuse handover;
 relaunch those vessels to acquire the generation parent mount.
+
+Vessels are turned over eight at a time, so one that does not answer does not hold up
+the others. A vessel released meanwhile is reported as gone, not as a failed
+handover. The command waits for the report however long the vessels take.
 
 After each post-install, local pruning checks host kernel file identities across
 process executables, mapped libraries, and open descriptors for the host UID
@@ -997,7 +1011,7 @@ shared volume from an init container; sandboxes can upload the complete tree
 before replacing its link. Those adapters are outside this change.
 
 The candidate-build host gate runs
-`ci/fleet-candidates/test-tools-handover.sh <pinned-cleat-checkout>` before
+`ci/fleet-candidates/test-tools-handover.sh <tree>` before
 packaging. Cleat's real three-session handover scenario transfers PTY descriptors
 and redirects an attached watcher, verifies unchanged child PIDs, and sends input
 before and after the roll. It also proves the old daemon continues reaping those

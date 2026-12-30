@@ -14,8 +14,10 @@ use std::{borrow::Cow, collections::BTreeMap, fmt, marker::PhantomData};
 
 use flotilla_schema::{
     adapt::{Adapter, AsInterned},
-    Column, Columns, DecodeError, Decoder, Element, EncodeError, Encoder, Intern, KeyColumn, Layout, Timestamp,
+    read::{InPlace, StoredText, TextOf},
+    AsCell, Cell, Column, Columns, DecodeError, Decoder, Element, EncodeError, Encoder, Intern, KeyColumn, Layout, Timestamp,
 };
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{Machine, Resource};
@@ -108,8 +110,27 @@ impl<K: Kind> Intern for Ref<K> {
     }
 }
 
+impl<K: Kind> InPlace for Ref<K> {
+    type Read<'a> = TextOf<'a, Self>;
+
+    fn read(cell: Cell<'_>) -> Option<TextOf<'_, Self>> {
+        TextOf::read(cell)
+    }
+}
+
+impl<K: Kind> StoredText for Ref<K> {
+    const INTERNED: bool = true;
+}
+
+impl<K: Kind> AsCell for Ref<K> {
+    fn as_cell(&self) -> Result<Cell<'_>, EncodeError> {
+        Ok(Cell::Str(&self.name))
+    }
+}
+
 impl<K: Kind> Columns for Ref<K> {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, required: bool) {
         <AsInterned as Adapter<Ref<K>>>::layout(layout, name, required, Some(flotilla_schema::RESOURCE_NAME_DOMAIN));
@@ -138,6 +159,7 @@ impl<K: Kind> KeyColumn for Ref<K> {}
 
 impl<K: Kind> Element for Ref<K> {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout_row(layout: &mut Layout) {
         <Self as Columns>::layout(layout, "", true);
@@ -154,7 +176,7 @@ impl<K: Kind> Element for Ref<K> {
 
 /// A value's version at its home: it rises on every write. A record row's
 /// `version` is the owner's `Version.0`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct Version(pub u64);
 

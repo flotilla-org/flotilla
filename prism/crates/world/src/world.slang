@@ -487,7 +487,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
         paint*=1.+stone*(.48*aggregate-.14*wear);
         rough=clamp(rough+stone*(.25*aggregate-.21*wear),.12,1.);
     }
-    if(abs(tag+SpectralRoadOffset)<.5 && abs(s.station.x)>5.625) {
+    if(abs(tag+SpectralRoadOffset)<.5 && abs(s.station.x)>4.5) {
         // Inclined mineral beds cut through the moving spectrum. Keep
         // the seams in course coordinates through turns and reflections.
         float z=s.station.y+frame.motion.x*frame.motion.y;
@@ -501,7 +501,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
         float seam=pow(saturate(.5+.5*shelf),6.);
         float chip=grain(uv*21.)*detail;
         float vein=sin(phase*3.7+sin(5.*z))*detail;
-        float exposed=smoothstep(5.625,6.375,across)*(1.-saturate(s.paint.w*2.));
+        float exposed=smoothstep(4.5,6.1875,across)*(1.-saturate(s.paint.w*2.));
         // The shoulder retains the road finish through the last light strip.
         // In the rock, interpolated shelter attenuates skylight and confines
         // pale, weathered deposits to exposed shelves.
@@ -638,7 +638,7 @@ float4 submerged(Surface s):SV_Target {
     // Keep the dry half of the lane in the refraction buffer. Filtering
     // across zero depth must fetch the adjacent road, never clear black.
     let depth=waterline()-s.point.y;
-    if(frame.waterPlane.z>0.) {
+    if(frame.waterPlane.z>0. || frame.waterPlane.y>0.) {
         // Permit the thin margin of a crest. Never refract a dry foreground object.
         if(depth < -frame.waterPlane.y) discard;
         return float4(solid(s,frame.eye.xyz),depth);
@@ -806,7 +806,10 @@ float4 shadeWater(Surface s,bool ford) {
     let skyLight=frame.lighting.sky==SEA_SKY ? seaSky(r,.55,environmentClear(r,0.)) : skyline(r,sqrt(rayVariance));
     let reflection=reflected.rgb+(1.-reflected.a)*(ford ? environment(r,.1) : skyLight);
     let lanes=s.point.w>1.125;
-    let entry=bottom.SampleLevel(linearClamp,lanes ? project(p) : uv,0.);
+    // A moving crest meets the bank at the actual entry pixel. Its
+    // capture stores signed depth relative to the mean plane.
+    let swell=!ford && frame.waterPlane.y>0.;
+    let entry=bottom.SampleLevel(linearClamp,(lanes || swell) ? project(p) : uv,0.);
     let depth=entry.a;
     let height=depth+(p.y-waterline());
     let path=refract(-v,n,.75);
@@ -814,7 +817,8 @@ float4 shadeWater(Surface s,bool ford) {
     let exitUV=project(p+path*distanceInWater);
     let exitSample=bottom.SampleLevel(linearClamp,exitUV,0.);
     // A screen-space ray can miss at a shoreline. Fall back to the entry texel.
-    let bed=lerp(entry,exitSample,smoothstep(0.,.045,exitSample.a));
+    let exitDepth=exitSample.a+(swell ? p.y-waterline() : 0.);
+    let bed=lerp(entry,exitSample,smoothstep(0.,.045,exitDepth));
     // A shrinking footprint concentrates the same incident light on less floor.
     let light=refract(-frame.sun.xyz,n,.75);
     let hit=p.xz+light.xz*height/max(.3,-light.y);
@@ -834,6 +838,7 @@ float4 shadeWater(Surface s,bool ford) {
     // Resolve the thin film against the actual road lighting. Capillary
     // ripples, focused light and the planar reflection build up together.
     if(lanes) color=lerp(entry.rgb,color,smoothstep(0.,.048,depth+p.y));
+    if(swell) color=lerp(entry.rgb,color,smoothstep(0.,.048,height));
     if(ford) {
         // Beer-Lambert attenuation in metres. The bottom and wheel contact
         // patches come from the same rendered geometry as the main pass.

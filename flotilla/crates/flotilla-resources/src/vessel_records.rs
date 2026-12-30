@@ -12,13 +12,14 @@
 //! vessel is joined with for its readers is in [`crate::vessel_reads`].
 
 use crate::lifecycle_reads::RecordChange;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
 use crate::{
+    convoy_reads::ConvoyRead,
     crew_sessions::{self, newest_launches, CrewLaunch},
     unreadable, CrewSource, VesselPhase, VesselRequirement,
 };
@@ -199,6 +200,11 @@ pub struct LeasingHost<'a> {
 }
 
 impl LeaseHold {
+    /// The hold as the refusal of a lease on `host`, named as people name it.
+    pub fn refusal(&self, host: &str) -> String {
+        format!("placement refused on host `{host}`: {self}")
+    }
+
     /// Why `host` holds a lease of `units`, judged from its live `leases` as they are read here. Its
     /// home decides in the lease's own transaction, in this order; this tells a reader why.
     pub fn judged(host: LeasingHost<'_>, units: &BTreeMap<String, u32>, leases: &[VesselRecord]) -> Option<Self> {
@@ -215,11 +221,60 @@ impl LeaseHold {
     }
 }
 
+/// A work of a convoy that waits for a vessel: it runs on one now, and has no live launch.
+#[derive(Clone, Debug)]
+pub struct WaitingWork<'a> {
+    pub requirement: &'a VesselRequirement,
+    /// Where it was placed.
+    pub decision: &'a flotilla_protocol::PlacementDecision,
+    convoy: &'a ConvoyRead,
+}
+
+impl<'a> WaitingWork<'a> {
+    /// The placed works of `convoy` that wait, given its own `launches`.
+    pub fn of(convoy: &'a ConvoyRead, launches: &[VesselRecord]) -> Vec<Self> {
+        use crate::WorkPhase;
+        let runs = |vessel: &str| {
+            let phase = convoy.work.get(vessel).map(|work| work.phase);
+            matches!(phase, Some(WorkPhase::Ready | WorkPhase::Launching | WorkPhase::Interrupted))
+        };
+        convoy
+            .workflow()
+            .vessels
+            .iter()
+            .filter(|requirement| !convoy.is_over() && runs(&requirement.name))
+            .filter_map(|requirement| {
+                let decision = crate::vessel_placement_decision(convoy, &requirement.name)?;
+                Some(Self { requirement, decision, convoy })
+            })
+            .filter(|work| !launches.iter().any(|launch| !launch.reading.ended() && work.serves(launch)))
+            .collect()
+    }
+
+    /// The fulfilment kind its vessel is realised from, as its host's home reads it.
+    pub fn kind(&self) -> String {
+        crate::convoy::vessel_fulfilment_kind(self.convoy, &self.requirement.name)
+    }
+
+    fn serves(&self, launch: &VesselRecord) -> bool {
+        launch.convoy == self.convoy.name() && launch.convoy_home == self.convoy.launch.home && launch.work() == self.requirement.name
+    }
+
+    /// Why its `host` holds its lease of `units`, judged from the live `leases` there. None where
+    /// one of them is its own, granted since its launches were read.
+    pub fn held_by(&self, host: LeasingHost<'_>, units: &BTreeMap<String, u32>, leases: &[VesselRecord]) -> Option<LeaseHold> {
+        if leases.iter().any(|lease| self.serves(lease)) {
+            return None;
+        }
+        LeaseHold::judged(host, units, leases)
+    }
+}
+
 impl std::fmt::Display for LeaseHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BelowFloor => f.write_str(
-                "free space is below the admission floor; reap settled convoys, run scripts/prune-target.sh, or pick another host",
+                "free space is below the admission floor; reap settled convoys, run `buck2 clean` in checkouts, or pick another host",
             ),
             Self::FreeSpaceUnknown => f.write_str("free space is unavailable"),
             Self::Full { limit } => write!(f, "all {limit} of its vessel slots are leased"),
@@ -325,14 +380,36 @@ pub trait VesselRecords: Send + Sync {
     }
     /// Every launch held at `home`, ended or not; refused while one of them cannot be read.
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String>;
+    /// Every live launch leased on `host` by `home` that can be read. A host's home counts the
+    /// leases it wrote: one that moved home may have its earlier home's held here too.
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.readable_at(home)?.into_iter().filter(|record| record.host == host && !record.reading.ended()).collect())
+    }
+    /// Every launch that has not ended, at every home this store holds, that can be read.
+    fn live(&self) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.every()?.into_iter().filter(|record| !record.reading.ended()).collect())
+    }
     /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<VesselRecord>, String>;
+    /// Those of [`VesselRecords::every`] held at `home`.
+    fn readable_at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.every()?.into_iter().filter(|record| record.home == home).collect())
+    }
+    /// Those of [`VesselRecords::every`] of the works of the convoys named in `convoys`.
+    fn every_of(&self, convoys: &HashSet<String>) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.every()?.into_iter().filter(|record| convoys.contains(&record.convoy)).collect())
+    }
     /// Launch `name` at this home, else at whichever home holds it.
     fn find(&self, name: &str) -> Result<Option<VesselRecord>, String> {
         match self.get(name, None)? {
             Some(record) => Ok(Some(record)),
             None => Ok(self.every()?.into_iter().find(|record| record.name == name)),
         }
+    }
+    /// The convoy of launch `name` as [`VesselRecords::find`] finds it, read without the rest of it
+    /// where the port can.
+    fn convoy_of(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.find(name)?.map(|record| record.convoy))
     }
     /// Every launch of convoy `convoy`'s works, at every home, ended or not.
     fn of_convoy(&self, convoy: &str) -> Result<Vec<VesselRecord>, String> {
@@ -520,15 +597,14 @@ pub fn environment_vessels(
                 }
             }
         }
-        let Some(requirement) = convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == record.work())
-        else {
+        let Some(requirement) = convoy.workflow().vessels.iter().find(|requirement| requirement.name == record.work()) else {
             continue;
         };
         found.vessels.push(EnvironmentVessel {
             live: live.contains(&(record.name.clone(), environment.clone())),
             requirement: requirement.clone(),
             project: (!convoy.project.is_empty()).then(|| convoy.project.clone()),
-            issue_sources: worked_issue_sources(&convoy.admission.subjects),
+            issue_sources: worked_issue_sources(convoy.declared_subjects()),
             convoy: record.convoy.clone(),
             name: record.name,
             environment,

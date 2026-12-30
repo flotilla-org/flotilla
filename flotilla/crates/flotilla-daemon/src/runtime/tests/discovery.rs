@@ -4,25 +4,6 @@ use crate::testkits::engine::engine;
 use flotilla_protocol::agent_choice::{FEARNOUGHT, FEARNOUGHT_GRANTED_BY, FEARNOUGHT_NEED};
 use flotilla_resources::FulfilmentGrant;
 
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn remote_rustc_wrapper_stages_once_in_a_private_directory() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let runner = ProcessCommandRunner;
-    let path = super::stage_remote_rustc_wrapper(&runner, temp.path()).await.expect("stage remote wrapper");
-    assert_eq!(path.parent().expect("wrapper parent").parent(), Some(temp.path()));
-    assert_eq!(fs::metadata(path.parent().expect("wrapper parent")).expect("directory metadata").permissions().mode() & 0o777, 0o700);
-    assert_eq!(fs::metadata(&path).expect("wrapper metadata").permissions().mode() & 0o777, 0o700);
-    assert_eq!(fs::read_to_string(&path).expect("wrapper contents"), super::RUSTC_LINKER_WRAPPER);
-
-    let inode = fs::metadata(&path).expect("wrapper metadata").ino();
-    let second = super::stage_remote_rustc_wrapper(&runner, temp.path()).await.expect("reuse remote wrapper");
-    assert_eq!(second, path);
-    assert_eq!(fs::metadata(&path).expect("wrapper metadata").ino(), inode, "unchanged wrapper should not be replaced");
-}
-
 #[tokio::test(start_paused = true)]
 async fn bad_ssh_host_does_not_block_daemon_startup_or_other_hosts() {
     let temp = TempDir::new().expect("tempdir");
@@ -186,6 +167,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         accounts: Default::default(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
+        occupancy: Default::default(),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
@@ -331,16 +313,16 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     let agent = TerminalLaunchSource::Agent { capability: "code".into(), adapter: None, model: None, brief };
     for source in [request.source.clone(), agent] {
         let unowned = TerminalLaunchRequest { vessel: None, source, ..request.clone() };
-        let error = terminal.ensure_session(&requested(&unowned), &[]).await.expect_err("missing vessel");
+        let error = terminal.ensure_session(&requested(&unowned), &starting(&unowned), &[]).await.expect_err("missing vessel");
         assert!(error.contains("requires a session vessel identity"), "{error}");
     }
     let launch = engine(&daemon).terminals.request(&request);
     let session = engine(&daemon).terminals.record(&launch);
-    let launched = terminal.ensure_session(&session, &[]).await.expect("tool in vessel");
+    let launched = terminal.ensure_session(&session, &starting(&request), &[]).await.expect("tool in vessel");
     let session_id = launched.session_id;
     assert_eq!(vessel_pool.0.ensured.lock().await.len(), 1);
     assert!(pool.ensured.lock().await.is_empty(), "host pool must not launch tool crews");
-    assert_eq!(terminal.session_liveness(&session_id, &session).await.unwrap(), TerminalLiveness::Running);
+    assert_eq!(terminal.session_liveness(&session_id, &session, &Default::default()).await.unwrap(), TerminalLiveness::Running);
     let paths = super::ssh_host_vessels::VesselPaths::new(
         &state.ssh_host.get(environment_id.as_str()).expect("SSH host").env_bag,
         &super::ssh_host_vessels::VesselKey::new(&environment_id, "ssh-crew-work"),
@@ -350,7 +332,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     terminal.kill_session(&session_id, &session).await.expect("kill in vessel");
     assert_eq!(vessel_pool.0.killed.lock().await.as_slice(), std::slice::from_ref(&session_id));
     assert!(pool.killed.lock().await.is_empty(), "host pool must not kill tool crews");
-    assert_eq!(terminal.session_liveness(&session_id, &session).await.unwrap(), TerminalLiveness::Stopped);
+    assert_eq!(terminal.session_liveness(&session_id, &session, &Default::default()).await.unwrap(), TerminalLiveness::Stopped);
     environments.cleanup(environment_id.as_str()).await.expect("host-direct Environment is released on the SSH host");
 }
 
@@ -402,6 +384,7 @@ async fn ssh_host_without_vessel_agents_is_refused_at_placement() {
         accounts: Default::default(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
+        occupancy: Default::default(),
         vessel_agent: reach,
     };
     let now = flotilla_resources::clock::now();

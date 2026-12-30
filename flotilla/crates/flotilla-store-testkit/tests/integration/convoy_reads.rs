@@ -18,7 +18,7 @@ use flotilla_resources::{
     held_joins::HeldJoins,
     lifecycle_reads::{LifecycleReads, ProvisioningKind, RecordChange},
     terminal_records::{
-        TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal,
+        TerminalLaunchRequest, TerminalObservations, TerminalProgram, TerminalRecord, TerminalRecords, TerminalRenewal, TerminalStart,
     },
     vessel_records::{VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     workflow_template::{CrewSource, CrewSpec, Selector, VesselRequirement},
@@ -71,8 +71,7 @@ fn session(vessel: &str, role: &str, reading: LifecycleReading) -> TerminalRecor
         role: role.into(),
         pool: "cleat".into(),
         cwd: "/work".into(),
-        env: BTreeMap::new(),
-        source: TerminalLaunchSource::Tool { command: "true".into() },
+        program: TerminalProgram::Tool { command: "true".into() },
         requested_at: at(110),
         since: at(111),
         reading,
@@ -170,6 +169,12 @@ impl ConvoyRecords for Convoys {
     fn holds(&self, _: &str, _: Option<&str>) -> Result<Option<flotilla_resources::convoy_records::LaunchHolds>, String> {
         unreachable!("a reader reads no holds")
     }
+    fn over(&self, _: &str) -> Result<Option<(String, flotilla_resources::convoy_records::Over)>, String> {
+        unreachable!("these readers read each convoy whole")
+    }
+    fn holds_vessel(&self, _: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
+        unreachable!("a convoy's readers ask for no vessel held")
+    }
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
         let held = |record: &ConvoyRecord| {
             record.role() == role && !record.project.is_empty() && project.is_none_or(|project| record.project == project)
@@ -229,6 +234,9 @@ impl TerminalRecords for Terminals {
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<TerminalRecord>, String> {
         let home = home.unwrap_or(HERE);
         Ok(self.records().into_iter().find(|record| record.name == name && record.home == home))
+    }
+    fn start(&self, _launch: &str, _home: Option<&str>) -> Result<Option<TerminalStart>, String> {
+        Err("not started here".into())
     }
     fn named(&self, name: &str) -> Result<Vec<TerminalRecord>, String> {
         let named = self.records().into_iter().filter(|record| record.name == name || record.session_name() == name);
@@ -489,7 +497,7 @@ fn every_homes_launch_of_a_name_reads_beside_the_others() {
         launch: 1,
         project: "flotilla".into(),
         role: None,
-        workflow_ref: "review".into(),
+        workflow_ref: Some("review".into()),
         created_at: at(100),
         retired: false,
         reason: "its end is not held here".into(),

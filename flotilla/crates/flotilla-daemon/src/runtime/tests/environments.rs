@@ -17,7 +17,7 @@ async fn launch_standing(
     engine(daemon);
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("standing".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    Arc::make_mut(&mut convoy.admission).placement_decision = placement;
+    convoy.admission_mut().expect("started").placement_decision = placement;
     let launch = admit_convoy(daemon, convoy).await;
     convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("launched convoy").launch
 }
@@ -119,7 +119,7 @@ async fn standing_backing_inspection_accepts_local_absence_only_after_startup_ob
     state.verify_backing_dead(&convoy).await.expect("observed absence on the home host proves backing dead");
 
     let mut remote = convoy;
-    Arc::make_mut(&mut remote.admission).placement_decision.as_mut().expect("placement").target_host.reference =
+    remote.admission_mut().expect("started").placement_decision.as_mut().expect("placement").target_host.reference =
         CanonicalHostId::resolved("remote-host");
     assert!(state.verify_backing_dead(&remote).await.is_err(), "the local pass cannot prove absence on a remote host");
 }
@@ -773,7 +773,7 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
         fn power(&self) -> Option<Arc<dyn flotilla_environment::environment::power::VesselPower>> {
             self.suspends.then(|| Arc::new(UnusedPower) as _)
         }
-        async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
             Ok(Default::default())
         }
         fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -851,10 +851,10 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
     assert_eq!(
         observed,
         [
-            lost("b-gone", "cloud sandbox gone: LifetimeCapReached"),
-            lost("d-gone-unexplained", "cloud sandbox gone: its provider stated no cause"),
-            lost("e-stopped-unexplained", "cloud sandbox stopped and resume is unavailable: its provider stated no cause"),
-            lost("g-halted-unexplained", "cloud sandbox stopped and resume is unavailable: its provider stated no cause"),
+            lost("b-gone", "environment b-gone is gone: LifetimeCapReached"),
+            lost("d-gone-unexplained", "environment d-gone-unexplained is gone: cause unknown, its provider stated none"),
+            lost("e-stopped-unexplained", "environment e-stopped-unexplained stopped: cause unknown, its provider stated none"),
+            lost("g-halted-unexplained", "environment g-halted-unexplained stopped: cause unknown, its provider stated none"),
         ]
     );
     for name in ["a-unknown", "c-stale", "f-suspended", SUSPENDED_DURING_THE_LOOK] {
@@ -1027,6 +1027,8 @@ async fn docker_readoption_restores_the_daemon_forward() {
         },
         cache: Arc::default(),
         forwards: Arc::clone(&forwards),
+        mounts: Vec::new(),
+        sent: Arc::default(),
     });
     engine_environments(&daemon);
     let state = Arc::new(
@@ -1049,6 +1051,67 @@ async fn docker_readoption_restores_the_daemon_forward() {
     let guest = PathBuf::from(flotilla_environment::environment::CONTAINED_DAEMON_FORWARD_SOCKET);
     let expected = (guest, Some(flotilla_environment::environment::CONTAINED_DAEMON_FORWARD_TCP), host.as_path().to_path_buf());
     assert_eq!(*forwards.lock().expect("forwards"), [expected]);
+}
+
+// #5626: a restarted flotillad publishes its release's tools once, where the containers that
+// mount them see them, and sends them only to a container made before that mount existed. One
+// made by a release with fewer directories is sent nothing either: it cannot write beside them.
+#[tokio::test(start_paused = true)]
+async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"mounted-tools-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let daemon = InProcessDaemon::new(
+        Vec::new(),
+        Arc::clone(&config),
+        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
+        flotilla_protocol::HostName::new("udder"),
+    )
+    .await;
+    let published = temp.path().join("environment-tools/fleet");
+    let directories = ["tools", "bin", "lib", "share/terminfo"];
+    let guest = |directory: &str| Path::new("/opt/flotilla").join(directory);
+    let vessels = [("mounts-all", 4), ("mounts-fewer", 3), ("made-before", 0)].map(|(name, mounts)| {
+        let mount = |directory: &&str| {
+            ProvisionedMount::new(published.join(directory), guest(directory), flotilla_environment::environment::ProvisionedMountMode::Ro)
+        };
+        Arc::new(CachedInterior {
+            inner: TestInteriorEnvironment {
+                id: EnvironmentId::new(name),
+                image: ImageId::new("contained-image"),
+                runner: Arc::new(DiscoveryMockRunner::builder().build()),
+                env_vars: HashMap::new(),
+                destroyed: Arc::new(AtomicBool::new(false)),
+            },
+            cache: Arc::default(),
+            forwards: Arc::default(),
+            mounts: directories[..mounts].iter().map(mount).collect(),
+            sent: Arc::default(),
+        })
+    });
+    for vessel in &vessels {
+        create_ready_docker_environment(&daemon, vessel.id().as_str(), "test-interior", BTreeSet::new()).await;
+    }
+    engine_environments(&daemon);
+    let state = Arc::new(
+        ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            adoption_registry(vessels.iter().map(|vessel| Arc::clone(vessel) as EnvironmentHandle).collect()),
+            None,
+            daemon.local_host_id().expect("local host identity").to_string(),
+            "host-direct-test".to_string(),
+        )
+        .with_environment_tools(fixed_environment_tools(temp.path())),
+    );
+
+    reconcile_provisioned_environments(&state, NAMESPACE).await.expect("readopt the running vessels");
+
+    assert!(fs::read(published.join("bin/flotilla")).is_ok(), "the release's tools are published where vessels mount them");
+    let sent = vessels.each_ref().map(|vessel| vessel.sent.lock().expect("sent").clone());
+    assert_eq!(sent, [vec![], vec![], directories.map(guest).to_vec()]);
 }
 
 // #4163: a cloud backing whose provider gives no descriptor fails its provision
@@ -1151,38 +1214,38 @@ struct FreshVesselAgent {
 
 #[async_trait]
 impl flotilla_environment::environment::VesselAgent for FreshVesselAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Ok(())
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.files.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
         self.files.push_tools(tools).await
     }
-    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         self.environment.lock().expect("environment").extend(environment);
         Ok(())
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.files.commands()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         Ok(self.base.clone())
     }
-    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
         self.files.stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         self.files.create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.files.read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.files.write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.files.symlink(path, target).await
     }
 }
@@ -1200,7 +1263,7 @@ impl ProvisionedEnvironment for CapturableVessel {
     fn agent(&self) -> Arc<dyn flotilla_environment::environment::VesselAgent> {
         self.agent.clone()
     }
-    async fn capture_egress(&self, _capture: &flotilla_environment::environment::EgressCapture) -> Result<(), String> {
+    async fn capture_egress(&self, _capture: &flotilla_environment::environment::EgressCapture) -> Result<(), VesselError> {
         Ok(())
     }
     fn id(&self) -> &EnvironmentId {
@@ -1218,7 +1281,7 @@ impl ProvisionedEnvironment for CapturableVessel {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         self.inner.observe().await
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.inner.env_vars().await
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -1315,4 +1378,26 @@ async fn a_vessel_captured_before_its_writable_base_exists_trusts_the_proxy() {
     let environment = environment.lock().expect("environment").clone();
     assert_eq!(environment.get("SSL_CERT_FILE").map(PathBuf::from), Some(directory.join("trust.pem")));
     assert_eq!(environment.get("NODE_EXTRA_CA_CERTS").map(PathBuf::from), Some(directory.join("ca.pem")));
+}
+
+// Behaviour (#5638): what waited for a silent agent is told once as it answers again. An agent that
+// kept answering is no news: its vessel's unmade checkouts are not tried again at every look.
+#[tokio::test]
+async fn an_agent_returns_only_after_it_was_silent() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, HostName::new("dinghy")).await;
+    let registry = Arc::new(ProviderRegistry::new());
+    let state = ControllerRuntimeState::new(daemon, config, registry, None, "host-test".into(), "host-direct-host-test".into());
+    let mut returned = state.agents_returned.subscribe();
+    let vessel = EnvironmentId::new("env-coder");
+    state.agent_answers(&vessel);
+    state.agent_answers(&vessel);
+    assert!(returned.try_recv().is_err(), "it was never silent");
+    state.agent_silent(&vessel, "no hello");
+    state.agent_answers(&vessel);
+    state.agent_answers(&vessel);
+    assert_eq!(returned.try_recv().ok(), Some(vessel));
+    assert!(returned.try_recv().is_err(), "told once");
 }

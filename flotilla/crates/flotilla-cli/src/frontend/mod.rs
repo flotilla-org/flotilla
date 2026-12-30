@@ -1,4 +1,5 @@
 //! CLI clients shared by the operator executable and the pushed vessel CLI.
+pub mod allocations;
 pub mod archive;
 pub mod artifact;
 pub mod attach;
@@ -9,6 +10,7 @@ pub mod hooks;
 pub mod logs;
 pub mod manifest;
 pub mod mcp;
+pub mod memory;
 pub mod resource;
 pub mod session_log;
 pub mod table;

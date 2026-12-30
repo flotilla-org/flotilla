@@ -27,6 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::environment_tools::{
     EnvironmentToolContext, EnvironmentToolFactory, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND,
 };
+use crate::runtime::purser::{testing::start_purser, Purser};
 use crate::server::environment_sockets::{directory_name, EnvironmentSocketRegistry, EnvironmentSocketService, SocketReach};
 
 const BUILD: &[u8] = b"drydock launch scenario agent";
@@ -145,9 +146,13 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     if !harness_in_image {
         seed_pinned_harness(&root.join("vessel"), "claude-code");
     }
-    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
-        .await
-        .expect("launch");
+    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
+        &requested(&session),
+        &starting(&session),
+        &[],
+    ))
+    .await
+    .expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -259,7 +264,7 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_it
         },
     };
     let terminals = TerminalControllerRuntime { state: Arc::clone(&stand_in.state) };
-    held(terminals.ensure_session(&requested(&session), &[])).await.expect("launch");
+    held(terminals.ensure_session(&requested(&session), &starting(&session), &[])).await.expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -586,7 +591,7 @@ async fn a_drydock_container_vessel_running_as_its_images_user_starts_its_crews_
             },
         },
     };
-    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &starting(&session), &[]))
         .await
         .expect("the crew's terminal session starts");
     assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
@@ -701,7 +706,7 @@ async fn a_crew_starts_once_when_its_images_first_pull_is_slow() {
             },
         },
     };
-    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &starting(&session), &[]))
         .await
         .expect("the crew's terminal session starts");
     assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
@@ -724,6 +729,51 @@ async fn an_environment_whose_answer_was_lost_is_found_again() {
     assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), 1, "never a second environment");
     running.abort();
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #5672: an answer lost while the vessel layer is set up is no failure of the crew either. The new
+// vessel is kept, and the next try sets the layer up in it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_lost_in_the_vessel_layer_keeps_the_vessel_for_the_next_try() {
+    let (stand_in, wire) = stand_in_over(vec![("outward", Fate::Lost)]).await;
+    let environments = engine_environments(&stand_in.state.daemon);
+    let reading = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").map(|record| record.reading);
+    let (running, _backings) = controlling_environments(&stand_in);
+    settled("the attempts end", || async {
+        matches!(reading(), Some(LifecycleReading::Ready { .. } | LifecycleReading::Exhausted { .. }))
+    })
+    .await;
+    assert!(matches!(reading(), Some(LifecycleReading::Ready { .. })), "{:?}", reading());
+    assert_eq!(wire.asked("provision"), 2);
+    let made = held(stand_in.provider.list_backings()).await.expect("inventory");
+    assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"], "the vessel first made");
+    running.abort();
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #5672: a captured vessel whose capture got no answer is kept, and captured by the next try. A
+// refused capture of a vessel just made discards it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_lost_in_the_egress_capture_keeps_the_vessel_for_the_next_try() {
+    for (fate, kept) in [(Fate::Lost, true), (Fate::Refused, false)] {
+        let (mut stand_in, wire) = stand_in_over(vec![("egress", fate), ("egress", Fate::Refused)]).await;
+        let (purser, fixed) = Purser::fixed("controller");
+        let (_running, endpoints) = held(start_purser(stand_in.root(), "purser")).await;
+        fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
+        Arc::get_mut(&mut stand_in.state).expect("the only holder").purser = Some(purser);
+        stand_in.spec.cloud_sandbox.as_mut().expect("a cloud sandbox").capture = Some("fleet".into());
+        let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+        let error = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect_err("not captured");
+        assert_eq!(matches!(error, EnvironmentProvisionError::Unanswered(_)), kept, "{error:?}");
+        assert!(error.to_string().starts_with("capture the vessel's egress through purser `fleet`: "), "{error}");
+        assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), usize::from(kept));
+        if kept {
+            held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect_err("refused");
+            assert_eq!(wire.asked("egress"), 2);
+            let made = held(stand_in.provider.list_backings()).await.expect("inventory");
+            assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"]);
+        }
+    }
 }
 
 // #5666: a pull that fails is one failure, not asked again; answers that never come end too, after
@@ -841,8 +891,8 @@ async fn a_restarted_flotillad_takes_back_its_vessel_and_sends_only_what_differs
         assert_eq!(connected.await, Some((env_id.clone(), SocketReach::Forwarded)), "its crew reaches the new flotillad");
         assert_eq!(fs::read_link(tools.join("current")).expect("current"), Path::new(generation), "its tools are selected");
         assert_eq!(fs::read_to_string(tools.join("current/cleat")).expect("cleat"), *generation);
-        let kept = [inode(&cli), inode(&tools.join(&first).join("cleat"))];
-        assert_eq!(kept, sent, "a file the vessel had is not sent again");
+        assert_eq!(inode(&tools.join(&first).join("cleat")), sent[1], "a version the vessel had is not sent again");
+        assert_eq!(inode(&cli) == sent[0], *generation == first, "only a new version sends the tool's files");
     }
 
     held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
@@ -1244,10 +1294,7 @@ async fn a_killed_vessels_session_log_stays_open() {
 async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
     use flotilla_agent_connector::ThreadId;
-    use flotilla_resources::{
-        terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
-        TerminalBrief,
-    };
+    use flotilla_resources::terminal_records::{TerminalLaunchFacts, TerminalProgram, TerminalRecord};
     use flotilla_session_log_shipper::{read, Settings, StreamKey};
     use flotilla_state_machines::machines::agent_session::Activity;
     const CLEARED: &str = "5f0c2a9e-1b7d-4c3a-9e8f-0a1b2c3d4e5f";
@@ -1277,13 +1324,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
         role: "coder".into(),
         pool: "cleat".into(),
         cwd: "/workspace".into(),
-        env: Default::default(),
-        source: TerminalLaunchSource::Agent {
-            capability: "coding".into(),
-            adapter: Some("claude-code".into()),
-            model: None,
-            brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
-        },
+        program: TerminalProgram::Agent { capability: "coding".into(), adapter: Some("claude-code".into()), model: None },
         requested_at: flotilla_resources::clock::now(),
         since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
@@ -1671,8 +1712,8 @@ enum Fate {
     Refused,
 }
 
-/// The HTTP between flotilla's own drydock client and drydock's own routes. Each prepare and
-/// provision, by the last segment of its path, meets the next of its fates; without one it is
+/// The HTTP between flotilla's own drydock client and drydock's own routes. Each prepare,
+/// provision, egress capture and outward exposure meets the next of its fates; without one it is
 /// served at once.
 struct Wire {
     routes: axum::Router,
@@ -1702,6 +1743,8 @@ impl flotilla_provider_runtime::HttpClient for Wire {
         let step = match (request.method(), path.rsplit('/').next()) {
             (&reqwest::Method::POST, Some("prepare")) => Some("prepare"),
             (&reqwest::Method::POST, Some("environments")) => Some("provision"),
+            (&reqwest::Method::PUT, Some("egress")) => Some("egress"),
+            (&reqwest::Method::PUT, _) if path.contains("/exposures/outward/") => Some("outward"),
             _ => None,
         };
         let fate = step.and_then(|step| {

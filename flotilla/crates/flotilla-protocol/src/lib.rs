@@ -1,5 +1,3 @@
-pub mod dispatch;
-pub use dispatch::{compare_dispatch_rows, DispatchScore, MissionAttributes, MissionFields, MissionWeight, Priority};
 pub mod agent_choice;
 pub mod arg;
 pub mod call;
@@ -36,6 +34,8 @@ pub mod view_address;
 
 use std::fmt;
 
+use rigging_alloc::held::HeapBytes;
+
 pub use environment::{
     EnvironmentExitCause, EnvironmentId, EnvironmentInfo, EnvironmentKind, EnvironmentMemoryLimits, EnvironmentRuntimeObservation,
     EnvironmentSpec, EnvironmentStatus, EnvironmentTermination, ImageId, ImageSource,
@@ -63,7 +63,7 @@ pub use view_address::ViewAddress;
 /// This names a home: the key for routing commands, replay cursors, and event
 /// attribution. `HostName` remains only for display metadata and
 /// legacy execution/path contexts that are not a home's identity.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct NodeId(String);
 
@@ -246,10 +246,10 @@ pub use commands::{
     ExplainedAccountProvision, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCondition,
     ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDecisions, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature,
     ExplainedHold, ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition,
-    ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner,
-    RepoSelector, ResourceCursor, ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance,
-    ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, SessionLogUnsaved, StallProposedDisposition, StallReason,
-    StepStatus, TurnDeliveryRung,
+    ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, ExplainedVesselLoss, IssueSelector,
+    ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor, ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord,
+    ResourceRecordProvenance, ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, SessionLogUnsaved,
+    StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
 };
 pub use convoy_preview::{
     ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
@@ -257,20 +257,17 @@ pub use convoy_preview::{
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{
     Agent, AgentContext, AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AgentStatus, AheadBehind, AttachableId,
-    ChangeRequest, ChangeRequestStatus, Checkout, CloudAgentSession, CommitInfo, DispatchIssueFacts, Issue, IssueChangeset, IssueRef,
-    IssueSource, IssueState, ProviderData, RemoteAccessPoint, RemoteAccessType, SessionStatus, TerminalStatus, UsageWindowReport,
-    WorkingTreeStatus, Workspace,
+    ChangeRequest, ChangeRequestStatus, Checkout, CloudAgentSession, CommitInfo, Issue, IssueChangeset, IssueRef, IssueSource, IssueState,
+    ProviderData, RemoteAccessPoint, RemoteAccessType, SessionStatus, TerminalStatus, UsageWindowReport, WorkingTreeStatus, Workspace,
 };
 pub use query::{
     BlobSyncStatus, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, CrewAttention, CrewCommandContext,
     CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, CrewStallRow, CrewStallsResponse, DeclarationAttentionKind,
-    DeclarationAttentionRow, DiscoveryEntry, DispatchBoardDependency, DispatchBoardIssue, DispatchBoardPullRequest,
-    DispatchBoardRepository, DispatchBoardResponse, DispatchQueueResponse, DispatchQueueRow, DispatchReadinessGap, DispatchReadyKey,
-    FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetObservationAgreement, FleetReplicaStatus,
-    FleetStaleness, FleetSurfaceCounts, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListEntry,
-    HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxItem, PersonInboxResponse, ProjectListEntry,
-    ProjectListRepository, ProjectListResponse, ProjectRepositoryRole, ProviderHealthMap, ProviderInfo, RepoProvidersResponse, RepoSummary,
-    SleepInhibitionHealth, StallRung, StatusResponse, UnmetRequirementInfo,
+    DeclarationAttentionRow, DiscoveryEntry, FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow,
+    FleetObservationAgreement, FleetReplicaStatus, FleetStaleness, FleetSurfaceCounts, FulfilmentHarness, FulfilmentListResponse,
+    FulfilmentModel, FulfilmentRow, HostListEntry, HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxItem,
+    PersonInboxResponse, ProjectListEntry, ProjectListRepository, ProjectListResponse, ProjectRepositoryRole, ProviderHealthMap,
+    ProviderInfo, RepoProvidersResponse, RepoSummary, SleepInhibitionHealth, StallRung, StatusResponse, UnmetRequirementInfo,
 };
 pub use repository::{RepositoryRelation, RepositoryUpstream};
 pub use resource_ref::ResourceRef;

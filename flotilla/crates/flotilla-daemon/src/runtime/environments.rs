@@ -2,15 +2,12 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use flotilla_environment::environment::EnvironmentHandle;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
-use flotilla_provider_runtime::ChannelLabel;
-use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::controller::Backing;
 use flotilla_resources::{environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};
@@ -18,32 +15,6 @@ use tracing::{debug, info, warn};
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
 use super::suspension::{is_suspended, recorded_power};
-use crate::environment_tools::RUSTC_LINKER_WRAPPER;
-
-pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base: &Path) -> Result<PathBuf, String> {
-    let directory = base.join("environment-tools");
-    let directory_text = directory.to_str().ok_or("remote wrapper directory is not UTF-8")?;
-    runner.run("mkdir", &["-p", directory_text], Path::new("/"), &ChannelLabel::Default).await?;
-    runner.run("chmod", &["700", directory_text], Path::new("/"), &ChannelLabel::Default).await?;
-
-    let path = directory.join("rustc-linker-cap");
-    let path_text = path.to_str().ok_or("remote wrapper path is not UTF-8")?;
-    let current = runner.run("cat", &[path_text], Path::new("/"), &ChannelLabel::Default).await.ok();
-    if current.as_deref() == Some(RUSTC_LINKER_WRAPPER)
-        && runner.run("test", &["-x", path_text], Path::new("/"), &ChannelLabel::Default).await.is_ok()
-    {
-        return Ok(path);
-    }
-
-    // The runner's write_file is atomic, and the final rename publishes only
-    // a complete executable. Concurrent launches may race safely.
-    let staged = directory.join(format!(".rustc-linker-cap-{}", uuid::Uuid::new_v4()));
-    let staged_text = staged.to_str().ok_or("staged remote wrapper path is not UTF-8")?;
-    runner.write_file(&staged, RUSTC_LINKER_WRAPPER).await?;
-    runner.run("chmod", &["700", staged_text], Path::new("/"), &ChannelLabel::Default).await?;
-    runner.run("mv", &["-f", staged_text, path_text], Path::new("/"), &ChannelLabel::Default).await?;
-    Ok(path)
-}
 
 pub(super) struct ActiveProvisionedEnvironment {
     pub(super) handle: EnvironmentHandle,
@@ -358,14 +329,21 @@ pub(super) async fn reconcile_provisioned_environment(
         Ok(agent) => (Some(agent), None),
         Err(reason) => {
             // Before it is registered: a launch that finds it registered finds its agent silent.
+            let reason = reason.to_string();
             state.agent_silent(&env_id, &reason);
             (None, Some(reason))
         }
     };
     if let Some(agent) = agent.as_ref().filter(|_| receives_host_tools) {
-        let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
+        let context = super::docker::DockerToolContext;
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
-        agent.push_tools(&tools).await?;
+        // Preparing published this release's tools where a container made since #5626 mounts them.
+        // Shim `container-without-tools-mount`: one made before has no such mount and is sent them.
+        let mounted = handle.provisioned_mounts();
+        let mut shared = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
+        if !shared.any(|asset| mounted.iter().any(|mount| mount.environment_path == asset.environment_path)) {
+            agent.push_tools(&tools).await?;
+        }
     }
 
     // Retry the socket even when the interior registry was already adopted.
@@ -473,8 +451,6 @@ async fn judge_cloud_environment(
     if let Some(runtime) = observed.as_ref().and_then(|observed| observed.runtime.as_ref()) {
         record_environment_observation(state, &id, runtime).await?;
     }
-    // How it ended, by what its provider last stated: the backing's own evidence goes with it.
-    let ending = || known_ending(state, &id);
     match handle.zip(observed.map(|observed| observed.state)) {
         // Suspended while its crew waits: a delivery resumes it.
         Some((handle, observed)) if is_suspended(state, handle.as_ref(), environment.power.as_ref(), &observed).await? => Ok(()),
@@ -482,18 +458,12 @@ async fn judge_cloud_environment(
             ObservationState::Running => {
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
-                    match handle.reach_agent().await {
-                        Ok(_) => state.agent_answers(&id),
-                        Err(reason) => {
-                            state.agent_silent(&id, &reason);
-                            warn!(environment = %environment.name, %reason, "cloud sandbox agent does not answer; will retry");
-                        }
-                    }
+                    look_at_agent(state, &id, handle.as_ref()).await;
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {
                         state.agent_silent(&id, &error);
-                        warn!(environment = %environment.name, %error, "cloud sandbox adoption failed; will retry");
+                        warn!(environment = %environment.name, %error, "environment adoption failed; will retry");
                         return Err(error);
                     }
                 }
@@ -506,41 +476,80 @@ async fn judge_cloud_environment(
                     flotilla_environment::environment::ProviderReadiness::Ready => handle.health_message(),
                 };
                 if !ready {
-                    warn!(environment = %environment.name, detail = message.as_deref().unwrap_or_default(), "cloud sandbox is unhealthy");
+                    warn!(environment = %environment.name, detail = message.as_deref().unwrap_or_default(), "environment is unhealthy");
                 }
                 Ok(())
             }
-            ObservationState::Gone { cause } => {
-                let message = format!("cloud sandbox gone: {}{}", stated(cause.as_ref()), ending());
-                mark_lost_environment(state, &id, &message).await
-            }
-            ObservationState::Stopped { cause } => {
-                let message = format!("cloud sandbox stopped and resume is unavailable: {}{}", stated(cause.as_ref()), ending());
-                mark_lost_environment(state, &id, &message).await
+            ended @ (ObservationState::Gone { .. } | ObservationState::Stopped { .. }) => {
+                mark_lost_environment(state, &id, &how_it_ended(state, &id, &ended)).await
             }
             ObservationState::Unknown { reason } => {
-                let message = format!("cloud sandbox observation unknown: {reason:?}");
-                warn!(environment = %environment.name, %message, "cloud sandbox liveness unknown; will retry");
+                // A drydock says so of a running vessel whose agent does not answer, for which launches
+                // wait: each look counts towards telling a person.
+                if held == Held::Yes {
+                    look_at_agent(state, &id, handle.as_ref()).await;
+                }
+                let message = format!("environment {id} observation unknown: {reason:?}");
+                warn!(environment = %environment.name, %message, "environment liveness unknown; will retry");
                 Err(message)
             }
         },
-        None => {
-            mark_lost_environment(state, &id, &format!("cloud sandbox missing from authoritative provider inventory{}", ending())).await
+        None => mark_lost_environment(state, &id, &missing(state, &id)).await,
+    }
+}
+
+/// Records whether the agent of environment `id` answers `handle` now.
+async fn look_at_agent(
+    state: &ControllerRuntimeState,
+    id: &EnvironmentId,
+    handle: &dyn flotilla_environment::environment::ProvisionedEnvironment,
+) {
+    match handle.reach_agent().await {
+        Ok(_) => state.agent_answers(id),
+        Err(reason) => {
+            state.agent_silent(id, &reason.to_string());
+            warn!(environment = %id, %reason, "environment's agent does not answer; will retry");
         }
     }
 }
 
-/// A provider's `cause` for an ending, or that it stated none.
-fn stated(cause: Option<&impl std::fmt::Debug>) -> String {
-    cause.map_or_else(|| "its provider stated no cause".to_owned(), |cause| format!("{cause:?}"))
-}
-
-/// What this home has observed of how environment `env_id` ended, to follow a loss's reason; empty
-/// when nothing is known.
-fn known_ending(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> String {
+/// What this home last observed of environment `env_id`'s runtime: once its backing goes, all that
+/// is left of how it ended.
+fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flotilla_protocol::EnvironmentRuntimeObservation {
     let reads = state.daemon.lifecycle_reads();
     let held = reads.environments().ok().and_then(|environments| environments.observations().get(env_id.as_str()));
-    held.and_then(|held| held.ending()).map(|ending| format!("; {ending}")).unwrap_or_default()
+    held.unwrap_or_default()
+}
+
+/// How environment `env_id`, now `ended`, came to: its termination where one was observed, which
+/// names the cause, or else the cause its provider states and what is known beside it. A cause
+/// nothing states is said to be unknown.
+fn how_it_ended(
+    state: &ControllerRuntimeState,
+    env_id: &EnvironmentId,
+    ended: &flotilla_environment::environment::ObservationState,
+) -> String {
+    use flotilla_environment::environment::ObservationState;
+    let (ended, cause) = match ended {
+        ObservationState::Gone { cause } => ("is gone", cause.as_ref().map(|cause| format!("{cause:?}"))),
+        ObservationState::Stopped { cause } => ("stopped", cause.as_ref().map(|cause| format!("{cause:?}"))),
+        ObservationState::Running | ObservationState::Unknown { .. } => ("stopped", None),
+    };
+    let observed = last_observed(state, env_id);
+    let known = observed.ending();
+    if observed.termination.is_none() && cause.is_none() && observed.out_of_memory == Some(true) {
+        let known = known.unwrap_or_default();
+        return format!("environment {env_id} {ended}: {known}; its provider did not say whether that stopped it");
+    }
+    let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "cause unknown, its provider stated none".to_owned()));
+    let why = cause.into_iter().chain(known).collect::<Vec<_>>().join("; ");
+    format!("environment {env_id} {ended}: {why}")
+}
+
+/// That environment `env_id`'s provider no longer holds it, with what is known of how it ended.
+fn missing(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> String {
+    let ending = last_observed(state, env_id).ending().map(|ending| format!("; {ending}")).unwrap_or_default();
+    format!("environment {env_id} is gone from its provider's inventory{ending}")
 }
 
 /// Records `observation` of environment `env_id` in this home's memory and, when it changed,
@@ -586,7 +595,7 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         }
     };
     let reason = match handle {
-        None => format!("environment {env_ref} is gone from its provider's inventory"),
+        None => missing(state, &id),
         Some(handle) => {
             let before = recorded_power(state, env_ref).await.ok()?;
             let observed = handle.observe().await;
@@ -598,19 +607,39 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
                     warn!(environment = %id, %error, "cannot record the environment's runtime observation");
                 }
             }
-            match (observed.runtime.as_ref().and_then(|runtime| runtime.termination.as_ref()), &observed.state) {
-                (Some(termination), _) => format!("environment {env_ref} {termination}"),
-                (None, stopped @ (ObservationState::Stopped { .. } | ObservationState::Gone { .. })) => {
-                    format!("environment {env_ref} is not running (observation: {stopped:?}){}", known_ending(state, &id))
-                }
-                (None, ObservationState::Running | ObservationState::Unknown { .. }) => return None,
+            let terminated = observed.runtime.as_ref().is_some_and(|runtime| runtime.termination.is_some());
+            if !terminated && matches!(observed.state, ObservationState::Running | ObservationState::Unknown { .. }) {
+                return None;
             }
+            how_it_ended(state, &id, &observed.state)
         }
     };
     if let Err(error) = mark_lost_environment(state, &id, &reason).await {
         warn!(environment = %id, %error, "a crew session's environment is gone, but its loss is not recorded; the next pass judges it");
     }
     Some(reason)
+}
+
+/// Why a crew's launch that failed in environment `env_ref` waits rather than fails: its backing is
+/// gone, or its agent does not answer. A container being killed drops its connections before its
+/// provider says it stopped, so a silent agent leaves the question to the next
+/// provisioned-environments pass. None where the environment runs and answers.
+pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
+    if let Some(gone) = backing_gone_now(state, env_ref).await {
+        return Some(gone);
+    }
+    let id = EnvironmentId::new(env_ref);
+    let handle = state
+        .provisioned_environments
+        .lock()
+        .await
+        .values()
+        .find(|active| active.handle.id() == &id)
+        .map(|active| active.handle.clone())?;
+    if let Err(reason) = handle.reach_agent().await {
+        state.agent_silent(&id, &reason.to_string());
+    }
+    state.waits_for_agent(env_ref)
 }
 
 /// Ends environment `env_id` Lost. `message` is the positive fact that says so: its provider
@@ -643,9 +672,13 @@ pub(super) async fn mark_lost_environment(
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;
-    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches)
+    // One that does not read may hold work too: it is named by its path, or by its name where that
+    // does not read either.
+    let unread = launches.unreadable.into_iter().map(|launch| launch.texts.get("path").cloned().unwrap_or(launch.name));
+    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches.found)
         .into_values()
         .filter_map(|checkout| checkout.path().map(str::to_owned))
+        .chain(unread)
         .collect();
     retained_paths.sort();
     retained_paths.dedup();

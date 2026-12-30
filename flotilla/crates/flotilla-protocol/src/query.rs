@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
@@ -11,112 +12,6 @@ use crate::{EnvironmentInfo, HostName, HostSummary, IssueSource, NodeInfo, Repos
 /// Provider health across categories. Outer key: category (e.g. "vcs",
 /// "change_request"). Inner key: provider name. Value: healthy.
 pub type ProviderHealthMap = HashMap<String, HashMap<String, bool>>;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchQueueResponse {
-    pub observed_at: DateTime<Utc>,
-    pub entries: Vec<DispatchQueueRow>,
-    /// The readiness that could not be read. `entries` holds none of its issues.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unavailable: Vec<DispatchReadinessGap>,
-}
-
-/// Dispatch readiness that could not be read, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchReadinessGap {
-    /// The Project whose readiness is missing; none when no Project's could be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    pub reason: String,
-}
-
-impl std::fmt::Display for DispatchReadinessGap {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.project {
-            Some(project) => write!(formatter, "dispatch readiness unavailable for {project}: {}", self.reason),
-            None => write!(formatter, "dispatch readiness unavailable: {}", self.reason),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe)]
-pub struct DispatchQueueRow {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub score: Option<crate::DispatchScore>,
-    #[shape(key)]
-    pub namespace: String,
-    #[shape(key)]
-    pub project: String,
-    #[shape(key)]
-    pub issue: crate::IssueRef,
-    pub title: String,
-    pub ready_observed_at: DateTime<Utc>,
-    pub age_seconds: u64,
-    pub attention: bool,
-    pub provenance: String,
-}
-
-/// Tracker facts for a board, obtained through the daemon's source adapters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchBoardResponse {
-    pub readiness: DispatchQueueResponse,
-    pub repositories: Vec<DispatchBoardRepository>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchBoardRepository {
-    /// Completion time of the last successful tracker observation.
-    pub observed_at: DateTime<Utc>,
-    pub age_seconds: u64,
-    /// A failed refresh does not discard previously observed facts.
-    pub refresh_error: Option<String>,
-    pub source: IssueSource,
-    pub issues: Vec<DispatchBoardIssue>,
-    pub pull_requests: Vec<DispatchBoardPullRequest>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct DispatchBoardIssue {
-    pub id: String,
-    pub title: String,
-    pub state: crate::IssueState,
-    pub url: String,
-    pub updated_at: String,
-    pub parent: Option<crate::IssueRef>,
-    pub issue_type: Option<String>,
-    #[builder(default)]
-    pub mission_fields: crate::MissionFields,
-    pub closed_at: Option<String>,
-    pub labels: Vec<String>,
-    pub blocked_by: Vec<DispatchBoardDependency>,
-    pub pull_requests: Vec<String>,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchBoardDependency {
-    pub url: String,
-    pub state: crate::IssueState,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct DispatchBoardPullRequest {
-    pub id: String,
-    pub url: String,
-    pub state: String,
-    pub merged_at: Option<String>,
-    pub merge_state: Option<String>,
-    pub ci: String,
-}
-
-/// A result-row identity must retain Project scope even when two Projects
-/// contain the same external issue.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct DispatchReadyKey {
-    pub namespace: String,
-    pub project: String,
-    pub issue: crate::IssueRef,
-}
-impl DispatchQueueRow {
-    pub fn key(&self) -> DispatchReadyKey {
-        DispatchReadyKey { namespace: self.namespace.clone(), project: self.project.clone(), issue: self.issue.clone() }
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct CrewCommandContext {
@@ -276,6 +171,9 @@ pub struct CrewListMember {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<CrewAttention>,
+    /// What the member, left idle, waits for: its change request's checks, or a person (#5617).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -457,8 +355,6 @@ pub struct FleetHealthResponse {
     pub hosts: Vec<FleetHostRow>,
     #[serde(default)]
     pub forge_budgets: Vec<ForgeBudgetRow>,
-    #[serde(default)]
-    pub dispatch_queue: DispatchQueueResponse,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -558,6 +454,15 @@ pub struct FleetHostRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub degraded_conditions: Vec<String>,
+    /// Why each charter the host declares is refused, whole or in some documents. Each is among
+    /// `degraded_conditions` too, as is each of `charters_not_fetched`.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub charter_refusals: Vec<String>,
+    /// Why each charter the host declares could not be fetched: what was last applied stands.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub charters_not_fetched: Vec<String>,
     /// Expired or near-expiry credential material on this host, one entry per
     /// affected scope ("ambient claude login expired on 2026-07-30").
     #[builder(default)]
@@ -672,6 +577,10 @@ pub struct FleetListRow {
     pub surface_state: crate::result_set::SurfaceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<CrewAttention>,
+    /// What the crew, left idle, waits for: its change request's checks, or a person (#5617). Known
+    /// at its convoy's home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<String>,
     pub host: HostName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_decision: Option<crate::PlacementDecision>,
@@ -787,7 +696,7 @@ pub struct HostProvidersResponse {
 }
 
 /// Escalation rung shared by stored convoy conditions and query rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallRung {
     Nudge,

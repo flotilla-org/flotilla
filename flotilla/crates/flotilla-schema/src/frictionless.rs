@@ -1,14 +1,14 @@
 //! ADR 0067's native-value Frictionless profile, rendered from the shared descriptor.
 use std::collections::BTreeMap;
 
-use crate::{ColumnType, Described, Layout, Reach, Table};
+use crate::{ColumnType, Described, Layout, OpenKind, Reach, Table};
 use serde_json::{json, Value};
 
 impl Table {
     /// Declares the table's rows to be subjects whose canonical address is in the column `field`
     /// (#4199): all of `kind`, or with no kind, each of its address's last segment's. The column
     /// must be declared, and hold addresses.
-    pub fn declare_subject(&mut self, kind: Option<flotilla_address::Kind>, field: &str) {
+    pub fn declare_subject(&mut self, kind: Option<OpenKind<'static>>, field: &str) {
         let column = self.key.iter().chain(&self.columns).find(|column| column.name == field);
         assert!(column.is_some_and(|column| column.address), "a subject field `{field}` is a declared address column");
         self.subject = Some(crate::Subject { kind, field: field.to_owned() });
@@ -102,7 +102,7 @@ impl Table {
                     ColumnType::Frozen | ColumnType::Cbor => "object",
                     _ => "string",
                 };
-                let mut field = json!({"name":column.name,"type":ty,"constraints":{"required":!column.nullable}});
+                let mut field = json!({"name":column.name,"type":ty,"constraints":{"required":!column.may_lack()}});
                 if column.ty == ColumnType::Blob {
                     field["format"] = json!("binary");
                 }
@@ -167,7 +167,7 @@ impl Table {
                 let Described::About { column, kind, fills } = *mark else { return None };
                 let mut about = json!({"kind": kind.as_str(), "field": column});
                 if !fills.is_empty() {
-                    let fill = |(param, field, segment): &(&str, &str, flotilla_address::Kind)| {
+                    let fill = |(param, field, segment): &(&str, &str, OpenKind)| {
                         (param.to_string(), json!({"field": field, "segment": segment.as_str()}))
                     };
                     about["fills"] = Value::Object(fills.iter().map(fill).collect());
@@ -310,7 +310,10 @@ mod tests {
     // A table says what else its rows are about, and what they give those subjects' verbs.
     #[test]
     fn a_table_says_what_else_its_rows_are_about() {
-        use flotilla_address::Kind;
+        const CONVOY: OpenKind = OpenKind::new("convoy");
+        const ROLE: OpenKind = OpenKind::new("role");
+        // Declared by another publisher: flotilla has no such kind.
+        const SURFACE: OpenKind = OpenKind::new("surface");
         let mut layout = Layout::description("sample");
         layout.key(|layout| layout.column("name", ColumnType::Text, true));
         for column in ["convoy", "crew"] {
@@ -319,14 +322,14 @@ mod tests {
         let mut table = layout.finish().tables.remove(0);
         assert!(table.frictionless().get("about").is_none());
         table.described = vec![
-            Described::About { column: "convoy", kind: Kind::Convoy, fills: &[("role", "crew", Kind::Role)] },
-            Described::About { column: "crew", kind: Kind::Session, fills: &[] },
+            Described::About { column: "convoy", kind: CONVOY, fills: &[("role", "crew", ROLE)] },
+            Described::About { column: "crew", kind: SURFACE, fills: &[] },
         ];
         assert_eq!(
             table.frictionless()["about"],
             json!([
                 {"kind": "convoy", "field": "convoy", "fills": {"role": {"field": "crew", "segment": "role"}}},
-                {"kind": "session", "field": "crew"},
+                {"kind": "surface", "field": "crew"},
             ])
         );
     }

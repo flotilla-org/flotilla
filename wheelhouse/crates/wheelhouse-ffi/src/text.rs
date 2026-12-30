@@ -1,10 +1,10 @@
 use super::*;
-use std::{cell::RefCell, ffi::c_void, mem, str};
-use wheelhouse_text::{
+use rigging_text::{
     query, Affinity, Align, Cluster, Family, Feature, FontSource, Glyph, InlineBox, Input, Line, Paragraph, PlacedBox, Rect, Run, Segment,
     Style, StyleRun, TextContext, View, CLUSTER_ELLIPSIS, CLUSTER_HARD_BREAK, CLUSTER_LIGATURE_CONTINUATION, CLUSTER_RTL, CLUSTER_TAB,
     CLUSTER_WHITESPACE, CLUSTER_WORD_START,
 };
+use std::{cell::RefCell, ffi::c_void, mem, str};
 
 pub const WH_TEXT_FAMILY_MAIN: u32 = 0;
 pub const WH_TEXT_FAMILY_CODE: u32 = 1;
@@ -51,7 +51,7 @@ const _: () = assert!(
 
 /// Safe to use from several threads at once.
 pub struct WhText {
-    ctx: TextContext,
+    pub(crate) ctx: TextContext,
 }
 
 /// alloc returns size bytes aligned to align, or NULL. The library never
@@ -371,6 +371,7 @@ pub unsafe extern "C" fn wh_text_layout(
                             italic: s.italic != 0,
                             features,
                             letter_spacing: s.letter_spacing,
+                            line_height: None,
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;

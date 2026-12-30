@@ -16,11 +16,18 @@ humantime = {workspace = true}
 bon = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 flotilla-client = {workspace = true}
+flotilla-tracing = {workspace = true}
+# `flotilla allocations stop`: a program's functions and lines.
+addr2line = {workspace = true}
+object = {workspace = true}
+rustc-demangle = {workspace = true}
 # `frontend::attach`: facets read from the daemon's described tables, reached through Tender.
 binnacle-core = {workspace = true}
 binnacle-described = {workspace = true}
 binnacle-format = {workspace = true}
 tender-types = {workspace = true}
+# Told when a Binding's socket is bound again, as flotillad restarts.
+notify = {workspace = true, features = ["macos_kqueue"]}
 # HTTP/1.1 over a local endpoint or an ssh bridge, with no timeout or retry of its own.
 bytes = {workspace = true}
 http-body-util = {workspace = true}

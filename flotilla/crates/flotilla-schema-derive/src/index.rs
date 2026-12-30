@@ -191,20 +191,21 @@ impl<'f, 'a> Indexes<'f, 'a> {
         for (index, (eq, order)) in &self.indexes {
             for column in eq.iter().chain(order).filter(|column| !column.interned && !column.datum) {
                 let inner = &column.inner;
-                bounds.push(quote!(#inner: #schema::KeyColumn + #schema::Element));
+                bounds.push(quote!(#inner: #schema::KeyColumn + #schema::AsCell));
             }
             let function = format_ident!("{}", index.name.value(), span = index.name.span());
             let name = &index.name;
             let args = eq.iter().map(|column| {
                 let (arg, inner) = (&column.ident, &column.inner);
-                quote!(#arg: &#inner)
+                quote!(#arg: impl #schema::Arg<'__q, #inner>)
             });
             let values = eq.iter().map(|column| {
                 let (arg, inner) = (&column.ident, &column.inner);
+                let cell = quote!(<_ as #schema::Arg<'__q, #inner>>::cell(#arg)?);
                 if column.interned {
-                    quote!(#schema::interned_value::<#inner>(#arg))
+                    quote!(#schema::interned(#cell))
                 } else {
-                    quote!(#schema::key_value::<#inner>(#arg)?)
+                    cell
                 }
             });
             let doc = format!(
@@ -215,11 +216,11 @@ impl<'f, 'a> Indexes<'f, 'a> {
             );
             functions.push(quote! {
                 #[doc = #doc]
-                pub fn #function(#(#args),*) -> #schema::IndexQuery<Self> {
-                    let values = || -> ::core::result::Result<::std::vec::Vec<#schema::Value>, #schema::EncodeError> {
-                        ::core::result::Result::Ok(::std::vec![#(#values),*])
+                pub fn #function<'__q>(#(#args),*) -> #schema::IndexQuery<'__q, Self> {
+                    let eq = || -> ::core::result::Result<#schema::EqCells<'__q>, #schema::EncodeError> {
+                        ::core::result::Result::Ok(#schema::EqCells::from([#(#values),*]))
                     };
-                    #schema::IndexQuery::new(<Self as #declares>::CODE, #name, values())
+                    #schema::IndexQuery::new(<Self as #declares>::CODE, #name, eq())
                 }
             });
         }

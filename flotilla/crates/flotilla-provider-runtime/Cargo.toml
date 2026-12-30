@@ -10,9 +10,11 @@ rigging-http-client = {workspace = true, default-features = true}
 chrono = {workspace = true, features = ["clock"]}
 flotilla-protocol = {workspace = true}
 flotilla-schema = {workspace = true}
+flotilla-tracing = {workspace = true}
 rigging-tls = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 async-trait = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
 tracing = {workspace = true, default-features = true}
 sha2 = {workspace = true}
 reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
@@ -27,11 +29,13 @@ libc = {workspace = true, features = ["extra_traits"]}
 sysinfo = {workspace = true}
 
 [dev-dependencies]
+serde_json = {workspace = true}
 flotilla-build-features-http-server = {workspace = true}
 flotilla-build-features-logging = {workspace = true}
 rigging-replay-testkit = {workspace = true}
 hegeltest = {workspace = true}
 tempfile = {workspace = true}
+tracing-subscriber = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

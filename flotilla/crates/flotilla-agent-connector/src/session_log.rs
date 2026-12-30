@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use crate::{conversation::Conversation, memory::MemoryTree};
 
 /// A harness's own id for a conversation thread. It becomes a segment of a store key and a
-/// command-line argument, so it is ASCII letters, digits and `-`, and does not start with `-`.
+/// command-line argument, so it is ASCII letters, digits, `-` and `_`, and does not start with `-`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ThreadId(String);
 
@@ -22,7 +22,7 @@ impl ThreadId {
     pub fn new(id: impl Into<String>) -> Result<Self, String> {
         let id = id.into();
         if !is_segment(&id) {
-            return Err(format!("`{id}` is not a thread id: it needs ASCII letters, digits and `-`, not starting with `-`"));
+            return Err(format!("`{id}` is not a thread id: it needs ASCII letters, digits, `-` and `_`, not starting with `-`"));
         }
         Ok(Self(id))
     }
@@ -39,6 +39,12 @@ impl fmt::Display for ThreadId {
 }
 
 fn is_segment_char(c: char) -> bool {
+    is_file_thread_char(c) || c == '_'
+}
+
+/// What `{thread}` matches in a file's name: not `_`, which ends the thread in the name of a
+/// Codex rollout after a revert. No harness that puts `_` in its ids keeps a log file a thread.
+fn is_file_thread_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-'
 }
 
@@ -115,7 +121,7 @@ pub enum LogRole {
 
 /// One kind of file in threads' logs: a path under the harness home whose `/`-separated
 /// segments may use `*` for any run of characters within the segment, `?` for one character,
-/// and `{thread}`, exactly once, for the thread's id.
+/// and `{thread}`, exactly once, for the thread's id, which holds no `_` there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogFilePattern {
     pub role: LogRole,
@@ -123,24 +129,24 @@ pub struct LogFilePattern {
 }
 
 impl LogFilePattern {
-    /// The thread a path belongs to, where it matches this pattern.
+    /// The thread a path belongs to, where it matches this pattern. Nothing but the thread returned is
+    /// allocated: a listing matches every file it finds.
     pub fn thread(&self, path: &str) -> Option<ThreadId> {
-        let patterns: Vec<&str> = self.pattern.split('/').collect();
-        let segments: Vec<&str> = path.split('/').collect();
-        if patterns.len() != segments.len() {
-            return None;
-        }
+        let (mut patterns, mut segments) = (self.pattern.split('/'), path.split('/'));
         let mut thread = None;
-        for (pattern, segment) in patterns.iter().zip(&segments) {
-            let pattern: Vec<char> = pattern.chars().collect();
-            let segment: Vec<char> = segment.chars().collect();
-            match glob(&pattern, &segment)? {
-                Some(found) if thread.as_ref().is_some_and(|thread| thread != &found) => return None,
+        loop {
+            let (pattern, segment) = match (patterns.next(), segments.next()) {
+                (Some(pattern), Some(segment)) => (pattern, segment),
+                (None, None) => break,
+                _ => return None,
+            };
+            match glob(pattern, segment)? {
+                Some(found) if thread.is_some_and(|thread| thread != found) => return None,
                 Some(found) => thread = Some(found),
                 None => {}
             }
         }
-        ThreadId::new(thread?).ok()
+        thread.filter(|thread| is_segment(thread)).map(|thread| ThreadId(thread.to_owned()))
     }
 }
 
@@ -148,21 +154,22 @@ const THREAD: &str = "{thread}";
 
 /// Matches one segment, returning what `{thread}` captured, if the segment has one: the longest
 /// run of thread-id characters that lets the rest of the segment match.
-fn glob(pattern: &[char], segment: &[char]) -> Option<Option<String>> {
-    let thread: Vec<char> = THREAD.chars().collect();
-    match pattern.first() {
-        None => segment.is_empty().then_some(None),
-        Some('*') => (0..=segment.len()).find_map(|skip| glob(&pattern[1..], &segment[skip..])),
-        Some('?') => glob(&pattern[1..], segment.get(1..)?),
-        Some(_) if pattern.starts_with(&thread) => {
-            let run = segment.iter().take_while(|c| is_segment_char(**c)).count();
-            (1..=run).rev().find_map(|take| {
-                let rest = glob(&pattern[thread.len()..], &segment[take..])?;
-                rest.is_none().then(|| Some(segment[..take].iter().collect()))
-            })
-        }
-        Some(c) => (segment.first() == Some(c)).then(|| glob(&pattern[1..], &segment[1..])).flatten(),
+fn glob<'a>(pattern: &str, segment: &'a str) -> Option<Option<&'a str>> {
+    if let Some(rest) = pattern.strip_prefix(THREAD) {
+        // Thread-id characters are ASCII, so each is one byte.
+        let run = segment.chars().take_while(|c| is_file_thread_char(*c)).count();
+        return (1..=run).rev().find_map(|take| glob(rest, &segment[take..])?.is_none().then(|| Some(&segment[..take])));
     }
+    let mut left = pattern.chars();
+    let Some(first) = left.next() else { return segment.is_empty().then_some(None) };
+    let rest = left.as_str();
+    if first == '*' {
+        let mut ends = segment.char_indices().map(|(at, _)| at).chain([segment.len()]);
+        return ends.find_map(|skip| glob(rest, &segment[skip..]));
+    }
+    let mut left = segment.chars();
+    let next = left.next()?;
+    (first == '?' || first == next).then(|| glob(rest, left.as_str())).flatten()
 }
 
 /// How a harness writes its logs, as recorded against the real harness.
@@ -334,8 +341,14 @@ pub trait SessionLog: Send + Sync {
         None
     }
     /// What one finished `line` of the transcript says became of a prompt, for a harness that
-    /// [records them](SessionLogs::records_prompts).
+    /// [records them](SessionLogs::records_taken_up).
     fn prompt(&self, _line: &[u8]) -> Option<PromptRecord> {
+        None
+    }
+    /// Whether a turn is under way after one finished `line` of the transcript, where that says, and
+    /// when it was written: what tells whether a prompt may still wait, for a harness that records only those
+    /// [taken up](SessionLogs::records_taken_up).
+    fn turn_under_way(&self, _line: &[u8]) -> Option<(bool, Option<DateTime<Utc>>)> {
         None
     }
     /// The files a resume of `thread` needs back under the harness home, by their names there.
@@ -392,5 +405,10 @@ pub trait SessionLogs: Send + Sync {
     /// terminal, rather than its hooks and screen.
     fn records_prompts(&self) -> bool {
         false
+    }
+    /// Whether the transcript has each prompt this harness took up. One that has only those, and
+    /// nothing of a prompt that waits or was dropped, is evidence beside its hooks and screen.
+    fn records_taken_up(&self) -> bool {
+        self.records_prompts()
     }
 }

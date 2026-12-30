@@ -26,7 +26,8 @@ It is a list of names. Nothing is evaluated, and an unknown name lists nothing.
 
 Commands, projects, themes, Views and files belong to the host, which adds
 them one at a time. Settings come from the core's own table
-([settings.md](settings.md)): the host only says what is saved. An amount
+([settings.md](settings.md)): the host only says what is saved. The user's
+settings start with a notice when `you.kdl` has a mistake in it. An amount
 declared where C code uses it is added by the host, with its default and range.
 
 ## Search
@@ -52,11 +53,16 @@ not by its place. Moving by one row goes round from either end through
 
 A setting saves what is typed as it is typed. A theme saves only once the text
 names one, and finishing the edit takes the first theme the text finds. A
-switch or slider saves the value it is moved to.
+switch or slider saves the value it is moved to. A finished value the setting
+can't have is refused, and the setting stays as it was.
+
+A setting's row says where its value comes from, and offers to give this
+device its own or to go back to the same as everywhere.
 
 ## When it is filled
 
 The host fills the list again when the names, the query, the config tree, the
+person's settings, the
 declared amounts or a listed folder change, and not otherwise. An unchanged
 frame reads the rows it shows and allocates nothing in the core
 (`crates/wheelhouse-ffi/tests/list_allocations.rs`).

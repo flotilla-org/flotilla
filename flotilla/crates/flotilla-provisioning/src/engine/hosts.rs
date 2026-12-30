@@ -14,13 +14,19 @@
 //! when its home was last heard (now, for this home), `ready` is a fresh home with no condition
 //! blocking readiness, and each observation time is that heartbeat time.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock,
+    },
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
-    views::ViewRead,
+    views::{Counted, ViewRead},
 };
 use flotilla_protocol::{
     provider::{ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness},
@@ -29,8 +35,8 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
-    host_records::{HostFacts, HostRecords, HOST_CHANGES},
-    lifecycle_reads::RecordChange,
+    host_records::{HostFacts, HostRecords, ObserverHost, ObserverHosts, HOST_CHANGES},
+    lifecycle_reads::{RecordChange, Told},
     ownership::Ownership,
     unreadable::UnreadableRecord,
     CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus,
@@ -38,14 +44,18 @@ use flotilla_resources::{
     ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
     PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
-use flotilla_schema::{reads, Kind, KindCode, NewChange, Text, Timestamp};
+use flotilla_schema::{read::EngineRead, reads, Kind, KindCode, NewChange, ReadError, Text, Timestamp};
 use futures::stream::BoxStream;
 use serde_json::{json, Value};
 
 use super::host_observation;
-use super::reads::{names_at, resolve, written_since, StoreReads};
+use super::reads::{joined, names_at, resolve, StoreReads};
 use super::watch::{EngineWatch, SharedChanges};
-use crate::stored::host::{Class, Condition, HostObservation, HostRecord, Readiness};
+use super::{projects, repositories};
+use crate::stored::{
+    definition::ForgeDefinition,
+    host::{Class, Condition, Connection, HostObservation, HostRecord, Readiness, Value as ConditionValue},
+};
 
 const KIND: &str = <HostRecord as Kind>::KIND;
 const HOST: KindCode = <HostRecord as Kind>::CODE;
@@ -327,6 +337,12 @@ pub struct EngineHosts {
     changes: SharedChanges,
     /// What [`EngineHosts::follow`] finds changed, for the planners' wakes.
     host_changes: tokio::sync::broadcast::Sender<RecordChange>,
+    _host_changes_held: rigging_alloc::held::Claim,
+    /// The writes of the records an observer's election reads, counted from the first election: a store
+    /// is opened without its views. See [`ObserverHosts::told`].
+    election_writes: OnceLock<Counted>,
+    /// How many times [`EngineHosts::follow`] found hosts heard from again.
+    heard_again: Arc<AtomicU64>,
     /// Held across a write's read and its edit, so the observers at this home write one at a time.
     writing: tokio::sync::Mutex<()>,
     /// This run, which no change outside the log is counted in: a reading resumes only within it,
@@ -346,10 +362,16 @@ impl EngineHosts {
     pub fn open(service: Arc<Service>, own_host: String, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
+        let (host_changes, _host_changes_held) =
+            rigging_alloc::held::made("record changes being told", || tokio::sync::broadcast::channel(HOST_CHANGES).0);
+        let reads = StoreReads::new(service.store());
         Ok(Self {
+            election_writes: OnceLock::new(),
+            heard_again: Arc::default(),
             changes: SharedChanges::new(Arc::clone(&service), [HOST, OBSERVATION], "hosts"),
-            host_changes: tokio::sync::broadcast::channel(HOST_CHANGES).0,
-            reads: StoreReads::new(service.store()),
+            host_changes,
+            _host_changes_held,
+            reads,
             service,
             home,
             own_host,
@@ -365,11 +387,13 @@ impl EngineHosts {
         LogPosition { homes, unlogged: Some(self.unlogged.read()) }
     }
 
-    /// Tells [`HostRecords::changes`] of each write of the Host kinds as the views take it. It
-    /// ends with the port.
+    /// Tells [`HostRecords::changes`] of each write of the Host kinds as the views take it, and of
+    /// each host of a home heard from again after it had gone silent. It ends with the port.
     pub fn follow(self: &Arc<Self>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = EngineWatch::start(Arc::clone(&self.service), [HOST, OBSERVATION]).map_err(|error| error.to_string())?;
+        let mut watch = EngineWatch::start_hearing(Arc::clone(&self.service), [HOST, OBSERVATION]).map_err(|error| error.to_string())?;
         let hosts = Arc::downgrade(self);
+        let mut heard = BTreeMap::new();
+        self.heard_again(&mut heard);
         Ok(tokio::spawn(reads::attributed(reads::caller("host follower"), async move {
             loop {
                 watch.woken().await;
@@ -379,8 +403,33 @@ impl EngineHosts {
                     // No follower is no reason to keep them: one may subscribe later.
                     drop(hosts.host_changes.send(change));
                 }
+                let again = hosts.heard_again(&mut heard);
+                if !again.is_empty() {
+                    hosts.heard_again.fetch_add(1, Ordering::SeqCst);
+                }
+                for change in again {
+                    drop(hosts.host_changes.send(change));
+                }
             }
         })))
+    }
+
+    /// The hosts of each other home that had gone silent and is now heard from. `heard` holds when
+    /// each home was heard as this last looked, and is brought up to now.
+    fn heard_again(&self, heard: &mut BTreeMap<String, Option<DateTime<Utc>>>) -> Vec<RecordChange> {
+        let Ok(read) = self.reads.viewed() else { return Vec::new() };
+        let now = self.now();
+        let fresh = |heard: Option<DateTime<Utc>>| HostStatus { heartbeat_at: heard, ..HostStatus::default() }.heartbeat_is_fresh(now);
+        let mut again = Vec::new();
+        for home in read.homes().filter(|home| *home != self.home) {
+            let at = self.heard(home);
+            let before = heard.insert(home.to_owned(), at).flatten();
+            if fresh(at) && !fresh(before) {
+                let named = names_at::<HostRecord>(&read, home).into_iter();
+                again.extend(named.map(|name| RecordChange::Changed { name, home: home.to_owned() }));
+            }
+        }
+        again
     }
 
     fn now(&self) -> DateTime<Utc> {
@@ -555,11 +604,10 @@ impl KindRecords<Host> for EngineHosts {
         if let Err(reason) = self.unlogged.since(position.unlogged.as_ref()) {
             return Ok(Since::Expired(reason));
         }
-        Ok(match written_since(&self.reads.viewed()?, &[HOST, OBSERVATION], position) {
-            Ok((changed, through)) => {
-                Since::Changed { names: changed.into_iter().map(|identity| identity.name).collect(), through: self.positioned_at(through) }
-            }
-            Err(reason) => Since::Expired(reason),
+        let since = self.reads.joined_since(&[HOST, OBSERVATION], position, |_, home, entry| joined(home, [entry.name.clone()])).await?;
+        Ok(match since {
+            Since::Changed { changes, through } => Since::Changed { changes, through: self.positioned_at(through.homes) },
+            expired => expired,
         })
     }
 
@@ -628,6 +676,9 @@ impl HostRecords for EngineHosts {
         Ok(resolve(&records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)).map(|host| HostFacts {
             connection: host.spec.connection,
             max_vessels: host.spec.max_vessels,
+            units: host.spec.units,
+            here: host.home == self.home,
+            home: host.home,
             status: host.status,
             name: host.name,
         }))
@@ -635,6 +686,67 @@ impl HostRecords for EngineHosts {
 
     fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.host_changes.subscribe()
+    }
+}
+
+/// The daemon's own Host `name`, homed at `home`, as an election reads it: its connection, its
+/// observation's presence and what withdraws it are read in place.
+pub(super) fn observer(
+    read: &impl EngineRead,
+    name: &str,
+    home: &str,
+    heard: impl FnOnce() -> Option<DateTime<Utc>>,
+) -> Result<Option<ObserverHost>, ReadError> {
+    let Some(host) = read.get::<HostRecord>(name, home)? else { return Ok(None) };
+    if host.get(HostRecord::CONNECTION)? != Connection::DAEMON {
+        return Ok(None);
+    }
+    let mut observer = ObserverHost { home: home.to_owned(), heard: None, withdrawn: false };
+    if let Some(observation) = read.get::<HostObservation>(name, home)? {
+        observer.heard = heard();
+        for condition in observation.values(HostObservation::CONDITIONS)? {
+            observer.withdrawn |=
+                condition.get(Condition::BLOCKS_FORGE_OBSERVATION)? && condition.get(Condition::VALUE)? == ConditionValue::False;
+        }
+    }
+    Ok(Some(observer))
+}
+
+#[async_trait::async_trait]
+impl ObserverHosts for EngineHosts {
+    fn observers(&self) -> Result<Vec<ObserverHost>, String> {
+        let read = self.reads.viewed()?;
+        let mut observers = Vec::new();
+        for home in read.homes() {
+            for name in read.names(HOST, "", home) {
+                if [HOST, OBSERVATION].into_iter().any(|kind| read.unreadable(kind, name, home).is_some()) {
+                    continue;
+                }
+                match observer(&read.in_place(), name, home, || self.heard(home)) {
+                    Ok(found) => observers.extend(found),
+                    Err(ReadError::Unreadable { .. }) => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
+        Ok(observers)
+    }
+
+    fn told(&self) -> Result<Told, String> {
+        let writes = match self.election_writes.get() {
+            Some(writes) => writes.clone(),
+            None => {
+                let kinds = [HOST, OBSERVATION, ForgeDefinition::CODE, repositories::CODE].into_iter().chain(projects::READ_FROM);
+                let counted = self.reads.views().map_err(|error| error.to_string())?.count(kinds);
+                self.election_writes.get_or_init(|| counted).clone()
+            }
+        };
+        let again = Arc::clone(&self.heard_again);
+        Ok(Told::new(move || writes.current().saturating_add(again.load(Ordering::SeqCst))))
+    }
+
+    async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
+        KindRecords::changes(self).await
     }
 }
 

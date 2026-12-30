@@ -9,6 +9,8 @@ pub use modules::Module;
 mod publications;
 pub use publications::Publications;
 mod basin;
+mod walls;
+pub use walls::BasinWalls;
 pub(crate) mod twin;
 pub use twin::TwinRoad;
 pub struct Ground<'a> {
@@ -19,6 +21,7 @@ pub struct Ground<'a> {
     // envelope [0..1] sampled from z=-12 through +39 m, spacing 0.2 m
     pub wave: &'a [f32; 256],
     bands: &'a [[f32; 3]; 256],
+    walls: Option<&'a BasinWalls>,
     basin: bool,
     sea: bool,
     launch: bool,
@@ -45,6 +48,7 @@ pub struct Fluid {
     pub strikes: Vec<[f32; 4]>,
     pub foam: Vec<[f32; 4]>,     // x,z,radius,coverage from archived contacts
     pub landings: Vec<[f32; 4]>, // x,z,seconds since re-entry, normal momentum
+    film: Vec<[f32; 4]>,         // x,z,radius,coverage on exposed road
     spray: Vec<Spray>,
     pub drops: Vec<[f32; 4]>, // xyz,radius
     pub impulses: Vec<Impulse>,
@@ -55,6 +59,8 @@ mod bells;
 
 #[cfg(feature = "racing")]
 pub(crate) mod dynamics;
+#[cfg(feature = "racing")]
+mod lead;
 #[cfg(feature = "racing")]
 pub use geometry::causeway;
 #[cfg(feature = "boats")]
@@ -150,6 +156,14 @@ pub static COUPES: Module = Module {
     ..Module::new("racing.coupes")
 };
 #[cfg(feature = "racing")]
+/// Same coupe bodies, contacts, spray and observer protocol. The driver
+/// spends time accelerating and braking even for instantaneous mix cuts.
+pub static INERTIAL_COUPES: Module = Module {
+    id: "racing.inertial-coupes",
+    produce: Some(direction::inertial_race),
+    ..COUPES
+};
+#[cfg(feature = "racing")]
 pub static TRACKSIDE: Module = Module {
     geometry: Some(geometry::track),
     ..Module::new("racing.trackside")
@@ -214,6 +228,7 @@ pub struct World {
     pub output: Output,
     pub fluid: Fluid,
     pub pool: Option<Pool>,
+    boundaries: Vec<(&'static Recipe, std::sync::Arc<BasinWalls>)>,
     history: History,
     scratch: Vec<Probe>,
     selection: modules::Selection,
@@ -305,7 +320,14 @@ impl World {
         };
         let basin;
         let ground = if recipe.basin {
-            basin = Ground::basin();
+            basin = Ground {
+                walls: self
+                    .boundaries
+                    .iter()
+                    .find(|(owner, _)| std::ptr::eq(*owner, recipe))
+                    .map(|(_, walls)| walls.as_ref()),
+                ..Ground::basin()
+            };
             &basin
         } else {
             &input.ground

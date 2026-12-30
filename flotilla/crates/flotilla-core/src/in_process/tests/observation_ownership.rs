@@ -11,7 +11,7 @@ use flotilla_resources::{
 };
 
 use super::observation_support::{rest_admission_fixture, RestAdmissionLookup, RestAdmissionReply};
-use super::support::{test_meta, SuspendedBoardProvider};
+use super::support::{test_meta, CountingIssueProvider};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::{fake_discovery_with_provider_set, FakeChangeRequest, FakeDiscoveryProviders};
 use flotilla_observation::forge_observation::OWNER_LOCAL_INCREMENTAL_READ_ERROR;
@@ -63,11 +63,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     for name in ["owner", "second", "third"] {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("daemon.toml"), format!("machine_id = \"forge-{name}\"\n")).unwrap();
-        let provider = Arc::new(SuspendedBoardProvider {
-            calls: AtomicUsize::new(0),
-            issue_calls: AtomicUsize::new(0),
-            release: tokio::sync::Semaphore::new(1000),
-        });
+        let provider = Arc::new(CountingIssueProvider { issue_calls: AtomicUsize::new(0) });
         let requests = Arc::new(CountingForgeRequests(AtomicUsize::new(0)));
         let daemon = InProcessDaemon::new(
             Vec::new(),
@@ -188,13 +184,6 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
             daemon.resource_reads().listed::<ResourceHost>().sources("flotilla").await.unwrap()
         );
     }
-    for _ in 0..2 {
-        for daemon in &daemons {
-            let provider = daemon.issue_provider_for_source(&source).await.unwrap();
-            assert_eq!(provider.dispatch_board(&source).await.unwrap().issues.len(), 3);
-        }
-    }
-    assert_eq!(providers.iter().map(|p| p.calls.load(Ordering::SeqCst)).collect::<Vec<_>>(), vec![1, 1, 1]);
     let reference = flotilla_protocol::IssueRef { source: source.clone(), id: "1".into() };
     for _ in 0..2 {
         for daemon in &daemons {
@@ -322,5 +311,5 @@ async fn continuation_resolves_branch_without_pr_and_refuses_terminal_pr() {
 
 /// What judges, at `daemon`, which home observes a forge source.
 fn ownership(daemon: &InProcessDaemon) -> flotilla_observation::forge_observation::SourceOwnership {
-    crate::in_process::source_ownership(&daemon.resource_reads(), daemon.node_id())
+    daemon.forge_ownership()
 }

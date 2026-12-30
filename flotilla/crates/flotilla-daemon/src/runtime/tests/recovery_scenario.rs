@@ -52,7 +52,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
 
     let provisioning = engine_startup(&daemon, NAMESPACE, &profile).await.expect("startup resources");
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("host heartbeat");
-    let mut state = ControllerRuntimeState::new(
+    let state = ControllerRuntimeState::new(
         Arc::clone(&daemon),
         Arc::clone(&config),
         local_registry,
@@ -60,7 +60,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         profile.host_id.clone(),
         profile.host_direct_environment_name(),
     );
-    state.local_core_count = || Ok(std::num::NonZeroUsize::new(32).expect("32 cores"));
     let state = Arc::new(state);
     let controller_handles = spawn_controller_loops(
         Arc::clone(&state),
@@ -207,19 +206,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         !coder_launch.env_vars.iter().any(|(key, _)| matches!(key.as_str(), "GH_TOKEN" | "GITHUB_TOKEN_FILE" | "GIT_CONFIG_GLOBAL")),
         "ungranted host-direct crew must remain credential-less"
     );
-    assert!(coder_launch.env_vars.iter().any(|(key, value)| key == "CARGO_INCREMENTAL" && value == "1"));
-    assert!(coder_launch
-        .env_vars
-        .iter()
-        .any(|(key, value)| key == "CARGO_BUILD_JOBS" && value.parse::<usize>().is_ok_and(|jobs| jobs == 32)));
-    assert!(coder_launch.env_vars.iter().any(|(key, value)| key == "RUSTC_WORKSPACE_WRAPPER" && Path::new(value).is_file()));
-    let watcher_launch = ensured.iter().find(|launch| launch.session_name.ends_with("-watcher")).expect("watcher launch");
-    assert!(watcher_launch.env_vars.iter().any(|(key, value)| key == "CARGO_INCREMENTAL" && value == "1"));
-    assert!(watcher_launch
-        .env_vars
-        .iter()
-        .any(|(key, value)| key == "CARGO_BUILD_JOBS" && value.parse::<usize>().is_ok_and(|jobs| jobs == 32)));
-    assert!(watcher_launch.env_vars.iter().any(|(key, value)| key == "RUSTC_WORKSPACE_WRAPPER" && Path::new(value).is_file()));
     drop(ensured);
 
     let crew_context = CrewCommandContext { crew_id: Some(coder_id.clone()), ..Default::default() };
@@ -310,7 +296,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session");
     let reviewer_id = reviewer.crew_id().expect("reviewer identity").to_owned();
     assert_eq!(reviewer.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
-    // Each has shown that it takes input.
+    // It has shown that it takes input.
     daemon.crew_progress().working(reviewer.launch().name());
     pool.set_captured_screen(reviewer.name(), "› Ask Codex to do anything").await;
     wait_until(|| {
@@ -326,6 +312,8 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     .await;
 
     pool.set_captured_screen(reviewer.name(), "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
+    // The coder is done with its brief before it is handed anything more.
+    super::engine_turns::finish_brief(&daemon, coder.launch().name()).await;
     // The reviewer declares a follow-up obligation and reassigns it with the hand-back, so the
     // reopened coder owes it and remains live across the daemon restart.
     promise(
@@ -362,7 +350,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("running coder handoff should be accepted in its durable inbox")
         .metadata
         .name;
-    daemon.crew_progress().working(coder.launch().name());
     pool.set_captured_screen(&coder_name, "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
@@ -436,7 +423,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
             flotilla_terminal::TerminalSession::builder()
                 .session_name(session.name().to_owned())
                 .status(TerminalStatus::Running)
-                .command("persisted process".to_string())
                 .working_directory(ExecutionEnvironmentPath::new(session.terminal().expect("a terminal").launch.cwd.clone()))
                 .build()
         })

@@ -6,6 +6,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-agent-connector = {workspace = true}
 flotilla-discovery-api = {workspace = true}
 flotilla-paths = {workspace = true}

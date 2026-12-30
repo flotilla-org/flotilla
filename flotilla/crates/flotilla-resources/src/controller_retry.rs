@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -6,21 +7,21 @@ use serde::{Deserialize, Serialize};
 /// Durable state for one controller failure episode. A successful reconciliation
 /// clears the record; a repeated failure advances it without depending on the
 /// lifetime of the daemon process.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct ControllerRetry {
     pub attempts: u32,
     pub first_failure_at: DateTime<Utc>,
     pub disposition: ControllerRetryDisposition,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ControllerRetryDisposition {
     Retryable { next_attempt_at: DateTime<Utc> },
     Terminal { needs: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct RetryCeiling {
     pub attempts: u32,
     pub total_duration: Duration,

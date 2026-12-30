@@ -219,7 +219,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         if tokio::time::Instant::now() >= run_deadline {
             let convoy = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("convoy should exist");
             let workspace =
-                flotilla_resources::vessel_reads::listed(daemon.lifecycle_reads().as_ref()).expect("workspace list should succeed");
+                flotilla_resources::vessel_reads::listed(daemon.lifecycle_reads().as_ref(), []).expect("workspace list should succeed");
             panic!("convoy did not reach running state: convoy={convoy:?} vessels={workspace:?}");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;

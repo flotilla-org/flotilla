@@ -73,10 +73,10 @@ uishell_popup_item_labelled(UI_Box *root, String8 label)
 #if OS_MAC
 // A screen point (AppKit's, up from the bottom) from owner client coordinates.
 internal NSPoint
-uishell_popup_screen_point(MAC_WM_Window *owner, Vec2F32 pos)
+uishell_popup_screen_point(NSWindow *owner, Vec2F32 pos)
 {
-  F32 owner_h = (F32)[[owner->ns_window contentView] bounds].size.height;
-  return [owner->ns_window convertPointToScreen:NSMakePoint(pos.x, owner_h - pos.y)];
+  F32 owner_h = (F32)[[owner contentView] bounds].size.height;
+  return [owner convertPointToScreen:NSMakePoint(pos.x, owner_h - pos.y)];
 }
 
 // The popup's pixels as the window server composites them, or null.
@@ -109,7 +109,7 @@ uishell_popup_windows_diagnostics(void)
   RD_WindowState *ws = rd_state->first_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
-  HWND owner = w32_wm_window_from_handle(ws->os)->hwnd;
+  HWND owner = (HWND)wm_native_surface(ws->os).win32.hwnd;
   // Narrow enough that a menu at the rightmost panel's corner can't fit.
   SetWindowPos(owner, 0, 100, 100, 640, 720, SWP_NOZORDER);
   SetForegroundWindow(owner);
@@ -125,12 +125,12 @@ uishell_popup_windows_diagnostics(void)
   RECT client; GetClientRect(owner, &client);
   U64 slot = uishell_popup_menu_slot(ws);
   B32 shown = slot < ArrayCount(ws->popups);
-  HWND popup = shown ? w32_wm_window_from_handle(ws->popups[slot].os)->hwnd : 0;
+  HWND popup = shown ? (HWND)wm_native_surface(ws->popups[slot].os).win32.hwnd : 0;
   B32 past = shown && IsWindowVisible(popup) && ws->popups[slot].actual_rect.x1 > (F32)client.right;
   // Menus hide while another app is active, so a failure says whether one was.
   fprintf(stderr, "%s popup windows: the panel menu shows in a visible popup reaching past the window's right edge (%.0f > %ld%s)\n",
           past ? "PASS" : "FAIL", shown ? ws->popups[slot].actual_rect.x1 : 0.f, client.right,
-          w32_wm_state->app_inactive ? "; Wheelhouse is not the active app" : "");
+          w32_wm_test_app_inactive() ? "; Wheelhouse is not the active app" : "");
   ok = ok && past;
 
   // Click New Panel Right outside the window, left of its shortcut.
@@ -174,11 +174,11 @@ uishell_popup_windows_diagnostics(void)
   RD_WindowState *ws = rd_state->first_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
-  MAC_WM_Window *owner = mac_wm_window_from_handle(ws->os);
+  NSWindow *owner = mac_wm_test_ns_window(ws->os);
   // Narrow enough that a menu at the rightmost panel's corner can't fit.
-  NSRect frame = [owner->ns_window frame];
+  NSRect frame = [owner frame];
   frame.size = NSMakeSize(640, 720);
-  [owner->ns_window setFrame:frame display:YES];
+  [owner setFrame:frame display:YES];
   uishell_popup_frames(20);
   B32 ok = 1;
 
@@ -190,14 +190,14 @@ uishell_popup_windows_diagnostics(void)
   for(U64 i = 0; i < 60 && slot >= ArrayCount(ws->popups); i++) { uishell_popup_frames(1); slot = uishell_popup_menu_slot(ws); }
   if(slot >= ArrayCount(ws->popups))
   { fprintf(stderr, "FAIL popup windows: the panel menu shows in no popup (menu %s)\n", ws->ui->ctx_menu_open ? "open" : "closed"); return 0; }
-  MAC_WM_Window *popup = mac_wm_window_from_handle(ws->popups[slot].os);
+  NSWindow *popup = mac_wm_test_ns_window(ws->popups[slot].os);
   // Menus hide while another app is active; a launched diagnostic usually
   // isn't the active app, and the checks below need the popup on screen.
-  [popup->ns_window setHidesOnDeactivate:NO];
+  [popup setHidesOnDeactivate:NO];
   uishell_popup_frames(10);
-  Rng2F32 client = wm_client_rect_from_window(ws->os);
+  Rng2F32 client = wm_window_facts(ws->os)->client_rect;
   Rng2F32 actual = ws->popups[slot].actual_rect;
-  B32 past = ws->popups[slot].shown && [popup->ns_window isVisible] && actual.x1 > client.x1;
+  B32 past = ws->popups[slot].shown && [popup isVisible] && actual.x1 > client.x1;
   fprintf(stderr, "%s popup windows: the panel menu shows in a visible popup reaching past the window's right edge (%.0f > %.0f%s%s)\n",
           past ? "PASS" : "FAIL", actual.x1, client.x1, ws->ui->ctx_menu_open ? "" : "; the menu has closed",
           [NSApp isActive] ? "" : "; Wheelhouse is not the active app");
@@ -220,7 +220,7 @@ uishell_popup_windows_diagnostics(void)
   // #876: the popup's finalize keeps coverage, so its corner, where nothing
   // draws, is see-through and the menu is not.
   {
-    CGImageRef image = uishell_popup_window_image(popup->ns_window);
+    CGImageRef image = uishell_popup_window_image(popup);
     F32 corner = -1, centre = -1;
     if(image != 0)
     {
@@ -241,11 +241,9 @@ uishell_popup_windows_diagnostics(void)
   {
     NSPoint menu_at = uishell_popup_screen_point(owner, on_menu);
     NSPoint shadow_at = uishell_popup_screen_point(owner, on_shadow);
-    mac_wm_popup_follow_pointer(popup, menu_at);
-    B32 menu_takes = mac_wm_popup_takes_pointer_at(popup, menu_at) && ![popup->ns_window ignoresMouseEvents];
-    mac_wm_popup_follow_pointer(popup, shadow_at);
-    B32 shadow_passes = !mac_wm_popup_takes_pointer_at(popup, shadow_at) && [popup->ns_window ignoresMouseEvents];
-    mac_wm_popup_follow_pointer(popup, [NSEvent mouseLocation]);
+    B32 menu_takes = mac_wm_test_popup_pointer(ws->popups[slot].os, menu_at) && ![popup ignoresMouseEvents];
+    B32 shadow_passes = !mac_wm_test_popup_pointer(ws->popups[slot].os, shadow_at) && [popup ignoresMouseEvents];
+    mac_wm_test_popup_pointer(ws->popups[slot].os, [NSEvent mouseLocation]);
     fprintf(stderr, "%s popup windows: the popup takes the pointer on the menu (%.0f,%.0f)\n",
             menu_takes ? "PASS" : "FAIL", on_menu.x, on_menu.y);
     fprintf(stderr, "%s popup windows: the popup ignores the pointer on the menu's shadow past the window's edge (%.0f,%.0f)\n",

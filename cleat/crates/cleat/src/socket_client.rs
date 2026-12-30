@@ -9,11 +9,11 @@ use cleat_protocol::{
 
 use crate::{
     platform::ipc::SessionStream,
-    session::{ForegroundAttach, PacketAttachOptions},
+    session::{AttachError, ForegroundAttach, PacketAttachOptions},
 };
 
 pub fn connect_packets(socket: &Path) -> Result<(PacketClient<SessionStream>, DirectorySnapshot), String> {
-    let (stream, directory) = connect(socket)?;
+    let (stream, directory) = connect(socket).map_err(|err| err.to_string())?;
     Ok((PacketClient::new(stream), directory))
 }
 
@@ -24,10 +24,14 @@ pub fn attach(
     role: ChannelRole,
     strict: bool,
     take: bool,
-) -> Result<ForegroundAttach, String> {
+) -> Result<ForegroundAttach, AttachError> {
     crate::session_name::validate_session_name(id)?;
-    let (stream, directory) = connect(socket)?;
-    crate::session::attach_packet_stream((stream, directory), id, PacketAttachOptions { identity, role, strict, take, connect_only: true })
+    let socket = socket.to_owned();
+    crate::session::attach_packet_stream(
+        Box::new(move || connect(&socket)),
+        id,
+        PacketAttachOptions { identity, role, strict, take, connect_only: true },
+    )
 }
 
 pub(crate) fn ensure_supported() -> Result<(), String> {
@@ -37,7 +41,7 @@ pub(crate) fn ensure_supported() -> Result<(), String> {
     Ok(())
 }
 
-fn connect(socket: &Path) -> Result<(SessionStream, DirectorySnapshot), String> {
+fn connect(socket: &Path) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
     ensure_supported()?;
-    crate::provider_daemon::connect_packet_endpoint(socket, &[], &crate::output_admission::remote_client_header()?)
+    crate::daemon_connection::connect_packet_endpoint(socket)
 }

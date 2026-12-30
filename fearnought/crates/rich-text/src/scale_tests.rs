@@ -1,6 +1,5 @@
 //! Scale: a 10k-line document, and lookups in big height indexes. The
 //! timings print with `--nocapture`; run in release for real numbers.
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -9,44 +8,13 @@ use super::heights::{Entry as Row, HeightIndex, CHUNK};
 use super::*;
 use crate::testkit::{self as generate, Choose, Seeded};
 
-thread_local! {
-    static ALLOCATED: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Counts the bytes each thread allocates. A buffer that grows counts what it
-/// grew by: a doubling one's moves cost no more than that in all.
-struct Counting;
-
-fn allocated(bytes: usize) {
-    // At a thread's teardown the counter may be gone: nothing to count.
-    let _ = ALLOCATED.try_with(|n| n.set(n.get() + bytes as u64));
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        allocated(layout.size());
-        System.alloc(layout)
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        allocated(layout.size());
-        System.alloc_zeroed(layout)
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        allocated(size.saturating_sub(layout.size()));
-        System.realloc(ptr, layout, size)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 /// The work `f` does on this thread, however loaded the machine: the bytes it
 /// allocates and the bytes of calls' arguments it reads.
 fn work(f: impl FnOnce()) -> u64 {
-    let done = || ALLOCATED.with(Cell::get) + ARGUMENTS_READ.with(Cell::get);
+    let done = || rigging_alloc::thread().expect("this thread's counters").sum().allocated_bytes + ARGUMENTS_READ.with(Cell::get);
     let before = done();
     f();
     done() - before
@@ -177,7 +145,7 @@ fn opening_a_transcript_ingests_only_its_tail() {
     assert!(rich.backfill_remaining() > jsonl.len() - TAIL_BYTES - 64 * 1024, "{} bytes left", rich.backfill_remaining());
 }
 
-/// Run in release: `cargo test --release -p rich-text -- --ignored --nocapture transcript`.
+/// Run in release: `buck2 run -c flotilla.release=true //fearnought:rich-text-unittest -- --ignored --nocapture transcript`.
 #[test]
 #[ignore = "a timing report, for release builds"]
 fn a_large_transcripts_tail_takes_less_than_a_frame() {

@@ -65,11 +65,13 @@ A Rust module is two types:
   `ways_in`, `prepare`, `provision`, `list`, `inspect`, `destroy`, `reach` and
   `relay`. Optional ports (`Exec`, `GuestFiles`, `SuspendResume`, `QuotaOperation`,
   `UsageOperation`, `ExportOperation`, `PushAccessOperation`, `VendorEvents`,
-  `Streams`) are separate traits, returned from `operations()` when the vendor
+  `Streams`, `Journal`) are separate traits, returned from `operations()` when the vendor
   has them. `Streams`, with `capabilities.carries`, makes the provider a parent:
   it opens streams to endpoints on its machine for the instances whose
   `parent` it is. A parent that names an environment needs no port: drydockd
-  carries those streams through the environment's vessel agent. A module
+  carries those streams through the environment's vessel agent. `Journal`
+  reads the journal of the provider's machine, for what drydockd adds to an
+  inspect whose `resources` name a `killed_unit`. A module
   whose instances can be given their endpoint by drydockd, so that they can
   have a parent, says so with `Module::takes_endpoint` and reads
   `ProviderConfiguration::endpoint`. One that can be carried into an
@@ -186,7 +188,9 @@ egress, so its routes lack `None`.
   first preferred. A vendor that states its own platform is read rather
   than given a fixed list: Docker Engine asks the engine's version call in
   `refresh_readiness` (drydock-host calls it before every declaration) and
-  declares no platform until the engine has answered. An environment's
+  declares no platform until the engine has answered. drydockd reads the
+  capabilities again after each such call, so one that finds the provider ready
+  must also replace every fact the engine states. An environment's
   platform is the one the vendor states for it: Docker Engine reads its
   container's image, never the engine's own. `image_routes` says how an
   image gets in. Docker takes a public image by digest: `RegistryPull`
@@ -221,8 +225,9 @@ egress, so its routes lack `None`.
   Docker declares only `token_is_id`, because it starts a sandbox by id
   alone.
 - **`exclusive_label`** only when a second provision of a label returns the
-  first environment. Docker's labels are tags, so it is false, and drydockd
-  takes up a label's environment from the list. `list` must report each
+  first environment. The Docker Engine module names a container by its label's digest,
+  which the engine holds once, so it is true. Docker Sandboxes' labels are tags, so it is false, and
+  drydockd takes up a label's environment from the list. `list` must report each
   environment's label for that.
 - **The caller** (`ProvisionRequest::caller`) is recorded beside the label, under
   `drydock.caller`, and read back into each row with `Caller::tagged`. Compare an
@@ -304,9 +309,9 @@ against the real vendor, once that facility is designed; until then, none.
 Run what CI runs:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+buck2/lint.py fmt //drydock:
+buck2/lint.py clippy //drydock:
+buck2 test //drydock:
 ```
 
 No test calls the vendor. Live runs are the operator's.

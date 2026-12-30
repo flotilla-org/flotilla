@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use flotilla_engine_store::store::StoreError;
-pub use flotilla_engine_store::{MessageLog, StoreLog, SubjectRule, Suppressed};
+pub use flotilla_engine_store::{ConvoyEnded, MessageLog, StoreLog, SubjectRule, Suppressed};
 use flotilla_schema::{Address, Cause, Change as StoredChange, Decoder, Element, Kind, Layout, Row, Rows, Value};
 use flotilla_state_machines::{
     machines::{
@@ -175,6 +175,22 @@ pub enum BySubject {
 }
 
 impl SqliteInbox {
+    /// [`crate::InboxBackend::enqueue`] for a message that holds only while convoy launch `launch` of
+    /// this home is open: none is admitted once it has ended, decided in the admission's own write.
+    pub async fn enqueue_while_open(&self, spec: MessageSpec, launch: String) -> Result<Option<MessageId>, Error> {
+        self.access(move |backend, state| {
+            state.home.log_mut().only_while_open(Some(launch));
+            let enqueued = backend.enqueue_named(state, spec, None);
+            // One refused before the log took it leaves the rule armed.
+            state.home.log_mut().only_while_open(None);
+            match enqueued {
+                Err(Error::Message(WriteError::Log(error))) if error.source().downcast_ref::<ConvoyEnded>().is_some() => Ok(None),
+                enqueued => enqueued.map(Some),
+            }
+        })
+        .await
+    }
+
     /// [`crate::InboxBackend::enqueue_as`] for a message about a subject that names nothing it
     /// supersedes: what it supersedes, or is suppressed by, is decided under `rule` in its
     /// admission's own write, keyed by its sender, inbox and subject, so two admitted at once do

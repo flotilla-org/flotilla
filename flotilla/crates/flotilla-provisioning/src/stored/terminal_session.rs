@@ -102,8 +102,8 @@ impl LifecycleKind for TerminalSessionKind {
 }
 
 impl super::Launches for TerminalSessionKind {
-    fn by_launch(of: &str) -> IndexQuery<TerminalSessionRequest> {
-        TerminalSessionRequest::by_launch(&Text::from(of))
+    fn by_launch(of: &str) -> IndexQuery<'_, TerminalSessionRequest> {
+        TerminalSessionRequest::by_launch(of)
     }
 }
 

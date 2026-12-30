@@ -40,7 +40,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-capture"),
+    use_content_based_paths = not incremental("prism-capture"),
     visibility = ["PUBLIC"],
 )
 
@@ -75,7 +76,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-capture"),
+    use_content_based_paths = not incremental("prism-capture"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/capture",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -139,7 +141,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-core"),
+    use_content_based_paths = not incremental("prism-core"),
     visibility = ["PUBLIC"],
 )
 
@@ -180,7 +183,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-core"),
+    use_content_based_paths = not incremental("prism-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -239,7 +243,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-dynamics"),
+    use_content_based_paths = not incremental("prism-dynamics"),
     visibility = ["PUBLIC"],
 )
 
@@ -275,7 +280,8 @@ rust_test(
         "//third-party:glam",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-dynamics"),
+    use_content_based_paths = not incremental("prism-dynamics"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/dynamics",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -320,7 +326,8 @@ rust_test(
         ":prism-dynamics",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-dynamics"),
+    use_content_based_paths = not incremental("prism-dynamics"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/dynamics",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -383,7 +390,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     visibility = ["PUBLIC"],
 )
 
@@ -424,7 +432,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/fathom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -474,7 +483,8 @@ rust_test(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/fathom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -523,7 +533,8 @@ rust_binary(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -566,7 +577,8 @@ rust_binary(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -609,7 +621,8 @@ rust_binary(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -664,7 +677,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     visibility = ["PUBLIC"],
 )
 
@@ -703,7 +717,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/loom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -751,7 +766,8 @@ rust_test(
         ":prism-loom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/loom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -798,7 +814,8 @@ rust_binary(
         ":prism-loom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -851,7 +868,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
     visibility = ["PUBLIC"],
 )
 
@@ -883,11 +901,13 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:serde",
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/panels",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -926,12 +946,14 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:serde",
         "//third-party:serde_json",
         ":prism-panels",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -988,7 +1010,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     visibility = ["PUBLIC"],
 )
 
@@ -1023,6 +1046,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1030,7 +1054,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1073,6 +1098,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1081,7 +1107,8 @@ rust_test(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1124,6 +1151,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1132,7 +1160,8 @@ rust_test(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1174,6 +1203,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1182,7 +1212,8 @@ rust_binary(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1218,6 +1249,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1226,7 +1258,8 @@ rust_binary(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1262,6 +1295,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1270,7 +1304,8 @@ rust_binary(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1282,6 +1317,102 @@ rustfmt_check(
         "2021": ["crates/world/examples/aperture.rs", "crates/world/examples/atlas/main.rs", "crates/world/examples/contact_cost.rs", "crates/world/examples/coupe.rs", "crates/world/examples/dxil.rs", "crates/world/examples/visual/main.rs", "crates/world/examples/workspace/main.rs", "crates/world/src/lib.rs", "crates/world/tests/circuit.rs", "crates/world/tests/composition.rs", "crates/world/tests/rail_lens.rs", "crates/world/tests/swell.rs"],
     },
     config = None,
+)
+
+rust_library(
+    name = "prism-panels--study",
+    srcs = glob(["crates/panels/**"], exclude = ["crates/panels/target/**", "crates/panels/**/node_modules/**", "crates/panels/tests/**", "crates/panels/benches/**"]),
+    crate = "prism_panels",
+    crate_root = "crates/panels/src/lib.rs",
+    edition = "2021",
+    features = [
+        "render",
+        "study",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "prism_panels",
+        "CARGO_MANIFEST_DIR": "$(location :prism-panels.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-panels",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
+    ],
+    deps = [
+        "//prism:prism-world--overview",
+        "//third-party:glam",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    doctests = False,
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-panels--study-example-pick_cost",
+    srcs = glob(["crates/panels/**"], exclude = ["crates/panels/target/**", "crates/panels/**/node_modules/**"]),
+    crate = "pick_cost",
+    crate_root = "crates/panels/examples/pick_cost.rs",
+    edition = "2021",
+    features = [
+        "render",
+        "study",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "pick_cost",
+        "CARGO_MANIFEST_DIR": "$(location :prism-panels.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-panels",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
+    ],
+    deps = [
+        "//prism:prism-world--overview",
+        "//rigging:rigging-alloc",
+        "//third-party:glam",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        ":prism-panels--study",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
 )
 
 rust_library(
@@ -1336,7 +1467,8 @@ rust_library(
         "prelude//os:windows",
     ],
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     visibility = ["PUBLIC"],
 )
 
@@ -1383,6 +1515,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1393,7 +1526,8 @@ rust_test(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1447,6 +1581,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1458,7 +1593,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1506,6 +1642,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1517,7 +1654,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1565,6 +1703,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1576,7 +1715,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1624,6 +1764,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1635,7 +1776,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1683,6 +1825,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1694,7 +1837,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1742,6 +1886,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1753,7 +1898,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1801,6 +1947,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1812,7 +1959,220 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "prism-world--overview",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**", "crates/world/tests/**", "crates/world/benches/**"]),
+    crate = "prism_world",
+    crate_root = "crates/world/src/lib.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "equipment",
+        "rehearsal",
+        "surface-map",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "prism_world",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:notify",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    doctests = False,
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--overview-example-atlas",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "atlas",
+    crate_root = "crates/world/examples/atlas/main.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "equipment",
+        "rehearsal",
+        "surface-map",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "atlas",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--overview",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--overview-example-dxil",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "dxil",
+    crate_root = "crates/world/examples/dxil.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "equipment",
+        "rehearsal",
+        "surface-map",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "dxil",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--overview",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--overview-example-workspace",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "workspace",
+    crate_root = "crates/world/examples/workspace/main.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "equipment",
+        "rehearsal",
+        "surface-map",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "workspace",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--overview",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1863,7 +2223,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     visibility = ["PUBLIC"],
 )
 
@@ -1908,6 +2269,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1916,7 +2278,8 @@ rust_test(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1968,6 +2331,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1976,7 +2340,8 @@ rust_test(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2028,6 +2393,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2036,7 +2402,8 @@ rust_test(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2087,6 +2454,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2095,7 +2463,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2140,6 +2509,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2148,7 +2518,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2193,6 +2564,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2201,7 +2573,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2246,6 +2619,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2254,7 +2628,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2299,6 +2674,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2307,7 +2683,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2352,6 +2729,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2360,7 +2738,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2405,6 +2784,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2413,7 +2793,269 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "prism-world--rehearsal",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**", "crates/world/tests/**", "crates/world/benches/**"]),
+    crate = "prism_world",
+    crate_root = "crates/world/src/lib.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "prism_world",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:notify",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    doctests = False,
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "prism-world--rehearsal-unittest",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "prism_world",
+    crate_root = "crates/world/src/lib.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "prism_world",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "prism/crates/world",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--rehearsal-example-atlas",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "atlas",
+    crate_root = "crates/world/examples/atlas/main.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "atlas",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--rehearsal",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--rehearsal-example-dxil",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "dxil",
+    crate_root = "crates/world/examples/dxil.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "dxil",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--rehearsal",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--rehearsal-example-workspace",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "workspace",
+    crate_root = "crates/world/examples/workspace/main.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "workspace",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//rigging:rigging-alloc",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--rehearsal",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )

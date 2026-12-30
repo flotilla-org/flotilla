@@ -39,6 +39,7 @@ struct W32_WM_Window
   W32_WM_Window *prev;
   HWND hwnd;
   HDC hdc;
+  WM_WindowFacts facts;
   WINDOWPLACEMENT last_window_placement;
   F32 dpi;
   B32 first_paint_done;
@@ -110,11 +111,22 @@ struct W32_WM_State
 global W32_WM_State *w32_wm_state = 0;
 global WM_EventList w32_wm_event_list = {0};
 global Arena *w32_wm_event_arena = 0;
-// Answers WM_GETOBJECT for an accessibility layer (docs/accessibility.md):
-// whether it did, with its result. Unset, or not answered, DefWindowProc does.
-typedef B32 W32_WM_GetObjectHook(HWND hwnd, WPARAM wparam, LPARAM lparam, LRESULT *result);
-global W32_WM_GetObjectHook *w32_wm_get_object_hook = 0;
+global WM_Win32GetObject *w32_wm_get_object = 0; // wm_win32_set_get_object
 global B32 w32_wm_resizing = 0;
+// Dialogs asked for, opened by the next wm_get_events.
+typedef struct W32_WM_Request W32_WM_Request;
+struct W32_WM_Request
+{
+  W32_WM_Request *next;
+  U64 id;
+  B32 file; // else a message
+  B32 error;
+  String16 title;
+  String16 text; // or the file's first folder
+};
+global Arena *w32_wm_request_arena = 0;
+global W32_WM_Request *w32_wm_first_request = 0;
+global W32_WM_Request *w32_wm_last_request = 0;
 global B32 w32_wm_new_window_custom_border = 0;
 global Arena *w32_wm_selection_arena = 0;
 global String8 w32_wm_selection_text = {0};
@@ -131,7 +143,12 @@ internal WM_Window       w32_wm_handle_from_window(W32_WM_Window *window);
 internal W32_WM_Window * w32_wm_window_from_handle(WM_Window window);
 internal W32_WM_Window * w32_wm_window_from_hwnd(HWND hwnd);
 internal W32_WM_Window * w32_wm_popup_from_hwnd(HWND hwnd);
-internal HWND            w32_wm_hwnd_from_window(W32_WM_Window *window);
+internal Rng2F32         w32_wm_client_rect(HWND hwnd);
+internal B32             w32_wm_window_is_fullscreen(W32_WM_Window *window);
+// What wm_window_facts answers with, from Windows now: every window's and
+// popup's, or one's.
+internal void            w32_wm_read_facts(void);
+internal void            w32_wm_read_window_facts(W32_WM_Window *window);
 internal W32_WM_Window * w32_wm_window_alloc(void);
 internal void            w32_wm_window_release(W32_WM_Window *window);
 internal WM_Event *      w32_wm_push_event(WM_EventKind kind, W32_WM_Window *window);

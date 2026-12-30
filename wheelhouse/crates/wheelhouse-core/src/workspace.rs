@@ -19,7 +19,7 @@ use crate::{
         flag, Arrangement, ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, StoredArrangement,
         WorkspaceSlots,
     },
-    suggested_layout::{Content, RebindPolicy, ViewSpec},
+    suggested_layout::{Content, RebindPolicy, ViewSpec, PRIMARY_SLOT},
     target_resolution::{PortableResolution, SavedResolution, SavedResolutions},
     versioned::{Clock, CommitError, Versioned},
     workspace_layout::{LayoutPlan, Planner},
@@ -73,6 +73,10 @@ pub struct FinishedCrew {
     /// finished if that is later, by the wall clock; none while the crew
     /// hasn't finished.
     pub idle_since_ms: Option<u64>,
+    /// Its fleet gave it more than its own page to show, such as an agent's
+    /// session: kept once that has gone, as there was something to go back to.
+    #[serde(default)]
+    pub had_views: bool,
 }
 
 impl WorkspaceRecord {
@@ -135,6 +139,17 @@ impl WorkspaceRecord {
 
     pub fn subject(&self) -> Option<&EntityRef> {
         self.subject.get().entity.as_ref()
+    }
+
+    /// Whether it never had anything but its subject's own primary, which no
+    /// resolution is saved for, and has nothing of the user's.
+    pub fn holds_nothing(&self) -> bool {
+        let (slots, layouts) = (self.slots.get(), self.layouts.get());
+        let added = !slots.user.is_empty() || !slots.edits.is_empty() || slots.name.is_some() || slots.mood.is_some();
+        let arranged = layouts.chosen.is_some()
+            || !layouts.stashed.is_empty()
+            || self.arrangement.get().as_ref().is_some_and(|arrangement| arrangement.owned || !arrangement.soft.is_empty());
+        !self.finished.get().had_views && !added && !arranged && self.resolutions.get().by_slot.is_empty()
     }
 
     /// Whether the user's own slots include `key` (`u:<id>`).
@@ -204,6 +219,10 @@ impl WorkspaceRecord {
     /// whether anything changed.
     pub fn follow_baseline(&mut self, clock: &mut Clock, baseline: Option<Baseline>, planner: &Planner<'_>) -> bool {
         let mut changed = false;
+        let provides = |baseline: &Baseline| baseline.slots.iter().any(|slot| slot.key != PRIMARY_SLOT);
+        if self.slots.get().baseline.iter().chain(&baseline).any(provides) {
+            self.finished.follow(clock, |finished| finished.had_views = true);
+        }
         if let Some(baseline) = baseline {
             let hint_changed = self.slots.get().baseline.as_ref().is_some_and(|old| old.hint != baseline.hint);
             changed = self.slots.follow(clock, |slots| {

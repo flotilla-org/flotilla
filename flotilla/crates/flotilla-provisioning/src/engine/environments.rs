@@ -11,12 +11,12 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_schema::{Frozen, Identity, Kind, Ref, Text, Timestamp};
+use flotilla_schema::{read::EngineRead, Frozen, Identity, Kind, Ref, Text, Timestamp};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    reads::{indexed, keyed, ready_of, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    record_feed::{RecordFeed, EACH_CREW},
     Lifecycles, LiveKind,
 };
 use crate::stored::{
@@ -262,7 +262,7 @@ impl EngineEnvironments {
             power: flotilla_engine_store::plain::PlainLog::new(store.clone()),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE]),
+            feed: RecordFeed::new([<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE], EACH_CREW),
             observations: EnvironmentObservations::default(),
         }
     }
@@ -339,9 +339,32 @@ impl EnvironmentRecords for EngineEnvironments {
             .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 
+    fn ready(&self, name: &str, home: &str) -> Result<bool, String> {
+        self.reads
+            .read(|read| Ok(ready_of::<EnvironmentKind>(&read.in_place(), name, home)?))
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
     fn archived(&self, name: &str) -> Result<bool, String> {
         let identity = Identity { kind: <Resource<Environment> as Kind>::CODE, name: name.to_owned(), home: self.home().to_owned() };
         self.reads.read(|read| read.archived(&identity)).map_err(|error| format!("engine Environment/{name}'s archive: {error}"))
+    }
+
+    fn vessel_of(&self, name: &str) -> Result<Option<String>, String> {
+        let here = self.home();
+        self.reads
+            .read(|read| {
+                let mut found = None;
+                for held in read.in_place().named::<EnvironmentRequest>(name)? {
+                    let held = held?;
+                    if found.is_none() || held.home() == here {
+                        let holder = held.get(EnvironmentRequest::HOLDER)?;
+                        found = Some(holder.and_then(|holder| Holder::vessel_in(holder.as_str())).map(str::to_owned));
+                    }
+                }
+                Ok(found.flatten())
+            })
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String> {
@@ -349,7 +372,7 @@ impl EnvironmentRecords for EngineEnvironments {
         self.reads
             .read(|read| {
                 let mut found = None;
-                for candidate in read.views().named::<Resource<Environment>>(name).resolving(&local)? {
+                for candidate in read.views().named::<Resource<Environment>>(name)?.resolving(&local)? {
                     let view = view::<EnvironmentKind>(read, candidate)?;
                     let here = view.home == local;
                     if found.is_none() || here {
@@ -400,8 +423,8 @@ impl EnvironmentRecords for EngineEnvironments {
                 let mut records = Vec::new();
                 for home in &homes {
                     // The home's launch facts and powers in one scan each, joined here.
-                    let mut facts = Joined::<EnvironmentLaunchFacts>::at(read, home);
-                    let mut powers = Joined::<EnvironmentPower>::at(read, home);
+                    let mut facts = Joined::<EnvironmentLaunchFacts>::at(read, home)?;
+                    let mut powers = Joined::<EnvironmentPower>::at(read, home)?;
                     records.extend(scan::<EnvironmentKind, _>(read, home, Scan::Listing, |view| {
                         let launch = facts.take(&view.name)?.map(|found| facts_of(&found.value));
                         let power = powers.take(&view.name)?.and_then(|found| power_of(&found.value));
@@ -430,7 +453,7 @@ impl EnvironmentRecords for EngineEnvironments {
         let homes = (self.homes)();
         let builder_home = |build: &str| {
             self.reads
-                .read(|read| super::image_builds::builder_home(read, &homes, build))
+                .read(|read| Ok(super::image_builds::builder_home(&read.in_place(), &homes, build)?))
                 .map_err(|error| format!("find the builder of {build}: {error}"))?
                 .ok_or_else(|| format!("image build {build} is demanded at no home this one follows"))
         };

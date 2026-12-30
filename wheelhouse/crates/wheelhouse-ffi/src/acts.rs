@@ -341,13 +341,13 @@ pub struct WheelhouseTableLine {
     pub text: Text,
 }
 
-/// The table's first rows into lines, one each, as many as room lines hold, and how
-/// many rows it has in all: when that is more than room, one line fewer, so that the last
-/// can say how many more there are. Returns how many lines it wrote, valid until the next
-/// call on table. Read each frame it is shown: an idle one allocates nothing.
+/// The table's rows from first into lines, one each, as many as room lines hold, and how
+/// many rows it has in all. Returns how many lines it wrote, valid until the next call on
+/// table. Read each frame it is shown: an idle one allocates nothing.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_table_lines(
     table: *mut WheelhouseTable,
+    first: u64,
     lines: *mut WheelhouseTableLine,
     room: usize,
     total: *mut u64,
@@ -358,7 +358,7 @@ pub unsafe extern "C" fn wheelhouse_table_lines(
     };
     // SAFETY: the caller's contract.
     unsafe { total.write(t.table.total()) };
-    let read = if lines.is_null() { &[] } else { t.table.lines(room) };
+    let read = if lines.is_null() { &[] } else { t.table.lines(first..first.saturating_add(room as u64)) };
     for (at, line) in read.iter().enumerate() {
         let line = WheelhouseTableLine { address: Text::borrowed(&line.address), text: Text::borrowed(&line.text) };
         // SAFETY: lines has space for room.

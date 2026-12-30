@@ -29,6 +29,7 @@ use flotilla_protocol::{
 use flotilla_resources::unreadable;
 use flotilla_resources::{
     checkout_path::checkout_path,
+    default_branch_lookups::DefaultBranchLookups,
     definition_provenance::{MANIFEST_RECONCILER_ROOT_ANNOTATION, WHOLE_REPOSITORY_PROJECT_MANAGER},
     definitions::declares,
     discovered_checkouts::DiscoveredCheckouts,
@@ -36,7 +37,7 @@ use flotilla_resources::{
 use flotilla_resources::{
     normalize_project_spec, Clock, ConvoyEnsureSpec, ConvoyRepositorySpec, DeclarationRefusedCondition, Forge, InputMeta, Project,
     ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, Repository, RepositoryIdentity, RepositoryKey,
-    RepositorySpec, ResourceError, ResourceObject, WorkflowTemplateSpec, MANAGED_BY_LABEL,
+    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
 use flotilla_store::{
     apply_status_patch as apply_resource_status_patch, ensure_repository,
@@ -141,7 +142,6 @@ fn whole_repository_project_spec(repository_key: RepositoryKey, display_name: St
             subpaths: Vec::new(),
             default_branch: None,
         }],
-        dispatch_policy: None,
         image: None,
     })
 }
@@ -354,23 +354,6 @@ pub struct ProjectService<'a> {
 impl ProjectService<'_> {
     fn provisioning_namespace(&self) -> String {
         self.namespace.read().expect("provisioning namespace lock poisoned").clone()
-    }
-
-    pub async fn snapshot_project_repositories(
-        &self,
-        namespace: &str,
-        project_ref: &str,
-        selected: Option<&[RepositoryKey]>,
-    ) -> Result<Vec<ConvoyRepositorySpec>, String> {
-        snapshot_named_project_repositories(
-            &*self.kinds.projects,
-            &*self.kinds.repositories,
-            &*self.kinds.forges,
-            namespace,
-            project_ref,
-            selected,
-        )
-        .await
     }
 
     /// The clone Project `name` follows on this host, if recorded (#4798).
@@ -757,9 +740,6 @@ impl ProjectService<'_> {
                 .or_else(|| existing_project.as_ref().map(|project| project.spec.issue_source_bindings.clone()))
                 .unwrap_or_default(),
             repositories: members,
-            dispatch_policy: declaration
-                .dispatch_policy
-                .or_else(|| existing_project.as_ref().and_then(|project| project.spec.dispatch_policy.clone())),
             image: declaration.image,
         })?;
         let mut meta = existing_project
@@ -1774,29 +1754,53 @@ pub async fn repository_transport_url(
     }
 }
 
+/// Why a project's repositories cannot be snapshotted now.
+#[derive(Debug)]
+pub struct RepositoriesNotReady {
+    pub message: String,
+    pub lacks: Lack,
+}
+
+/// What a project's repositories lack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lack {
+    /// Only default branches this home is still looking up.
+    Lookups,
+    /// Something no lookup under way will bring.
+    Other,
+}
+
+impl From<String> for RepositoriesNotReady {
+    fn from(message: String) -> Self {
+        Self { message, lacks: Lack::Other }
+    }
+}
+
 pub async fn snapshot_named_project_repositories(
     projects: &dyn KindKeyed<Project>,
     repositories: &dyn KindQueried<Repository>,
     forges: &dyn KindQueried<Forge>,
+    lookups: &DefaultBranchLookups,
     namespace: &str,
     project_ref: &str,
     selected: Option<&[RepositoryKey]>,
-) -> Result<Vec<ConvoyRepositorySpec>, String> {
+) -> Result<Vec<ConvoyRepositorySpec>, RepositoriesNotReady> {
     let project = projects
         .get_read(namespace, project_ref)
         .await
         .map(|project| project.object)
         .map_err(|error| project_not_ready_error(namespace, project_ref, error))?;
-    snapshot_project_repositories_from_project(repositories, forges, namespace, &project, selected).await
+    snapshot_project_repositories_from_project(repositories, forges, lookups, namespace, &project, selected).await
 }
 
 pub async fn snapshot_project_repositories_from_project(
     repository_records: &dyn KindQueried<Repository>,
     forge_records: &dyn KindQueried<Forge>,
+    lookups: &DefaultBranchLookups,
     namespace: &str,
     project: &ResourceObject<Project>,
     selected: Option<&[RepositoryKey]>,
-) -> Result<Vec<ConvoyRepositorySpec>, String> {
+) -> Result<Vec<ConvoyRepositorySpec>, RepositoriesNotReady> {
     let project_ref = &project.metadata.name;
     let entries = project
         .spec
@@ -1833,6 +1837,8 @@ pub async fn snapshot_project_repositories_from_project(
     let unread_forges = forge_records.unreadable().await.map_err(|error| error.to_string())?;
     let unread_repositories = repository_records.unreadable().await.map_err(|error| error.to_string())?;
     let mut unresolved = Vec::new();
+    // The repositories whose lack of a default branch is said already.
+    let mut disagreeing = BTreeSet::new();
     let mut snapshots = BTreeMap::<RepositoryKey, (String, RepositorySpec, Option<String>, BTreeSet<String>)>::new();
     for entry in entries {
         match repositories.get(&entry.repo.to_string()) {
@@ -1873,7 +1879,8 @@ pub async fn snapshot_project_repositories_from_project(
                     observed_default_refs.into_iter().next()
                 } else {
                     if observed_default_refs.len() > 1 {
-                        unresolved.push(format!("repository {} has conflicting observed default branches", entry.repo));
+                        unresolved.push(format!("repository {url} has conflicting observed default branches"));
+                        disagreeing.insert(entry.repo.clone());
                     }
                     None
                 };
@@ -1881,7 +1888,8 @@ pub async fn snapshot_project_repositories_from_project(
                     .entry(entry.repo.clone())
                     .or_insert_with(|| (url, repository.spec.clone(), default_ref.clone(), BTreeSet::new()));
                 if snapshot.2 != default_ref {
-                    unresolved.push(format!("repository {} has conflicting project default branches", entry.repo));
+                    unresolved.push(format!("repository {} has conflicting project default branches", snapshot.0));
+                    disagreeing.insert(entry.repo.clone());
                 }
                 snapshot.3.extend(entry.all_subpaths());
             }
@@ -1891,13 +1899,28 @@ pub async fn snapshot_project_repositories_from_project(
             }
         }
     }
-    for (repo_ref, (_, _, default_ref, _)) in &snapshots {
-        if default_ref.is_none() {
-            unresolved.push(format!("repository {repo_ref} has no resolved default branch"));
+    let mut looking = Vec::new();
+    for (repo_ref, (url, _, default_ref, _)) in &snapshots {
+        if default_ref.is_some() || disagreeing.contains(repo_ref) {
+            continue;
+        }
+        let name = repo_ref.to_string();
+        // Each home looks up the repositories it holds, and only this home's lookups are known here.
+        let here = repository_sources
+            .iter()
+            .find(|source| source.object.metadata.name == name && matches!(source.provenance, ResourceProvenance::Local));
+        match here.map(|here| lookups.failure(&name, &here.object.metadata.resource_version)) {
+            Some(None) => looking.push(format!("the default branch of repository {url} is still being looked up")),
+            Some(Some(reason)) => unresolved.push(format!("the default branch of repository {url} could not be read: {reason}")),
+            None => unresolved.push(format!(
+                "the default branch of repository {url} is not known here: only other hosts hold the repository, and none has read it"
+            )),
         }
     }
-    if !unresolved.is_empty() {
-        return Err(format!("project {project_ref} is not ready: {}", unresolved.join("; ")));
+    if !unresolved.is_empty() || !looking.is_empty() {
+        let lacks = if unresolved.is_empty() { Lack::Lookups } else { Lack::Other };
+        unresolved.append(&mut looking);
+        return Err(RepositoriesNotReady { message: format!("project {project_ref} is not ready: {}", unresolved.join("; ")), lacks });
     }
 
     let workspace_slugs = flotilla_resources::repository_workspace_slugs(snapshots.iter().map(|(key, (_, spec, _, _))| (key, spec)));

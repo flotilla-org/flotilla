@@ -1,5 +1,6 @@
 use std::io::{Error, ErrorKind, Read, Write};
 
+use cleat_client::handshake::{refusal, ResponseHead, MAX_HEADER_BYTES, REMOTE_OUTPUT_CONTEXT};
 use cleat_protocol::provider::{
     DirtyState, TerminalCellWidth, TerminalCursorStyle, TerminalGeometry, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
 };
@@ -9,9 +10,9 @@ use http::{
 };
 use serde::{Deserialize, Serialize};
 
-const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const DAEMON_INSTANCE_HEADER: &str = "x-cleat-daemon-pid";
+/// Marks a connection from a newer process of the same daemon.
+pub(crate) const RELAY_HEADER: &str = "x-cleat-relay";
 /// The hosting epoch a holder believes a session is at. Mutating requests
 /// that carry it are refused when it is stale.
 pub(crate) const HOSTING_EPOCH_HEADER: &str = "x-cleat-hosting-epoch";
@@ -24,8 +25,9 @@ pub(crate) type HttpRequest = Request<Vec<u8>>;
 pub(crate) enum Route {
     Root,
     Health,
-    Drain,
-    TransferCheck,
+    Update,
+    Supersede,
+    HeldSessions,
     PacketConnect,
     Sessions,
     SessionCreate,
@@ -86,8 +88,9 @@ impl Route {
             | Route::SessionTransfer { id } => Some(id),
             Route::Root
             | Route::Health
-            | Route::TransferCheck
-            | Route::Drain
+            | Route::Update
+            | Route::Supersede
+            | Route::HeldSessions
             | Route::PacketConnect
             | Route::Sessions
             | Route::SessionCreate
@@ -123,20 +126,35 @@ impl Route {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
-#[derive(Debug, Serialize)]
-pub(crate) struct RedirectResponse {
-    pub error: String,
-    pub redirect: cleat_protocol::packet::SessionRedirect,
-    pub stale_holder: bool,
+/// `POST /update`: bring what older processes of this daemon still host here,
+/// and answer when each of their sessions has moved or failed to.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct UpdateRequest {
+    #[serde(default)]
+    pub drop_incompatible: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct UpdateReport {
+    pub moved: Vec<cleat_protocol::protocol::TransferResult>,
+    pub stayed: Vec<StayedSession>,
+    /// Problems importing the numbered layout, tried again next time.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StayedSession {
+    pub session_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct SessionTransferRequest {
     /// Runtime root of the target daemon.
     pub runtime_root: String,
-    /// Physical target daemon, `<name>@<generation>`.
     pub daemon: String,
+    /// Read only by the previous release, whose viewers could not all follow.
     #[serde(default)]
     pub drop_incompatible: bool,
     pub timeout_ms: u64,
@@ -399,25 +417,6 @@ pub(crate) struct SessionListResponse {
     pub sessions: Vec<cleat_protocol::protocol::InspectResult>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-pub(crate) struct PacketSubscribeRequest {
-    #[serde(default)]
-    pub recognizer_roles: bool,
-    /// Opt in to session-attributed ProgramStatusChanged activity events (protocol 14).
-    #[serde(default)]
-    pub program_status: bool,
-    /// Opt in to atomic render envelopes carrying original virtual declarations.
-    #[serde(default)]
-    pub virtual_placements: bool,
-    /// Opt in to several views per attachment (protocol 16).
-    #[serde(default)]
-    pub views: bool,
-    #[serde(default)]
-    pub selectors: Vec<String>,
-    #[serde(default)]
-    pub screen_activity_stable_ms: Option<u64>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct CreateSessionResponse {
     pub session: crate::runtime::SessionMetadata,
@@ -658,6 +657,11 @@ pub(crate) fn write_transfer_upgrade_request(writer: &mut impl Write) -> std::io
     )
 }
 
+/// Whether this request comes from a newer process of the same daemon.
+pub(crate) fn is_relayed(request: &HttpRequest) -> bool {
+    request.headers().contains_key(RELAY_HEADER)
+}
+
 /// The holder epoch a request states, if any. A malformed value is an error,
 /// never silently treated as absent.
 pub(crate) fn request_hosting_epoch(request: &HttpRequest) -> Result<Option<u64>, String> {
@@ -671,15 +675,6 @@ pub(crate) fn request_hosting_epoch(request: &HttpRequest) -> Result<Option<u64>
         .filter(|epoch| *epoch > 0)
         .map(Some)
         .ok_or_else(|| format!("invalid {HOSTING_EPOCH_HEADER} header"))
-}
-
-pub(crate) fn write_session_create_request(writer: &mut impl Write, body: &[u8], expected_daemon_pid: u32) -> std::io::Result<()> {
-    write!(
-        writer,
-        "POST /sessions HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{DAEMON_INSTANCE_HEADER}: {expected_daemon_pid}\r\n\r\n",
-        body.len()
-    )?;
-    writer.write_all(body)
 }
 
 pub(crate) fn write_attach_upgrade_request(writer: &mut impl Write, path: &str, body: &[u8]) -> std::io::Result<()> {
@@ -718,13 +713,54 @@ pub(crate) fn read_response(reader: &mut impl Read) -> std::io::Result<HttpRespo
     })
 }
 
+/// Pass a client's request on to another process of the same daemon.
+pub(crate) fn write_relayed_request(writer: &mut impl Write, request: &HttpRequest) -> std::io::Result<()> {
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method(), request.uri());
+    for (name, value) in request.headers() {
+        // The client was admitted at its own hop.
+        if name.as_str() != crate::output_admission::HEADER {
+            head.push_str(&format!("{name}: {}\r\n", value.to_str().map_err(Error::other)?));
+        }
+    }
+    let context = REMOTE_OUTPUT_CONTEXT;
+    head.push_str(&format!("{}: {context}\r\n{RELAY_HEADER}: 1\r\n\r\n", crate::output_admission::HEADER));
+    writer.write_all(head.as_bytes())?;
+    writer.write_all(request.body())
+}
+
+/// The response head as sent, with its blank line, and nothing after it: what
+/// follows belongs to the stream that an upgrade opened.
+pub(crate) fn read_raw_head(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() >= MAX_HEADER_BYTES {
+            return Err(Error::new(ErrorKind::InvalidData, "HTTP response headers exceeded maximum size"));
+        }
+        let mut byte = [0; 1];
+        if reader.read(&mut byte)? == 0 {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed"));
+        }
+        head.push(byte[0]);
+    }
+    Ok(head)
+}
+
+pub(crate) fn raw_status(head: &[u8]) -> std::io::Result<StatusCode> {
+    let code = head.split(|byte| *byte == b' ').nth(1).ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing HTTP response status"))?;
+    StatusCode::from_bytes(code).map_err(|err| Error::new(ErrorKind::InvalidData, err))
+}
+
+/// Whether a process answered that a newer one serves in its place. The
+/// previous release says so in words, and only to a request for a session.
+pub(crate) fn is_superseded(status: StatusCode, body: &[u8]) -> bool {
+    status == StatusCode::MISDIRECTED_REQUEST
+        || status == StatusCode::CONFLICT && String::from_utf8_lossy(body).contains(" is draining; create sessions on ")
+}
+
 pub(crate) fn upgrade_error(reader: &mut impl Read, status: StatusCode) -> String {
     let mut body = Vec::new();
     let _ = reader.take(65536).read_to_end(&mut body);
-    serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|value| value.get("error").and_then(serde_json::Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| format!("output upgrade rejected: {status}"))
+    refusal(status, &body)
 }
 
 pub(crate) fn read_response_head(reader: &mut impl Read) -> std::io::Result<HttpResponse> {
@@ -737,47 +773,15 @@ pub(crate) fn read_transfer_response_head(reader: &mut impl Read) -> std::io::Re
 }
 
 fn read_response_head_for(reader: &mut impl Read, requires_output_admission: bool) -> std::io::Result<HttpResponse> {
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        if let Some(header_end) = header_end_index(&bytes) {
-            break header_end;
-        }
-        if bytes.len() >= MAX_HEADER_BYTES {
-            return Err(Error::new(ErrorKind::InvalidData, "HTTP response headers exceeded maximum size"));
-        }
-        // Used for the attach upgrade handshake. Do not stage larger reads
-        // here: bytes after the header already belong to the upgraded frame
-        // stream and must stay unread for the attach relay.
-        let mut buf = [0; 1];
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            return Err(Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed"));
-        }
-        bytes.extend_from_slice(&buf[..n]);
-    };
-
-    let mut headers = [httparse::EMPTY_HEADER; 64];
-    let mut parsed = httparse::Response::new(&mut headers);
-    let status = parsed.parse(&bytes[..header_end + 4]).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
-    if status.is_partial() {
-        return Err(Error::new(ErrorKind::UnexpectedEof, "partial HTTP response headers"));
+    let invalid = |err: String| Error::new(ErrorKind::InvalidData, err);
+    let head = ResponseHead::parse(&read_raw_head(reader)?).map_err(invalid)?;
+    if requires_output_admission {
+        head.require_admission().map_err(invalid)?;
     }
-    let code = parsed.code.ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing HTTP response status"))?;
-    if code == 101
-        && requires_output_admission
-        && !parsed.headers.iter().any(|header| header.name.eq_ignore_ascii_case("x-cleat-output-admission") && header.value == b"1")
-    {
-        return Err(Error::new(ErrorKind::InvalidData, "daemon lacks output cycle admission; upgrade/restart the daemon"));
-    }
-    let output_warning = parsed
-        .headers
-        .iter()
-        .find(|header| header.name.eq_ignore_ascii_case("x-cleat-output-warning"))
-        .map(|header| String::from_utf8_lossy(header.value).chars().filter(|c| !c.is_control()).collect());
     Ok(HttpResponse {
-        status: StatusCode::from_u16(code).map_err(|err| Error::new(ErrorKind::InvalidData, err))?,
+        status: StatusCode::from_u16(head.status).map_err(|err| Error::new(ErrorKind::InvalidData, err))?,
         body: Vec::new(),
-        output_warning,
+        output_warning: head.output_warning,
     })
 }
 
@@ -786,8 +790,9 @@ pub(crate) fn route(request: &HttpRequest) -> Route {
     match (request.method(), path) {
         (&Method::GET, "/") => Route::Root,
         (&Method::GET, "/healthz") => Route::Health,
-        (&Method::POST, "/drain") => Route::Drain,
-        (&Method::POST, "/transfer-check") => Route::TransferCheck,
+        (&Method::POST, "/update") => Route::Update,
+        (&Method::POST, "/supersede") => Route::Supersede,
+        (&Method::POST, "/held-sessions") => Route::HeldSessions,
         (&Method::POST, "/connect") => Route::PacketConnect,
         (&Method::GET, "/sessions") => Route::Sessions,
         (&Method::POST, "/sessions") => Route::SessionCreate,

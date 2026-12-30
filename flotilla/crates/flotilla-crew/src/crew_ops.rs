@@ -84,7 +84,7 @@ fn awaiting_kind(
         (_, Some(_)) if flotilla_resources::outside_session(inbox).is_some() => Some(flotilla_resources::QUESTION_KIND),
         // A stalled crew's supervision is a stall, whatever it expects back.
         (_, Some(_)) => Some(flotilla_resources::STALL_KIND),
-        (IntentExpectation::Reply, None) => Some("reply"),
+        (IntentExpectation::Reply, None) => Some(flotilla_resources::REPLY_KIND),
         (IntentExpectation::Outcome { .. }, None) => Some("outcome"),
     }
 }
@@ -206,7 +206,7 @@ impl<'a> HandoffTarget<'a> {
         let repository_refs = task
             .repository_refs
             .clone()
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
         Ok(Self {
             role: &process.role,
             process,
@@ -291,7 +291,7 @@ fn handoff_crew_brief(
     let repository_refs = requirement
         .repository_refs
         .clone()
-        .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+        .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
     let members = members
         .iter()
         .map(|member| flotilla_agent::adapter::CrewBriefMember {
@@ -324,7 +324,7 @@ fn handoff_crew_brief(
 fn crew_brief_repo_roots(reads: &dyn LifecycleReads, convoy: &ConvoyRead, repository_refs: &[RepositoryKey]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for repository_ref in repository_refs {
-        let Some(checkout_ref) = convoy.launch.admission.adopted_checkout_refs.get(repository_ref) else {
+        let Some(checkout_ref) = convoy.launch.adopted_checkouts().get(repository_ref) else {
             continue;
         };
         let Some(path) = reads
@@ -921,6 +921,7 @@ impl CrewService {
                             .or_else(|| session.and_then(CrewSession::attention_reason)),
                     )
                     .maybe_attention(session.and_then(|session| session.attention(agent.as_ref())))
+                    .maybe_waiting_for(convoy.notes.waiting_for(&context.vessel, &process.role))
                     .maybe_adapter(crew.map(|crew| crew.adapter.clone()))
                     .maybe_model(crew.and_then(|crew| crew.model.clone()))
                     .maybe_stance(crew.map(|crew| crew.stance.clone()))
@@ -932,10 +933,12 @@ impl CrewService {
         members.extend(flotilla_agent::adapter::other_vessel_members(vessels, &context.vessel).into_iter().map(|member| {
             let vessel = member.vessel.clone().expect("another vessel's member names its vessel");
             let work = convoy.seat(&vessel, &member.role);
+            let waiting_for = convoy.notes.waiting_for(&vessel, &member.role);
             CrewListMember::builder()
                 .role(member.role)
                 .kind(if member.is_agent { "agent" } else { "tool" }.to_string())
                 .state(work.map_or(member.state, |work| format!("{:?}", work.phase).to_lowercase()))
+                .maybe_waiting_for(waiting_for)
                 .vessel(vessel)
                 .build()
         }));
@@ -995,7 +998,7 @@ impl CrewService {
                     forges = flotilla_store::forges_named(&*self.reads.forges, namespace, [reference.as_str(), named.as_str()])
                         .await
                         .map_err(|e| e.to_string())?;
-                    let subjects = change_request_subjects_from_claim(&reference, &convoy.launch.admission.repositories, &forges);
+                    let subjects = change_request_subjects_from_claim(&reference, convoy.launch.repositories(), &forges);
                     let [subject] = subjects.as_slice() else {
                         return Err("PR reference must name one change request in the convoy's repositories".into());
                     };
@@ -1845,7 +1848,11 @@ impl CrewService {
         source: &CrewSession,
     ) -> Result<HandoffAnchor, String> {
         let (pool, env) = match source.terminal() {
-            Some(terminal) => (terminal.launch.pool.clone(), terminal.launch.env.clone()),
+            Some(terminal) => {
+                let launch = &terminal.launch;
+                let start = self.lifecycle_reads.terminals(TerminalsOnly::LAUNCH)?.start(&launch.name, Some(&launch.home))?;
+                (launch.pool.clone(), start.ok_or_else(|| format!("terminal session {} is no longer held", launch.name))?.env)
+            }
             // A fed anchor runs in no pool: its vessel's placement names the one its terminals run in.
             None => (self.placed_pool(namespace, convoy, work).await?, Default::default()),
         };
@@ -2635,7 +2642,7 @@ impl CrewService {
             return Ok(Some(format!("its holder `{}` failed provisioning and cannot be revived", holder.name())));
         }
         let Some(Party::Seat { convoy, .. }) = &request.receiver else { return Ok(None) };
-        let ended = convoy_reads::get(self.lifecycle_reads.as_ref(), convoy)?.is_some_and(|convoy| convoy.is_over());
+        let ended = convoy_reads::is_over(self.lifecycle_reads.as_ref(), convoy)?.unwrap_or(false);
         Ok(ended.then(|| terminal_convoy_refusal(convoy, "is terminal")))
     }
 
@@ -3098,7 +3105,8 @@ impl CrewService {
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(error.to_string()),
         };
-        let policy = convoy.workflow().supervision.clone().or(project_policy).unwrap_or_else(|| {
+        let declared = convoy.workflow().supervision.clone().or(project_policy);
+        let policy = declared.map(flotilla_resources::SupervisionTarget::declared).unwrap_or_else(|| {
             vec![
                 flotilla_resources::SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
                 flotilla_resources::SupervisionTarget::ProjectCrew {

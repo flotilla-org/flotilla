@@ -18,6 +18,7 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::UnixStream,
 };
+use tracing::Instrument;
 
 use super::CallerAuth;
 use crate::server::caller::PeerCredential;
@@ -37,7 +38,8 @@ pub(in crate::server) async fn serve_sniffed(
     shutdown: impl Future<Output = ()> + Send,
 ) -> io::Result<()> {
     let policy = UnixConnectionPolicy::new(&stream, |peer| Caller::Custom(caller(PeerCredential::from_kernel(peer.uid, peer.pid))))?;
-    policy.serve_connection(Sniffed { first: Some(first_byte), stream: Tracked::new(stream) }, router, shutdown).await
+    let serving = policy.serve_connection(Sniffed { first: Some(first_byte), stream: Tracked::new(stream) }, router, shutdown);
+    serving.instrument(flotilla_schema::reads::operation("HTTP connection")).await
 }
 
 /// Replays the sniffed byte before the rest of the stream.
@@ -59,6 +61,15 @@ impl AsyncRead for Sniffed {
 impl AsyncWrite for Sniffed {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    // Without these, hyper copies each body into a buffer that its connection keeps.
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

@@ -6,55 +6,18 @@
 #[path = "support/served.rs"]
 mod served;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::time::Duration;
 
 use binnacle_core::{Action, Viewport};
 use binnacle_described::Schema;
 use binnacle_testkit::fake_tables::{FakeTable, Step};
+use rigging_alloc::allocations;
 use serde_json::json;
 use served::{convoy, convoys, crewed, hand, inbox_of, server, Host};
 use wheelhouse_tables_http::ServedLink;
 
-struct Counting;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.with(Cell::get) {
-            ALLOCATIONS.with(|n| n.set(n.get() + 1));
-        }
-        System.alloc(layout)
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        if COUNTING.with(Cell::get) {
-            ALLOCATIONS.with(|n| n.set(n.get() + 1));
-        }
-        System.realloc(ptr, layout, size)
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-/// The allocations `f` makes on this thread.
-fn allocations(f: impl FnOnce()) -> u64 {
-    ALLOCATIONS.with(|n| n.set(0));
-    COUNTING.with(|c| c.set(true));
-    f();
-    COUNTING.with(|c| c.set(false));
-    ALLOCATIONS.with(Cell::get)
-}
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 /// A frame as wheelhouse_table_frame draws it, handing nothing on.
 fn frame(host: &mut Host) {
@@ -125,7 +88,7 @@ fn list_frame(host: &mut Host) {
     host.table.settling();
     host.table.poll_selection(&mut host.grid);
     host.table.tab(&host.grid);
-    let _ = (host.table.acts().buttons.len(), host.table.lines(3).len(), host.table.total());
+    let _ = (host.table.acts().buttons.len(), host.table.lines(1..4).len(), host.table.total());
 }
 
 #[test]

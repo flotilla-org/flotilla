@@ -291,8 +291,7 @@ fn standing_holder(
     convoy: &ConvoyRecord,
     launch: &CrewLaunch,
 ) -> Result<bool, String> {
-    let declared = convoy.admission.ensure_admission.as_ref();
-    if !declared.is_some_and(|ensure| ensure.project_ref == convoy.project && ensure.role == launch.role()) {
+    if convoy.standing_role() != Some((convoy.project.as_str(), launch.role())) {
         return Ok(false);
     }
     let convoys = reads.convoys()?;
@@ -307,7 +306,7 @@ fn standing_holder(
         return Ok(false);
     }
     let mut crew = Vec::new();
-    for vessel in &convoy.admission.workflow_snapshot.vessels {
+    for vessel in &convoy.workflow().vessels {
         for member in &vessel.crew {
             crew.extend(seat_launches(reads, homes, &convoy.name, &convoy.home, &vessel.name, &member.role)?);
         }

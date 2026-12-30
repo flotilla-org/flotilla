@@ -67,7 +67,7 @@ read_only global UIShell_CmdInfo uishell_app_config_cmd_info_table[] =
   UISHELL_CMD("open_recent_project", "Open Recent Project", Briefcase, "Opens a recently used project file.", "project,recent", UISHELL_CMD_FLAG_UI, UISHELL_Q_RECENT),
   UISHELL_CMD("save_user", "Save User", Save, "Saves user data to a file.", "user,config", UISHELL_CMD_FLAG_UI, UISHELL_Q_FILE),
   UISHELL_CMD("save_project", "Save Project", Save, "Saves project data to a file.", "project,config", UISHELL_CMD_FLAG_UI, UISHELL_Q_FILE),
-  UISHELL_CMD("user_settings", "User Settings", Gear, "Opens user settings.", "settings", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
+  UISHELL_CMD("user_settings", "Settings", Gear, "Opens Wheelhouse's settings.", "settings", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD("project_settings", "Project Settings", Gear, "Opens project settings.", "settings", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD("add_flotilla_subscription", "Add Flotilla Subscription", Add, "Subscribes the Dashboard to a host's flotillad: its Tender publication (tender/<fingerprint>:flotilla/http/<fleet>/<home>), or \"default\" for Flotilla's own on this machine.", "dashboard,subscription,provider,flotilla,daemon,tender,publication", UISHELL_CMD_FLAG_UI, UISHELL_Q_STRING),
   UISHELL_CMD("connect", "Connect to Your Fleet", Machine, "Opens the page that connects this machine to a fleet: its Tender identity, the fleet's publication and how each stands.", "fleet,connect,flotilla,tender,publication,identity,subscription", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
@@ -205,58 +205,5 @@ uishell_app_reg_slot_from_query_reg_slot(UIShell_RegSlot slot)
 #undef UISHELL_Q_NONE
 #undef UISHELL_CMD_FLAG_TAB
 #undef UISHELL_CMD_FLAG_UI
-
-////////////////////////////////
-//~ rjf: App Default Bindings
-
-#define UISHELL_BIND(name, key, mods) {str8_lit_comp(name), {WM_Key_##key, mods}}
-
-read_only global UIShell_DefaultBinding uishell_app_config_default_binding_table[] =
-{
-  UISHELL_BIND("new_project", N, WM_Modifier_Accel|WM_Modifier_Shift),
-  UISHELL_BIND("open_project", O, WM_Modifier_Accel|WM_Modifier_Shift),
-  UISHELL_BIND("save_project", S, WM_Modifier_Accel|WM_Modifier_Shift),
-};
-
-read_only global UIShell_DefaultBinding uishell_app_file_default_binding_table[] =
-{
-  UISHELL_BIND("open", O, WM_Modifier_Accel),
-};
-
-read_only global UIShell_DefaultBinding uishell_app_viewer_default_binding_table[] =
-{
-  UISHELL_BIND("goto_line", G, WM_Modifier_Accel),
-  UISHELL_BIND("goto_address", G, WM_Modifier_Alt),
-  UISHELL_BIND("search", F, WM_Modifier_Accel),
-  UISHELL_BIND("search_backwards", R, WM_Modifier_Accel),
-  UISHELL_BIND("find_next", F3, 0),
-  UISHELL_BIND("find_prev", F3, WM_Modifier_Accel),
-  UISHELL_BIND("find_prev", F3, WM_Modifier_Shift),
-};
-
-#define UISHELL_CMD_PACK_BINDING_FUNCTIONS(prefix, table) \
-internal U64 \
-prefix##_binding_count(void) \
-{ \
-  return ArrayCount(table); \
-} \
-internal UIShell_DefaultBinding \
-prefix##_binding_from_index(U64 idx) \
-{ \
-  UIShell_DefaultBinding result = {0}; \
-  if(idx < ArrayCount(table)) \
-  { \
-    result = table[idx]; \
-  } \
-  return result; \
-}
-
-UISHELL_CMD_PACK_BINDING_FUNCTIONS(uishell_app_config_cmd_pack, uishell_app_config_default_binding_table)
-UISHELL_CMD_PACK_BINDING_FUNCTIONS(uishell_app_file_cmd_pack, uishell_app_file_default_binding_table)
-UISHELL_CMD_PACK_BINDING_FUNCTIONS(uishell_app_viewer_cmd_pack, uishell_app_viewer_default_binding_table)
-
-#undef UISHELL_CMD_PACK_BINDING_FUNCTIONS
-
-#undef UISHELL_BIND
 
 #endif // UISHELL_COMMANDS_H

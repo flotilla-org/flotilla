@@ -35,7 +35,7 @@ pub(super) struct DrydockAgentConnector {
 
 #[async_trait]
 impl AgentConnector for DrydockAgentConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let exposures = &self.exposures;
         let (connected, endpoint, mode) = if self.relayed().await? {
             // Each attempt is its own relayed connection.
@@ -45,14 +45,14 @@ impl AgentConnector for DrydockAgentConnector {
                         .api
                         .relay(&exposures.instance, &exposures.backing)
                         .await
-                        .map_err(|cause| std::io::Error::other(api_error(cause)))
+                        .map_err(|cause| std::io::Error::other(VesselError::from(cause)))
                 }) as _
             };
             let connected = self
                 .link
                 .connect_running(&mut open, &self.platform, self.timeout)
                 .await
-                .map_err(|cause| format!("agent through drydock relay: {cause}"))?;
+                .map_err(|cause| VesselError::from(cause).within("agent through drydock relay"))?;
             (connected, RELAY_MODE.to_string(), RELAY_MODE)
         } else {
             let (local, error) = exposures.inward("agent", wire::InwardTarget::Unix(exposures::unix(&self.socket))).await?;
@@ -61,9 +61,12 @@ impl AgentConnector for DrydockAgentConnector {
                 let local = local.clone();
                 Box::pin(async move { Ok(Box::new(tokio::net::UnixStream::connect(&local).await?) as ByteStream) }) as _
             };
-            let connected = self.link.connect_running(&mut open, &self.platform, self.timeout).await.map_err(|cause| match &error {
-                Some(error) => format!("agent through drydock: {cause}; exposure {:?}: {}", error.code, error.reason),
-                None => format!("agent through drydock: {cause}"),
+            let connected = self.link.connect_running(&mut open, &self.platform, self.timeout).await.map_err(|cause| {
+                let failure = VesselError::from(cause).within("agent through drydock");
+                match &error {
+                    Some(error) => failure.map(|cause| format!("{cause}; exposure {:?}: {}", error.code, error.reason)),
+                    None => failure,
+                }
             })?;
             (connected, local.display().to_string(), EXPOSURE_MODE)
         };
@@ -80,12 +83,12 @@ impl AgentConnector for DrydockAgentConnector {
 
 impl DrydockAgentConnector {
     /// Whether drydock's host carries this vessel's agent connection itself.
-    async fn relayed(&self) -> Result<bool, String> {
+    async fn relayed(&self) -> Result<bool, VesselError> {
         let exposures = &self.exposures;
         self.relayed
             .get_or_try_init(|| async {
-                let reach = exposures.api.reach_kind(&exposures.instance, &exposures.backing).await.map_err(api_error)?;
-                Ok::<_, String>(reach == wire::ReachKind::Relay)
+                let reach = exposures.api.reach_kind(&exposures.instance, &exposures.backing).await?;
+                Ok::<_, VesselError>(reach == wire::ReachKind::Relay)
             })
             .await
             .copied()

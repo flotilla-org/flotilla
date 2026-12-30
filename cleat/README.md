@@ -77,15 +77,15 @@ Proxy never starts a daemon. When the selected daemon is unreachable it exits
 non-zero with a one-line reason on stderr and writes nothing to stdout, which
 is the data channel.
 
-A provider host chooses its transport with `cleat_provider_open_transport`
-(daemon backend only):
+A provider host chooses its transport with `cleat_provider_open_transport`:
 
 - `CLEAT_TRANSPORT_UNIX_SOCKET` connects to a socket path, such as a forwarded
   socket. It reconnects with backoff, like the local runtime transport.
 - `CLEAT_TRANSPORT_COMMAND` runs an argv, such as `ssh host cleat proxy`, whose
-  stdio carries the packet stream. The command is the transport: when it exits,
-  the provider's sessions disconnect and it is not respawned. Its last stderr
-  line becomes the reported error.
+  stdio carries the packet stream. The command is the transport: when it fails,
+  the provider's sessions disconnect and it is not started again. One that ended
+  without an error, as an update of its daemon makes it, is. Its last stderr line
+  becomes the reported error.
 
 Both declare a remote output context. The admission warning goes to the
 provider's diagnostics rather than to stderr or rendered content.
@@ -93,7 +93,7 @@ provider's diagnostics rather than to stderr or rendered content.
 the transport is connected, the last error, and whether it is still retrying;
 `cleat_provider_transport_state_json` gives the same as JSON with the kind. Sessions over
 a remote transport report hosting as `remote:<kind>`. They cannot be created,
-ended or adopted, and transfer redirects are not followed.
+ended or adopted.
 
 **Routes.** Cleat chooses no route to a remote daemon. The client, or an
 orchestrator that knows the topology, arranges one (ssh, a jump host, an exec
@@ -116,6 +116,29 @@ or reach the socket controls the sessions behind it: for `ssh host cleat proxy`,
 SSH is the authentication, and the remote account's access is the boundary.
 Both transports are Unix only.
 
+### The client library
+
+`crates/cleat-client` is the client half of Cleat: connections, attachments and
+views, the directory, input and reconnecting. It builds without the daemon or a
+terminal engine, and for iOS and the browser.
+
+- `client::Client` is the logic. It takes and gives messages
+  (`cleat_protocol::message`) and the time, and does no I/O.
+- `wire::Wire` turns one connection's bytes into messages and back, for a
+  transport that hands over what arrives, such as a WebSocket.
+- `connection::Connection` runs a client over any blocking byte stream
+  (`transport::Open`), with a thread that reads.
+
+Its C interface is `crates/cleat-client/include/cleat_client.h`, which a program
+can link alone. `crates/cleat/include/cleat_host.h` includes it and adds, to the
+same handles, starting and ending sessions, running terminals in the program's
+own process, and moving sessions between the two; that needs `cleat` itself.
+
+Three programs prove it against a real daemon: `tools/test-client.sh` runs a C
+program that links the client alone, `tools/test-client-ios.sh` runs the same
+one in the iOS simulator (it needs a Mac with Xcode), and `buck2 test
+//cleat:client-web-chromium` a page.
+
 ## Terminal hyperlinks
 
 Render feeds carry frame-owned OSC 8 destinations, and packet attachment relays
@@ -124,43 +147,33 @@ for ownership, resource limits and the provider ABI / packet protocol rollout.
 
 ## Development
 
-Default builds use the Rust-only placeholder engine for development and testing. The plain workspace test suite exercises the placeholder engine. Prepare Ghostty and repeat the workspace tests with `--features ghostty-vt` to exercise the functional terminal paths.
-
-From `cleat/` in the flotilla-org tree, whose one Cargo workspace covers every project, scope the commands to cleat's packages:
+Buck2 builds and tests cleat, Ghostty included. From the tree's root:
 
 ```bash
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p cleat-protocol -p terminal-screen
-cargo build "${pkgs[@]}" --locked
-cargo fmt "${pkgs[@]}" --check
-cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
-cargo test "${pkgs[@]}" --locked
+buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"   # from the tree's root
+buck2 build //cleat:
+buck2/lint.py fmt
+buck2/lint.py clippy //cleat:
+buck2 test //cleat:
+buck2 run //cleat:cleat-bin-cleat -- --help
 ```
 
-## Functional Ghostty Build
+In PowerShell run the same targets with `.tools\bin\buck2.exe`.
 
-Use the repo-local helper to fetch the pinned Ghostty ref and build a local install prefix under `.tools/`. The Unix release installer, `tools/install.sh`, enables `ghostty-vt` and uses `jq` to locate the Cargo build output.
+`tools/cleat` runs this checkout's cleat, and `tools/install.sh` installs a release build into
+`~/.local/bin`.
 
-```bash
-./tools/prepare-ghostty-vt.sh
-```
+## Ghostty
 
-On **Linux** and **macOS**:
-```bash
-cargo build -p cleat --locked --features ghostty-vt
-cargo test -p cleat --locked --features ghostty-vt
-```
+`cleat/ghostty/BUCK` builds libghostty-vt with a pinned Zig from the Ghostty commit in
+[`tools/ghostty-toolchain.toml`](tools/ghostty-toolchain.toml) and links it statically (on Windows,
+`ghostty-vt.dll` goes beside the executable). The variants `//cleat:cleat--<variant>` without it use
+a Rust-only placeholder engine.
 
-On **Windows**:
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1
-$env:CLEAT_GHOSTTY_PREFIX = (Resolve-Path .tools\ghostty-install).Path
-cargo build -p cleat --locked --features ghostty-vt
-cargo test -p cleat --locked --features ghostty-vt
-```
-
-The helpers read pinned inputs from [`tools/ghostty-toolchain.toml`](tools/ghostty-toolchain.toml), verify or install Zig `0.16.0`, clone or refresh Ghostty into `.tools/ghostty-src`, and install the Ghostty VT headers and libraries into `.tools/ghostty-install`.
-
-The `ghostty-vt` build path defaults to the repo-local prefix at `.tools/ghostty-install`. You can still override it with `CLEAT_GHOSTTY_PREFIX`. Cleat prefers the static Ghostty VT library on Unix when present (`libghostty-vt.a`) and falls back to the shared library otherwise. On Windows, cleat links against `ghostty-vt.lib` and copies `ghostty-vt.dll` next to the built executable.
+[`tools/prepare-ghostty-vt.sh`](tools/prepare-ghostty-vt.sh) and
+[`tools/prepare-ghostty-vt.ps1`](tools/prepare-ghostty-vt.ps1) install the same source's headers,
+library and terminfo under `.tools/ghostty-install`, for a build that runs Cargo (coverage) or a
+program that links the library itself; `CLEAT_GHOSTTY_PREFIX` names another prefix.
 
 The Unix prepare step requires ncurses `tic` (and `infocmp` for the check) and
 also installs the compiled `xterm-ghostty` database and Ghostty LICENSE under `.tools/ghostty-install/share/terminfo/`, using the same
@@ -181,31 +194,31 @@ find .tools/ghostty-install -maxdepth 3 | sort
 | Status | Meaning |
 | --- | --- |
 | `0` | Deliberate detach or a clean session end. |
-| `75` (`EX_TEMPFAIL`) | The attachment ended while the session may still be live; a fresh connect could recover it. Resolve the current address before reconnecting. |
-| `1` | Refusal, initial connection failure, unknown session, or another error. |
+| `75` (`EX_TEMPFAIL`) | The attachment ended, or nothing answered at `--socket`, while the session may still be live; a fresh connect could recover it. Resolve the current address before reconnecting. |
+| `1` | Refusal, no daemon running here, unknown session, or another error. |
 
-Status 75 includes a lost `--socket` relay, a closed socket attachment channel
-(including handover), and a local attachment whose transfer redirect could not
-be followed. Diagnostics remain on stderr. The session program's exit status
-is not passed through.
+Status 75 means the session may still be running but this client can't reach it:
+its daemon is gone, a `--socket` channel closed or could not be opened (what
+forwards the socket may be restarting), or `cleat transfer` moved it to
+a daemon of another name, which the message gives. An update of the daemon is
+not such a case; the client connects again by itself. Diagnostics remain on
+stderr. The session program's exit status is not passed through.
 
-**Named daemons host sets of sessions.** Each physical daemon has a positive, monotonically increasing *generation*, stored at `<root>/<name>@<generation>/`. `<root>/<name>` aliases the current generation (a symlink on Unix, a text file on Windows). New sessions target the current generation; session-ID commands search the selected name’s generations and refuse ambiguous IDs. Use `--server name@N` to select one generation. Auto-start creates generation 1 initially, or advances after the current daemon dies; it never creates a successor to a live daemon. A live legacy directory stays in place; a dead legacy directory is adopted as generation 1. Retained sessions in dead generations remain recreatable: `attach` through the logical name adopts their recording into the current generation. Explicit generation addresses stay pinned and report a dead host instead of auto-starting it. Each session has a separate *hosting epoch*, initially 1.
+**Named daemons host sets of sessions.** A daemon has one name and one directory, `<root>/<name>/`, whatever process serves it. Its address is the `socket` there, which leads to the newest process. `cleat daemons`, `CLEAT_DAEMON` and every address Cleat gives out use the name alone. A daemon starts on first use of its name. A recorded session whose process is gone is listed with an error and stays recreatable: `attach` continues its recording. Each session also has a *hosting epoch*, initially 1, which every move advances.
 
-After installing a new fleet generation, run `cleat server drain --server NAME` once for each logical daemon on the host (`default` when omitted). It compares the running daemon's git SHA and packet protocol to the installed client. A matching build reports `nothing to drain`; otherwise it starts the installed executable in the next generation, waits up to a bounded health deadline (10 seconds plus an in-flight request), atomically publishes the alias, and asks the old generation to drain. `--json` reports `changed`, `installed`, `old`, `current`, and an optional `warning`, including build identities and the old generation's remaining session count. A startup or health failure leaves the alias unchanged. The installed client must have a known git SHA so an unknown revision cannot silently count as a matching build. Explicit generation targets are rejected; drain always operates on a logical name.
+**Updating a daemon.** After installing a new release, run `cleat server handover --server NAME` (`default` when omitted). If the running daemon is another build, by git SHA or packet protocol, this starts a process of the installed one. The new process takes over the daemon's address at once and then moves the sessions over, 16 at a time with 10 seconds each. Every program keeps running, its recording stays one file, and `cleat attach`, `cleat watch`, library clients and viewers on other machines connect to the same address again and carry on with the role they had. A command that asks for a session during the update is answered whether the session has moved yet or not. When its last session has left, the old process exits.
 
-A draining daemon refuses new session IDs, keeps existing sessions and attachments running, and exits after its last session ends, any transferred children have been reaped, and transfer redirects have expired. Recordings remain available for recreation; empty drained generation directories are removed. Session-ID commands through the logical name still find the old host, while `cleat launch` uses the new host. Across a packet protocol change, live old sessions require the matching old client until they exit; new sessions work with the installed client. Keep the previous binary available during the roll. No PTYs are moved.
+A session that can't move stays with its old process and is reached at the same address as before. The command lists it with the reason and exits 1; running it again tries again. The report also names viewers that were detached, which are only those of the older plain stream. `--json` gives `changed`, `installed`, `old`, `current`, `warning`, `moved` and `stayed`. `old` and `current` name the two processes by `pid` and build. An installed client without a known git SHA is refused, so that an unknown revision is never taken for a matching one. If the new process does not start within 10 seconds, the old one goes on serving.
 
-For a live legacy host, its directory remains at `<root>/<name>/` and the alias is published at `<root>/.<name>.current` instead; `--server name@legacy` addresses that host directly. Older binaries that do not understand drain are left serving with a warning and a successful exit: new clients still launch sessions on the successor. `cleat version --daemon` compares the installed and selected daemon builds; `cleat daemons` shows every discovered generation's build identity and `serving`/`draining` state. Drain fails if the selected current daemon cannot be reached; ordinary auto-start remains responsible for starting an absent or dead daemon.
+If the new process dies during the update, the sessions it had taken over end with it, as in any crash of a daemon, and are listed as recreatable. The others keep running in the old process. The next command or viewer that finds nothing at the address starts another process, which finishes the update.
 
-Repeat `cleat server drain` to recover an interrupted roll. Retirement intent is saved before alias publication: if the old daemon's drain request fails, the next invocation retries it before comparing builds, without allocating another successor just for recovery. The published successor is never terminated as error cleanup. Before publication, startup, health, or build failures leave the alias unchanged. Empty unpublished reservations are reclaimed immediately when safe, or on a later drain after their daemon exits. Live hosts and all retained session directories (including recordings from explicit `--server name@N` use) are preserved. A durable high-water mark prevents reclaimed generation numbers from being reused, and reclamation tombstones fence delayed daemon startups. Recovery metadata and lifetime locks live beside generation directories; leave those files in place. Lock files and reclamation tombstones are intentionally retained permanently: deleting a lock file could split ownership with a delayed startup. Reclamation tracks reservations made by this version; untracked directories from older versions are left intact.
+On Windows sessions don't move between processes: they are all reported as having stayed, and the old process exits after the last one ends.
 
-**Handover upgrades live sessions (Unix).** After installing a fleet generation, run `cleat server handover --server NAME` (`default` when omitted). Like drain, it starts and health-checks the installed binary in the next generation; matching git SHA and protocol report `nothing to hand over`. Before publishing the alias it asks the successor for its protocol range and checks every live session's attachments on the source. Incompatible clients are listed and block the whole operation unless `--drop-incompatible` is supplied. Legacy stream attachments cannot follow redirects. A source without the handover preflight endpoint is refused before publication; use drain for older daemons, whose draining lifecycle also lacks the required child-status forwarding guarantee.
+Once a program's daemon process has been replaced, its exit status is read from the kernel, which Linux offers from 6.15 on. On an older kernel, on macOS, or where PID 1 does not reap orphans, the recording says the status is unknown.
 
-After publication, handover marks the old generation draining and snapshots its live sessions in the same daemon request, preventing newly created sessions from escaping the batch. It then uses the regular transfer exchange, with up to 16 transfers in flight and a per-session `--timeout` (default `10s`). Each moved session keeps its process and continuous recording, advances its hosting epoch, and redirects attached CLI and library clients. Each refusal leaves that session on the old generation; other transfers continue. The summary lists both generations, moved sessions, sessions that stayed with reasons, and dropped clients. `--json` adds `moved` and `stayed` arrays to the drain report; each moved entry includes its epoch, dropped clients, and any post-commit warning. Any session that stayed makes the command exit 1, including with JSON output. Successful moves are never rolled back. Attachments arriving after preflight are checked again by each transfer and may cause that session to stay.
+**The first update from a release with `<name>@N` directories** also brings those into `<root>/<name>/`: every session moves, and the recordings of dead processes are gathered in its `sessions/`. Where two of them have the same ID the newest keeps it and the others become `<id>.earlier-1` and so on. This is one-way. See [ADR 0010](docs/adr/0010-one-daemon-one-root.md).
 
-The old generation remains visible as `draining` in `cleat daemons`, serves redirects for 30 seconds, and stays alive until its remaining sessions and child-status forwarders finish. It forwards transferred children's exit statuses to their new host. If the old daemon is killed, the adopter observes child termination where the platform allows and records **status unknown** when no exit status is available. A second handover sees the installed current generation and does nothing, including after partial success; retry sessions that stayed explicitly with `cleat transfer ID --to NAME`. Reserved generations from failed preflight attempts follow drain's recovery and reclamation policy. Repeating handover also retries pending retirement before its matching-build check; sessions are still retried explicitly with transfer.
-
-**Transfer moves a live session between daemons (Unix).** `cleat transfer ID --to NAME` hands the session's PTY, child process, and recording to another daemon on the same runtime root without interrupting it: the program keeps running, its screen is carried over, and the recording stays one file with a `transferred` marker. The session directory moves into the target's generation and the session's *hosting epoch* (`cleat inspect`) advances by one. Attached clients follow: `cleat attach` and `cleat watch` reconnect to the new daemon once and show a one-line notice, and library clients reopen their channel with the role they held. Session-ID commands find the session on its new daemon; the old daemon answers requests for it with a redirect for 30 seconds. If the target is unreachable, refuses the session, or is not ready within `--timeout` (10 seconds by default), nothing moves. A transfer that would strand attached clients on a daemon speaking an incompatible packet protocol is refused with a list of those clients unless `--drop-incompatible` is given. Holders can state the epoch they expect with `--hosting-epoch N`; mutating commands against a different epoch are refused as stale.
+**Transfer moves a live session to a daemon of another name (Unix).** `cleat transfer ID --to NAME` hands over the session's PTY, child process and recording without interrupting the program: its screen is carried over, and the recording stays one file with a `transferred` marker. The session's directory moves too. Session-ID commands find it on its new daemon. Its attached viewers end with a message that names the new daemon, and the result lists them. If the target is unreachable, refuses the session, or is not ready within `--timeout` (10 seconds by default), nothing moves. Holders can state the epoch they expect with `--hosting-epoch N`; mutating commands against a different epoch are refused as stale.
 
 A daemon is the process boundary for one named session set. The default daemon is named `default`; pass `--server NAME` to address a different daemon. Without `--server`, commands target the ambient daemon named by `$CLEAT_DAEMON` when running inside a session, and `default` otherwise. An explicit `--server` always wins. A session address is therefore `(daemon, id)`, with an unqualified ID meaning "this ID in the selected daemon."
 
@@ -221,7 +234,7 @@ A daemon is the process boundary for one named session set. The default daemon i
 - `--cmd CMD`: a command line run by that shell as `$SHELL -lc CMD` (`cmd.exe /D /C CMD` on Windows), so login profiles apply and may change the environment, including `PATH`.
 - `cleat launch [ID] [OPTIONS] -- PROGRAM [ARG]...`: an argv executed directly, with no shell and no profile. Each argument arrives unchanged. `PROGRAM` without a path separator is searched on the `PATH` of the session's own environment (after `--env-clear` and `--env`), not the daemon's; a program that is not found fails the launch. On Windows the arguments are quoted for the program's argv parser and a bare name gains `.exe`; one not found on that `PATH` also fails the launch (run batch files as `cmd /D /C file.cmd`). Only a child environment without `PATH` leaves the search to CreateProcessW. `--cmd` and an argv are mutually exclusive.
 
-The HTTP create request (`POST /sessions`, a `SessionMetadata` body) carries the argv as `"argv": ["PROGRAM", "ARG", ...]` alongside `"cmd": null`; `list`/`inspect` JSON reports it in the same field, which is absent for shell sessions. Provider hosts set `cleat_session_desc.argv`/`argc` (ABI 12).
+The HTTP create request (`POST /sessions`, a `SessionMetadata` body) carries the argv as `"argv": ["PROGRAM", "ARG", ...]` alongside `"cmd": null`; `list`/`inspect` JSON reports it in the same field, which is absent for shell sessions. Provider hosts set `cleat_session_desc.argv`/`argc`.
 
 **Screen queries.** `cleat inspect ID --screen` exposes the region tree as JSON (`--json` is optional); add `--select 'region:has(cursor):last-match'` to return matching nodes with cell coordinates and named regex captures. `--text-only` prints physical rows. `cleat wait ID --select SEL` waits until the current screen matches, alongside the existing OR conditions. Selector syntax is stable for version 1; waits are advisory. See [screen queries and the shared CLI/HTTP schema](docs/screen-queries.md).
 
@@ -240,17 +253,18 @@ Every daemon exports its coordinates into each session child, following the same
 - `$CLEAT_RUNTIME_DIR` — the daemon's state root, including private roots
 - `$CLEAT_DAEMON` — the daemon name used for ambient command targeting
 - `$CLEAT_SESSION` — the current session ID
-- `$CLEAT_OUTPUT_DAEMON` — the physical daemon generation used for output-cycle admission
 
-This makes bare commands inside a session use that session's daemon and state root. `cleat daemons` discovers daemon directories at the ambient root and the well-known XDG/platform roots. Discovery is intentionally best-effort, not exhaustive: private roots that are not ambient can remain undiscoverable, and each daemon's own Directory remains authoritative for its sessions. Use `cleat daemons --json` for structured `{name, runtime_root, generation, alive, drain_state, build}` entries. `generation` is null for legacy hosts, and `drain_state` is `serving` or `draining`. Build identity is retained for dead generations.
+This makes bare commands inside a session use that session's daemon and state root. `cleat daemons` discovers daemon directories at the ambient root and the well-known XDG/platform roots. Discovery is intentionally best-effort, not exhaustive: private roots that are not ambient can remain undiscoverable, and each daemon's own Directory remains authoritative for its sessions. Use `cleat daemons --json` for structured `{name, runtime_root, alive, drain_state, build}` entries. Build identity is retained for a daemon that no longer runs.
 
 Runtime layout v2 is daemon-scoped:
 
 ```text
 <state-root>/
   <daemon-name>/
-    socket
+    socket         # leads to the newest process
+    s.<pid>        # one for each process
     daemon.pid
+    termination.jsonl
     sessions/
       <session-id>/
         session.cast
@@ -267,14 +281,14 @@ Runtime layout v2 is daemon-scoped:
 
 **Unix termination.** `cleat kill <id>` (HTTP `DELETE /sessions/{id}`) sends TERM to the session tree, then KILL to surviving processes after a two-second grace period. The CLI waits for session exit and preserves the session metadata and recording as on normal exit (`--purge` explicitly removes them). DELETE acknowledges the request with 204 before the grace period ends; other sessions remain serviceable. Tree signals include the leader group, the foreground job-control group, and discoverable descendants, including children that called `setsid`. Cleanup snapshots identities of descendants and members of the leader and foreground groups, retains them across leader exit, and includes descendants born during grace. Escalation validates process birth stamps and signals individual processes, never a retained group ID that could have been recycled. Discovery is best-effort: children already reparented before the initial snapshot are recoverable only if they remain in one of those groups. `cleat signal <id> TERM` (or `cleat signal <id> TERM --target tree`) delivers exactly the requested signal without escalation. Interactive shells such as sh/zsh can ignore TERM and remain running; use `kill` to terminate them.
 
-**Termination diagnostics (Unix).** Each daemon generation appends to
-`<root>/<name>@<generation>/termination.jsonl`, independently of session recordings.
+**Termination diagnostics (Unix).** Each daemon appends to
+`<root>/<name>/termination.jsonl`, independently of session recordings.
 Every DELETE grace deadline emits a `termination_escalation` JSON object with
 `unix_ms` (UTC epoch milliseconds), `session_id`, `signal: "KILL"`, `delivered`
 (PIDs for which the KILL syscall succeeded), and `errors` (non-ESRCH failures).
 An empty `delivered` array means no successful deliveries, not a missing event;
 syscall success does not prove process exit. The log survives actor retirement,
-recording pause, and daemon exit. It is retained with the daemon generation and
+recording pause, and daemon exit. It is retained with the daemon and
 has no automatic rotation. A separate writer syncs each line to disk; servicing
 never waits for disk I/O. Orderly shutdown drains the queue. Abrupt daemon death
 can lose queued events, and storage failures can prevent persistence. Startup

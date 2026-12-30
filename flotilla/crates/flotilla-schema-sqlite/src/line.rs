@@ -25,11 +25,15 @@ use std::{
 
 use flotilla_schema::{
     engine::{
-        replay_logs, save_snapshot, snapshot_documents, start_logs, EngineState, EntryLog, LogWrite, PageLimit, Saved, ScratchState,
+        replay_logs, save_snapshot, snapshot_documents, start_logs, EngineState, Entry, EntryLog, LogWrite, PageLimit, Saved, ScratchState,
         SnapshotPart, Started,
     },
-    reads, Hash, KindCode, KindRegistry, Timestamp,
+    reads,
+    reads::operation,
+    Hash, KindCode, KindRegistry, Timestamp,
 };
+
+use rigging_alloc::held::{self, table, Claim, Figure, HeapBytes, Holds, Parts};
 
 use crate::{
     engine_state::MemoryState,
@@ -37,7 +41,7 @@ use crate::{
     handle::{Hold, HoldTimer, Waiting},
     record::Carriers,
     stream::{AppliedListeners, Commits, Committed, Heards, Positions, Watermark, Watermarks},
-    LogOptions, SqliteLog,
+    SharedOptions, SqliteLog,
 };
 
 /// How a store keeps its log's snapshots and bounds its reads.
@@ -49,7 +53,7 @@ pub struct StoreOptions {
     pub keep: usize,
     /// Bytes one page of entries may hold; see [`crate::MAX_CHANGES_PAGE_BYTES`].
     pub change_page_bytes: usize,
-    pub log: LogOptions,
+    pub log: SharedOptions,
 }
 
 impl Default for StoreOptions {
@@ -58,7 +62,7 @@ impl Default for StoreOptions {
             snapshot_every: 16 * 1024 * 1024,
             keep: 2,
             change_page_bytes: crate::MAX_CHANGES_PAGE_BYTES,
-            log: LogOptions::default(),
+            log: SharedOptions::default(),
         }
     }
 }
@@ -148,7 +152,9 @@ type WaitingDocument = (u64, Arc<[u8]>);
 
 pub(crate) struct Inner {
     pub home: String,
-    pub kinds: KindRegistry,
+    /// Shared with the readers over the store, and claimed here.
+    pub kinds: Arc<KindRegistry>,
+    _kinds_held: Claim,
     pub log: Arc<SqliteLog>,
     pub options: StoreOptions,
     path: PathBuf,
@@ -211,6 +217,21 @@ pub(crate) fn now() -> Timestamp {
     Timestamp(i64::try_from(since.as_micros()).unwrap_or(i64::MAX))
 }
 
+/// The change that last wrote each of `home`'s records whose snapshot did not say which, from the
+/// record's newest entry: later writes for the same reason join it by that number.
+fn own_causes(log: &SqliteLog, home: &str, state: &MemoryState) -> Vec<(KindCode, String, u64)> {
+    let mut causes = Vec::new();
+    for (kind, name, position) in state.causes_unknown() {
+        match log.entry(home, position).map(|logged| logged.map(|logged| logged.entry)) {
+            Ok(Some(Entry::Event(event))) if event.kind == kind && *event.name == *name => causes.push((kind, event.name, event.change)),
+            Ok(_) => {}
+            // The state holds without it, so the store still starts.
+            Err(error) => tracing::warn!(%home, position, %error, "the change that wrote a record cannot be read: none joins it"),
+        }
+    }
+    causes
+}
+
 impl Core {
     /// Opens the log at `path` and builds the state it holds: each log from its newest usable
     /// snapshot and the entries after it. A log that cannot be rebuilt refuses to open.
@@ -248,6 +269,7 @@ impl Core {
             }
             started.push(start);
         }
+        state.know_causes(home, own_causes(&log, home, &state));
         state.settle();
         for change in changes {
             state.note_change(Arc::new(change));
@@ -264,9 +286,11 @@ impl Core {
             watermarks.insert(info.name, mark);
         }
         let positions = state.log_names().map(|name| (name.to_string(), state.through(name))).collect();
+        let kinds_held = Figure::new(DESCRIPTIONS).claim(kinds.heap_bytes(), 0);
         let inner = Inner {
             home: home.to_owned(),
-            kinds,
+            kinds: Arc::new(kinds),
+            _kinds_held: kinds_held,
             log,
             options,
             path: path.to_owned(),
@@ -288,7 +312,9 @@ impl Core {
             copies: AtomicU64::new(0),
             kept,
         };
-        Ok(Arc::new(Core { inner: Arc::new(inner), taking: Mutex::default() }))
+        let inner = Arc::new(inner);
+        held::register(&inner);
+        Ok(Arc::new(Core { inner, taking: Mutex::default() }))
     }
 
     /// Takes the turn to write, waiting for whoever has it.
@@ -393,7 +419,7 @@ impl Core {
             let core = Arc::clone(&self.inner);
             let taken = std::thread::Builder::new().name("engine-snapshot".into()).spawn(move || {
                 let every = core.options.snapshot_every;
-                if let Err(error) = core.snapshot(|bytes| bytes >= every) {
+                if let Err(error) = operation("engine snapshot").in_scope(|| core.snapshot(|bytes| bytes >= every)) {
                     tracing::error!(%error, "an engine snapshot was not kept: the last one stays");
                 }
                 core.snapshots.running.store(false, Ordering::SeqCst);
@@ -406,6 +432,19 @@ impl Core {
                 }
             }
         }
+    }
+}
+
+/// The part that holds what is known of the kinds, whatever is stored of them.
+pub(crate) const DESCRIPTIONS: &str = "kind descriptions";
+
+impl Holds for Inner {
+    fn held(&self, parts: &mut Parts) {
+        Holds::held(&self.published(), parts);
+        let documents = lock(&self.documents);
+        let bytes = table::<(Hash, WaitingDocument)>(documents.capacity());
+        let waiting: usize = documents.values().map(|(_, bytes)| 2 * size_of::<usize>() + bytes.len()).sum();
+        parts.add("documents being written", bytes + waiting, documents.len());
     }
 }
 
@@ -505,7 +544,7 @@ impl Inner {
             let logs = state.log_names().map(|log| (log.to_string(), counted.get(&**log).copied().unwrap_or(0)));
             logs.filter(|(_, bytes)| due(*bytes)).collect()
         };
-        let kinds = self.kinds.clone();
+        let kinds = Arc::clone(&self.kinds);
         let scratch: Box<ScratchState> = Box::new(move || Box::new(MemoryState::new(&kinds)) as Box<dyn EngineState>);
         let mut taken = Vec::new();
         for (log, bytes) in logs {

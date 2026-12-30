@@ -3,6 +3,11 @@
 // Remove when async_trait or Clippy stops producing this warning.
 #![allow(clippy::double_must_use)]
 
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 pub mod access_delivery;
 pub mod account_access;
 pub mod account_usage;
@@ -63,6 +68,7 @@ pub use dispatch_weights::{
     convoy_features, AtLimit, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, FeatureRow, FeatureSource,
     HarnessWeights, Weight,
 };
+pub mod default_branch_lookups;
 pub mod discovered_checkouts;
 pub use digest::{digest_bucket, DIGEST_FANOUT};
 pub mod clone_records;
@@ -224,10 +230,10 @@ pub use manifest_root::{
 };
 pub use message::{
     message_record_name, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec, MessageStatus,
-    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, STALL_KIND,
+    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, REPLY_KIND, STALL_KIND,
 };
 pub use message_inbox::{
-    convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
+    charter_person, convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
     parse_crew_role_address, parse_topic_address, qualify_message_address, validate_message_address, MessageAddressContext,
     ROLE_ADDRESS_ANNOTATION,
 };
@@ -236,10 +242,9 @@ pub use platform::Platform;
 pub use prepared_snapshot::{content_hash, is_prepared_snapshot, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_KIND};
 pub use project::{
     normalize_issue_source, normalize_project_spec, resolve_project_issue_sources_from_inventory, DeclarationRefusedCondition,
-    DispatchLane, DispatchMission, DispatchPolicy, DispatchQueueAttention, DispatchQueueEntry, IssueFieldValue, IssueFilter, IssueSource,
-    IssueSourceBindingSpec, IssueSourceResolution, IssueSourceUnavailable, OperationalEntriesCondition, Project, ProjectRepositoryRole,
-    ProjectRepositorySpec, ProjectSpec, ProjectStatus, ProjectStatusPatch, ResolvedIssueSourceBinding,
-    DEFAULT_DISPATCH_QUEUE_STALE_AFTER_SECONDS,
+    IssueFieldValue, IssueFilter, IssueSource, IssueSourceBindingSpec, IssueSourceResolution, IssueSourceUnavailable,
+    OperationalEntriesCondition, Project, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatus, ProjectStatusPatch,
+    ResolvedIssueSourceBinding,
 };
 pub use provisioning_identity::{
     canonicalize_repo_url, clone_key, descriptive_repo_slug, forge_clone_key, forge_repo_key, kebab_slug, remote_host, repo_key,

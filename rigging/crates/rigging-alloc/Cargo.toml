@@ -1,0 +1,25 @@
+[package]
+name = "rigging-alloc"
+version = "0.1.0"
+publish = false
+description = "A global allocator that counts what each thread allocates and frees"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[features]
+# `HeapBytes` of its times, which hold nothing.
+chrono = ["dep:chrono"]
+# `HeapBytes` of a JSON value.
+serde_json = ["dep:serde_json"]
+
+[dependencies]
+chrono = {workspace = true, optional = true}
+serde_json = {workspace = true, optional = true}
+rigging-alloc-derive = {workspace = true}
+
+[target.'cfg(unix)'.dependencies]
+libc = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

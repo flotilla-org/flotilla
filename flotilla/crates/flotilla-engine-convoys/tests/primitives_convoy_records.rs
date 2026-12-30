@@ -22,7 +22,7 @@ use flotilla_resources::{
     address::{stored_change_request_address, subject_for},
     convoy::{admission::AdmissionDocument, engine::seat_address},
     convoy_reads::ConvoyRead,
-    convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, Ending, SeatRecord, SeatStall},
+    convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, Ending, ListedConvoy, ListedRecord, SeatRecord, SeatStall},
     workflow_template::single_agent_workflow_spec,
     ConvoyPhase, SubjectDiscoverySource, WorkflowSnapshot,
 };
@@ -33,7 +33,7 @@ use flotilla_state_machines::{
         awaiting_reply::{Awaited, AwaitingReplySpec, ProposedDisposition, StallReason},
         convoy::{
             Abandon, AbandonCause, AddSeat, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyRequest, FailSeat, Link, LinkSource,
-            Priority, PromiseId, PromiseSource, Reassign, Seat, SeatName,
+            Priority, PromiseId, PromiseSource, Reassign, Rename, Seat, SeatName, Unlink,
         },
         message::MessageRef,
     },
@@ -66,7 +66,7 @@ fn document() -> AdmissionDocument {
         role: "fixer".into(),
         ensure_admission: None,
         naming: None,
-        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "robert".into() },
+        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
         continuation: None,
         inputs: BTreeMap::new(),
         repositories: Vec::new(),
@@ -86,13 +86,14 @@ fn document() -> AdmissionDocument {
 fn request() -> ConvoyRequest {
     let bytes = document().encode().expect("encode");
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
-        workflow_ref: "single".into(),
-        admission: Frozen::new(AdmissionBytes::new(bytes)).expect("freeze"),
+        workflow_ref: Some("single".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(bytes)).expect("freeze")),
         project: project(),
         promises: [(
             PromiseId(0),
@@ -116,7 +117,7 @@ fn request() -> ConvoyRequest {
             supervised_by: project().child(flotilla_address::Kind::Role, "operator").expect("operator"),
         }],
         priority: Priority(1),
-        kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger"]).expect("freeze"),
+        kinds: Some(Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger"]).expect("freeze")),
         features: Default::default(),
     }
 }
@@ -149,8 +150,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
 
     settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
-    assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_str()), ("fix-it", "fleet", "single"));
-    assert_eq!(record.admission, Arc::new(document()));
+    assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_deref()), ("fix-it", "fleet", Some("single")));
+    assert_eq!(record.admission.as_deref(), Some(&document()));
     assert_eq!(record.admitted_at, time(1));
     assert_eq!(record.ended, None);
     assert_eq!(record.seats["work"]["coder"], SeatRecord::default());
@@ -181,7 +182,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     convoys
         .apply(
             "fix-it",
-            Link { subject: change.clone(), source: LinkSource::Claim, by: by.clone(), authority: Ref::new("granted") },
+            Link { subject: change.clone(), source: LinkSource::Claim, by: Some(by.clone()), authority: Ref::new("granted") },
             Timestamp(3_000_000),
         )
         .expect("linked");
@@ -192,7 +193,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     convoys
         .apply(
             "fix-it",
-            Link { subject: second, source: LinkSource::Claim, by: by.clone(), authority: Ref::new("granted") },
+            Link { subject: second, source: LinkSource::Claim, by: Some(by.clone()), authority: Ref::new("granted") },
             Timestamp(3_500_000),
         )
         .expect("linked");
@@ -206,7 +207,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     convoys
         .apply(
             "fix-it",
-            Abandon { by, cause: AbandonCause::Failed, reason: "coder failed".into(), authority: Ref::new("granted") },
+            Abandon { by: Some(by), cause: AbandonCause::Failed, reason: "coder failed".into(), authority: Ref::new("granted") },
             Timestamp(5_000_000),
         )
         .expect("abandoned");
@@ -261,7 +262,7 @@ async fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
         branches: Vec::new(),
         role: String::new(),
         launch_of: "broken".into(),
-        admission: Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze"),
+        admission: Some(Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze")),
         ..request()
     };
     let reserved = convoys.reserve("broken", Timestamp(2_000_000)).expect("reserved");
@@ -330,7 +331,7 @@ fn admitted(convoys: &Convoys) -> String {
 /// Ends `launch` as failed at two seconds and retires it at three; the version of its end.
 fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
     let abandon = Abandon {
-        by: SeatName::new("coder", ""),
+        by: Some(SeatName::new("coder", "")),
         cause: AbandonCause::Failed,
         reason: "coder failed".into(),
         authority: Ref::new("granted"),
@@ -340,11 +341,10 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
     ended
 }
 
-// Behaviour: a launch's admission document is decoded once for every reader while the launch is open.
-// Once it has retired no read of it keeps the document, the search for a role's newest launch, which
-// reads every launch's, among them.
+// Behaviour: a launch's admission document is read when it is asked for and kept by no one, open or
+// retired, by name or through the search for a role's newest launch.
 #[tokio::test]
-async fn no_read_keeps_a_retired_launchs_admission() {
+async fn no_read_keeps_a_launchs_admission() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service_at(&dir, HOME);
     let convoys = Convoys::open(HOME, &service).expect("open");
@@ -352,26 +352,22 @@ async fn no_read_keeps_a_retired_launchs_admission() {
         .expect("records");
     let launch = admitted(&convoys);
     settled(&service).await;
-    let read = || records.get(&launch, None).expect("read").expect("held").admission;
-    let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission;
-    let open = {
-        let document = read();
-        assert!(Arc::ptr_eq(&document, &newest()));
-        Arc::downgrade(&document)
+    let read = || records.get(&launch, None).expect("read").expect("held").admission.expect("started");
+    let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission.expect("started");
+    let not_kept = || {
+        for reader in [&read as &dyn Fn() -> Arc<AdmissionDocument>, &newest] {
+            let read = {
+                let read = reader();
+                assert_eq!(*read, document());
+                Arc::downgrade(&read)
+            };
+            assert!(read.upgrade().is_none());
+        }
     };
-    assert!(open.upgrade().is_some(), "kept while it is open");
-
+    not_kept();
     failed_and_retired(&convoys, &launch);
     settled(&service).await;
-    assert!(open.upgrade().is_none(), "let go of once it retired");
-    for reader in [&read as &dyn Fn() -> Arc<AdmissionDocument>, &newest] {
-        let retired = {
-            let read = reader();
-            assert_eq!(*read, document());
-            Arc::downgrade(&read)
-        };
-        assert!(retired.upgrade().is_none(), "a retired launch's is not kept");
-    }
+    not_kept();
 }
 
 // Behaviour (#3108): a replica given a retired launch by a snapshot reads how it ended, and when,
@@ -542,4 +538,99 @@ async fn a_handoff_reads_as_handed_back() {
     assert_eq!(record.seats["work"]["reviewer"].parent.as_ref().map(|(_, role)| role.as_str()), Some("coder"));
     assert_eq!(record.seats["work"]["coder"].parent, None);
     assert_eq!(record.promises["work"].keys().collect::<Vec<_>>(), ["reviewer"]);
+}
+
+// Behaviour: what a convoy's record alone says is read without the admission document it names: with
+// every document gone from the store, only the read of the whole record fails.
+#[tokio::test]
+async fn a_convoy_read_by_name_for_its_own_fields_fetches_no_document() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir);
+    let convoys = Convoys::open(HOME, &service).expect("open");
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
+    convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
+    let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
+    convoys
+        .create_reserved(&reserved, request(), flotilla_engine_convoys::admitting::Uniqueness::of(&request()), Timestamp(1_000_000))
+        .expect("admitted");
+    let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
+    settled(&service).await;
+    assert_eq!(records.get(&launch, None).expect("reads").expect("held").admission.as_deref(), Some(&document()));
+
+    let documents = rusqlite::Connection::open(dir.path().join("decided.sqlite")).expect("the store's file");
+    documents.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM document;").expect("the documents go");
+
+    let listed = ListedConvoy {
+        name: launch.clone(),
+        home: HOME.into(),
+        read: Some(ListedRecord { open: true, project: "fleet".into(), title: None, started_by: None }),
+    };
+    assert_eq!(records.copies(&launch), Ok(vec![listed.clone()]));
+    assert_eq!(records.unretired(), Ok(vec![listed]));
+    assert_eq!(records.copies("no-such-launch#1"), Ok(Vec::new()));
+    let whole = records.get(&launch, None);
+    assert!(whole.is_err(), "a read of the whole record needs its admission: {whole:?}");
+}
+
+// Behaviour (#5696): a later home's launch says nowhere in its own fields who asked for it: not in
+// its admission document, nor in the edges that link, unlink, rename and abandon it. A follower
+// reads it and lists it, open and retired, from the home's entries and from a full copy, and names
+// no one in their place.
+#[tokio::test]
+async fn a_followed_launch_naming_no_one_reads_open_and_retired() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().expect("tempdir"));
+    let home_b = service_at(&dirs[0], "home-b");
+    let convoys = Convoys::open("home-b", &home_b).expect("open");
+    convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
+    convoys.world(|world| world.authority.put(&Ref::new("granted"), true));
+    let named_none = AdmissionDocument { dispatching_principal_ref: None, ..document() };
+    let request = ConvoyRequest {
+        admission: Some(Frozen::new(AdmissionBytes::new(named_none.encode().expect("encode"))).expect("freeze")),
+        ..request()
+    };
+    let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
+    convoys
+        .create_reserved(&reserved, request.clone(), flotilla_engine_convoys::admitting::Uniqueness::of(&request), Timestamp(1_000_000))
+        .expect("admitted");
+    let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
+
+    let follower = service_at(&dirs[1], HOME);
+    assert!(round(&home_b, None, &follower).snapshot);
+    let follow = |follower: &Service| {
+        let held = follower.with_store(|store| Ok(store.applied_watermark("home-b").home_seq)).expect("watermark");
+        assert!(!round(&home_b, Some(held), follower).snapshot, "the home's own entries");
+    };
+    let authority = || Ref::new("granted");
+    let subject = |number| stored_change_request_address("github.com", "o/r", number, &[]).expect("change request");
+    let link = |number| Link { subject: subject(number), source: LinkSource::Operator, by: None, authority: authority() };
+    convoys.apply("fix-it", link(1), Timestamp(1_500_000)).expect("linked");
+    convoys.apply("fix-it", link(2), Timestamp(1_500_000)).expect("linked");
+    convoys.apply("fix-it", Unlink { subject: subject(2), by: None, authority: authority() }, Timestamp(1_500_000)).expect("unlinked");
+    convoys.apply("fix-it", Rename { title: "renamed".into(), by: None, authority: authority() }, Timestamp(1_500_000)).expect("renamed");
+    follow(&follower);
+
+    let copied = service_at(&dirs[2], "home-c");
+    let check = async |service: &Arc<Service>, ended: Option<Ending>| {
+        settled(service).await;
+        let open = OpenAwaiting::open(service).expect("open records");
+        let records = EngineConvoyRecords::new(service.home(), Arc::clone(service), Arc::default(), open).expect("records");
+        let record = records.get(&launch, Some("home-b")).expect("reads").expect("held");
+        // A listing holds the launches not retired.
+        let open = usize::from(ended.is_none());
+        assert_eq!(record.ended, ended);
+        assert_eq!(record.dispatching_principal(), None);
+        let listed = records.every().expect("every");
+        assert_eq!((listed.records.len(), listed.unreadable.len()), (open, 0));
+    };
+    check(&follower, None).await;
+
+    let abandon = Abandon { by: None, cause: AbandonCause::Failed, reason: "coder failed".into(), authority: authority() };
+    convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned");
+    assert_eq!(convoys.retire(&launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
+    follow(&follower);
+    assert!(round(&home_b, None, &copied).snapshot);
+    for service in [&follower, &copied] {
+        check(service, Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, time(2)))).await;
+    }
 }
