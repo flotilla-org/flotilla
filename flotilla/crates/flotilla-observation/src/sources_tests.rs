@@ -117,7 +117,7 @@ impl ChangeRequestQueryPort for NoCooldownForgeReads {
     }
 }
 
-// #2543: normal, fresh completion, and Landing/batch reads all respect the same
+// #2543: normal reads, reads of one change request alone, and Landing/batch reads all respect the same
 // cached scope cooldown, including new subjects and prior successful outcomes.
 #[tokio::test(start_paused = true)]
 async fn distinct_cooldowns_block_all_observation_reads() {
@@ -174,7 +174,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
             .expect("key");
             let expected = if number == 4 { ObservationError::Failed("hard refusal".into()) } else { controlling.clone() };
             assert_eq!(source.observe(&subject).await.expect_err("ordinary read waits"), expected);
-            assert_eq!(source.observe_for_completion(&subject).await.expect_err("completion waits"), expected);
+            assert_eq!(source.observe_change(&subject, ChangedPart::Anything).await.expect_err("a read of it alone waits"), expected);
             assert_eq!(source.observe_group(std::slice::from_ref(&subject), &subject, None).await.expect_err("batch waits"), expected);
         }
     }
@@ -184,7 +184,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
         flotilla_resources::address::stored_change_request_address("github.com", "team/repo", 1, &[]).expect("address"),
     )
     .expect("key");
-    let expired = source.observe_for_completion(&subject).await.expect_err("no repository after cache expires");
+    let expired = source.observe_change(&subject, ChangedPart::Anything).await.expect_err("no repository after cache expires");
     assert!(matches!(expired, ObservationError::Failed(_)), "cache expires at controlling deadline");
 }
 
