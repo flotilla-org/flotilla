@@ -4,7 +4,9 @@
 //! and broadcasts events — all within the same process.
 
 use flotilla_admission::admission_actions::AdmissionActions;
-use flotilla_admission::project_ops::{ProjectOperations, ProjectService, RepositoryIndex, RolesReadAt, StandingRolesNotDeclared};
+use flotilla_admission::project_ops::{
+    ProjectOperations, ProjectService, RepositoryIndex, RolesReadAt, RolesTaken, StandingRolesNotDeclared,
+};
 use flotilla_admission::repository_inspection::inspect_project_ops_entries as inspect_operational_entries;
 use flotilla_admission::support::{
     canonical_placement_host_ref, ensure_repository_and_default_project_workflow, placement_actuator_host_ref,
@@ -6542,7 +6544,7 @@ impl ProjectOperations for InProcessDaemon {
         namespace: &str,
         project: &str,
         roles: Vec<DeclaredRole>,
-    ) -> Result<Vec<String>, StandingRolesNotDeclared> {
+    ) -> Result<RolesTaken, StandingRolesNotDeclared> {
         self.send_read_roles(namespace, project, roles).await
     }
     fn standing_roles_taken(&self, namespace: &str, project: &str, roles: &[DeclaredRole]) -> bool {
@@ -6550,6 +6552,9 @@ impl ProjectOperations for InProcessDaemon {
     }
     async fn read_roles_elsewhere(&self, namespace: &str, project: &str) -> Result<Vec<RolesReadAt>, String> {
         self.ask_reader_of_roles(namespace, project).await
+    }
+    async fn home_named(&self, home: &str) -> String {
+        InProcessDaemon::home_named(self, home).await
     }
 
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {

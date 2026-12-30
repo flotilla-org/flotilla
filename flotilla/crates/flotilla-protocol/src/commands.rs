@@ -1948,6 +1948,9 @@ pub enum CommandValue {
     /// What a project's declared standing roles changed at its home, one line each (#5633).
     StandingRolesDeclared {
         changes: Vec<String>,
+        /// The roles whose open convoy lives at another home, which this one cannot change, one line each.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unapplied: Vec<String>,
     },
     AccountRebound {
         convoy: String,
@@ -2025,7 +2028,8 @@ pub fn project_refresh_words<'a>(
         (false, None) => "already current".to_owned(),
     };
     let mut lines = operational_entries.iter().map(String::as_str).collect::<Vec<_>>();
-    lines.extend(roles_unapplied.filter(|reason| !operational_entries.iter().any(|line| line.contains(reason))));
+    let unapplied = roles_unapplied.into_iter().flat_map(str::lines);
+    lines.extend(unapplied.filter(|reason| !operational_entries.iter().any(|line| line.contains(reason))));
     (outcome, lines)
 }
 
@@ -2593,7 +2597,10 @@ mod tests {
             CommandValue::IssuesByIds { items: vec![] },
             CommandValue::ConvoyCreated { name: "my-convoy".into() },
             CommandValue::ConvoyAbandoned { name: "my-convoy".into() },
-            CommandValue::StandingRolesDeclared { changes: vec!["governor@app opened".into()] },
+            CommandValue::StandingRolesDeclared {
+                changes: vec!["governor@app opened".into()],
+                unapplied: vec!["scout@app lives on kiwi".into()],
+            },
             CommandValue::AccountRebound {
                 convoy: "my-convoy".into(),
                 role: "coder".into(),

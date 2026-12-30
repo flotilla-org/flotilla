@@ -1404,7 +1404,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::CrewEscalationRefused { rung, reason } => format!("escalation refused at {rung} rung: {reason}"),
         CommandValue::CrewFollowUpDelivered => flotilla_protocol::commands::CREW_FOLLOW_UP_INSTRUCTION.to_string(),
         CommandValue::ResourceReconciled { message, .. } => message.clone(),
-        CommandValue::StandingRolesDeclared { changes } => changes.join("\n"),
+        CommandValue::StandingRolesDeclared { changes, unapplied } => [changes.as_slice(), unapplied].concat().join("\n"),
         CommandValue::VerbInvoked { invoked } => serde_json::to_string(&invoked.outcomes).unwrap_or_default(),
         CommandValue::ConvoyBriefDelivered { displaced: Some(displaced) } => {
             format!("brief delivered now; displaced pending brief:\n{displaced}")

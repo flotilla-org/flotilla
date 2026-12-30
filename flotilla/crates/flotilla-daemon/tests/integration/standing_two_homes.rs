@@ -463,7 +463,7 @@ async fn opened_at(home: &TestDaemon, reader: &TestDaemon) -> String {
         roles: vec![governor.into()],
     };
     let opened = home.execute(opened).await;
-    assert!(matches!(&opened, CommandValue::StandingRolesDeclared { changes } if changes.len() == 1), "{opened:?}");
+    assert!(matches!(&opened, CommandValue::StandingRolesDeclared { changes, .. } if changes.len() == 1), "{opened:?}");
     let [name] = &open_governors(home).await[..] else { panic!("the role is open") };
     name.clone()
 }
@@ -550,10 +550,19 @@ async fn two_registered_and_a_reader(dir: &Path) -> ([TestDaemon; 3], Linked, St
     ops.commit(&[("README.md", "Still no roles.\n")]);
     ops.fetched();
     let (_, entries, unapplied) = refresh(&udder).await;
-    assert_eq!((entries, unapplied), (vec!["standing roles read again on kiwi and applied".to_owned()], None));
+    assert_eq!(entries, ["standing roles read again on kiwi"]);
+    assert_eq!(unapplied, Some(lives_on("porter", &own, "it is no longer declared, but was not closed")));
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     assert_eq!(open_governors(&porter).await, std::slice::from_ref(&own), "udder is the project's home, and closes only its own");
     ([udder, porter, kiwi], to_udder, own)
+}
+
+/// What a refresh says of wheelhouse's governor whose open convoy `name` lives on `host`.
+fn lives_on(host: &str, name: &str, said: &str) -> String {
+    format!(
+        "governor@wheelhouse: {said}: its convoy {name} lives on {host}, which is not the project's home; run \
+         `flotilla convoy abandon {name} --reason <why>`, then `flotilla project refresh wheelhouse`"
+    )
 }
 
 /// Removes wheelhouse at `home`, which leaves the next copy's host its home.
@@ -594,4 +603,61 @@ async fn a_new_home_that_hears_of_the_move_late_has_the_roles_sent_again() {
     let _to_udder = TestDaemon::link(&porter, &udder).await;
     porter.wait_convoy_named(&own, "porter's governor closed", |convoy| convoy.here && !live(convoy)).await;
     assert_eq!(open_governors(&porter).await, [] as [String; 0]);
+}
+
+// Behaviour (#5633): once a project's home has moved, its running role's convoy stays at the old
+// home, and so does each workflow that home read. A refresh at the new home says what did not apply,
+// where it lives and what to do, and those steps bring the role to the new home.
+#[tokio::test(start_paused = true)]
+async fn a_refresh_after_the_home_moved_says_what_stayed_behind_and_how_to_move_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let udder = host("udder").await;
+    let declared = reads(&udder, dir.path()).await;
+    let porter = host("porter").await;
+    let ops = reads(&porter, dir.path()).await;
+    declared.commit(&[("patrol.md", PATROL), ("governor.md", &governor("wheelhouse-standing"))]);
+    declared.fetched();
+    assert_eq!(refresh(&udder).await.2, None);
+    udder.wait_convoy("udder's governor", |convoy| governs(convoy) && convoy.launch.started()).await;
+    let [name] = &open_governors(&udder).await[..] else { panic!("the role is open") };
+    TestDaemon::trust(&udder, &porter).await;
+    settle(&udder, &porter).await;
+    removed_at(&udder).await;
+    settle(&udder, &porter).await;
+
+    // porter's listing, which a command finds a convoy's home by, follows what it holds.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+
+    // Git changes both, and porter, the home now, reads it.
+    let walked_twice = PATROL.replace("cargo test", "cargo test --workspace");
+    ops.commit(&[("patrol.md", &walked_twice), ("governor.md", &governor("wheelhouse-standing-next"))]);
+    ops.fetched();
+    let refreshed = || porter.execute(CommandAction::ProjectRefresh { name: "wheelhouse".into() });
+    let refused = refreshed().await;
+    let steps = "WorkflowTemplate wheelhouse--patrol is written only on udder, which read project wheelhouse's entries before this \
+                 host: run `flotilla manifest delete WorkflowTemplate wheelhouse--patrol`, then `flotilla project refresh wheelhouse`";
+    assert!(matches!(&refused, CommandValue::Error { message } if message.ends_with(steps)), "{refused:?}");
+    let deleted = CommandAction::ResourceDelete {
+        namespace: NAMESPACE.into(),
+        kind: "WorkflowTemplate".into(),
+        name: "wheelhouse--patrol".into(),
+        replica_origin: None,
+    };
+    let deleted = porter.execute(deleted).await;
+    assert!(!matches!(deleted, CommandValue::Error { .. }), "{deleted:?}");
+    // porter asked for it, so its own tokens name what udder wrote.
+    porter.at_least(&porter.written()).await;
+
+    let (changes, _, unapplied) = refresh(&porter).await;
+    assert!(changes.contains(&"WorkflowTemplate/patrol".to_owned()), "{changes:?}");
+    assert_eq!(unapplied, Some(lives_on("udder", name, "its changed settings were not applied")));
+    let abandoned = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "its project moved".into() };
+    let abandoned = porter.execute(abandoned).await;
+    assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
+    porter.wait_convoy_named(name, "udder's governor closed", |convoy| !live(convoy)).await;
+    let (changes, _, unapplied) = refresh(&porter).await;
+    assert_eq!(unapplied, None);
+    let [opened] = &changes[..] else { panic!("{changes:?}") };
+    assert!(opened.starts_with("governor@wheelhouse: opened convoy "), "{opened}");
+    porter.wait_convoy("the governor at its new home", |convoy| governs(convoy) && convoy.here && live(convoy)).await;
 }

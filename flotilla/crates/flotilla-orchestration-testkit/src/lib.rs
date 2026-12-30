@@ -79,7 +79,7 @@ pub trait StandingPasses {
 impl StandingPasses for InProcessDaemon {
     async fn declare_standing(&self, project: &str, roles: &[DeclaredRole]) -> Result<Vec<String>, String> {
         let reader = self.local_host_id().expect("the daemon's host").to_string();
-        self.standing().declare("flotilla", project, &reader, roles).await
+        self.standing().declare("flotilla", project, &reader, roles, self).await.map(|taken| taken.changes)
     }
     async fn standing_pass(&self) -> Result<Vec<String>, String> {
         self.standing_pass_with(self).await

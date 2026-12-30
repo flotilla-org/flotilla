@@ -45,6 +45,7 @@ use tracing::{debug, warn};
 use crate::{
     homes::DefinitionHome,
     ports::ConvoyTeardown,
+    project_ops::{ProjectOperations, RolesTaken},
     standing::{StandingConvoyAdmission, StandingConvoyBackingInspector},
 };
 
@@ -230,9 +231,17 @@ impl StandingReconciler {
 impl StandingReconciler {
     /// Applies `roles`, every standing role git declares for `project` now, as host `reader` read
     /// them, at the project's home. A set from a host the project's charter is no longer bound to
-    /// is refused: it may be older than the bound host's. Applying the same set again changes nothing. A pass then starts what this opened. Returns
-    /// what changed, one line each.
-    pub async fn declare(&self, namespace: &str, project: &str, reader: &str, roles: &[DeclaredRole]) -> Result<Vec<String>, String> {
+    /// is refused: it may be older than the bound host's. Applying the same set again changes nothing.
+    /// A pass then starts what this opened. Returns what changed, and the roles whose open convoy
+    /// lives at another home, which `operations` names, and which this one cannot change.
+    pub async fn declare(
+        &self,
+        namespace: &str,
+        project: &str,
+        reader: &str,
+        roles: &[DeclaredRole],
+        operations: &dyn ProjectOperations,
+    ) -> Result<RolesTaken, String> {
         let _guard = self.guard.lock().await;
         self.caught_up().await;
         if !self.is_project_home(namespace, project).await? {
@@ -263,10 +272,25 @@ impl StandingReconciler {
             changes.extend(self.written.collecting(self.declare_role(project, role, &held)).await?);
         }
         let here = self.home.to_string();
+        let mut unapplied = Vec::new();
+        for convoy in records.iter().filter(|convoy| convoy.home != here && convoy.standing() && convoy.ended.is_none()) {
+            let role = convoy.role();
+            let said = match declared.get(role) {
+                Some(declared) if convoy.wanted.as_deref().or_else(|| convoy.configuration()) == Some(&declared.configuration) => continue,
+                Some(_) => "its changed settings were not applied",
+                None => "it is no longer declared, but was not closed",
+            };
+            let host = operations.home_named(&convoy.home).await;
+            unapplied.push(format!(
+                "{role}@{project}: {said}: its convoy {name} lives on {host}, which is not the project's home; run \
+                 `flotilla convoy abandon {name} --reason <why>`, then `flotilla project refresh {project}`",
+                name = convoy.name
+            ));
+        }
         for convoy in records.iter().filter(|convoy| convoy.home == here && !declared.contains_key(convoy.role())) {
             changes.extend(self.written.collecting(self.withdraw(namespace, project, convoy)).await?);
         }
-        Ok(changes)
+        Ok(RolesTaken { changes, unapplied })
     }
 
     /// Applies one declared role, given the convoys of `held` at its address.
@@ -1318,8 +1342,12 @@ mod tests {
             self.controller = controller(&self.admission, &self.clock);
         }
 
+        async fn declare_from(&self, reader: &str, roles: &[DeclaredRole]) -> Result<RolesTaken, String> {
+            self.controller.declare("test", PROJECT, reader, roles, &crate::test_support::TestProjectOperations::default()).await
+        }
+
         async fn declare(&self, roles: &[DeclaredRole]) -> Vec<String> {
-            self.controller.declare("test", PROJECT, "reader", roles).await.expect("the declared set is taken")
+            self.declare_from("reader", roles).await.expect("the declared set is taken").changes
         }
 
         async fn pass_with(&self, selection: StandingSelection, backing: &Backing) -> Result<Vec<String>, String> {
@@ -1490,7 +1518,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_set_from_an_earlier_host_or_with_a_role_twice_is_refused() {
         let fixture = Fixture::new().await;
-        let twice = fixture.controller.declare("test", PROJECT, "reader", &[role(ROLE, "one"), role(ROLE, "two")]).await;
+        let twice = fixture.declare_from("reader", &[role(ROLE, "one"), role(ROLE, "two")]).await;
         assert!(twice.expect_err("a duplicate").contains("twice"));
 
         let projects = fixture.admission.home.reads().keyed::<Project>();
@@ -1502,14 +1530,14 @@ mod tests {
             .charter_store(CharterStoreBinding { host: "bound".into(), source })
             .build()];
         projects.update("test", &InputMeta::from(&project.metadata), &project.metadata.resource_version, spec).await.expect("bind");
-        let earlier = fixture.controller.declare("test", PROJECT, "earlier", &[role(ROLE, "standing")]).await;
+        let earlier = fixture.declare_from("earlier", &[role(ROLE, "standing")]).await;
         assert_eq!(
             earlier.expect_err("not the bound host"),
             "project project is bound to bound, so its standing roles are not taken from earlier"
         );
         assert!(fixture.open_of(ROLE).is_none(), "a refused set writes nothing");
-        fixture.controller.declare("test", PROJECT, "bound", &[role(ROLE, "standing")]).await.expect("the bound host's set");
-        fixture.controller.declare("test", PROJECT, "earlier", &[]).await.expect_err("an empty set is no exception");
+        fixture.declare_from("bound", &[role(ROLE, "standing")]).await.expect("the bound host's set");
+        fixture.declare_from("earlier", &[]).await.expect_err("an empty set is no exception");
         fixture.open();
     }
 
@@ -1579,7 +1607,10 @@ mod tests {
         let changes = fixture.pass().await.expect("retire its own");
         assert_eq!(changes, [format!("standing@project: retired superseded convoy {own}")]);
         assert!(fixture.open_of(ROLE).is_none());
-        assert!(!holder.is_empty() && fixture.declare(&[role(ROLE, "changed")]).await.is_empty(), "the other home's holds the role");
+        let sent = fixture.declare_from("reader", &[role(ROLE, "changed")]).await.expect("taken");
+        assert!(sent.changes.is_empty(), "the other home's holds the role");
+        let [told] = &sent.unapplied[..] else { panic!("{sent:?}") };
+        assert!(told.contains(&format!("its convoy {holder} lives on earlier")), "{told}");
     }
 
     // #2220: refused starts obey their deadline and count no failure. The deadline is in the home's

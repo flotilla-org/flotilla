@@ -34,8 +34,9 @@ use flotilla_resources::{
 };
 use flotilla_resources::{
     normalize_project_spec, Clock, ConvoyRepositorySpec, DeclarationRefusedCondition, DeclaredRole, Forge, InputMeta, Project,
-    ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, Repository, RepositoryIdentity, RepositoryKey,
-    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, StandingConfiguration, WorkflowTemplateSpec, MANAGED_BY_LABEL,
+    ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, ReadResourceObject, Repository, RepositoryIdentity,
+    RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, StandingConfiguration, WorkflowTemplateSpec,
+    MANAGED_BY_LABEL,
 };
 use flotilla_store::{
     apply_status_patch as apply_resource_status_patch, ensure_repository,
@@ -347,12 +348,24 @@ pub trait ProjectOperations: Send + Sync {
         namespace: &str,
         project: &str,
         roles: Vec<DeclaredRole>,
-    ) -> Result<Vec<String>, StandingRolesNotDeclared>;
+    ) -> Result<RolesTaken, StandingRolesNotDeclared>;
     /// Whether `project`'s home took just these roles, and has answered as the same run since.
     fn standing_roles_taken(&self, namespace: &str, project: &str, roles: &[DeclaredRole]) -> bool;
     /// Has the other host that reads `project`'s git read it again and send its roles here: each
     /// host asked and what came of it; empty when none is known to read it.
     async fn read_roles_elsewhere(&self, namespace: &str, project: &str) -> Result<Vec<RolesReadAt>, String>;
+    /// How a person knows `home`: its host's name, or the home itself when that is not known here.
+    async fn home_named(&self, home: &str) -> String;
+}
+
+/// What a project's home made of the standing roles it was sent (#5633).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RolesTaken {
+    /// What they changed, one line each.
+    pub changes: Vec<String>,
+    /// The roles whose open convoy lives at another home, which this one cannot change: a line for
+    /// each convoy git now says otherwise of, with what to do.
+    pub unapplied: Vec<String>,
 }
 
 /// What came of asking `host` to read a project's standing roles again: what they changed at the
@@ -360,7 +373,7 @@ pub trait ProjectOperations: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolesReadAt {
     pub host: String,
-    pub read: Result<Vec<String>, String>,
+    pub read: Result<RolesTaken, String>,
 }
 
 /// Why a project's standing roles were not applied at its home.
@@ -384,8 +397,11 @@ impl std::fmt::Display for StandingRolesNotDeclared {
 /// What a read of a project's operational entries here made of the standing roles they declare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RolesOutcome {
-    /// The project's home holds them as git declares them.
-    Applied,
+    /// The project's home took them, and holds them as git declares them but for the ones these
+    /// lines tell of.
+    Taken {
+        unapplied: Vec<String>,
+    },
     /// Not every ops member is read on this host.
     ReadElsewhere(String),
     Unapplied(String),
@@ -629,26 +645,30 @@ impl ProjectService<'_> {
         }
         refreshed.operational_entries.retain(|outcome| outcome != unread);
         let mut unapplied = Vec::new();
-        let mut applied = false;
+        let mut taken = None;
         for RolesReadAt { host, read } in asked {
             match read {
-                Ok(changes) => {
-                    applied = true;
-                    refreshed.converged |= !changes.is_empty();
-                    refreshed.changes.extend(changes);
-                    refreshed.operational_entries.push(format!("standing roles read again on {host} and applied"));
+                Ok(read) => {
+                    refreshed.converged |= !read.changes.is_empty();
+                    refreshed.changes.extend(read.changes);
+                    let applied = if read.unapplied.is_empty() { " and applied" } else { "" };
+                    refreshed.operational_entries.push(format!("standing roles read again on {host}{applied}"));
+                    taken = Some(read.unapplied);
                 }
                 Err(reason) => unapplied.push(format!("standing roles not sent by {host}, which reads them: {reason}")),
             }
         }
         refreshed.operational_entries.extend(unapplied.iter().cloned());
-        refreshed.roles = if applied { RolesOutcome::Applied } else { RolesOutcome::Unapplied(unapplied.join("; ")) };
+        refreshed.roles = match taken {
+            Some(unapplied) => RolesOutcome::Taken { unapplied },
+            None => RolesOutcome::Unapplied(unapplied.join("; ")),
+        };
         Ok(refreshed)
     }
 
     /// Reads project `name`'s git again here, for its home, and sends the home the standing roles it
-    /// declares: what they changed there.
-    pub async fn read_standing_roles(&self, name: &str) -> Result<Vec<String>, String> {
+    /// declares: what they changed there, and which it could not apply.
+    pub async fn read_standing_roles(&self, name: &str) -> Result<RolesTaken, String> {
         let namespace = self.provisioning_namespace();
         let project = self.kinds.projects.get(&namespace, name).await.map_err(|error| error.to_string())?;
         let read = if self.reads_charter_of(&project.spec) {
@@ -658,7 +678,7 @@ impl ProjectService<'_> {
             Materialized { changes, outcomes, roles }
         };
         match read.roles {
-            RolesOutcome::Applied => Ok(read.changes),
+            RolesOutcome::Taken { unapplied } => Ok(RolesTaken { changes: read.changes, unapplied }),
             RolesOutcome::ReadElsewhere(reason) | RolesOutcome::Unapplied(reason) => Err(reason),
         }
     }
@@ -1092,9 +1112,9 @@ impl ProjectService<'_> {
         // own.
         let roles = match read.standing {
             Ok(roles) => match self.operations.declare_standing_roles(&self.provisioning_namespace(), project_name, roles).await {
-                Ok(changes) => {
-                    read.changes.extend(changes);
-                    RolesOutcome::Applied
+                Ok(taken) => {
+                    read.changes.extend(taken.changes);
+                    RolesOutcome::Taken { unapplied: taken.unapplied }
                 }
                 Err(StandingRolesNotDeclared::Refused(message)) => return Err(OperationalEntryRefusal { entry_path: None, message }),
                 Err(StandingRolesNotDeclared::NotSent(reason)) => {
@@ -1334,7 +1354,9 @@ impl ProjectService<'_> {
                 .as_ref()
                 .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
             {
-                templates.apply(&namespace, ApplyMeta::of(&stored_meta), spec.clone()).await.map_err(|error| error.to_string())?;
+                if let Err(error) = templates.apply(&namespace, ApplyMeta::of(&stored_meta), spec.clone()).await {
+                    return Err(self.template_not_written(&namespace, project_name, &stored_name, error).await);
+                }
                 log_ignored_fields(&meta.annotations);
                 changes.push(format!("WorkflowTemplate/{name}"));
             }
@@ -1360,7 +1382,9 @@ impl ProjectService<'_> {
             template.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
                 && !desired_workflow_names.contains(&template.metadata.name)
         }) {
-            templates.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
+            if let Err(error) = templates.delete(&namespace, &stale.metadata.name).await {
+                return Err(self.template_not_written(&namespace, project_name, &stale.metadata.name, error).await);
+            }
             let logical_name = stale.metadata.name.strip_prefix(&project_workflow_prefix).unwrap_or(&stale.metadata.name);
             changes.push(format!("deleted WorkflowTemplate/{logical_name}"));
         }
@@ -1489,6 +1513,22 @@ impl ProjectService<'_> {
         self.patch_project_operational_entries(&namespace, project_name, true, None, &outcomes.join("; ")).await?;
         let standing = standing.into_values().map(|(_, declared)| declared).collect();
         Ok(OperationalEntries { changes, outcomes, standing: Ok(standing) })
+    }
+
+    /// Why `project`'s workflow template `name` was not written or removed here, for `error`: one
+    /// that only the host which read the project's git before holds is that host's, and what to do.
+    async fn template_not_written(&self, namespace: &str, project: &str, name: &str, error: ResourceError) -> String {
+        let held = self.kinds.workflow_templates.get_read(namespace, name).await;
+        let (ResourceError::Conflict { .. }, Ok(ReadResourceObject { provenance: ResourceProvenance::Replica { origin_root, .. }, .. })) =
+            (&error, held)
+        else {
+            return error.to_string();
+        };
+        let host = self.operations.home_named(origin_root.as_str()).await;
+        format!(
+            "WorkflowTemplate {name} is written only on {host}, which read project {project}'s entries before this host: run \
+             `flotilla manifest delete WorkflowTemplate {name}`, then `flotilla project refresh {project}`"
+        )
     }
 
     async fn patch_project_operational_entries(

@@ -26,7 +26,7 @@ use crate::convoy_admission::ConvoyStartTask;
 use crate::convoy_admission::{resolve_and_validate_workflow_credentials, GithubAccess};
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
-use crate::project_ops::{ProjectService, Refreshed, RepositoriesNotReady, RolesOutcome};
+use crate::project_ops::{ProjectService, Refreshed, RepositoriesNotReady, RolesOutcome, RolesTaken};
 use crate::reconcilers::standing::StandingReconciler;
 use crate::standing::StandingConvoyAdmission;
 use crate::support::{
@@ -132,8 +132,8 @@ impl AdmissionActions<'_> {
         };
         let identity = self.events.start(id, command.description().to_string());
         let roles = roles.iter().cloned().map(DeclaredRole::from).collect::<Vec<_>>();
-        let result = match standing.declare(namespace, project, host, &roles).await {
-            Ok(changes) => CommandValue::StandingRolesDeclared { changes },
+        let result = match standing.declare(namespace, project, host, &roles, self.port).await {
+            Ok(RolesTaken { changes, unapplied }) => CommandValue::StandingRolesDeclared { changes, unapplied },
             Err(message) => CommandValue::Error { message },
         };
         self.events.finish(id, identity, result);
@@ -554,7 +554,7 @@ impl AdmissionActions<'_> {
             let result = match projects.refresh_at_home(name).await {
                 Ok(Refreshed { members, converged, changes, operational_entries, roles }) => {
                     let roles_unapplied = match roles {
-                        RolesOutcome::Applied => None,
+                        RolesOutcome::Taken { unapplied } => (!unapplied.is_empty()).then(|| unapplied.join("\n")),
                         RolesOutcome::ReadElsewhere(reason) | RolesOutcome::Unapplied(reason) => Some(reason),
                     };
                     CommandValue::ProjectRefreshed { name: name.clone(), members, converged, changes, operational_entries, roles_unapplied }
@@ -579,7 +579,7 @@ impl AdmissionActions<'_> {
         };
         let identity = self.events.start(id, command.description().to_string());
         let result = match projects.read_standing_roles(project).await {
-            Ok(changes) => CommandValue::StandingRolesDeclared { changes },
+            Ok(RolesTaken { changes, unapplied }) => CommandValue::StandingRolesDeclared { changes, unapplied },
             Err(message) => CommandValue::Error { message },
         };
         self.events.finish(id, identity, result);

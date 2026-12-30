@@ -44,9 +44,12 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
         _: &str,
         project: &str,
         roles: Vec<flotilla_resources::DeclaredRole>,
-    ) -> Result<Vec<String>, crate::project_ops::StandingRolesNotDeclared> {
+    ) -> Result<crate::project_ops::RolesTaken, crate::project_ops::StandingRolesNotDeclared> {
         self.declared.lock().unwrap().insert(project.to_owned(), roles);
-        Ok(Vec::new())
+        Ok(Default::default())
+    }
+    async fn home_named(&self, home: &str) -> String {
+        home.to_owned()
     }
     fn standing_roles_taken(&self, _: &str, project: &str, roles: &[flotilla_resources::DeclaredRole]) -> bool {
         self.declared.lock().unwrap().get(project).is_some_and(|declared| declared == roles)

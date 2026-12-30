@@ -35,7 +35,7 @@ pub(crate) fn role(role: &str, workflow: &str, repositories: Vec<RepositoryKey>)
 /// Sends `roles`, every standing role `project`'s git declares, from `daemon`: what changed.
 pub(crate) async fn declare_roles(daemon: &TestDaemon, project: &str, roles: Vec<DeclaredRole>) -> Vec<String> {
     let sent = daemon.execute(catalog::declare_roles(project, roles.into_iter().map(Into::into).collect())).await;
-    let CommandValue::StandingRolesDeclared { changes } = sent else { panic!("declare {project}'s roles: {sent:?}") };
+    let CommandValue::StandingRolesDeclared { changes, .. } = sent else { panic!("declare {project}'s roles: {sent:?}") };
     changes
 }
 

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_admission::{
     homes::{project_home, DefinitionHome},
-    project_ops::{RolesReadAt, StandingRolesNotDeclared},
+    project_ops::{RolesReadAt, RolesTaken, StandingRolesNotDeclared},
 };
 use flotilla_protocol::{call::CommandCall, qualified_path::HostId, Command, CommandAction, CommandValue, NodeId};
 use flotilla_resources::{DeclaredRole, Project, ResourceProvenance};
@@ -32,7 +32,7 @@ struct ReadRoles {
     taken: bool,
     /// Whether a home ever took them.
     ever_taken: bool,
-    /// Why that home last did not, as logged: it is said once.
+    /// Why that home last did not, or which it could not apply, as logged: it is said once.
     told: Option<String>,
 }
 
@@ -97,7 +97,7 @@ impl InProcessDaemon {
         namespace: &str,
         project: &str,
         roles: Vec<DeclaredRole>,
-    ) -> Result<Vec<String>, StandingRolesNotDeclared> {
+    ) -> Result<RolesTaken, StandingRolesNotDeclared> {
         let _sending = self.standing_sets.sending.lock().await;
         let key = (namespace.to_owned(), project.to_owned());
         self.standing_sets.with(|sets| {
@@ -250,7 +250,7 @@ impl InProcessDaemon {
 
     /// Sends `roles`, those kept of project `key`, to its home, or declares them here when this is
     /// it, and records and logs what came of it.
-    async fn send_kept_roles(&self, key: &ProjectKey, roles: Vec<DeclaredRole>) -> Result<Vec<String>, StandingRolesNotDeclared> {
+    async fn send_kept_roles(&self, key: &ProjectKey, roles: Vec<DeclaredRole>) -> Result<RolesTaken, StandingRolesNotDeclared> {
         let (namespace, project) = key;
         let here = self.environment_manager.local_host_id().to_string();
         let (home, mut said) = (self.home_of_project(namespace, project).await, true);
@@ -267,7 +267,7 @@ impl InProcessDaemon {
                         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
                         match calls.call(home.as_str(), call, &mut |_| {}).await {
                             Called::Answered(answer, _) => match *answer {
-                                CommandValue::StandingRolesDeclared { changes } => Ok(changes),
+                                CommandValue::StandingRolesDeclared { changes, unapplied } => Ok(RolesTaken { changes, unapplied }),
                                 CommandValue::Error { message } => Err(StandingRolesNotDeclared::Refused(message)),
                                 value => Err(StandingRolesNotDeclared::Refused(format!("unexpected answer: {value:?}"))),
                             },
@@ -291,7 +291,7 @@ impl InProcessDaemon {
             }
             Err(error) => (None, Err(StandingRolesNotDeclared::NotSent(error))),
             Ok(DefinitionHome::At(_) | DefinitionHome::Unheld) => {
-                let declared = self.standing.declare(namespace, project, &here, &roles).await;
+                let declared = self.standing.declare(namespace, project, &here, &roles, self).await;
                 (Some(self.node_id.clone()), declared.map_err(StandingRolesNotDeclared::Refused))
             }
         };
@@ -300,14 +300,22 @@ impl InProcessDaemon {
             set.home = home;
             set.taken = sent.is_ok();
             set.ever_taken |= set.taken;
-            let reason = sent.as_ref().err().map(ToString::to_string);
+            let reason = match &sent {
+                Ok(taken) => (!taken.unapplied.is_empty()).then(|| taken.unapplied.join("; ")),
+                Err(reason) => Some(reason.to_string()),
+            };
             let news = reason != set.told;
             set.told = reason;
             news
         });
         match &sent {
-            Ok(changes) if !changes.is_empty() => {
-                info!(%project, changes = %changes.join("; "), "a project's home took its standing roles")
+            Ok(RolesTaken { changes, unapplied }) => {
+                if !changes.is_empty() {
+                    info!(%project, changes = %changes.join("; "), "a project's home took its standing roles");
+                }
+                if news && !unapplied.is_empty() {
+                    warn!(%project, unapplied = %unapplied.join("; "), "a project's home could not apply some of its standing roles");
+                }
             }
             Err(reason) if news && said => warn!(%project, %reason, "a project's standing roles were not taken by its home"),
             _ => {}
@@ -337,7 +345,7 @@ impl InProcessDaemon {
             let called = self.owner_calls()?.call(home.as_str(), CommandCall { command, on_behalf_of: None }, &mut |_| {}).await;
             let read = match called {
                 Called::Answered(answer, _) => match *answer {
-                    CommandValue::StandingRolesDeclared { changes } => Ok(changes),
+                    CommandValue::StandingRolesDeclared { changes, unapplied } => Ok(RolesTaken { changes, unapplied }),
                     CommandValue::Error { message } => Err(message),
                     value => Err(format!("unexpected answer: {value:?}")),
                 },
