@@ -290,7 +290,7 @@ names keep that state ("In a crew vessel" in `buck2/README.md`). Three things re
   the disk or less is free (`clean_stale_*` in the tree's `.buckconfig`). `buck2 clean --stale` does
   it at once, and `buck2 clean` removes everything.
 - A daily job on each fleet host, `scripts/host-sweep.sh`, removes `buck-out/` (and an old `target/`)
-  of desk checkouts nobody has built in for 14 days, and session archives older than 30.
+  of desk checkouts nobody has built in for 14 days. It removes session archives only on a host told to.
 - Teardown removes a convoy's checkouts whole, so the sweep skips them.
 
 Install the job on each fleet host, or update it, from a flotilla checkout:
@@ -303,10 +303,13 @@ It copies the script to `~/.local/libexec/flotilla/`, installs a systemd user ti
 launchd agent on macOS, removes the `cargo-sweep` job it replaces, and starts one run. It sweeps every
 checkout directly under `~/dev/` and those below `~/dev/flotilla-repos`, outside a `convoy-*`
 directory, and only directories Buck2 or Cargo tagged as caches.
-`FLOTILLA_BUILD_CACHE_RETENTION_DAYS` and `FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS` in the job's
-environment override the ages. Environment teardown archives agent homes under
+`FLOTILLA_BUILD_CACHE_RETENTION_DAYS` in the job's environment overrides the 14 days.
+
+Environment teardown archives agent homes, with the crews' conversations, under
 `~/.local/share/flotilla/session-archive/<convoy>/<env>`; unowned environments use `unowned` as the
-convoy directory, and an existing archive gets a timestamp suffix.
+convoy directory, and an existing archive gets a timestamp suffix. These may be the only copy, so the
+sweep keeps them unless `FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS` is set in the job's environment; it
+then removes those older than that many days. The log line that starts each sweep says which it does.
 
 ```bash
 tail -n 50 ~/.local/state/flotilla/host-sweep.log
