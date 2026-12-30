@@ -525,7 +525,17 @@ rd_path_from_cfg(CFG_Node *cfg)
 //
 // A setting is a typed value: what there is, its type, its default and the
 // order of what may keep it are wheelhouse-core's settings.rs. Here each
-// level's saved text is found and handed over.
+// level's saved text is found and handed over, but for "You": what the person
+// changed is in rd_state->settings, from their own file (uishell_you.c).
+//
+// The user file holds what is this device's. A setting that is only ever a
+// device's is a node of its own, and one of the person's that differs here
+// is under `this_device`:
+//
+//   code_font: "/fonts/mono.ttf"
+//   this_device: {font_size: 15}
+//
+// What else an older build saved there is kept for it, and not read.
 
 internal WheelhouseText
 rd_setting_text(String8 string)
@@ -533,13 +543,58 @@ rd_setting_text(String8 string)
   return (WheelhouseText){string.str, string.size};
 }
 
+internal CFG_Node *
+rd_user_cfg(void)
+{
+  return cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+}
+
+// The node this device's own value of a user setting is under.
+internal CFG_Node *
+rd_device_setting_home(CFG_Node *user, String8 name)
+{
+  return wheelhouse_setting_is_devices(rd_setting_text(name)) ? user : cfg_node_child_from_string(user, str8_lit("this_device"));
+}
+
+// This device's own value of a user setting, or empty.
+internal String8
+rd_device_setting(CFG_Node *user, String8 name)
+{
+  CFG_Node *own = cfg_node_child_from_string(rd_device_setting_home(user, name), name);
+  if(own == &cfg_nil_node && str8_match(name, str8_lit("theme"), 0))
+  {
+    // An older file's theme that is itself a file was never the person's.
+    String8 theme = cfg_node_child_from_string(user, name)->first->string;
+    for EachEnumVal(RD_ThemePreset, p) { if(str8_match(theme, rd_theme_preset_display_string_table[p], 0)) { theme = str8_zero(); } }
+    return theme;
+  }
+  return own->first->string;
+}
+
+// An empty `value` leaves this device with none of its own.
+internal void
+rd_device_setting_write(CFG_Node *user, String8 name, String8 value)
+{
+  if(user == &cfg_nil_node) { return; }
+  CFG_Node *home = rd_device_setting_home(user, name);
+  cfg_node_release(rd_state->cfg, cfg_node_child_from_string(home, name));
+  // An older file's theme is left there, so an empty node says it isn't used.
+  B32 says_none = value.size == 0 && rd_device_setting(user, name).size != 0;
+  if(value.size != 0 || says_none)
+  {
+    if(home == &cfg_nil_node) { home = cfg_node_new(rd_state->cfg, user, str8_lit("this_device")); }
+    CFG_Node *own = cfg_node_new(rd_state->cfg, home, name);
+    if(value.size != 0) { cfg_node_new(rd_state->cfg, own, value); }
+  }
+  else if(home != user && home->first == &cfg_nil_node) { cfg_node_release(rd_state->cfg, home); }
+}
+
 internal WheelhouseSettingQuery
 rd_setting_query(String8 name)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
   WheelhouseSettingQuery query = {0};
   query.name = rd_setting_text(name);
-  query.look = rd_setting_text(cfg_node_child_from_string(user, str8_lit("look"))->first->string);
+  query.look = rd_setting_text(rd_device_setting(rd_user_cfg(), str8_lit("look")));
   return query;
 }
 
@@ -551,6 +606,15 @@ rd_setting_query_level(WheelhouseSettingQuery *query, U32 level, CFG_Node *cfg)
   query->levels |= 1u << level;
   String8 saved = cfg_node_child_from_string(cfg, str8((U8 *)query->name.data, query->name.len))->first->string;
   if(saved.size != 0) { query->saved[level] = rd_setting_text(saved); }
+}
+
+// The user's settings take part: this device's, then the person's.
+internal void
+rd_setting_query_user(WheelhouseSettingQuery *query, CFG_Node *user)
+{
+  if(user == &cfg_nil_node) { return; }
+  query->levels |= 1u << WHEELHOUSE_SETTING_DEVICE | 1u << WHEELHOUSE_SETTING_YOU;
+  query->saved[WHEELHOUSE_SETTING_DEVICE] = rd_setting_text(rd_device_setting(user, str8((U8 *)query->name.data, query->name.len)));
 }
 
 // A View's own: its node's, then over it its Presentation State's.
@@ -584,12 +648,12 @@ rd_setting_query_from_place(String8 name, RD_ViewAddress view, RD_PanelAddress p
     CFG_Node *own_window = rd_window_from_cfg(start);
     if(own_window != &cfg_nil_node) { window = own_window; }
     // A window is a tree of the user bucket it was loaded into.
-    CFG_Node *user = str8_match(window->parent->string, str8_lit("user"), 0) ? window->parent : cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    CFG_Node *user = str8_match(window->parent->string, str8_lit("user"), 0) ? window->parent : rd_user_cfg();
     rd_setting_query_view(&query, view);
     rd_setting_query_level(&query, WHEELHOUSE_SETTING_PANEL, rd_panel_presentation_from_panel(panel));
     rd_setting_query_level(&query, WHEELHOUSE_SETTING_WORKSPACE, workspace);
     rd_setting_query_level(&query, WHEELHOUSE_SETTING_WINDOW, window);
-    rd_setting_query_level(&query, WHEELHOUSE_SETTING_USER, user);
+    rd_setting_query_user(&query, user);
     rd_setting_query_level(&query, WHEELHOUSE_SETTING_PROJECT, cfg_node_child_from_string(cfg_node_root(), str8_lit("project")));
   }
   return query;
@@ -619,14 +683,19 @@ rd_setting_query_from_cfg(String8 name, CFG_Node *cfg)
     {
       {str8_lit_comp("workspace"), WHEELHOUSE_SETTING_WORKSPACE},
       {str8_lit_comp("window"),    WHEELHOUSE_SETTING_WINDOW},
-      {str8_lit_comp("user"),      WHEELHOUSE_SETTING_USER},
       {str8_lit_comp("project"),   WHEELHOUSE_SETTING_PROJECT},
     };
     U32 level = WHEELHOUSE_SETTING_VIEW;
     for EachElement(i, levels) { if(str8_match(levels[i].name, cfg->string, 0)) { level = levels[i].level; } }
     query = rd_setting_query(name);
     query.kind = rd_setting_text(cfg->string);
-    rd_setting_query_level(&query, level, cfg);
+    // A window has the user's where it has none of its own.
+    if(str8_match(cfg->string, str8_lit("user"), 0)) { rd_setting_query_user(&query, cfg); }
+    else
+    {
+      rd_setting_query_level(&query, level, cfg);
+      if(level == WHEELHOUSE_SETTING_WINDOW) { rd_setting_query_user(&query, rd_user_cfg()); }
+    }
   }
   query.own = 1;
   return query;
@@ -647,6 +716,15 @@ internal String8
 rd_setting_from_name(String8 name)
 {
   WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
+  WheelhouseSettingValue value = rd_setting_read(&query, WHEELHOUSE_SETTING_TEXT);
+  return str8((U8 *)value.text.data, value.text.len);
+}
+
+// A setting as the user has it, whatever window or View asks.
+internal String8
+rd_user_setting(String8 name)
+{
+  WheelhouseSettingQuery query = rd_setting_query_from_cfg(name, rd_user_cfg());
   WheelhouseSettingValue value = rd_setting_read(&query, WHEELHOUSE_SETTING_TEXT);
   return str8((U8 *)value.text.data, value.text.len);
 }
@@ -706,25 +784,44 @@ rd_glass_level(UI_Theme *theme)
   return rd_glass_level_resolve(theme_default, rd_setting_from_name(str8_lit("glass")), caps);
 }
 
-// Translates the old keys a config file may still carry into `glass`, and
-// drops them, as the file is read (#908).
+////////////////////////////////
+//~ Shortcuts
+
+StaticAssert((U32)WM_Modifier_Ctrl == WHEELHOUSE_MODIFIER_CTRL && (U32)WM_Modifier_Shift == WHEELHOUSE_MODIFIER_SHIFT &&
+             (U32)WM_Modifier_Alt == WHEELHOUSE_MODIFIER_ALT && (U32)WM_Modifier_Super == WHEELHOUSE_MODIFIER_SUPER, rd_shortcut_modifiers);
+
+// Changes one of a command's shortcuts: without a key, `was` adds one and
+// `now` removes one.
 internal void
-rd_glass_migrate_cfg(CFG_Node *root)
+rd_shortcut_change(String8 command, CFG_Binding was, CFG_Binding now)
 {
-  CFG_Node *blur = cfg_node_child_from_string(root, str8_lit("background_blur"));
-  CFG_Node *opaque = cfg_node_child_from_string(root, str8_lit("opaque_backgrounds"));
-  if(blur != &cfg_nil_node || opaque != &cfg_nil_node)
+  WheelhouseText name = rd_setting_text(command);
+  WheelhouseShortcut from = {name, rd_setting_text(wm_key_cfg_name_table[was.key]), was.modifiers};
+  WheelhouseShortcut to = {name, rd_setting_text(wm_key_cfg_name_table[now.key]), now.modifiers};
+  wheelhouse_shortcut_change(rd_state->settings, name, was.key != WM_Key_Null ? &from : 0, now.key != WM_Key_Null ? &to : 0);
+}
+
+internal void
+rd_key_map_refresh(void)
+{
+  U64 generation = wheelhouse_you_generation(rd_state->settings);
+  if(rd_state->key_map != 0 && rd_state->key_map_generation == generation) { return; }
+  if(rd_state->key_map_arena == 0) { rd_state->key_map_arena = arena_alloc(); }
+  arena_clear(rd_state->key_map_arena);
+  Temp scratch = scratch_begin(0, 0);
+  CFG_NamedBindingArray bindings = {0};
+  WheelhouseShortcut shortcut = {0};
+  while(wheelhouse_shortcut(rd_state->settings, bindings.count, &shortcut)) { bindings.count += 1; }
+  bindings.v = push_array(scratch.arena, CFG_NamedBinding, bindings.count);
+  for EachIndex(i, bindings.count)
   {
-    CFG_Node *glass = cfg_node_child_from_string(root, str8_lit("glass"));
-    String8 value = rd_glass_from_legacy(glass->first->string, blur->first->string, opaque->first->string);
-    if(glass == &cfg_nil_node && value.size != 0)
-    {
-      glass = cfg_node_new(rd_state->cfg, root, str8_lit("glass"));
-      cfg_node_new(rd_state->cfg, glass, value);
-    }
-    cfg_node_release(rd_state->cfg, blur);
-    cfg_node_release(rd_state->cfg, opaque);
+    wheelhouse_shortcut(rd_state->settings, i, &shortcut);
+    bindings.v[i].name = str8((U8 *)shortcut.command.data, shortcut.command.len);
+    bindings.v[i].binding = (CFG_Binding){cfg_key_from_name(str8((U8 *)shortcut.key.data, shortcut.key.len)), (WM_Modifiers)shortcut.modifiers};
   }
+  rd_state->key_map = cfg_key_map_from_bindings(rd_state->key_map_arena, bindings);
+  rd_state->key_map_generation = generation;
+  scratch_end(scratch);
 }
 
 ////////////////////////////////
@@ -3990,20 +4087,39 @@ rd_cfg_setting_home(CFG_Node *cfg, String8 name)
 }
 
 // Saves `value` as config node `cfg`'s own `name`; an empty one goes back to
-// what it has without.
-internal void
+// what it has without. The user's goes to the person's settings, unless it is
+// this device's or this device already differs. Returns whether it is a value
+// the setting can have.
+internal B32
 rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value)
 {
-  if(cfg == &cfg_nil_node || UISHELL_APP_SETTING_WRITE(cfg, name, value, value.size != 0)) { return; }
+  if(cfg == &cfg_nil_node || UISHELL_APP_SETTING_WRITE(cfg, name, value, value.size != 0)) { return 1; }
+  if(str8_match(cfg->string, str8_lit("user"), 0) && cfg->parent == cfg_node_root())
+  {
+    U32 written = wheelhouse_setting_write(rd_state->settings, rd_setting_text(name), rd_setting_text(value), rd_device_setting(cfg, name).size != 0);
+    if(written == WHEELHOUSE_WRITTEN_DEVICE) { rd_device_setting_write(cfg, name, value); }
+    return written != WHEELHOUSE_WRITTEN_NOWHERE;
+  }
   if(value.size != 0)
   {
     cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, rd_cfg_setting_home(cfg, name), name), value);
-    return;
+    return 1;
   }
   // A View's is in its Presentation State, and may be in its node too.
   CFG_Node *setting = rd_cfg_setting_child(cfg, name);
   if(setting->parent != cfg) { cfg_node_release(rd_state->cfg, setting); }
   cfg_node_release(rd_state->cfg, cfg_node_child_from_string(cfg, name));
+  return 1;
+}
+
+// Gives this device its own value of one of the person's settings, starting
+// from the one it has, or takes it away.
+internal void
+rd_user_setting_differs(CFG_Node *user, String8 name, B32 differs)
+{
+  Temp scratch = scratch_begin(0, 0);
+  rd_device_setting_write(user, name, differs ? push_str8_copy(scratch.arena, rd_user_setting(name)) : str8_zero());
+  scratch_end(scratch);
 }
 
 //- Panel Presentation State (CONTEXT.md, "Presentation State")
@@ -4729,18 +4845,25 @@ rd_save_presentation(void)
   }
 }
 
-// Writes the user and project files if config changed since the last
+// Moves whenever something an autosave writes may have changed.
+internal U64
+rd_autosave_gen(void)
+{
+  return cfg_change_gen() + wheelhouse_you_generation(rd_state->settings);
+}
+
+// Writes the user's and project's files if config changed since the last
 // autosave, counting Presentation State saved just before. Returns whether
 // it wrote.
 internal B32
 rd_autosave(void)
 {
   rd_save_presentation();
-  B32 changed = (cfg_change_gen() != rd_state->autosave_change_gen);
+  B32 changed = (rd_autosave_gen() != rd_state->autosave_change_gen);
   if(changed)
   {
     UISHELL_APP_AUTOSAVE();
-    rd_state->autosave_change_gen = cfg_change_gen();
+    rd_state->autosave_change_gen = rd_autosave_gen();
   }
   return changed;
 }
@@ -4757,7 +4880,7 @@ rd_autosave_when_due(B32 built, U64 now_us)
     rd_autosave();
     rd_state->autosave_due_us = 0;
   }
-  if(rd_state->autosave_due_us == 0 && (built || cfg_change_gen() != rd_state->autosave_change_gen))
+  if(rd_state->autosave_due_us == 0 && (built || rd_autosave_gen() != rd_state->autosave_change_gen))
   {
     rd_state->autosave_due_us = now_us + (rd_state->autosave_change_gen == 0 ? RD_FIRST_AUTOSAVE_DELAY_US : RD_AUTOSAVE_DELAY_US);
   }
@@ -8082,7 +8205,7 @@ rd_window_frame(void)
   }
   ws->window_temporarily_focused_ipc = 0;
   ui_select_state(ws->ui);
-  CFG_NodePtrList theme_color_cfgs = rd_theme_color_cfgs_from_user_project(scratch.arena);
+  RD_ThemeColorArray theme_colors = rd_theme_colors_from_user_project(scratch.arena);
   
   //////////////////////////////
   //- rjf: @window_frame_part fill panel/view interaction registers
@@ -8097,7 +8220,7 @@ rd_window_frame(void)
   {
     Access *access = access_open();
     String8 theme_name = rd_window_theme_name_from_settings();
-    ws->theme = rd_theme_from_name_and_colors(scratch.arena, access, theme_name, theme_color_cfgs, 1);
+    ws->theme = rd_theme_from_name_and_colors(scratch.arena, access, theme_name, theme_colors, 1);
     access_close(access);
   }
   
@@ -9794,7 +9917,7 @@ rd_window_frame(void)
     UI_Theme *selected_workspace_theme = rd_workspace_theme_from_cfg(scratch.arena,
                                                                      workspace_theme_access,
                                                                      workspace_mount->workspace_cfg,
-                                                                     theme_color_cfgs,
+                                                                     theme_colors,
                                                                      ws->theme);
     access_close(workspace_theme_access);
 
@@ -9950,7 +10073,7 @@ rd_window_frame(void)
         UI_Theme *child_workspace_theme = rd_workspace_theme_from_cfg(scratch.arena,
                                                                       child_workspace_theme_access,
                                                                       child->mount.workspace_cfg,
-                                                                      theme_color_cfgs,
+                                                                      theme_colors,
                                                                       ws->theme);
         access_close(child_workspace_theme_access);
         rd_workspace_surface_contribute_version(child_workspace_theme != 0 ? child_workspace_theme->hash : 0);
@@ -11400,72 +11523,45 @@ rd_set_completion(UI_Key field, String8 sources, String8 query)
 
 //- rjf: colors
 
-internal CFG_NodePtrList
-rd_theme_color_cfgs_from_user_project(Arena *arena)
+internal B32
+rd_theme_color_from_cfg(CFG_Node *cfg, RD_ThemeColor *color_out)
 {
-  CFG_NodePtrList colors_cfgs = {0};
-  CFG_Node *theme_parents[] =
+  if(!str8_match(cfg->string, str8_lit("theme_color"), 0)) { return 0; }
+  color_out->tags = cfg_node_child_from_string(cfg, str8_lit("tags"))->first->string;
+  color_out->rgba = (U32)rd_setting_u64_from_string(cfg_node_child_from_string(cfg, str8_lit("value"))->first->string);
+  return color_out->tags.size != 0;
+}
+
+// The project's before the person's: the first for its tags is the one used.
+internal RD_ThemeColorArray
+rd_theme_colors_from_user_project(Arena *arena)
+{
+  CFG_Node *project = cfg_node_child_from_string(cfg_node_root(), str8_lit("project"));
+  WheelhouseText tags = {0};
+  U32 rgba = 0;
+  U64 cap = 0, yours = 0;
+  for(CFG_Node *c = project->first; c != &cfg_nil_node; c = c->next) { cap += str8_match(c->string, str8_lit("theme_color"), 0); }
+  while(wheelhouse_you_color(rd_state->settings, yours, &tags, &rgba)) { yours += 1; }
+  RD_ThemeColorArray colors = {push_array(arena, RD_ThemeColor, cap + yours), 0};
+  for(CFG_Node *c = project->first; c != &cfg_nil_node; c = c->next) { colors.count += rd_theme_color_from_cfg(c, &colors.v[colors.count]) != 0; }
+  for EachIndex(i, yours)
   {
-    cfg_node_child_from_string(cfg_node_root(), str8_lit("project")),
-    cfg_node_child_from_string(cfg_node_root(), str8_lit("user")),
-  };
-  for EachIndex(idx, ArrayCount(theme_parents))
-  {
-    CFG_Node *parent_cfg = theme_parents[idx];
-    for(CFG_Node *child = parent_cfg->first; child != &cfg_nil_node; child = child->next)
-    {
-      if(str8_match(child->string, str8_lit("theme_color"), 0))
-      {
-        cfg_node_ptr_list_push_front(arena, &colors_cfgs, child);
-      }
-    }
+    wheelhouse_you_color(rd_state->settings, i, &tags, &rgba);
+    colors.v[colors.count++] = (RD_ThemeColor){str8((U8 *)tags.data, tags.len), rgba};
   }
-  return colors_cfgs;
+  return colors;
 }
 
 internal String8
 rd_window_theme_name_from_settings(void)
 {
-  CFG_Node *theme_parents[] =
-  {
-    cfg_node_child_from_string(cfg_node_root(), str8_lit("project")),
-    cfg_node_child_from_string(cfg_node_root(), str8_lit("user")),
-  };
-  CFG_Node *theme_cfgs[] =
-  {
-    &cfg_nil_node,
-    &cfg_nil_node,
-  };
-  for EachIndex(idx, ArrayCount(theme_parents))
-  {
-    CFG_Node *parent_cfg = theme_parents[idx];
-    CFG_Node *possible_theme_cfg = cfg_node_child_from_string(parent_cfg, str8_lit("theme"));
-    if(possible_theme_cfg != &cfg_nil_node)
-    {
-      theme_cfgs[idx] = possible_theme_cfg;
-    }
-  }
-
-  CFG_Node *theme_cfg = theme_cfgs[1];
-  if(rd_setting_b32_from_name(str8_lit("use_project_theme")))
-  {
-    theme_cfg = theme_cfgs[0];
-    if(theme_cfg == &cfg_nil_node)
-    {
-      theme_cfg = theme_cfgs[1];
-    }
-  }
-
-  String8 theme_name = str8_zero();
-  if(theme_cfg != &cfg_nil_node && theme_cfg->first != &cfg_nil_node)
-  {
-    theme_name = theme_cfg->first->string;
-  }
-  return theme_name;
+  CFG_Node *project = cfg_node_child_from_string(cfg_node_child_from_string(cfg_node_root(), str8_lit("project")), str8_lit("theme"));
+  if(project != &cfg_nil_node && rd_setting_b32_from_name(str8_lit("use_project_theme"))) { return project->first->string; }
+  return rd_user_setting(str8_lit("theme"));
 }
 
 internal UI_Theme *
-rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, CFG_NodePtrList colors_cfgs, B32 fallback_to_default)
+rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, RD_ThemeColorArray colors, B32 fallback_to_default)
 {
   MD_Node *theme_tree = rd_theme_tree_from_name(scratch_arena, access, theme_name);
   if(theme_tree == &md_nil_node)
@@ -11480,25 +11576,6 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
     }
   }
 
-  typedef struct ThemeTask ThemeTask;
-  struct ThemeTask
-  {
-    ThemeTask *next;
-    MD_Node *tree;
-  };
-  ThemeTask start_task = {0, theme_tree};
-  ThemeTask *first_task = &start_task;
-  ThemeTask *last_task = first_task;
-  U64 theme_hash = u64_hash_from_seed_str8(5381, theme_name);
-  for(CFG_NodePtrNode *n = colors_cfgs.first; n != 0; n = n->next)
-  {
-    String8 color_cfg_string = cfg_string_from_tree(scratch_arena, str8_zero(), n->v);
-    theme_hash = u64_hash_from_seed_str8(theme_hash, color_cfg_string);
-    ThemeTask *t = push_array(scratch_arena, ThemeTask, 1);
-    SLLQueuePushFront(first_task, last_task, t);
-    t->tree = md_tree_from_string(scratch_arena, color_cfg_string);
-  }
-
   typedef struct ThemePatternNode ThemePatternNode;
   struct ThemePatternNode
   {
@@ -11509,12 +11586,24 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
   ThemePatternNode *last_pattern = 0;
   U64 pattern_count = 0;
   String8 glass = {0};
-  for(ThemeTask *t = first_task; t != 0; t = t->next)
+  U8 split_char = ' ';
+  U64 theme_hash = u64_hash_from_seed_str8(5381, theme_name);
+  for EachIndex(i, colors.count)
   {
-    MD_Node *tree_root = t->tree;
+    theme_hash = u64_hash_from_seed_str8(theme_hash, colors.v[i].tags);
+    theme_hash = u64_hash_from_seed_str8(theme_hash, str8_struct(&colors.v[i].rgba));
+    String8List tags = str8_split(scratch_arena, colors.v[i].tags, &split_char, 1, 0);
+    ThemePatternNode *node = push_array(scratch_arena, ThemePatternNode, 1);
+    node->pattern.tags = str8_array_from_list(rd_frame_arena(), &tags);
+    node->pattern.linear = linear_from_srgba(rgba_from_u32(colors.v[i].rgba));
+    SLLQueuePush(first_pattern, last_pattern, node);
+    pattern_count += 1;
+  }
+  {
+    MD_Node *tree_root = theme_tree;
     for(MD_Node *n = tree_root; !md_node_is_nil(n); n = md_node_rec_depth_first_pre(n, tree_root).next)
     {
-      if(t->tree == theme_tree && str8_match(n->string, str8_lit("glass"), 0))
+      if(str8_match(n->string, str8_lit("glass"), 0))
       {
         glass = n->first->string;
       }
@@ -11522,7 +11611,6 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
       {
         MD_Node *tags_child = md_child_from_string(n, str8_lit("tags"), 0);
         MD_Node *value_child = md_child_from_string(n, str8_lit("value"), 0);
-        U8 split_char = ' ';
         String8List tags = str8_split(scratch_arena, tags_child->first->string, &split_char, 1, 0);
         U32 color_u32 = (U32)rd_setting_u64_from_string(value_child->first->string);
         Vec4F32 color_linear = linear_from_srgba(rgba_from_u32(color_u32));
@@ -11578,7 +11666,7 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
 }
 
 internal UI_Theme *
-rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, CFG_NodePtrList colors_cfgs, UI_Theme *fallback_theme)
+rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme)
 {
   UI_Theme *theme = fallback_theme;
   if(workspace_cfg != &cfg_nil_node)
@@ -11586,7 +11674,7 @@ rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *work
     CFG_Node *theme_cfg = cfg_node_child_from_string(workspace_cfg, str8_lit("theme"));
     if(theme_cfg != &cfg_nil_node && theme_cfg->first != &cfg_nil_node && theme_cfg->first->string.size != 0)
     {
-      UI_Theme *workspace_theme = rd_theme_from_name_and_colors(scratch_arena, access, theme_cfg->first->string, colors_cfgs, 0);
+      UI_Theme *workspace_theme = rd_theme_from_name_and_colors(scratch_arena, access, theme_cfg->first->string, colors, 0);
       if(workspace_theme != 0)
       {
         theme = workspace_theme;
@@ -12263,6 +12351,7 @@ rd_init(CmdLine *cmdln)
   }
   rd_state->num_frames_requested = 2;
   rd_state->settings = wheelhouse_settings_new();
+  rd_key_map_refresh();
   for(U64 idx = 0; idx < ArrayCount(rd_state->cmds_arenas); idx += 1)
   {
     rd_state->cmds_arenas[idx] = arena_alloc();
@@ -13097,20 +13186,19 @@ rd_frame_build(RD_Turn *turn)
   //- rjf: bind change
   //
   B32 cancel_recording = wm_events_cancel_key_recording(&events);
-  if((!rd_state->popup_active || cancel_recording) &&
-     cfg_process_binding_recording(rd_state->cfg, &rd_state->bind_change_active,
-                                   rd_state->bind_change_binding_id, rd_state->bind_change_cmd_name, &events))
+  if(rd_state->bind_change_active && (!rd_state->popup_active || cancel_recording))
   {
-    rd_request_frame();
+    CFG_Binding now = {0};
+    CFG_BindingRecording recording = cfg_record_binding(&events, &now);
+    if(recording == CFG_BindingRecording_Removed || recording == CFG_BindingRecording_Recorded)
+    { rd_shortcut_change(rd_state->bind_change_cmd_name, rd_state->bind_change_binding, now); }
+    if(recording != CFG_BindingRecording_Waiting)
+    {
+      rd_state->bind_change_active = 0;
+      rd_request_frame();
+    }
   }
-
-  //////////////////////////////
-  //- rjf: build key map from config
-  //
-  ProfScope("build key map from config")
-  {
-    rd_state->key_map = cfg_key_map_from_cfg(rd_frame_arena());
-  }
+  rd_key_map_refresh();
   
   //////////////////////////////
   //- rjf: get fonts from config

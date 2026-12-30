@@ -12,6 +12,8 @@ struct UIShell_ListEdit
   U64 key;
   // What was saved, which cancelling puts back; empty for nothing.
   String8 was;
+  // What was saved was this device's own.
+  B32 differed;
   TxtPt cursor;
   TxtPt mark;
   U64 size;
@@ -31,6 +33,7 @@ struct UIShell_List
   U64 code_defaults_gen;
   String8List folders;
   U64 folders_modified;
+  U64 you_gen;
   B32 stale;
 
   Arena *edit_arena;

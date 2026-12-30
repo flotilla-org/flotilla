@@ -372,7 +372,7 @@ js-sys = "0.3"
 json-patch = "4.2.0"
 jsonschema = {version = "0.60.2", default-features = false}
 jsonwebtoken = "11"
-kdl = {version = "4.7.1", default-features = false}
+kdl = {version = "4.7.1", default-features = false, features = ["span"]}
 lazy_static = {version = "1", default-features = false}
 libc = "0.2"
 linux-raw-sys = {version = "0.12", default-features = false}

@@ -328,6 +328,45 @@ async fn a_convoy_selects_its_entry_whichever_session_runs_first() {
     }
 }
 
+// A tool a convoy runs is a terminal like a crew's: it opens by the names the convoy shows for it, its
+// role and its session, on this host's Binding of its vessel's Cleat daemon.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_tool_opens_by_the_names_the_convoy_shows() {
+    use flotilla_resources::{CrewSource, CrewSpec, WorkflowTemplate};
+    let cleat = socket_dir();
+    let daemon = TestDaemon::builder()
+        .tender(true)
+        .agent("turn_delay_ms = 86400000")
+        .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
+        .start()
+        .await;
+    let _daemon = stand_in_daemon(cleat.path());
+    let mut workflow = CrewMix::Coder.workflow(1);
+    workflow.roles.push(CrewSpec::builder().role("logs".into()).source(CrewSource::Tool { command: "tail -f log".into() }).build());
+    daemon.apply::<WorkflowTemplate>("tooled", workflow).await;
+    let started = daemon.execute(catalog::dispatch("tooled", "tooled", DUMMY_FULFILMENT_KIND)).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let convoy = daemon.convoy_of("tooled").launch.name;
+    let running = |row: &Row| text(row, "role") == "logs" && realised(row);
+    let identity = text(&daemon.wait_row("the tool running", "terminal_session", "", running).await, "identity");
+    let listed = daemon.execute(CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None }).await;
+    let CommandValue::FleetList(listed) = listed else { panic!("the convoy's crew: {listed:?}") };
+    let shown = listed.rows.iter().find(|row| row.crew == "logs/logs").expect("the convoy shows its tool");
+    let session = shown.session.clone().expect("the tool's session");
+
+    let sockets = socket_dir();
+    let (reach, _socket) = reached(&daemon, sockets.path(), true);
+    let client = stand_in_client(sockets.path(), false);
+    let address = format!("project:{FLEET_PROJECT}/convoy:tooled/role:logs");
+    for reference in [session, "logs".into(), format!("{convoy}/logs"), format!("{convoy}/{}", shown.crew), address] {
+        let _ = std::fs::remove_file(sockets.path().join("argv"));
+        let attach = Attach { reference: reference.clone(), mode: AttachMode::Shared, follow: false, wait: false };
+        let ended = view(&attach, &reach, &[&client], &mut |_| {}).await;
+        assert_eq!(ended, Ok(Ended::Exited(Some(0))), "{reference}");
+        assert_eq!(recorded_argv(sockets.path()).expect("the client ran").last(), Some(&identity), "{reference}");
+    }
+}
+
 // Viewing what was just created waits for its session to start, then opens it, as `environment
 // shell` and a convoy start's attach do.
 #[tokio::test(start_paused = true)]

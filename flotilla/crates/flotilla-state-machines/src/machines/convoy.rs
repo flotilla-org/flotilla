@@ -509,9 +509,10 @@ pub struct ConvoySpec {
 
 states! {
     /// The spec's `State`, with its work record's state data on every label
-    /// until it retires: the lifetime duties retired. Retired carries
-    /// nothing: nothing reads a retired convoy's duties or end facts, and its
-    /// Deliver or Abandon event keeps the latter.
+    /// until it retires: the lifetime duties retired. Retired keeps only why
+    /// the convoy was abandoned: a fleet's list looks through the retired
+    /// convoys for those that failed. Its Deliver or Abandon event keeps the
+    /// rest of how it ended.
     pub enum ConvoyState => ConvoyLabel {
         Open {
             #[store(child)] retired_duties: BTreeSet<DutyId>,
@@ -525,7 +526,10 @@ states! {
             cause: AbandonCause,
             reason: Text,
         } = "ab",
-        Retired = "re",
+        Retired {
+            /// Absent where it was delivered, and where a build that kept no cause retired it.
+            cause: Option<AbandonCause>,
+        } = "re",
     }
 }
 
@@ -538,7 +542,7 @@ impl ConvoyState {
             ConvoyState::Open { retired_duties, .. }
             | ConvoyState::Delivered { retired_duties, .. }
             | ConvoyState::Abandoned { retired_duties, .. } => retired_duties,
-            ConvoyState::Retired => &NO_DUTIES,
+            ConvoyState::Retired { .. } => &NO_DUTIES,
         }
     }
 
@@ -550,11 +554,12 @@ impl ConvoyState {
         }
     }
 
-    /// Why it was abandoned, once Abandoned.
+    /// Why it was abandoned, once Abandoned, and kept once Retired.
     pub fn cause(&self) -> Option<AbandonCause> {
         match self {
             ConvoyState::Abandoned { cause, .. } => Some(*cause),
-            _ => None,
+            ConvoyState::Retired { cause } => *cause,
+            ConvoyState::Open { .. } | ConvoyState::Delivered { .. } => None,
         }
     }
 
@@ -1647,8 +1652,9 @@ impl Machine for Convoy {
                 EdgeDef::<Self, Retire>::new()
                     .from([Delivered, Abandoned])
                     .to([Retired])
+                    .changes(["cause"])
                     .gate("ended, and nothing holds it", gate_retire)
-                    .effect(|_, _, _| ConvoyState::Retired),
+                    .effect(|_, _, _| ConvoyState::Retired { cause: None }),
             )
             .end(Retired, "the convoy ended and nothing holds it")
     }

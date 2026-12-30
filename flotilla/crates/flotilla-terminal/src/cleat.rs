@@ -141,11 +141,12 @@ impl CleatTerminalPool {
     /// The daemon hosting `session_id`, found by asking each generation.
     async fn hosting(&self, session_id: &str) -> Result<Option<CleatEndpoint>, String> {
         // Share one physical-daemon inventory across sessions reconciled in the
-        // same burst. Expire it quickly so daemon turnover retracts stale facts.
+        // same burst. Expire it quickly so daemon turnover retracts stale facts. A session it does
+        // not hold may have been launched since, so it is looked for afresh.
         let mut cache = self.endpoint_cache.lock().await;
         if let Some(snapshot) = cache.as_ref() {
-            if snapshot.updated.elapsed() < ENDPOINT_CACHE_TTL {
-                return Ok(snapshot.endpoints.get(session_id).cloned().flatten());
+            if let Some(endpoint) = snapshot.endpoints.get(session_id).filter(|_| snapshot.updated.elapsed() < ENDPOINT_CACHE_TTL) {
+                return Ok(endpoint.clone());
             }
         }
         let output = run!(self.runner, &self.binary, &["daemons", "--json"], Path::new("/"))?;
@@ -777,6 +778,21 @@ mod tests {
         assert_eq!(pool.cleat_endpoint("first").await.expect("first").expect("endpoint").session, "first");
         assert_eq!(pool.cleat_endpoint("second").await.expect("second").expect("endpoint").session, "second");
         assert_eq!(logical_calls(&runner).len(), 2);
+    }
+
+    // A session launched while the inventory is shared, as a tool right after its crew's agent, is
+    // looked for afresh: its launch records its endpoint once, and cannot be opened without one.
+    #[tokio::test]
+    async fn a_session_launched_after_the_inventory_was_read_has_its_endpoint() {
+        let daemons = r#"[{"name":"work","runtime_root":"/state/cleat","alive":true}]"#;
+        let agent = r#"{"id":"agent","cwd":null,"cmd":null,"status":"Detached"}"#;
+        let tool = r#"{"id":"tool","cwd":null,"cmd":null,"status":"Detached"}"#;
+        let runner =
+            MockRunner::new(vec![Ok(daemons.into()), Ok(format!("[{agent}]")), Ok(daemons.into()), Ok(format!("[{agent},{tool}]"))]);
+        let pool = test_pool(Arc::new(runner), "cleat");
+
+        assert_eq!(pool.cleat_endpoint("agent").await.expect("agent").expect("endpoint").session, "agent");
+        assert_eq!(pool.cleat_endpoint("tool").await.expect("tool").expect("endpoint").session, "tool");
     }
 
     #[tokio::test]
