@@ -18,7 +18,7 @@ use flotilla_resources::{
     convoy_reads::ConvoyRead,
     convoy_records::{SeatStall, Waiting},
     crew_sessions::{self, CrewSession, CrewState},
-    lifecycle_reads::{record_codes, RecordSet},
+    lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     unreadable::refused_by,
     vessel_reads::{self, VesselRead},
     ConvoyAttention, ConvoyPhase, CrewWorkPhase, LeafMaker, NudgeObligation, ResourceObject, StallEvidenceSource, StallNudge, StallRung,
@@ -549,6 +549,15 @@ pub(super) fn is_active_change_request_probe(
         })
 }
 
+/// The sessions of the crews of `convoys`, each convoy's read once.
+fn sessions_of<'c>(reads: &dyn LifecycleReads, convoys: impl IntoIterator<Item = &'c String>) -> Result<Vec<CrewSession>, String> {
+    let mut sessions = Vec::new();
+    for convoy in convoys.into_iter().collect::<HashSet<_>>() {
+        sessions.extend(crew_sessions::of_convoy(reads, convoy)?);
+    }
+    Ok(sessions)
+}
+
 /// One judging tick's request snapshot of the watched kinds.
 pub(super) struct StallInputs {
     projects: Arc<flotilla_resources::ReadResourceList<flotilla_resources::Project>>,
@@ -562,7 +571,7 @@ pub(super) struct StallInputs {
     forges: Vec<flotilla_resources::ForgeSpec>,
     messages: Vec<flotilla_messaging::SeatMessage>,
     cascade: flotilla_store::CascadeCatalog,
-    reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+    reads: Arc<dyn LifecycleReads>,
     /// What a stall's ladder is routed by, read for the first stall the pass finds.
     routes: tokio::sync::OnceCell<StallRoutes>,
 }
@@ -1044,7 +1053,7 @@ impl ReconcilerWake {
             LeafMaker::Supervisor { convoy, .. } => Some(convoy),
             _ => None,
         });
-        let sessions = crew_sessions::listed_of(reads.as_ref(), pass.judged.iter().chain(supervisors).collect::<HashSet<_>>())?;
+        let sessions = sessions_of(reads.as_ref(), pass.judged.iter().chain(supervisors))?;
         let read = available_convoys.iter().map(AsRef::as_ref);
         let vessels = vessel_reads::listed_of(reads.as_ref(), &pass.judged, read)?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
@@ -1062,7 +1071,7 @@ impl ReconcilerWake {
         // Charter notifications follow the projects, the crews and the designation.
         let told = match &pass.charter {
             Charter::Nobody => None,
-            Charter::Of(names) => Some(crew_sessions::listed_of(reads.as_ref(), names)?),
+            Charter::Of(names) => Some(sessions_of(reads.as_ref(), names)?),
             Charter::Everyone => Some(crew_sessions::listed(reads.as_ref())?),
         };
         if let Some(told) = told {

@@ -659,10 +659,10 @@ async fn a_sessions_change_is_read_once() {
     assert_eq!((gets.terminals, gets.vessels), (1, 5), "the change is read once, each convoy's vessel by key: {gets:?}");
 }
 
-// Behaviour: the sessions of named convoys are those of the whole listing that belong to them, as
-// sessions change, end and are released, and a convoy's vessels are launched again.
+// Behaviour: the sessions read of one convoy are those of the whole listing that belong to it, as
+// sessions change, end and are released, and its vessels are launched again.
 #[tokio::test(start_paused = true)]
-async fn the_sessions_of_named_convoys_are_those_listed_of_them() {
+async fn a_convoys_sessions_are_those_listed_of_it() {
     use flotilla_resources::vessel_records::VesselStep;
 
     let crewed = crewed_convoys(4, false).await;
@@ -673,10 +673,10 @@ async fn the_sessions_of_named_convoys_are_those_listed_of_them() {
             sessions.iter().map(|session| (session.name().to_owned(), format!("{session:?}"))).collect::<BTreeMap<_, _>>()
         };
         let listed = crew_sessions::listed(reads).expect("the sessions");
-        for named in [&names[..0], &names[..1], &names[1..3], &names[..]] {
-            let of_them = listed.iter().filter(|session| session.convoy().is_some_and(|convoy| named.iter().any(|name| name == convoy)));
-            let read = crew_sessions::listed_of(reads, named).expect("their sessions");
-            assert_eq!(described(read), described(of_them.cloned().collect()), "after {after}");
+        for name in &names {
+            let of_it = listed.iter().filter(|session| session.convoy() == Some(name.as_str()));
+            let read = crew_sessions::of_convoy(reads, name).expect("its sessions");
+            assert_eq!(described(read), described(of_it.cloned().collect()), "{name} after {after}");
         }
         listed.len()
     };

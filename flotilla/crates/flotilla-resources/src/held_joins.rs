@@ -45,8 +45,6 @@ struct Held {
     cursors: Option<Cursors>,
     /// Every Vessel launch held, by name and home.
     vessels: BTreeMap<Key, VesselRecord>,
-    /// The Vessel launches held of each convoy, by name and home.
-    by_convoy: BTreeMap<String, BTreeSet<Key>>,
     /// Every session launch held, by name and home.
     sessions: BTreeMap<Key, CrewLaunch>,
     /// The sessions held for each Vessel launch name, by name and home.
@@ -98,7 +96,6 @@ impl HeldJoins {
                     passed: cursors.as_ref().and_then(Cursors::told),
                     cursors,
                     vessels: BTreeMap::new(),
-                    by_convoy: BTreeMap::new(),
                     sessions: BTreeMap::new(),
                     by_vessel: BTreeMap::new(),
                     ended_vessels: BTreeSet::new(),
@@ -201,7 +198,6 @@ impl Held {
             Err(_) => Vec::new(),
         };
         self.vessels.clear();
-        self.by_convoy.clear();
         self.sessions.clear();
         self.by_vessel.clear();
         self.ended_vessels.clear();
@@ -237,7 +233,6 @@ impl Held {
         if record.reading.ended() {
             self.ended_vessels.insert(key.clone());
         }
-        self.by_convoy.entry(record.convoy.clone()).or_default().insert(key.clone());
         self.vessels.insert(key, record);
     }
 
@@ -254,13 +249,7 @@ impl Held {
 
     /// Stops holding Vessel launch `key`.
     fn drop_vessel(&mut self, key: &Key) {
-        let Some(held) = self.vessels.remove(key) else { return };
-        if let Some(launches) = self.by_convoy.get_mut(&held.convoy) {
-            launches.remove(key);
-            if launches.is_empty() {
-                self.by_convoy.remove(&held.convoy);
-            }
-        }
+        self.vessels.remove(key);
         self.ended_vessels.remove(key);
     }
 
@@ -360,13 +349,5 @@ impl Joins<'_> {
     /// Every session launch held, at every home.
     pub fn launches(&self) -> impl Iterator<Item = &CrewLaunch> {
         self.held.sessions.values()
-    }
-
-    /// Every session launch held that is held for a vessel of convoy `convoy`, at every home.
-    pub fn launches_of(&self, convoy: &str) -> impl Iterator<Item = &CrewLaunch> {
-        // One vessel launch's name may be held at several homes.
-        let vessels: BTreeSet<&str> = self.held.by_convoy.get(convoy).into_iter().flatten().map(|(name, _)| name.as_str()).collect();
-        let sessions = vessels.into_iter().filter_map(|vessel| self.held.by_vessel.get(vessel)).flatten();
-        sessions.filter_map(|key| self.held.sessions.get(key))
     }
 }

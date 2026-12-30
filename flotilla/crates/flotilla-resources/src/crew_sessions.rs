@@ -32,7 +32,6 @@ use crate::{
     convoy_reads::ConvoyRead,
     environment_records::EnvironmentRecord,
     feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED},
-    held_joins::Joins,
     launch_observations::DeliveryObservation,
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads, RecordChange, TerminalsOnly, Told},
     terminal_records::{launched, AgentLaunch, TerminalObservation, TerminalRecord, TerminalRecords, PROCESS_EXITED},
@@ -624,22 +623,11 @@ pub fn renew(reads: &dyn LifecycleReads, ended: &CrewLaunch) -> Result<(), Strin
 
 /// Every session, at each home holding it.
 pub fn listed(reads: &dyn LifecycleReads) -> Result<Vec<CrewSession>, String> {
-    let held = reads.joins()?.read(reads, |joins| held_with_holders(&joins, joins.launches()))?;
+    let held = reads.joins()?.read(reads, |joins| {
+        let launches = newest_launches(joins.launches().cloned()).into_values();
+        launches.map(|launch| (launch.vessel().and_then(|vessel| joins.holder(vessel, launch.home())).cloned(), launch)).collect()
+    })?;
     Ok(join_listed(reads, held))
-}
-
-/// Those [`listed`] lists of the crews of the convoys named in `convoys`, found by their convoy: no
-/// other convoy's is read.
-pub fn listed_of<'c>(reads: &dyn LifecycleReads, convoys: impl IntoIterator<Item = &'c String>) -> Result<Vec<CrewSession>, String> {
-    let held =
-        reads.joins()?.read(reads, |joins| held_with_holders(&joins, convoys.into_iter().flat_map(|convoy| joins.launches_of(convoy))))?;
-    Ok(join_listed(reads, held))
-}
-
-/// Each session's newest launch among `launches`, with the vessel launch it is held for.
-fn held_with_holders<'j>(joins: &Joins<'_>, launches: impl Iterator<Item = &'j CrewLaunch>) -> Vec<(Option<VesselRecord>, CrewLaunch)> {
-    let newest = newest_launches(launches.cloned()).into_values();
-    newest.map(|launch| (launch.vessel().and_then(|vessel| joins.holder(vessel, launch.home())).cloned(), launch)).collect()
 }
 
 /// Session `name` at each home holding it.

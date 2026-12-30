@@ -157,7 +157,7 @@ impl MessageReceiverSnapshot {
     fn sessions_of(&self, convoy: &str) -> Result<Vec<CrewSession>, ResourceError> {
         match &self.sessions {
             Sessions::Given(sessions) => Ok(sessions.iter().filter(|session| session.convoy() == Some(convoy)).cloned().collect()),
-            Sessions::Read(reads) => crew_sessions::listed_of(reads.as_ref(), [&convoy.to_owned()]).map_err(ResourceError::other),
+            Sessions::Read(reads) => crew_sessions::of_convoy(reads.as_ref(), convoy).map_err(ResourceError::other),
         }
     }
 
