@@ -20173,6 +20173,7 @@ rust_test(
         "//flotilla:flotilla-connector-claude-code",
         "//flotilla:flotilla-connector-codex",
         "//flotilla:flotilla-connector-dummy",
+        "//flotilla:flotilla-connector-opencode",
         "//flotilla:flotilla-schema",
         "//rigging:fleet-doors",
         "//rigging:flotilla-cbor",
