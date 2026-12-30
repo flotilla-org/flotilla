@@ -13,7 +13,7 @@ use flotilla_engine_messages::MessagePrimitives;
 use flotilla_environment::environment::{
     host_direct::HostVesselAgent,
     vessel_ops::{RunnerVesselAgent, UnavailableAgent},
-    DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent,
+    DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent, VesselError,
 };
 use flotilla_state_machines::{machines::message::MessageRef, Transport};
 
@@ -1201,7 +1201,7 @@ impl ProvisionedEnvironment for Vessel {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         self.inner.observe().await
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.inner.env_vars().await
     }
     async fn destroy(&self) -> Result<(), String> {
@@ -1250,43 +1250,43 @@ impl VesselAgent for TestAgent {
     fn follows_files(&self) -> Result<bool, String> {
         Ok(!self.blind && self.inner.follows_files()?)
     }
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
         if self.is_slow(path) {
             tokio::time::sleep(SLOW_LOOK).await;
         }
         self.inner.list_dir(path).await
     }
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         self.inner.follow_file(path, start).await
     }
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         self.inner.ready().await
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.inner.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         self.inner.push_tools(tools).await
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.inner.commands()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         self.inner.writable_base().await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         self.inner.stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         self.inner.create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.inner.read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.inner.write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.inner.symlink(path, target).await
     }
 }

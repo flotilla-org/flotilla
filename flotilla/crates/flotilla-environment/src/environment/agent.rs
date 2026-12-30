@@ -26,7 +26,7 @@ use tokio::{
 
 #[cfg(test)]
 use super::host_direct::HostVesselAgent;
-use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent};
+use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent, VesselError};
 
 pub mod client;
 
@@ -34,7 +34,7 @@ pub mod client;
 /// uses the private socket in its per-environment mounted dir.
 #[async_trait]
 pub trait AgentConnector: Send + Sync {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String>;
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError>;
 }
 
 pub struct UnixAgentConnector {
@@ -56,7 +56,7 @@ impl UnixAgentConnector {
 }
 #[async_trait]
 impl AgentConnector for UnixAgentConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let executable = self
             .executable_bytes
             .get_or_try_init(|| async {
@@ -66,7 +66,7 @@ impl AgentConnector for UnixAgentConnector {
             })
             .await?;
         let mut open = || Box::pin(async { Ok(Box::new(UnixStream::connect(&self.socket).await?) as ByteStream) }) as _;
-        self.link.connect(&mut open, &self.platform, executable, self.timeout).await.map_err(|e| e.to_string())
+        self.link.connect(&mut open, &self.platform, executable, self.timeout).await.map_err(VesselError::from)
     }
 }
 
@@ -82,6 +82,11 @@ struct Connection {
     /// with the configuration to every new client or restarted agent.
     outward_forwards: BTreeMap<String, (OutwardForward, Endpoint)>,
 }
+/// What an agent client's failure of `step` is.
+fn failed(step: impl std::fmt::Display) -> impl FnOnce(io::Error) -> VesselError {
+    move |error| VesselError::from(error).within(step)
+}
+
 impl Connection {
     /// Let the client go, and the host endpoints it claimed with it: the next client registers
     /// them whether or not a call on this one ever ends.
@@ -91,19 +96,19 @@ impl Connection {
         }
     }
 
-    async fn configure(&mut self, client: &dyn AgentClient, configuration: Configuration) -> Result<(), String> {
-        self.etag = Some(client.configure(configuration.clone()).await.map_err(|e| e.to_string())?);
+    async fn configure(&mut self, client: &dyn AgentClient, configuration: Configuration) -> Result<(), VesselError> {
+        self.etag = Some(client.configure(configuration.clone()).await?);
         self.configuration = Some(configuration);
         Ok(())
     }
 
     /// Give the agent this handle's state. A handle that has no configuration yet, as one a
     /// restarted daemon makes for a running vessel, takes the vessel's own.
-    async fn push(&mut self, client: &dyn AgentClient) -> Result<(), String> {
+    async fn push(&mut self, client: &dyn AgentClient) -> Result<(), VesselError> {
         let etag = match &self.configuration {
-            Some(configuration) => client.configure(configuration.clone()).await.map_err(|e| e.to_string())?,
+            Some(configuration) => client.configure(configuration.clone()).await?,
             None => {
-                let (current, etag) = client.configuration().await.map_err(|e| format!("read the vessel's configuration: {e}"))?;
+                let (current, etag) = client.configuration().await.map_err(failed("read the vessel's configuration"))?;
                 self.configuration = Some(current);
                 etag
             }
@@ -113,13 +118,10 @@ impl Connection {
             client
                 .put_outward_forward(forward.clone(), endpoint.clone())
                 .await
-                .map_err(|e| format!("outward forward {}: {e}", forward.id))?;
+                .map_err(failed(format_args!("outward forward {}", forward.id)))?;
         }
         for (id, path) in &self.targets {
-            client
-                .put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(path.clone()) })
-                .await
-                .map_err(|e| e.to_string())?;
+            client.put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(path.clone()) }).await?;
         }
         Ok(())
     }
@@ -130,7 +132,14 @@ impl Connection {
 pub struct ForwardFailure {
     pub id: String,
     pub guest: PathBuf,
-    pub reason: String,
+    pub reason: VesselError,
+}
+
+impl From<ForwardFailure> for VesselError {
+    fn from(failure: ForwardFailure) -> Self {
+        let step = format!("outward forward {} at {}", failure.id, failure.guest.display());
+        failure.reason.within(step)
+    }
 }
 
 impl std::fmt::Display for ForwardFailure {
@@ -245,7 +254,7 @@ impl AgentRunner {
         let _ = self.user.set(user);
     }
 
-    fn exec(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<Exec, String> {
+    fn exec(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<Exec, VesselError> {
         Ok(Exec { cwd: Some(absolute_cwd(cwd)?), user: self.user(), ..Exec::new(cmd, args.iter().copied()) })
     }
 
@@ -254,9 +263,9 @@ impl AgentRunner {
     }
 
     /// Gives the vessel's user the directory `path`, which keeps its mode and contents.
-    pub async fn own_directory(&self, path: &Path) -> Result<(), String> {
+    pub async fn own_directory(&self, path: &Path) -> Result<(), VesselError> {
         let options = self.options(FileOptions::default());
-        self.client().await?.create_dir(path, &options).await.map_err(|error| format!("own {}: {error}", path.display()))
+        self.client().await?.create_dir(path, &options).await.map_err(failed(format_args!("own {}", path.display())))
     }
 
     /// A runner whose vessel's sockets are carried by something else, as a
@@ -270,7 +279,7 @@ impl AgentRunner {
         self
     }
 
-    async fn client(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn client(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let mut state = self.state.lock().await;
         if self.is_closed() {
             return Err("vessel agent handle is closed".into());
@@ -289,9 +298,9 @@ impl AgentRunner {
     /// A configuration tag this handle did not set means the agent restarted
     /// (or was reconfigured) behind a live link: it gets its state again.
     /// An unhealthy agent's connection is dropped, and the error says why.
-    pub async fn healthy(&self) -> Result<(), String> {
+    pub async fn healthy(&self) -> Result<(), VesselError> {
         let client = self.state.lock().await.client.clone();
-        let Some(client) = client else { return Err("the vessel agent is not connected".into()) };
+        let Some(client) = client else { return Err(VesselError::Unanswered("the vessel agent is not connected".into())) };
         let reason = match tokio::time::timeout(Duration::from_secs(2), client.configuration()).await {
             Ok(Ok((_, current))) => {
                 let mut state = self.state.lock().await;
@@ -303,12 +312,12 @@ impl AgentRunner {
                 // not hold every other caller with it.
                 match tokio::time::timeout(PUSH_TIMEOUT, state.push(client.as_ref())).await {
                     Ok(Ok(())) => return Ok(()),
-                    Ok(Err(error)) => format!("push the vessel agent's configuration again: {error}"),
-                    Err(_) => "pushing the vessel agent's configuration again timed out".to_string(),
+                    Ok(Err(error)) => error.within("push the vessel agent's configuration again"),
+                    Err(_) => VesselError::Unanswered("pushing the vessel agent's configuration again timed out".into()),
                 }
             }
-            Ok(Err(error)) => format!("read the vessel agent's configuration tag: {error}"),
-            Err(_) => "reading the vessel agent's configuration tag timed out".to_string(),
+            Ok(Err(error)) => failed("read the vessel agent's configuration tag")(error),
+            Err(_) => VesselError::Unanswered("reading the vessel agent's configuration tag timed out".into()),
         };
         let mut state = self.state.lock().await;
         if state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) {
@@ -317,7 +326,7 @@ impl AgentRunner {
         Err(reason)
     }
 
-    pub async fn configure_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    pub async fn configure_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         state.configure(client.as_ref(), Configuration { environment }).await
@@ -325,7 +334,7 @@ impl AgentRunner {
 
     /// Add `environment` to what the vessel's commands run with, over what is
     /// already configured there.
-    pub async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    pub async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         let mut config = state.configuration.clone().unwrap_or_default();
@@ -335,7 +344,7 @@ impl AgentRunner {
 
     /// Set those of `environment` the vessel's commands run without: all of it where the agent
     /// restarted and lost its configuration. What is configured there stands.
-    pub async fn restore_environment(&self, mut environment: BTreeMap<String, String>) -> Result<(), String> {
+    pub async fn restore_environment(&self, mut environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         environment.extend(state.configuration.clone().unwrap_or_default().environment);
@@ -347,9 +356,9 @@ impl AgentRunner {
     /// connection on its event stream; this handle's client claims it, so the
     /// forward serves nothing while no controller is connected. It survives
     /// reconnects, and its endpoint stays claimed by this vessel alone.
-    pub async fn add_outward_forward(&self, id: &str, guest: &Path, host: &Path) -> Result<(), String> {
+    pub async fn add_outward_forward(&self, id: &str, guest: &Path, host: &Path) -> Result<(), VesselError> {
         let forward = OutwardForward { id: id.into(), unix: guest.into(), tcp: None, user: None };
-        self.put_outward_forward(forward, Endpoint::Unix(host.into())).await.map_err(|failure| failure.to_string())
+        self.put_outward_forward(forward, Endpoint::Unix(host.into())).await.map_err(VesselError::from)
     }
 
     /// Register `forward` in the guest, reaching `host` on the controller, as
@@ -357,7 +366,7 @@ impl AgentRunner {
     /// listen on a loopback TCP address. A refusal, or no answer within the
     /// push timeout, is a failure naming the forward.
     pub async fn put_outward_forward(&self, forward: OutwardForward, host: Endpoint) -> Result<(), ForwardFailure> {
-        let failed = |reason: String| ForwardFailure { id: forward.id.clone(), guest: forward.unix.clone(), reason };
+        let failed = |reason: VesselError| ForwardFailure { id: forward.id.clone(), guest: forward.unix.clone(), reason };
         if !forward.unix.is_absolute() {
             return Err(failed("outward forward path must be absolute".into()));
         }
@@ -373,14 +382,14 @@ impl AgentRunner {
         // A refused upsert releases its endpoint claim.
         match tokio::time::timeout(PUSH_TIMEOUT, current.put_outward_forward(forward.clone(), host.clone())).await {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(failed(error.to_string())),
-            Err(_) => return Err(failed(format!("no answer within {PUSH_TIMEOUT:?}"))),
+            Ok(Err(error)) => return Err(failed(error.into())),
+            Err(_) => return Err(failed(VesselError::Unanswered(format!("no answer within {PUSH_TIMEOUT:?}")))),
         }
         state.outward_forwards.insert(forward.id.clone(), (forward, host));
         Ok(())
     }
 
-    pub async fn remove_outward_forward(&self, id: &str) -> Result<(), String> {
+    pub async fn remove_outward_forward(&self, id: &str) -> Result<(), VesselError> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
         if !state.outward_forwards.contains_key(id) {
@@ -388,7 +397,7 @@ impl AgentRunner {
         }
         let current = state.client.clone().unwrap_or(client);
         match current.remove_outward_forward(id).await {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.to_string()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
         state.outward_forwards.remove(id);
@@ -396,8 +405,8 @@ impl AgentRunner {
     }
 
     /// The agent's latest sample of process activity.
-    pub async fn activity(&self) -> Result<client::Activity, String> {
-        self.client().await?.activity().await.map_err(|error| format!("read the vessel's process activity: {error}"))
+    pub async fn activity(&self) -> Result<client::Activity, VesselError> {
+        self.client().await?.activity().await.map_err(failed("read the vessel's process activity"))
     }
 
     /// Drop this handle's connection. The next use connects again and pushes
@@ -420,18 +429,34 @@ impl AgentRunner {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), String> {
+    async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), VesselError> {
         let exec = self.exec(cmd, args, cwd)?;
-        self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(|error| format!("`{cmd}`: {error}"))
+        self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(failed(format_args!("`{cmd}`")))
     }
 
-    async fn shell(&self, script: &str, args: &[&str]) -> Result<String, String> {
+    async fn shell(&self, script: &str, args: &[&str]) -> Result<String, VesselError> {
         let mut words = vec!["-c", script, "flotilla-agent"];
         words.extend_from_slice(args);
-        self.run("sh", &words, Path::new("/"), &ChannelLabel::Default).await
+        Ok(self.output("sh", &words, Path::new("/")).await?.into_result("sh")?)
     }
 
-    fn file_options(&self, path: &Path, mode: Option<u32>) -> Result<FileOptions, String> {
+    async fn output(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<CommandOutput, VesselError> {
+        let (stdout, stderr, status) = self.bytes(cmd, args, cwd).await?;
+        Ok(CommandOutput {
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            exit_code: status.code,
+        })
+    }
+
+    async fn config_base(&self) -> Result<PathBuf, VesselError> {
+        match self.bases {
+            WritableBases::Host => self.host_base().await,
+            WritableBases::Contained => Ok(super::runner::CONTAINED_WRITABLE_CONFIG_BASE.into()),
+        }
+    }
+
+    fn file_options(&self, path: &Path, mode: Option<u32>) -> Result<FileOptions, VesselError> {
         if !path.is_absolute() {
             return Err("agent file path must be absolute".into());
         }
@@ -443,15 +468,15 @@ impl AgentRunner {
         Ok(self.options(FileOptions { mode, parents: true, ..FileOptions::default() }))
     }
 
-    async fn publish(&self, path: &Path, bytes: Vec<u8>, mode: Option<u32>) -> Result<(), String> {
+    async fn publish(&self, path: &Path, bytes: Vec<u8>, mode: Option<u32>) -> Result<(), VesselError> {
         let options = self.file_options(path, mode)?;
-        self.client().await?.write_bytes(path, bytes, &options).await.map_err(|e| e.to_string())
+        self.client().await?.write_bytes(path, bytes, &options).await.map_err(VesselError::from)
     }
 
     /// Give the vessel each of `tools` it lacks. One published as versions is sent only when the
     /// vessel's `current` names another: that version's files straight from disk, and `current`
     /// last, so a send that breaks off leaves the vessel on the version it had.
-    pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+    pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         for tool in tools {
             let assets = tool.assets.iter().filter(|asset| !asset.requires_mount()).cloned().collect::<Vec<_>>();
             if assets.is_empty() {
@@ -471,7 +496,7 @@ impl AgentRunner {
                 match client.read_link(&link).await {
                     Ok(held) if held == version => continue,
                     Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                        return Err(format!("read the vessel's version of its tools {}: {error}", link.display()));
+                        return Err(failed(format_args!("read the vessel's version of its tools {}", link.display()))(error));
                     }
                     _ => links.push((version, link)),
                 }
@@ -479,22 +504,22 @@ impl AgentRunner {
             for (source, destination, mode) in files {
                 let options = self.file_options(&destination, Some(mode))?;
                 let send = async { client.write(&destination, Box::new(tokio::fs::File::open(&source).await?), &options).await };
-                send.await.map_err(|error| format!("send {} to {}: {error}", source.display(), destination.display()))?;
+                send.await.map_err(failed(format_args!("send {} to {}", source.display(), destination.display())))?;
             }
             let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
             for (target, destination) in links {
-                client.symlink(&destination, &target, &options).await.map_err(|e| e.to_string())?;
+                client.symlink(&destination, &target, &options).await?;
             }
         }
         Ok(())
     }
 }
 impl AgentRunner {
-    async fn host_base(&self) -> Result<PathBuf, String> {
+    async fn host_base(&self) -> Result<PathBuf, VesselError> {
         let base = self
             .shell(flotilla_provider_runtime::ssh_runner::REMOTE_WRITABLE_BASE_SCRIPT, &[])
             .await
-            .map_err(|error| format!("find writable directory on host: {error}"))?;
+            .map_err(|error| error.within("find writable directory on host"))?;
         let base = base.trim();
         if base.is_empty() {
             return Err("find writable directory on host: probe returned an empty path".into());
@@ -561,109 +586,112 @@ impl VesselAgent for Arc<AgentRunner> {
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.clone()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
-        CommandRunner::writable_config_base(self.as_ref(), None, Path::new(super::runner::CONTAINED_WRITABLE_CONFIG_BASE)).await
+    async fn run_command(&self, program: &str, args: &[&str]) -> Result<CommandOutput, VesselError> {
+        self.output(program, args, Path::new("/")).await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
+        self.config_base().await
+    }
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         match self.client().await?.stat(path).await {
             Ok(kind) => Ok(Some(kind)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("stat {}: {error}", path.display())),
+            Err(error) => Err(failed(format_args!("stat {}", path.display()))(error)),
         }
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         // The agent applies exactly `mode`, keeps an existing directory's contents
         // and refuses anything else, a symbolic link included, at `path`.
         let options = self.options(FileOptions { mode: Some(mode), parents: true, ..FileOptions::default() });
-        self.client().await?.create_dir(path, &options).await.map_err(|error| format!("create {}: {error}", path.display()))
+        self.client().await?.create_dir(path, &options).await.map_err(failed(format_args!("create {}", path.display())))
     }
-    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+    async fn own_dir(&self, path: &Path) -> Result<(), VesselError> {
         match &self.owner {
-            Some(owner) => owner.own_dir(path).await,
+            Some(owner) => Ok(owner.own_dir(path).await?),
             None => super::vessel_ops::make_missing_dir(self, path).await,
         }
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         match self.client().await?.read_bytes(path, limit).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("read {}: {error}", path.display())),
+            Err(error) => Err(failed(format_args!("read {}", path.display()))(error)),
         }
     }
     fn follows_files(&self) -> Result<bool, String> {
         Ok(true)
     }
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
         match self.client().await?.list(path).await {
             Ok(entries) => Ok(Some(entries)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(format!("list {}: {error}", path.display())),
+            Err(error) => Err(failed(format_args!("list {}", path.display()))(error)),
         }
     }
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
-        self.client().await?.follow_file(path, start).await.map_err(|error| format!("follow {}: {error}", path.display()))
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
+        self.client().await?.follow_file(path, start).await.map_err(failed(format_args!("follow {}", path.display())))
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.publish(path, bytes, Some(mode)).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
-        self.client()
-            .await?
-            .symlink(path, target, &options)
-            .await
-            .map_err(|error| format!("link {} to {}: {error}", path.display(), target.display()))
+        self.client().await?.symlink(path, target, &options).await.map_err(failed(format_args!(
+            "link {} to {}",
+            path.display(),
+            target.display()
+        )))
     }
-    async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), VesselError> {
         let rename = Rename { from: from.to_path_buf(), to: to.to_path_buf(), exclusive: true, parents: false };
-        self.client().await?.rename(&rename).await.map_err(|error| format!("rename {} to {}: {error}", from.display(), to.display()))
+        self.client().await?.rename(&rename).await.map_err(failed(format_args!("rename {} to {}", from.display(), to.display())))
     }
-    async fn architecture(&self) -> Result<String, String> {
+    async fn architecture(&self) -> Result<String, VesselError> {
         let platform = self.client().await?.platform();
-        platform.map(|platform| platform.architecture).ok_or_else(|| "the vessel agent predates platform reporting".to_string())
+        platform.map(|platform| platform.architecture).ok_or_else(|| "the vessel agent predates platform reporting".into())
     }
-    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: PinUnpack) -> Result<(), String> {
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: PinUnpack) -> Result<(), VesselError> {
         let sources = urls.iter().map(|url| ArtifactSource::Upstream { url: url.clone() }).collect();
         let fetch = Fetch { sources, unpack: store_unpack(unpack)? };
-        self.client().await?.fetch_artifact(sha256, &fetch).await.map_err(|error| format!("fetch artifact {sha256}: {error}"))
+        self.client().await?.fetch_artifact(sha256, &fetch).await.map_err(failed(format_args!("fetch artifact {sha256}")))
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: PinUnpack) -> Result<(), String> {
+    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: PinUnpack) -> Result<(), VesselError> {
         let fetch = Fetch { sources: vec![ArtifactSource::Push], unpack: store_unpack(unpack)? };
-        let content = tokio::fs::File::open(file).await.map_err(|error| format!("open {}: {error}", file.display()))?;
-        let length = content.metadata().await.map_err(|error| format!("stat {}: {error}", file.display()))?.len();
+        let content = tokio::fs::File::open(file).await.map_err(failed(format_args!("open {}", file.display())))?;
+        let length = content.metadata().await.map_err(failed(format_args!("stat {}", file.display())))?.len();
         self.client()
             .await?
             .fetch_artifact_or_push(sha256, &fetch, length, content)
             .await
-            .map_err(|error| format!("push artifact {sha256}: {error}"))
+            .map_err(failed(format_args!("push artifact {sha256}")))
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
         let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
         self.client()
             .await?
             .link_artifact(path, sha256, member, &options)
             .await
-            .map_err(|error| format!("link {} to artifact {sha256}: {error}", path.display()))
+            .map_err(failed(format_args!("link {} to artifact {sha256}", path.display())))
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
-        self.client().await?.has_artifact(sha256).await.map_err(|error| format!("look up artifact {sha256}: {error}"))
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
+        self.client().await?.has_artifact(sha256).await.map_err(failed(format_args!("look up artifact {sha256}")))
     }
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         let Err(unhealthy) = self.healthy().await else { return Ok(()) };
-        self.client().await.map(|_| ()).map_err(|error| format!("{unhealthy}; reconnecting: {error}"))
+        self.client().await.map(|_| ()).map_err(|error| error.within(format_args!("{unhealthy}; reconnecting")))
     }
-    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         AgentRunner::push_tools(self, tools).await
     }
-    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
+    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), VesselError> {
         let id = format!("socket-{}", &format!("{:x}", Sha256::digest(guest.as_os_str().as_encoded_bytes()))[..16]);
         let forward = OutwardForward { id, unix: guest.into(), tcp, user: self.user() };
-        self.put_outward_forward(forward, Endpoint::Unix(controller.into())).await.map_err(|failure| failure.to_string())
+        self.put_outward_forward(forward, Endpoint::Unix(controller.into())).await.map_err(VesselError::from)
     }
-    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         AgentRunner::extend_environment(self, environment).await
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         if !guest.is_absolute() {
             return Err("guest socket path must be absolute".into());
         }
@@ -681,19 +709,16 @@ impl VesselAgent for Arc<AgentRunner> {
             }
             match UnixStream::connect(&path).await {
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                    std::fs::remove_file(&path)?;
                 }
                 _ => return Err("attach forward path is already live or inaccessible".into()),
             }
         }
-        let listener = UnixListener::bind(&path).map_err(|e| format!("bind attach forward {}: {e}", path.display()))?;
+        let listener = UnixListener::bind(&path).map_err(failed(format_args!("bind attach forward {}", path.display())))?;
         let mut cleanup = SocketCleanup(Some(path.clone()));
-        client::protect_socket(&path).map_err(|e| e.to_string())?;
+        client::protect_socket(&path)?;
         let client = self.client().await?;
-        client
-            .put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(guest.into()) })
-            .await
-            .map_err(|e| e.to_string())?;
+        client.put_inward_forward(InwardForward { id: id.clone(), endpoint: Endpoint::Unix(guest.into()) }).await?;
         self.state.lock().await.targets.insert(id.clone(), guest.into());
         let weak = Arc::downgrade(self);
         let task = tokio::spawn(async move {
@@ -741,12 +766,7 @@ impl CommandRunner for AgentRunner {
         self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
     }
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
-        let (stdout, stderr, status) = self.bytes(cmd, args, cwd).await?;
-        Ok(CommandOutput {
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            exit_code: status.code,
-        })
+        Ok(self.output(cmd, args, cwd).await?)
     }
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
         self.run(cmd, args, Path::new("/"), &ChannelLabel::Default).await.is_ok()
@@ -756,10 +776,10 @@ impl CommandRunner for AgentRunner {
     // runs the container as one user, and crews start through the agent);
     // a reader under another uid needs `write_file_with_mode`.
     async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
-        self.publish(path, content.as_bytes().to_vec(), None).await
+        Ok(self.publish(path, content.as_bytes().to_vec(), None).await?)
     }
     async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
-        self.publish(path, content.as_bytes().to_vec(), Some(mode)).await
+        Ok(self.publish(path, content.as_bytes().to_vec(), Some(mode)).await?)
     }
     async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
         let client = self.client().await?;
@@ -804,7 +824,7 @@ impl CommandRunner for AgentRunner {
     }
     async fn writable_scratch_base(&self, _: Option<&Path>, _: &Path) -> Result<PathBuf, String> {
         if self.bases == WritableBases::Host {
-            return self.host_base().await;
+            return Ok(self.host_base().await?);
         }
         let base = self
             .shell("if [ -n \"${HOME:-}\" ] && [ -d \"$HOME\" ] && [ -w \"$HOME\" ]; then printf '%s' \"$HOME\"; else printf /tmp; fi", &[])
@@ -812,10 +832,7 @@ impl CommandRunner for AgentRunner {
         Ok(Path::new(base.trim()).join("flotilla"))
     }
     async fn writable_config_base(&self, _: Option<&Path>, _: &Path) -> Result<PathBuf, String> {
-        if self.bases == WritableBases::Host {
-            return self.host_base().await;
-        }
-        Ok(super::runner::CONTAINED_WRITABLE_CONFIG_BASE.into())
+        Ok(self.config_base().await?)
     }
     async fn ensure_file(&self, path: &Path, content: &str) -> Result<String, String> {
         let options = FileOptions { exclusive: true, ..self.file_options(path, None)? };

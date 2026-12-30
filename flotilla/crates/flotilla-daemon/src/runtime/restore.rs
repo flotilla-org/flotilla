@@ -434,7 +434,7 @@ impl Home<'_> {
             let at = path.join(&file);
             let put = match bytes {
                 Some(bytes) if self.holds(&at, |held| held == bytes).await => continue,
-                Some(bytes) => self.agent.write(&at, bytes, FILE_MODE).await,
+                Some(bytes) => self.agent.write(&at, bytes, FILE_MODE).await.map_err(String::from),
                 None if !self.holds(&at, |_| true).await => continue,
                 // Its harness deleted it after this home last had it.
                 None => self.remove(&at).await,

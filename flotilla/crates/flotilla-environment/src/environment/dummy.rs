@@ -56,7 +56,7 @@ use sha2::{Digest, Sha256};
 use super::{
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageBuildService, ImageDeliveryTarget},
     EnvironmentHandle, EnvironmentInput, EnvironmentProvider, LocalImageCache, PrepareOpts, PreparedEnvironment, ProvisionOpts,
-    ProvisionedEnvironment, ProvisionedMount, RegistryAuth,
+    ProvisionedEnvironment, ProvisionedMount, RegistryAuth, VesselError,
 };
 
 /// The home directory of a dummy environment's user.
@@ -916,29 +916,29 @@ struct DummyVesselAgent {
 
 #[async_trait]
 impl super::VesselAgent for DummyVesselAgent {
-    async fn ready(&self) -> Result<(), String> {
-        self.state.hello().await
+    async fn ready(&self) -> Result<(), VesselError> {
+        Ok(self.state.hello().await?)
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.state.reach()?;
         // A test's stand-in for the vessel's daemon listens at the guest's path on this host.
         #[cfg(unix)]
         if guest.exists() {
-            return self.state.forwards.reach(guest);
+            return Ok(self.state.forwards.reach(guest)?);
         }
-        Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
+        Err(format!("nothing serves {} inside a dummy vessel", guest.display()).into())
     }
     #[cfg(unix)]
-    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.state.reach()?;
         Ok(self.runner.fearnought.sockets(guest.parent().unwrap_or(guest)).conversations)
     }
     #[cfg(unix)]
-    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.state.reach()?;
         Ok(self.runner.fearnought.sockets(guest.parent().unwrap_or(guest)).control)
     }
-    async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), VesselError> {
         self.state.reach()?;
         for tool in tools {
             for asset in &tool.assets {
@@ -951,12 +951,12 @@ impl super::VesselAgent for DummyVesselAgent {
         }
         Ok(())
     }
-    async fn forward_controller_socket(&self, _guest: &Path, _tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
+    async fn forward_controller_socket(&self, _guest: &Path, _tcp: Option<SocketAddr>, controller: &Path) -> Result<(), VesselError> {
         self.state.reach()?;
         *self.state.controller_forward.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(controller.to_path_buf());
         Ok(())
     }
-    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         self.state.reach()?;
         self.state.environment.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(environment);
         Ok(())
@@ -964,10 +964,10 @@ impl super::VesselAgent for DummyVesselAgent {
     fn commands(&self) -> Arc<dyn CommandRunner> {
         Arc::clone(&self.commands) as Arc<dyn CommandRunner>
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
-        self.runner.writable_config_base(None, Path::new(super::runner::CONTAINED_WRITABLE_CONFIG_BASE)).await
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
+        Ok(self.runner.writable_config_base(None, Path::new(super::runner::CONTAINED_WRITABLE_CONFIG_BASE)).await?)
     }
-    async fn stat(&self, path: &Path) -> Result<Option<super::EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<super::EntryKind>, VesselError> {
         self.state.reach()?;
         Ok(if self.runner.files().contains_key(path) {
             Some(super::EntryKind::File)
@@ -977,81 +977,81 @@ impl super::VesselAgent for DummyVesselAgent {
             None
         })
     }
-    async fn create_dir(&self, path: &Path, _mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, _mode: u32) -> Result<(), VesselError> {
         self.state.reach()?;
         self.runner.writable(path)?;
         self.own_dir(path).await
     }
     /// As the vessel's root, which may make a directory anywhere.
-    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+    async fn own_dir(&self, path: &Path) -> Result<(), VesselError> {
         self.state.reach()?;
         // Its sender lives in `self.state`, so the wait ends only with the hold.
         let _ = self.state.holding_directories.subscribe().wait_for(|held| !held).await;
         if self.runner.files().contains_key(path) {
-            return Err(format!("{} is not a directory", path.display()));
+            return Err(format!("{} is not a directory", path.display()).into());
         }
         self.runner.change(DummyFileChange::Made {
             paths: path.ancestors().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).collect(),
         });
         Ok(())
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.state.reach()?;
         match self.runner.files().get(path) {
-            Some(content) if content.len() as u64 > limit => Err(format!("{} is larger than {limit} bytes", path.display())),
+            Some(content) if content.len() as u64 > limit => Err(format!("{} is larger than {limit} bytes", path.display()).into()),
             Some(content) => Ok(Some(content.clone().into_bytes())),
             None => Ok(None),
         }
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.state.reach()?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{} must be UTF-8 in a dummy vessel", path.display()))?;
-        self.runner.write_file_with_mode(path, &text, mode).await
+        Ok(self.runner.write_file_with_mode(path, &text, mode).await?)
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.state.reach()?;
         // The tree holds no links: the path reads as what it points at, as following one does.
         let content = self.runner.files().get(target).cloned().unwrap_or_default();
-        self.runner.write_file(path, &content).await
+        Ok(self.runner.write_file(path, &content).await?)
     }
-    async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), VesselError> {
         self.state.reach()?;
         if self.runner.has_path(to) {
-            return Err(format!("{} already exists", to.display()));
+            return Err(format!("{} already exists", to.display()).into());
         }
         if !self.runner.files().contains_key(from) {
-            return Err(format!("{} is absent in the dummy vessel", from.display()));
+            return Err(format!("{} is absent in the dummy vessel", from.display()).into());
         }
         self.runner.change(DummyFileChange::Moved { from: from.into(), to: to.into() });
         Ok(())
     }
-    async fn architecture(&self) -> Result<String, String> {
+    async fn architecture(&self) -> Result<String, VesselError> {
         Ok("amd64".into())
     }
-    async fn fetch_artifact(&self, sha256: &str, urls: &[String], _unpack: super::PinUnpack) -> Result<(), String> {
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], _unpack: super::PinUnpack) -> Result<(), VesselError> {
         self.state.reach()?;
         let entry = format!("dummy vessel copy of {}\n", urls.join(" "));
-        self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await
+        Ok(self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await?)
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, _unpack: super::PinUnpack) -> Result<(), String> {
+    async fn push_artifact(&self, sha256: &str, file: &Path, _unpack: super::PinUnpack) -> Result<(), VesselError> {
         self.state.reach()?;
         let entry = format!("dummy vessel copy of {}\n", file.display());
-        self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await
+        Ok(self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await?)
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, _member: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, _member: &Path) -> Result<(), VesselError> {
         if !self.has_artifact(sha256).await? {
-            return Err(format!("the dummy vessel's store holds no {sha256}"));
+            return Err(format!("the dummy vessel's store holds no {sha256}").into());
         }
         self.symlink(path, &Path::new(ARTIFACT_STORE).join(sha256)).await
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         self.state.reach()?;
         Ok(self.runner.has_path(&Path::new(ARTIFACT_STORE).join(sha256)))
     }
     fn follows_files(&self) -> Result<bool, String> {
         Ok(true)
     }
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, String> {
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, VesselError> {
         self.state.reach()?;
         if !self.runner.directories().contains(path) {
             return Ok(None);
@@ -1081,12 +1081,12 @@ impl super::VesselAgent for DummyVesselAgent {
     /// The file's bytes from `start`, then each append as the tree changes; it ends once the
     /// path holds no file, or one that does not begin with what was sent.
     #[cfg(unix)]
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, String> {
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, VesselError> {
         self.state.reach()?;
         let content = self.runner.files().get(path).cloned().ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?;
         let start = usize::try_from(start).map_err(|error| error.to_string())?;
         if content.len() < start {
-            return Err(format!("{} is shorter than {start} bytes", path.display()));
+            return Err(format!("{} is shorter than {start} bytes", path.display()).into());
         }
         let runner = Arc::clone(&self.runner);
         let changes = runner.changed.subscribe();
@@ -1202,7 +1202,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
         super::ProviderReadiness::Ready
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.commands.reach("printf HOME").await?;
         Ok(self.environment.clone())
     }
@@ -1219,7 +1219,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
             state: Arc::clone(&self.agent),
         })
     }
-    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, String> {
+    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, VesselError> {
         self.agent.hello().await?;
         Ok(self.agent())
     }

@@ -222,7 +222,7 @@ impl Exposures {
             return Ok(vessel);
         }
         let refused = |reason: String| Error::Protocol(ProtocolError::Refused { reason });
-        if !daemon.provider(provider).await?.capabilities.agent {
+        if !daemon.declaration_when_ready(provider).await?.capabilities.agent {
             return Err(refused(format!("provider {provider} declares no vessel agent, which exposures need")));
         }
         let environment = daemon.inspect(provider, id).await?;
@@ -442,7 +442,7 @@ impl Exposures {
             return Err(Error::InvalidRequest("proxy_authorization must be user:secret on one line".into()));
         }
         let refused = |reason: String| Error::Protocol(ProtocolError::Refused { reason });
-        if !daemon.provider(p).await?.capabilities.egress.routes.contains(&EgressRoute::TransparentProxy) {
+        if !daemon.declaration_when_ready(p).await?.capabilities.egress.routes.contains(&EgressRoute::TransparentProxy) {
             return Err(refused(format!("provider {p} does not declare the transparent_proxy egress route, which capture needs")));
         }
         if let Some(platform) = daemon.inspect(p, id).await?.platform.filter(|platform| platform.os != "linux") {
@@ -917,7 +917,7 @@ impl Vessel {
             let mut status = apply(client, state, &shared.guest, &key).await;
             if let (Ok(()), Some(guest)) = (&status, guest_name(state, &key)) {
                 match &hosts {
-                    Err(reason) => status = Err(error(ExposureErrorCode::Refused, reason.clone())),
+                    Err(failure) => status = Err(failure.clone()),
                     Ok(taken) if taken.contains(&guest) => {
                         status = Err(error(ExposureErrorCode::Refused, format!("{guest} is already named in the vessel's hosts file")));
                     }
@@ -932,7 +932,12 @@ impl Vessel {
 
     /// Bring the hosts file to the record, clearing a stale mark once it does.
     /// Returns the guest names another line already holds.
-    async fn sync_hosts(&self, shared: &Shared, state: &mut State, client: &drydock_agent::Client) -> Result<BTreeSet<String>, String> {
+    async fn sync_hosts(
+        &self,
+        shared: &Shared,
+        state: &mut State,
+        client: &drydock_agent::Client,
+    ) -> Result<BTreeSet<String>, ExposureError> {
         let taken = sync_hosts(client, &shared.guest, &state.record).await?;
         if state.record.stale_hosts {
             let mut record = state.record.clone();
@@ -1022,9 +1027,15 @@ fn guest_name(state: &State, key: &Key) -> Option<String> {
     }
 }
 
+/// Why an agent call failed: a link that ended under it gave no answer; anything else is a refusal.
+fn agent_failure(e: io::Error) -> ExposureError {
+    let lost =
+        matches!(e.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::NotConnected) && drydock_agent::AgentError::of(&e).is_none();
+    error(if lost { ExposureErrorCode::VesselUnreachable } else { ExposureErrorCode::Refused }, e.to_string())
+}
+
 /// Set one exposure up on a connected agent.
 async fn apply(client: &drydock_agent::Client, state: &State, guest: &GuestLayout, key: &Key) -> Status {
-    let refused = |e: io::Error| error(ExposureErrorCode::Refused, e.to_string());
     match key.0 {
         Direction::Inward => {
             let Some(request) = state.record.inward.get(&key.1) else { return Ok(()) };
@@ -1032,7 +1043,7 @@ async fn apply(client: &drydock_agent::Client, state: &State, guest: &GuestLayou
                 InwardTarget::Unix(path) => Endpoint::Unix(path.into()),
                 InwardTarget::Tcp(address) => Endpoint::Tcp(*address),
             };
-            client.put_inward_forward(InwardForward { id: agent_id(key), endpoint }).await.map_err(refused)
+            client.put_inward_forward(InwardForward { id: agent_id(key), endpoint }).await.map_err(agent_failure)
         }
         Direction::Outward => {
             let Some(entry) = state.record.outward.get(&key.1) else { return Ok(()) };
@@ -1053,7 +1064,7 @@ async fn apply(client: &drydock_agent::Client, state: &State, guest: &GuestLayou
                 },
                 (Guest::Name { .. }, None) => return Err(error(ExposureErrorCode::Refused, "guest name has no address")),
             };
-            client.put_shared_outward_forward(forward, destination).await.map_err(refused)
+            client.put_shared_outward_forward(forward, destination).await.map_err(agent_failure)
         }
     }
 }
@@ -1062,7 +1073,6 @@ async fn apply(client: &drydock_agent::Client, state: &State, guest: &GuestLayou
 /// Without the credential in memory (drydock restarted since it was put), the
 /// agent uses the file it was written to before.
 async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &EgressEntry, secret: Option<&Secret>) -> Status {
-    let refused = |e: io::Error| error(ExposureErrorCode::Refused, e.to_string());
     let upstream = match (&entry.upstream, entry.resolved, &entry.unresolved) {
         (EgressUpstream::Unix(path), ..) => Endpoint::Unix(path.into()),
         (EgressUpstream::Tcp(_), Some(address), _) => Endpoint::Tcp(address),
@@ -1072,7 +1082,7 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
     };
     // Left registered if what follows fails: the agent only uses it once
     // configured, and the next pass registers it again.
-    client.register_shared_host_endpoint(EGRESS_ID.into(), upstream).map_err(refused)?;
+    client.register_shared_host_endpoint(EGRESS_ID.into(), upstream).map_err(agent_failure)?;
     if let Some(secret) = secret {
         // No parents: the directory is the agent's private one, which a
         // directory made here (mode 0755) would not be.
@@ -1080,17 +1090,18 @@ async fn capture(client: &drydock_agent::Client, guest: &GuestLayout, entry: &Eg
         client
             .write_bytes(&guest.authorization, secret.expose().to_owned(), &options)
             .await
-            .map_err(|e| error(ExposureErrorCode::Refused, format!("write the proxy credential: {e}")))?;
+            .map_err(agent_failure)
+            .map_err(|e| error(e.code, format!("write the proxy credential: {}", e.reason)))?;
     }
     let part = drydock_agent::EgressConfiguration {
         egress: Some(drydock_agent::Egress { upstream: EGRESS_ID.into(), authorization: Some(guest.authorization.clone()) }),
         ca: entry.ca_pem.clone(),
     };
-    client.configure_egress(&part).await.map_err(|e| match secret {
+    client.configure_egress(&part).await.map_err(agent_failure).map_err(|e| match secret {
         // The agent refuses a credential file it cannot read, as after the
         // vessel restarted while drydock (and the credential) was away.
-        None => error(ExposureErrorCode::Refused, format!("{e}; put egress again to give the vessel its credential")),
-        Some(_) => refused(e),
+        None => error(e.code, format!("{}; put egress again to give the vessel its credential", e.reason)),
+        Some(_) => e,
     })
 }
 
@@ -1121,7 +1132,7 @@ async fn prune(client: &drydock_agent::Client, state: &State) {
 
 /// Make the vessel's hosts file name exactly the current guest names. Only
 /// lines drydock marked are touched, and an unchanged file is not written.
-async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record: &Record) -> Result<BTreeSet<String>, String> {
+async fn sync_hosts(client: &drydock_agent::Client, guest: &GuestLayout, record: &Record) -> Result<BTreeSet<String>, ExposureError> {
     // Exposures sharing a guest name share its address, so one line serves them.
     let lines: BTreeSet<String> = record
         .outward
@@ -1149,9 +1160,14 @@ rm -f "$t"; exit $s"#
     );
     let mut args = vec!["-c".to_owned(), script, "sh".into(), guest.hosts.to_string_lossy().into_owned()];
     args.extend(lines);
-    let (stdout, stderr, status) = client.run(Exec::new("sh", args), 64 * 1024).await.map_err(|e| format!("hosts file: {e}"))?;
+    let (stdout, stderr, status) = client
+        .run(Exec::new("sh", args), 64 * 1024)
+        .await
+        .map_err(agent_failure)
+        .map_err(|e| error(e.code, format!("hosts file: {}", e.reason)))?;
     if !status.success() {
-        return Err(format!("hosts file {}: {}", guest.hosts.display(), String::from_utf8_lossy(&stderr).trim()));
+        let reason = format!("hosts file {}: {}", guest.hosts.display(), String::from_utf8_lossy(&stderr).trim());
+        return Err(error(ExposureErrorCode::Refused, reason));
     }
     Ok(String::from_utf8_lossy(&stdout).lines().map(str::to_owned).collect())
 }
@@ -1233,6 +1249,14 @@ mod tests {
             resolved: None,
             unresolved: None,
         }
+    }
+
+    // What the agent refuses is its answer, whatever its kind; a link that ended gave none.
+    #[test]
+    fn only_an_answer_of_the_agents_is_a_refusal() {
+        let refusal = drydock_agent::AgentError::new("forward", "/x", drydock_agent::ErrorKind::ConnectionAborted, "refused").into_io();
+        assert_eq!(agent_failure(refusal).code, ExposureErrorCode::Refused);
+        assert_eq!(agent_failure(io::ErrorKind::ConnectionAborted.into()).code, ExposureErrorCode::VesselUnreachable);
     }
 
     // Each guest name gets its own loopback address in drydock's block,

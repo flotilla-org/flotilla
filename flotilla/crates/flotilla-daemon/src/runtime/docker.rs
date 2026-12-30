@@ -13,7 +13,7 @@ use flotilla_discovery::{rerun_unanswered_detectors, run_provisioned_host_detect
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool,
-    EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, DAEMON_SOCKET_ENV,
+    EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, VesselError, DAEMON_SOCKET_ENV,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
@@ -738,8 +738,9 @@ pub(super) async fn discard_failed_environment(
     credential_store: Option<&CredentialStore>,
     agent_material: Option<&AgentMaterialRegistry>,
     environment_ref: &str,
-    error: String,
+    error: impl Into<String>,
 ) -> EnvironmentProvisionError {
+    let error = error.into();
     if !handle.created_for_setup() {
         return EnvironmentProvisionError::RetryAdoption(error);
     }
@@ -807,13 +808,22 @@ impl ProbedEnvironment {
         }
     }
 
-    /// `missing`, what a new environment lacks, with the commands that gave no answer.
-    pub(super) fn lacking(&self, missing: String) -> String {
-        if self.unanswered.is_empty() {
-            missing
-        } else {
-            format!("{missing}; no answer from {}", self.unanswered.join("; "))
+    /// As [`lacking`], of what this probe found.
+    pub(super) fn lacking(&self, missing: impl Into<VesselError>) -> VesselError {
+        match missing.into() {
+            VesselError::Refused(missing) => lacking(missing, &self.unanswered),
+            unanswered => unanswered,
         }
+    }
+}
+
+/// `missing`, what a new environment was found to lack where the commands `unanswered` gave no
+/// answer: with any, whether it lacks it is not known.
+pub(super) fn lacking(missing: String, unanswered: &[String]) -> VesselError {
+    if unanswered.is_empty() {
+        VesselError::Refused(missing)
+    } else {
+        VesselError::Unanswered(format!("{missing}; no answer from {}", unanswered.join("; ")))
     }
 }
 
@@ -821,7 +831,7 @@ pub(super) async fn probe_provisioned_environment(
     state: &ControllerRuntimeState,
     env_id: &EnvironmentId,
     handle: &EnvironmentHandle,
-) -> Result<ProbedEnvironment, String> {
+) -> Result<ProbedEnvironment, VesselError> {
     let env_vars = handle.env_vars().await?;
     let discovery = state.daemon.discovery_runtime();
     let ProvisionedDetection { bag, unanswered } =

@@ -14,7 +14,7 @@ use tokio::{
 
 use super::*;
 use crate::agent::tests::{SocketAgent, Sshd};
-use flotilla_environment::environment::{agent::AgentRunner, VesselAgent};
+use flotilla_environment::environment::{agent::AgentRunner, VesselAgent, VesselError};
 
 /// A host whose commands run for real in local temporary directories. Its
 /// supervisor is the one part played in process: the executable flotilla
@@ -447,9 +447,9 @@ async fn an_artifact_the_store_cannot_hold_fails_naming_the_store_and_its_free_s
     let oversized = shared.root.path().join("oversized");
     std::fs::File::create(&oversized).unwrap().set_len(free + (1 << 30)).unwrap();
     let error = VesselAgent::push_artifact(runner, &"0".repeat(64), &oversized, flotilla_resources::PinUnpack::File).await.unwrap_err();
-    assert!(error.contains(crate::agent::CONTENT_STORE_FULL), "{error}");
-    assert!(error.contains(&shared.store.display().to_string()), "{error}");
-    assert!(error.contains(" free on the filesystem of the store"), "{error}");
+    assert!(error.to_string().contains(crate::agent::CONTENT_STORE_FULL), "{error}");
+    assert!(error.to_string().contains(&shared.store.display().to_string()), "{error}");
+    assert!(error.to_string().contains(" free on the filesystem of the store"), "{error}");
 }
 
 // #3653 under the agent: once the controller's handle is gone (the daemon
@@ -467,9 +467,9 @@ async fn a_stopped_controller_leaves_nothing_forwarding() {
         struct Direct(Arc<dyn AgentTransport>, PathBuf, Platform);
         #[async_trait]
         impl AgentConnector for Direct {
-            async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+            async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
                 let connected = connect_current(|| self.0.open(&self.1), &platform_of(&self.2), b"current", Duration::from_secs(10)).await;
-                connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>).map_err(|e| e.to_string())
+                Ok(connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>).map_err(|e| e.to_string())?)
             }
         }
         Arc::new(Direct(transport, socket, platform))

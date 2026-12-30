@@ -125,7 +125,8 @@ pub struct InwardForward {
 }
 
 /// One live connection to a vessel's agent. Errors keep the agent's kind:
-/// `NotFound` and `AlreadyExists` mean what they say about the path.
+/// `NotFound` and `AlreadyExists` mean what they say about the path. One that is no answer of the
+/// agent's holds [`VesselError::Unanswered`](super::super::VesselError), as an [`AgentLink`]'s does.
 #[async_trait]
 pub trait AgentClient: Send + Sync {
     /// The platform the agent's executable was built for; absent from agents

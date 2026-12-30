@@ -15,7 +15,7 @@ use std::{
 };
 
 use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, HeaderForm};
-use flotilla_environment::environment::EgressCapture;
+use flotilla_environment::environment::{EgressCapture, VesselError};
 use futures::future::BoxFuture;
 use purser_types::{Action, Binding, Client, Control, Credential, Destination, Form, Header, Material, Unnamed};
 use sha2::Digest;
@@ -72,8 +72,8 @@ impl Purser {
         environment: &str,
         scope: &str,
         group: Option<String>,
-        apply: impl AsyncFnOnce(&EgressCapture) -> Result<(), String>,
-    ) -> Result<(), String> {
+        apply: impl AsyncFnOnce(&EgressCapture) -> Result<(), VesselError>,
+    ) -> Result<(), VesselError> {
         let endpoints = self.resolve(scope).await?;
         let link = self.link(scope);
         let client = format!("{}/{environment}", self.controller);
@@ -95,7 +95,7 @@ impl Purser {
             if let Err(forgotten) = link.forget(&client).await {
                 warn!(%environment, error = %forgotten, "the client of a vessel that was not captured stays at purser until its lease lapses");
             }
-            return Err(format!("capture the vessel's egress through purser `{scope}`: {error}"));
+            return Err(error.within(format_args!("capture the vessel's egress through purser `{scope}`")));
         }
         self.vessels.lock().expect("captured vessels").insert(environment.to_owned(), Captured { scope: scope.to_owned(), client });
         info!(%environment, %scope, "vessel egress captured");
@@ -563,12 +563,12 @@ mod tests {
         let refused = purser
             .capture("env-1", SCOPE, None, async |capture| {
                 handed = Some(capture.proxy_authorization.clone());
-                Err("no transparent proxy".to_owned())
+                Err("no transparent proxy".into())
             })
             .await;
 
         let authorization = handed.expect("the vessel was offered its capture");
-        assert!(refused.expect_err("refused").contains("no transparent proxy"));
+        assert!(refused.expect_err("refused").to_string().contains("no transparent proxy"));
         assert!(!purser.captured("env-1"));
         assert_eq!(connect(&endpoints.proxy, UNNAMED, &authorization).await, 407);
     }
@@ -588,7 +588,7 @@ mod tests {
             })
             .await;
 
-        assert!(refused.expect_err("refused").contains("purser scope `elsewhere` does not resolve"));
+        assert!(refused.expect_err("refused").to_string().contains("purser scope `elsewhere` does not resolve"));
         assert!(!applied);
     }
 

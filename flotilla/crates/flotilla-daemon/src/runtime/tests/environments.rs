@@ -773,7 +773,7 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
         fn power(&self) -> Option<Arc<dyn flotilla_environment::environment::power::VesselPower>> {
             self.suspends.then(|| Arc::new(UnusedPower) as _)
         }
-        async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
             Ok(Default::default())
         }
         fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -1214,38 +1214,38 @@ struct FreshVesselAgent {
 
 #[async_trait]
 impl flotilla_environment::environment::VesselAgent for FreshVesselAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Ok(())
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.files.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
         self.files.push_tools(tools).await
     }
-    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         self.environment.lock().expect("environment").extend(environment);
         Ok(())
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.files.commands()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         Ok(self.base.clone())
     }
-    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
         self.files.stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         self.files.create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.files.read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.files.write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.files.symlink(path, target).await
     }
 }
@@ -1263,7 +1263,7 @@ impl ProvisionedEnvironment for CapturableVessel {
     fn agent(&self) -> Arc<dyn flotilla_environment::environment::VesselAgent> {
         self.agent.clone()
     }
-    async fn capture_egress(&self, _capture: &flotilla_environment::environment::EgressCapture) -> Result<(), String> {
+    async fn capture_egress(&self, _capture: &flotilla_environment::environment::EgressCapture) -> Result<(), VesselError> {
         Ok(())
     }
     fn id(&self) -> &EnvironmentId {
@@ -1281,7 +1281,7 @@ impl ProvisionedEnvironment for CapturableVessel {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         self.inner.observe().await
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.inner.env_vars().await
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {

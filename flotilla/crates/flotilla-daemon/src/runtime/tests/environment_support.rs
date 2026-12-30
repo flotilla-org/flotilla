@@ -172,49 +172,54 @@ pub(super) type ControllerForward = (PathBuf, Option<std::net::SocketAddr>, Path
 
 #[async_trait]
 impl flotilla_environment::environment::VesselAgent for CachedAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Ok(())
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.files.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
         let assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
         self.sent.lock().expect("sent").extend(assets.map(|asset| asset.environment_path.as_path().to_path_buf()));
         Ok(())
     }
-    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<std::net::SocketAddr>, controller: &Path) -> Result<(), String> {
+    async fn forward_controller_socket(
+        &self,
+        guest: &Path,
+        tcp: Option<std::net::SocketAddr>,
+        controller: &Path,
+    ) -> Result<(), VesselError> {
         self.forwards.lock().expect("forwards").push((guest.into(), tcp, controller.into()));
         Ok(())
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.files.commands()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         self.files.writable_base().await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
         self.files.stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         self.files.create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.files.read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.files.write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         self.files.symlink(path, target).await
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: flotilla_resources::PinUnpack) -> Result<(), String> {
-        self.cache.push(sha256, file, unpack)
+    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: flotilla_resources::PinUnpack) -> Result<(), VesselError> {
+        Ok(self.cache.push(sha256, file, unpack)?)
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
-        self.cache.link(path, sha256, member)
+    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
+        Ok(self.cache.link(path, sha256, member)?)
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         Ok(self.cache.entries.lock().expect("entries").contains_key(sha256))
     }
 }
@@ -263,7 +268,7 @@ impl ProvisionedEnvironment for CachedInterior {
         self.inner.observe().await
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.inner.env_vars().await
     }
 
@@ -425,7 +430,7 @@ impl ProvisionedEnvironment for TestInteriorEnvironment {
         flotilla_environment::environment::ProviderObservation::new(flotilla_environment::environment::ObservationState::Running)
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         Ok(self.env_vars.clone())
     }
 
@@ -471,7 +476,7 @@ impl ProvisionedEnvironment for TestUncertainEnvironment {
         })
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         Ok(HashMap::new())
     }
 

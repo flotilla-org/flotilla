@@ -225,8 +225,9 @@ egress, so its routes lack `None`.
   Docker declares only `token_is_id`, because it starts a sandbox by id
   alone.
 - **`exclusive_label`** only when a second provision of a label returns the
-  first environment. Docker's labels are tags, so it is false, and drydockd
-  takes up a label's environment from the list. `list` must report each
+  first environment. The Docker Engine module names a container by its label's digest,
+  which the engine holds once, so it is true. Docker Sandboxes' labels are tags, so it is false, and
+  drydockd takes up a label's environment from the list. `list` must report each
   environment's label for that.
 - **The caller** (`ProvisionRequest::caller`) is recorded beside the label, under
   `drydock.caller`, and read back into each row with `Caller::tagged`. Compare an

@@ -151,7 +151,7 @@ impl CleatSockets for Arc<ControllerRuntimeState> {
             (None, _) => None,
         };
         let agent = self.vessel_agent(&daemon.environment, access.as_deref()).await?;
-        agent.cleat_socket(&endpoint.daemon, &guest).await
+        Ok(agent.cleat_socket(&endpoint.daemon, &guest).await?)
     }
 }
 

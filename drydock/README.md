@@ -1204,7 +1204,8 @@ state, fails at once with `left` naming it, until the client destroys it. That
 holds for a module that declares `exclusive_label` too: a `local` or `ssh_host`
 vessel taken up stopped fails where it was once answered. A successful
 provision is a usable environment. The module's own steps after create (a module that starts the
-agent, for one) do not run again; drydockd's own agent upload runs again where
+agent, for one) do not run again, except that `docker_engine` starts a container a provision made
+and never started, having ended between the two; drydockd's own agent upload runs again where
 it is the bootstrap, putting the agent in only when it is absent. It uploads
 the agent under another name and moves it into place once it is whole, so an
 upload cut off by a client that hung up is never taken for the agent: a retry

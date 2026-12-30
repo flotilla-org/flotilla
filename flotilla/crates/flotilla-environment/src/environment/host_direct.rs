@@ -10,7 +10,9 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
 
-use super::{EnvironmentHandle, EnvironmentInput, EnvironmentProvider, PreparedEnvironment, ProvisionedEnvironment, ProvisionedMount};
+use super::{
+    EnvironmentHandle, EnvironmentInput, EnvironmentProvider, PreparedEnvironment, ProvisionedEnvironment, ProvisionedMount, VesselError,
+};
 use crate::environment::{PrepareOpts, ProvisionOpts};
 use flotilla_provider_runtime::CommandRunner;
 
@@ -155,7 +157,7 @@ impl ProvisionedEnvironment for HostHandle {
         })
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         Ok(self.environment.clone())
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -223,48 +225,48 @@ impl HostVesselAgent {
 
 #[async_trait]
 impl super::VesselAgent for HostVesselAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         self.0.ready().await
     }
-    async fn forward_socket(&self, guest: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    async fn forward_socket(&self, guest: &std::path::Path) -> Result<std::path::PathBuf, VesselError> {
         self.0.forward_socket(guest).await
     }
-    async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), VesselError> {
         self.0.push_tools(tools).await
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.0.commands()
     }
-    async fn writable_base(&self) -> Result<std::path::PathBuf, String> {
+    async fn writable_base(&self) -> Result<std::path::PathBuf, VesselError> {
         self.0.writable_base().await
     }
-    async fn stat(&self, path: &std::path::Path) -> Result<Option<super::EntryKind>, String> {
+    async fn stat(&self, path: &std::path::Path) -> Result<Option<super::EntryKind>, VesselError> {
         self.0.stat(path).await
     }
-    async fn create_dir(&self, path: &std::path::Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &std::path::Path, mode: u32) -> Result<(), VesselError> {
         self.0.create_dir(path, mode).await
     }
-    async fn own_dir(&self, path: &std::path::Path) -> Result<(), String> {
-        tokio::fs::create_dir_all(path).await.map_err(|error| error.to_string())
+    async fn own_dir(&self, path: &std::path::Path) -> Result<(), VesselError> {
+        Ok(tokio::fs::create_dir_all(path).await?)
     }
-    async fn read(&self, path: &std::path::Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &std::path::Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         self.0.read(path, limit).await
     }
-    async fn write(&self, path: &std::path::Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &std::path::Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         self.0.write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+    async fn symlink(&self, path: &std::path::Path, target: &std::path::Path) -> Result<(), VesselError> {
         self.0.symlink(path, target).await
     }
     fn follows_files(&self) -> Result<bool, String> {
         Ok(cfg!(unix))
     }
     #[cfg(unix)]
-    async fn list_dir(&self, path: &std::path::Path) -> Result<Option<Vec<super::DirEntry>>, String> {
-        super::host_files::list_dir(path).await
+    async fn list_dir(&self, path: &std::path::Path) -> Result<Option<Vec<super::DirEntry>>, VesselError> {
+        Ok(super::host_files::list_dir(path).await?)
     }
     #[cfg(unix)]
-    async fn follow_file(&self, path: &std::path::Path, start: u64) -> Result<super::FileFollow, String> {
-        super::host_files::follow_file(path, start).await
+    async fn follow_file(&self, path: &std::path::Path, start: u64) -> Result<super::FileFollow, VesselError> {
+        Ok(super::host_files::follow_file(path, start).await?)
     }
 }

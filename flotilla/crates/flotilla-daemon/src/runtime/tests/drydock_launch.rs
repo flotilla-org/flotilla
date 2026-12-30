@@ -27,6 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::environment_tools::{
     EnvironmentToolContext, EnvironmentToolFactory, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND,
 };
+use crate::runtime::purser::{testing::start_purser, Purser};
 use crate::server::environment_sockets::{directory_name, EnvironmentSocketRegistry, EnvironmentSocketService, SocketReach};
 
 const BUILD: &[u8] = b"drydock launch scenario agent";
@@ -728,6 +729,51 @@ async fn an_environment_whose_answer_was_lost_is_found_again() {
     assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), 1, "never a second environment");
     running.abort();
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #5672: an answer lost while the vessel layer is set up is no failure of the crew either. The new
+// vessel is kept, and the next try sets the layer up in it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_lost_in_the_vessel_layer_keeps_the_vessel_for_the_next_try() {
+    let (stand_in, wire) = stand_in_over(vec![("outward", Fate::Lost)]).await;
+    let environments = engine_environments(&stand_in.state.daemon);
+    let reading = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").map(|record| record.reading);
+    let (running, _backings) = controlling_environments(&stand_in);
+    settled("the attempts end", || async {
+        matches!(reading(), Some(LifecycleReading::Ready { .. } | LifecycleReading::Exhausted { .. }))
+    })
+    .await;
+    assert!(matches!(reading(), Some(LifecycleReading::Ready { .. })), "{:?}", reading());
+    assert_eq!(wire.asked("provision"), 2);
+    let made = held(stand_in.provider.list_backings()).await.expect("inventory");
+    assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"], "the vessel first made");
+    running.abort();
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #5672: a captured vessel whose capture got no answer is kept, and captured by the next try. A
+// refused capture of a vessel just made discards it.
+#[tokio::test(start_paused = true)]
+async fn an_answer_lost_in_the_egress_capture_keeps_the_vessel_for_the_next_try() {
+    for (fate, kept) in [(Fate::Lost, true), (Fate::Refused, false)] {
+        let (mut stand_in, wire) = stand_in_over(vec![("egress", fate), ("egress", Fate::Refused)]).await;
+        let (purser, fixed) = Purser::fixed("controller");
+        let (_running, endpoints) = held(start_purser(stand_in.root(), "purser")).await;
+        fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
+        Arc::get_mut(&mut stand_in.state).expect("the only holder").purser = Some(purser);
+        stand_in.spec.cloud_sandbox.as_mut().expect("a cloud sandbox").capture = Some("fleet".into());
+        let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+        let error = held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect_err("not captured");
+        assert_eq!(matches!(error, EnvironmentProvisionError::Unanswered(_)), kept, "{error:?}");
+        assert!(error.to_string().starts_with("capture the vessel's egress through purser `fleet`: "), "{error}");
+        assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), usize::from(kept));
+        if kept {
+            held(runtime.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect_err("refused");
+            assert_eq!(wire.asked("egress"), 2);
+            let made = held(stand_in.provider.list_backings()).await.expect("inventory");
+            assert_eq!(made.iter().map(|backing| backing.backing_id.as_str()).collect::<Vec<_>>(), ["environment-1"]);
+        }
+    }
 }
 
 // #5666: a pull that fails is one failure, not asked again; answers that never come end too, after
@@ -1666,8 +1712,8 @@ enum Fate {
     Refused,
 }
 
-/// The HTTP between flotilla's own drydock client and drydock's own routes. Each prepare and
-/// provision, by the last segment of its path, meets the next of its fates; without one it is
+/// The HTTP between flotilla's own drydock client and drydock's own routes. Each prepare,
+/// provision, egress capture and outward exposure meets the next of its fates; without one it is
 /// served at once.
 struct Wire {
     routes: axum::Router,
@@ -1697,6 +1743,8 @@ impl flotilla_provider_runtime::HttpClient for Wire {
         let step = match (request.method(), path.rsplit('/').next()) {
             (&reqwest::Method::POST, Some("prepare")) => Some("prepare"),
             (&reqwest::Method::POST, Some("environments")) => Some("provision"),
+            (&reqwest::Method::PUT, Some("egress")) => Some("egress"),
+            (&reqwest::Method::PUT, _) if path.contains("/exposures/outward/") => Some("outward"),
             _ => None,
         };
         let fate = step.and_then(|step| {

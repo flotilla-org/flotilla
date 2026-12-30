@@ -1,9 +1,10 @@
 //! Whom a vessel's processes run as: an unprivileged user its mounts or its image names. A
 //! vessel without one is refused, naming what is missing; the guest's root is never a crew's.
-use flotilla_provider_runtime::ChannelLabel;
+use std::sync::Arc;
+
 use flotilla_resources::EnvironmentUser;
 
-use super::{wire, AgentRunner, CommandRunner, Path};
+use super::{wire, AgentRunner, VesselAgent, VesselError};
 
 /// The unprivileged user owning every one of `mounts` as the vessel sees them, none without
 /// any: their owner `user` on an engine that keeps users as they are, or the owner the engine
@@ -14,8 +15,14 @@ pub(super) fn mounts_owner(
     mounts: &[wire::Mount],
     environment: &wire::Environment,
 ) -> Result<Option<EnvironmentUser>, String> {
+    if mounts.is_empty() {
+        return Ok(user.filter(|user| user.uid != 0));
+    }
+    // A vessel an earlier try made without them is found with none.
+    if environment.mounts.as_ref().is_some_and(|held| mounts.iter().any(|mount| held.iter().all(|held| held.target != mount.target))) {
+        return Err("the vessel was made without them".into());
+    }
     let owner = match remaps_users {
-        _ if mounts.is_empty() => return Ok(user.filter(|user| user.uid != 0)),
         Some(false) => user.ok_or("the mounts' owner is not known")?,
         Some(true) => {
             let reported = environment.mounts.as_deref().unwrap_or_default();
@@ -48,24 +55,31 @@ printf %s:%s "$uid" "$gid""#;
 
 /// The unprivileged user `image` declares, as its vessel knows it, from what drydock's `module`
 /// reports of it.
-pub(super) async fn declared(agent: &AgentRunner, image: &str, module: &str, declared: Option<&str>) -> Result<EnvironmentUser, String> {
+pub(super) async fn declared(
+    agent: &Arc<AgentRunner>,
+    image: &str,
+    module: &str,
+    declared: Option<&str>,
+) -> Result<EnvironmentUser, VesselError> {
     let declared = match declared {
         None => {
             return Err(format!(
                 "no user for the crew: drydock's `{module}` module does not report which user image {image} declares; a crew never runs as root"
-            ))
+            )
+            .into())
         }
         Some("") => {
             return Err(format!(
                 "no user for the crew: image {image} declares none; a crew never runs as root, so the image needs a `USER` that is not root"
-            ))
+            )
+            .into())
         }
         Some(declared) => declared,
     };
     let resolved = agent
-        .run_output("sh", &["-c", RESOLVE, "sh", declared], Path::new("/"), &ChannelLabel::Default)
+        .run_command("sh", &["-c", RESOLVE, "sh", declared])
         .await
-        .map_err(|error| format!("look up the user `{declared}` of image {image}: {error}"))?;
+        .map_err(|error| error.within(format_args!("look up the user `{declared}` of image {image}")))?;
     let user = resolved
         .success()
         .then(|| parse(&resolved.stdout))
@@ -74,18 +88,20 @@ pub(super) async fn declared(agent: &AgentRunner, image: &str, module: &str, dec
     match user.uid {
         0 => Err(format!(
             "no user for the crew: image {image} declares `{declared}`, which is root; a crew never runs as root, so the image needs a `USER` that is not root"
-        )),
+        )
+        .into()),
         _ => Ok(user),
     }
 }
 
 /// Refuses a vessel on its host's own filesystem whose agent runs as root.
-pub(super) async fn unprivileged_agent(agent: &AgentRunner, instance: &str) -> Result<(), String> {
+pub(super) async fn unprivileged_agent(agent: &Arc<AgentRunner>, instance: &str) -> Result<(), VesselError> {
     let uid = agent
-        .run("id", &["-u"], Path::new("/"), &ChannelLabel::Default)
+        .run_command("id", &["-u"])
         .await
-        .map_err(|error| format!("read the vessel's user: {error}"))?;
-    refuse_root(uid.trim(), instance)
+        .and_then(|output| Ok(output.into_result("id")?))
+        .map_err(|error| error.within("read the vessel's user"))?;
+    Ok(refuse_root(uid.trim(), instance)?)
 }
 
 fn refuse_root(uid: &str, instance: &str) -> Result<(), String> {
