@@ -1942,9 +1942,6 @@ mod tests {
         assert_eq!(agent.architecture().await.as_deref(), Ok("amd64"));
     }
 
-    // The vendor's journal, as the fleet writes it to disk, holds no secret: provisioning tokens
-    // keep their names but not their values, and written files their paths but not their
-    // contents. A vendor restored from it holds the same backing, its files present and empty.
     // Behaviour: appends made at once to one file all land, whole, as a crew's processes' do: a
     // harness queueing a prompt while its hook runs writes its transcript from both.
     #[tokio::test]
@@ -1967,10 +1964,12 @@ mod tests {
         lines.sort_unstable();
         let mut written: Vec<String> = (0..WRITERS).flat_map(|writer| (0..LINES).map(move |n| line(writer, n))).collect();
         written.sort_unstable();
-        assert_eq!(lines.len(), written.len(), "lines were lost");
         assert_eq!(lines, written);
     }
 
+    // The vendor's journal, as the fleet writes it to disk, holds no secret: provisioning tokens
+    // keep their names but not their values, and written files their paths but not their
+    // contents. A vendor restored from it holds the same backing, its files present and empty.
     #[tokio::test]
     async fn the_journal_keeps_no_token_or_file_content() {
         let journalled = Arc::new(Mutex::new(Vec::new()));
