@@ -365,7 +365,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   WH_JS_Endpoint endpoint={producer?producer:"wheelhouse-input-diagnostic","",1,WH_JS_MEDIA_CPU,0,0};
   UIShell_JackstayView v={.view=rd_view_address_from_cfg(cfg),.web=!generic,.initialized=1,.content_focus=1,.focused=1};
   v.media.session=wh_js_create(endpoint,(WH_JS_Gpu){0},0,0);
-  if(!v.media.session) {ws->sidebar=saved_sidebar;rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,bindings);cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);return 0;}
+  if(!v.media.session) {ws->sidebar=saved_sidebar;rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);return 0;}
   snprintf(v.page,sizeof(v.page),"https://example.invalid/");
   if(!producer)
   {
