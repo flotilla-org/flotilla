@@ -1654,7 +1654,7 @@ impl Machine for Convoy {
                     .to([Retired])
                     .changes(["cause"])
                     .gate("ended, and nothing holds it", gate_retire)
-                    .effect(|_, _, _| ConvoyState::Retired { cause: None }),
+                    .effect(|_, state, _| ConvoyState::Retired { cause: state.cause() }),
             )
             .end(Retired, "the convoy ended and nothing holds it")
     }

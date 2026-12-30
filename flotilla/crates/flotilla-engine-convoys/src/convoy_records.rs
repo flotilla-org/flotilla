@@ -346,18 +346,9 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn failed_since(&self, since: DateTime<Utc>) -> Result<Vec<ConvoyRecord>, String> {
         let read = self.read()?;
-        // Only one that failed since then is read whole: a retired one's log says how it ended.
+        // Only one that failed since then is read whole, a retired one with its log's end entry.
         let since = CreatedAt::from_datetime(&since);
-        let named = reads::may_have_failed_since(&read.in_place(), read.homes(), since);
-        let mut failed = Vec::new();
-        for (home, name, retired) in named.map_err(|error| format!("engine convoys: {error}"))? {
-            let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name, home };
-            let ended = retired.then(|| self.views.history(&identity, end_entry)).transpose();
-            let ended = ended.map_err(|error| format!("engine convoys {} at {}: {error}", identity.name, identity.home))?;
-            if ended.is_none_or(|end| matches!(end, Some((ConvoyEnd::Failed { .. }, _)))) {
-                failed.push((identity.home, identity.name));
-            }
-        }
+        let failed = reads::failed_since(&read.in_place(), read.homes(), since).map_err(|error| format!("engine convoys: {error}"))?;
         Ok(self.listing_of(&read, failed, Retired::Read)?.records)
     }
 
