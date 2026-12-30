@@ -32,7 +32,7 @@ The planned design is the common pattern. The closest match is the NVIDIA DRA dr
 
 Alibaba's gpushare extender [A1], KAI's default `NonMemoryEnforced` mode [KA1] and Volcano's old `volcano.sh/gpu-memory` [V2] are the same idea under older APIs. All three are advisory.
 
-Every system that enforces a limit does it below the scheduler. Until this month, every one also covered CUDA only:
+Every system that enforces a limit does it below the scheduler. The released interception layers cover CUDA only:
 - MPS and its pinned-memory limit;
 - HAMi-core's CUDA hooks;
 - Run:ai and KAI fractions.
@@ -133,8 +133,6 @@ Sources:
 - [P2] NVIDIA MPS, When to Use MPS (Limitations; Memory Protection; MPS Device Memory Limit), https://docs.nvidia.com/deploy/mps/when-to-use-mps.html (read 2026-12-28)
 
 ## NVIDIA driver per-cgroup memory limits (NVML r615, CUDA 13.4)
-
-This section is not in the brief, but it changes the picture.
 
 **API.** The NVML r615 change log says it "Added `nvmlDeviceSetMemoryLimits_v1()` to set device memory limits in a cgroup partition", added the matching getter, and "Modified `nvmlDeviceGetMemoryInfo_v2()` to account for cgroup memory partitions when called within the partition" [M2]. The reference [M1] gives:
 - Set: "The limits will indicate the amount of memory that can be allocated for the device for use of an application in that cgroup. For all products. For Linux only. Requires root/admin permissions. Note MIG handles are not supported." `NVML_ERROR_INVALID_ARGUMENT` is returned when "a limit exceeds total device memory".
