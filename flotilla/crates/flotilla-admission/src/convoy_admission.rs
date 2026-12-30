@@ -3183,6 +3183,8 @@ impl AdmissionReadContext<'_> {
         let mut candidates = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
         let declared = self.runtime.discovery.capabilities.as_ref();
+        // An agent no kind could run is the workflow's fault, never each kind's.
+        crate::account_access::requesters(&self.runtime.discovery.account_declarations(), workflow)?;
         for mut kind in kinds {
             // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
             let host_ref = match &kind.spec.realisation {

@@ -152,8 +152,9 @@ pub struct AccountAccessReads {
 /// Who pinned a binding chosen from `convoy start --account`.
 pub const CONVOY_START_PIN: &str = "convoy start --account";
 
-/// The requesters in a workflow whose items declare account access.
-fn requesters(declarations: &AccountDeclarations, workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
+/// The requesters in a workflow whose items declare account access; an error where an agent's
+/// selector names nothing that runs.
+pub(crate) fn requesters(declarations: &AccountDeclarations, workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
     let mut requesters = Vec::new();
     for vessel in &workflow.vessels {
         for crew in &vessel.crew {
