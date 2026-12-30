@@ -507,7 +507,7 @@ pub struct ExplainedLaunch {
 
 /// A vessel whose environment stopped or disappeared under it, as `convoy explain` shows it: its
 /// work goes on in its next launch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct ExplainedVesselLoss {
     /// The work the vessel serves.
     pub vessel: String,
