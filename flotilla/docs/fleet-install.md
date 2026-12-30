@@ -767,8 +767,9 @@ files never authorize signalling another process.
 
 SIGTERM, SIGINT and SIGHUP stop the canary: it cleans up, removes its scratch
 directory and exits with 128 and the signal's number. That is no result, so the
-follower does not record it and probes the generation again. Only a SIGKILL or a
-crash of the machine can leave something. List every canary's containers, and once no
+follower does not record it and probes the generation again. Something can stay only
+after a SIGKILL or a crash of the machine, or when the engine was still creating a
+container as everything stopped. List every canary's containers, and once no
 canary is running remove one by its ID:
 
 ```sh
