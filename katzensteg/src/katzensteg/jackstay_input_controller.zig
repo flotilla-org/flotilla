@@ -36,6 +36,12 @@ pub const Controller = struct {
         if (!self.closing and !self.closed) self.client.close();
         self.closing = true;
     }
+    /// The presenter's exit: end the session and wait for the result.
+    pub fn finish(self: *Controller, timeout_ns: u64) void {
+        if (!self.closed) self.clean = self.client.closeAndWait(timeout_ns) catch false;
+        self.closed = true;
+        if (!self.clean) std.log.warn("Jackstay input cleanup unconfirmed at presenter exit", .{});
+    }
     pub fn poll(self: *Controller, model: *input.InputModel) !void {
         while (try self.client.poll()) |status| switch (status) {
             .completed => |result| {
