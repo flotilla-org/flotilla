@@ -3,7 +3,7 @@
 use binnacle_described::{address_kind, encoded};
 
 use crate::subjects::seat;
-use crate::Link;
+use crate::{row_at, Link};
 
 const NAMESPACE: &str = "flotilla";
 const TABLE: &str = "inbox";
@@ -24,6 +24,11 @@ pub fn link(address: &str) -> String {
         link.push_str(&format!("&tab={}", encoded(&format!("state:{label}:{value}"))));
     }
     link
+}
+
+/// The link of the message at `address` alone, in whatever state it is.
+pub fn message_link(address: &str) -> String {
+    format!("flotilla:/tables/{TABLE}?namespace={NAMESPACE}&rows=list&where={}", encoded(&row_at(address)))
 }
 
 /// Whose inbox `link` is, where that is not whoever is reading: the address

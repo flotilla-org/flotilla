@@ -3,8 +3,10 @@
 import { Page, type Core, type Effect } from "./core/wheelhouse_wasm";
 import { createCarrier } from "./carrier";
 import { createConversation } from "./conversation";
-import { element, say } from "./dom";
+import { button, element, say } from "./dom";
 import { createInbox } from "./inbox";
+import { createMessage } from "./message";
+import { fitted, narrow } from "./phone";
 import { createRows } from "./rows";
 import { createSidebar } from "./sidebar";
 import { flotillad } from "./streams";
@@ -20,6 +22,11 @@ export function live(core: Core, root: HTMLElement) {
   const [bar, titled, standing, note] = [element("header"), element("h1"), element("output", "standing"), element("output", "says")];
   const frame = element("div", "grid");
   const talk = element("section", "conversation");
+  const [letter, answer] = [element("article", "letter"), element("section", "answer")];
+  answer.setAttribute("aria-label", "Answer");
+  // Where a phone, which shows one thing at a time, goes back to.
+  const ways = element("nav", "ways");
+  ways.append(button("", "Fleet", () => go({})), button("", "Inbox", () => go({ inbox: "" })));
   const picker = element("select");
   picker.setAttribute("aria-label", "Table");
   // Shown while no table is, and not among those to choose.
@@ -29,9 +36,10 @@ export function live(core: Core, root: HTMLElement) {
   foot.append(picker);
   side.append(tree, foot);
   bar.append(titled, standing, note);
-  main.append(bar, frame, talk);
+  main.append(bar, letter, frame, talk, answer);
   document.body.classList.add("live");
-  root.replaceChildren(side, main, aside);
+  root.replaceChildren(ways, side, main, aside);
+  fitted(root);
 
   let timer = 0;
   const wake = (at: number) => {
@@ -41,11 +49,11 @@ export function live(core: Core, root: HTMLElement) {
   /// Everything that has come by the time the page is next idle is drawn at once.
   const soon = () => wake(0);
 
-  /// Shows a crew's conversation, or another subject's row: why not, where no
-  /// table has one.
+  /// Opens a message, a crew's conversation, or another subject's row: why
+  /// not, where no table has one.
   const openSubject = (address: string): string | undefined => {
-    if (page.converses(address)) {
-      converse(address);
+    if (page.opens(address) !== "row") {
+      go({ subject: address });
       return;
     }
     const table = page.tableOf(address);
@@ -53,7 +61,7 @@ export function live(core: Core, root: HTMLElement) {
       say(note, `No table lists ${address}`);
       return note.textContent!;
     }
-    show(table, address);
+    go({ table, subject: address });
   };
   /// The subject the grid asked to open. It opens at the end of a turn, as
   /// that ends the grid, which may still be drawing what asked.
@@ -86,46 +94,58 @@ export function live(core: Core, root: HTMLElement) {
     }
   };
   const sidebar = createSidebar(tree, core, carryOut);
-  const drawInbox = createInbox(aside, page, openSubject, soon);
+  const inbox = createInbox(aside, page, openSubject, soon);
   const rows = createRows(frame, page, { openSubject: openNext, say: (text) => say(note, text) }, soon);
   const conversation = createConversation(talk, page, flotillad, openSubject, soon);
+  const message = createMessage(letter, answer, page, openSubject, soon);
   const carry = createCarrier(page, soon);
 
-  /// The address bar names what is shown.
-  function name(table: string | undefined, subject: string | undefined) {
+  /// Goes to what `to` names, as the browser's next page.
+  function go(to: { table?: string; subject?: string; inbox?: "" }) {
     const url = new URL(location.href);
-    for (const [key, value] of Object.entries({ table, subject })) {
+    for (const key of ["table", "subject", "inbox"] as const) {
+      const value = to[key];
       if (value === undefined) url.searchParams.delete(key);
       else url.searchParams.set(key, value);
     }
-    history.replaceState(null, "", url);
-    page.show(subject);
-    say(titled, table ?? "");
-    [frame.hidden, talk.hidden] = [table === undefined, table !== undefined];
+    if (url.href !== location.href) history.pushState(null, "", url);
+    route();
   }
-  /// Shows `table`, or only the row of the subject at `address`.
-  function show(table: string, address?: string) {
-    name(table, address);
-    page.converse(undefined);
+  /// Shows what the address bar names. With nothing named, a page with room
+  /// beside the sidebar shows a table.
+  function route() {
+    const { searchParams } = new URL(location.href);
+    const [table, subject] = [searchParams.get("table") ?? undefined, searchParams.get("subject") ?? undefined];
+    const opens = table === undefined && subject !== undefined ? page.opens(subject) : "row";
+    const nothing = table === undefined && subject === undefined;
+    document.body.dataset.shows = !nothing ? "open" : searchParams.has("inbox") ? "inbox" : "fleet";
     conversation.close();
-    say(note, address ?? "");
-    choose(table);
-    void rows.open(table, address);
-  }
-  /// Shows the conversation of the convoy or session at `address`.
-  function converse(address: string) {
-    name(undefined, address);
-    rows.leave();
+    message.leave();
     say(note, "");
-    choose("");
-    page.converse(address);
+    page.show(subject);
+    inbox.opened(opens === "message" ? subject : undefined);
+    const shown = opens === "row" && !(nothing && narrow.matches) ? (table ?? FIRST_TABLE) : undefined;
+    say(titled, shown ?? "");
+    choose(shown ?? "");
+    frame.hidden = shown === undefined;
+    talk.hidden = opens !== "conversation";
+    letter.hidden = answer.hidden = opens !== "message";
+    if (opens === "message") page.read(subject!, performance.now());
+    else page.converse(opens === "conversation" ? subject : undefined, performance.now());
+    if (shown === undefined) rows.leave();
+    else {
+      say(note, subject ?? "");
+      void rows.open(shown, subject);
+    }
     soon();
   }
+  window.addEventListener("popstate", route);
+  narrow.addEventListener("change", () => document.body.dataset.shows !== "open" && route());
   function choose(table: string) {
     if (![...picker.options].some((option) => option.value === table)) picker.add(new Option(table, table));
     picker.value = table;
   }
-  picker.addEventListener("change", () => picker.value && show(picker.value));
+  picker.addEventListener("change", () => picker.value && go({ table: picker.value }));
 
   function pump() {
     const now = performance.now();
@@ -134,8 +154,8 @@ export function live(core: Core, root: HTMLElement) {
     page.pump(core, now);
     sidebar.follow();
     rows.exchange(now);
-    const inbox = page.inbox(now, Date.now());
-    if (inbox) drawInbox(inbox);
+    const listed = page.inbox(now, Date.now());
+    if (listed) inbox.draw(listed);
     const stands = page.standing();
     if (stands) {
       document.body.dataset.reading = stands.reading;
@@ -146,6 +166,12 @@ export function live(core: Core, root: HTMLElement) {
       const table = picker.value;
       picker.replaceChildren(none, ...tables.map((name) => new Option(name, name)));
       choose(table);
+    }
+    // Before its conversation, which its row names.
+    const read = page.message(now, Date.now());
+    if (read) {
+      message.draw(read);
+      talk.hidden = read.conversation == null;
     }
     const conversed = page.conversation(now);
     if (conversed) conversation.draw(conversed);
@@ -160,9 +186,6 @@ export function live(core: Core, root: HTMLElement) {
     wake(Math.min(page.due() ?? Infinity, now + MOMENT));
   }
 
-  const { searchParams } = new URL(location.href);
-  const [table, subject] = [searchParams.get("table") ?? undefined, searchParams.get("subject") ?? undefined];
-  if (table === undefined && subject !== undefined && page.converses(subject)) converse(subject);
-  else show(table ?? FIRST_TABLE, subject);
+  route();
   pump();
 }

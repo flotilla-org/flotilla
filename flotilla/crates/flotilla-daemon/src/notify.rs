@@ -166,13 +166,9 @@ impl Topic {
     }
 
     fn notification(&self, waiting: &Waiting, prefix: Option<&str>) -> Notification {
-        let click = prefix.and_then(|prefix| link(prefix, &waiting.address).inspect_err(|error| warn!(%error, "the push has no link")).ok());
-        Notification {
-            topic: self.config.topic.clone(),
-            title: waiting.title.clone(),
-            message: waiting.body.clone(),
-            click,
-        }
+        let click =
+            prefix.and_then(|prefix| link(prefix, &waiting.address).inspect_err(|error| warn!(%error, "the push has no link")).ok());
+        Notification { topic: self.config.topic.clone(), title: waiting.title.clone(), message: waiting.body.clone(), click }
     }
 
     async fn publish(&self, http: &dyn HttpClient, notification: &Notification) -> Result<(), String> {
