@@ -452,6 +452,17 @@ impl AgentActivityView {
         }
     }
 
+    /// Whether a prompt this daemon heard is `submission`'s own, told by its text, or by its place where
+    /// the harness's prompts come without. Nothing else the agent did tells of one an earlier daemon typed:
+    /// it may be of another turn, and a harness may have dropped this one since.
+    pub fn prompted(&self, submission: &Submission) -> bool {
+        match submission.typed.seen() {
+            Seen::TakenUp => true,
+            Seen::Awaited => false,
+            Seen::Untold => self.progress.is_some_and(|progress| progress.prompts >= submission.prompt),
+        }
+    }
+
     /// Whether the agent took up `submission`: its prompt was submitted, told by its text, or by its
     /// place where the harness's prompts come without. By its place, for one behind no other, so
     /// does anything the agent began or its hooks recorded since, as a tool called or a turn already

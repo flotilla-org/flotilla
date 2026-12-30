@@ -666,12 +666,10 @@ impl TypedPrompt {
         caught_up
     }
 
-    /// Notes whether a turn is under way as `reading` has it, and wakes delivery where that changes.
+    /// Notes whether a turn is under way as `reading` has it.
     fn note_busy(&self, reading: &Reading) {
         let busy = self.transcript.as_ref().is_ok_and(|transcript| transcript.busy(reading));
-        if self.busy.swap(busy, Ordering::SeqCst) != busy {
-            (self.wake)();
-        }
+        self.busy.store(busy, Ordering::SeqCst);
     }
 
     /// Judges the prompt by `record`, and wakes delivery where that changes its standing.
