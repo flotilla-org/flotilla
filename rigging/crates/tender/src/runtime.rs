@@ -4,19 +4,16 @@ use std::{io, path::PathBuf, sync::Mutex, time::Instant};
 use tokio::sync::watch;
 
 /// Milliseconds within an opaque monotonic epoch. A reload may reuse deadlines
-/// only in the same epoch and at a tick no earlier than the saved high-water mark.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+/// only in the same epoch and at a tick no earlier than the last save's.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClockReading {
     pub epoch: String,
     pub tick: u64,
 }
-impl ClockReading {
-    /// Whether `later` is of the same epoch and no earlier.
-    pub(crate) fn reaches(&self, later: &Self) -> bool {
-        self.epoch == later.epoch && self.tick <= later.tick
-    }
-}
 
+/// Ticks never go back within an epoch, across restarts too. A clock that can must change its
+/// epoch when it does: the ticks sampled since the last save are not kept, so a host restarted
+/// behind them cannot tell, and would extend its grants.
 pub trait Clock: Send + Sync {
     /// Failure refuses new work; hosts must reopen after restoring the clock.
     fn read(&self) -> io::Result<ClockReading>;
@@ -50,44 +47,24 @@ impl Clock for ProcessClock {
 pub trait Store: Send + Sync {
     fn load(&self) -> io::Result<Option<Vec<u8>>>;
     fn save(&self, bytes: &[u8]) -> io::Result<()>;
-    /// Keeps `clock` as the latest tick sampled, beside what was saved. The authority marks
-    /// every tick it samples, so this must be cheap: a mark outlives the process, but may be
-    /// lost with the host, whose restart changes the clock's epoch and expires every grant.
-    fn mark(&self, clock: &ClockReading) -> io::Result<()>;
-    /// The last [`Self::mark`], of whichever epoch; `None` when none is held. An error, as for
-    /// one that does not read, expires what was granted.
-    fn marked(&self) -> io::Result<Option<ClockReading>>;
 }
 #[derive(Default)]
-pub struct MemoryStore {
-    saved: Mutex<Option<Vec<u8>>>,
-    marked: Mutex<Option<ClockReading>>,
-}
+pub struct MemoryStore(Mutex<Option<Vec<u8>>>);
 impl Store for MemoryStore {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        Ok(self.saved.lock().expect("store lock").clone())
+        Ok(self.0.lock().expect("store lock").clone())
     }
     fn save(&self, bytes: &[u8]) -> io::Result<()> {
-        *self.saved.lock().expect("store lock") = Some(bytes.to_vec());
+        *self.0.lock().expect("store lock") = Some(bytes.to_vec());
         Ok(())
-    }
-    fn mark(&self, clock: &ClockReading) -> io::Result<()> {
-        *self.marked.lock().expect("store lock") = Some(clock.clone());
-        Ok(())
-    }
-    fn marked(&self) -> io::Result<Option<ClockReading>> {
-        Ok(self.marked.lock().expect("store lock").clone())
     }
 }
 
 /// Atomic, synced replacement in a private directory. Malformed or unreadable
 /// existing state is an error, never an invitation to mint a new authority.
-/// The clock mark is a line of its own in a file beside it, written in place
-/// and never synced.
 pub struct FileStore {
     path: PathBuf,
     lock: std::fs::File,
-    clock: Mutex<std::fs::File>,
     /// Closed once the lock is released.
     held: watch::Sender<()>,
 }
@@ -121,8 +98,7 @@ impl FileStore {
         }
         let lock = options.open(path.with_extension("lock"))?;
         lock.try_lock().map_err(io::Error::other)?;
-        let clock = Mutex::new(options.open(path.with_extension("clock"))?);
-        Ok(Self { path, lock, clock, held: watch::channel(()).0 })
+        Ok(Self { path, lock, held: watch::channel(()).0 })
     }
     /// Closes once this store is dropped and its lock released, so that
     /// another may open it.
@@ -164,29 +140,6 @@ impl Store for FileStore {
         #[cfg(unix)]
         std::fs::File::open(parent)?.sync_all()?;
         Ok(())
-    }
-    fn mark(&self, clock: &ClockReading) -> io::Result<()> {
-        use std::io::{Seek, SeekFrom, Write};
-        // The tick at a fixed width, so a mark of the same epoch replaces the whole line.
-        let line = format!("{:020} {}\n", clock.tick, clock.epoch);
-        let mut file = self.clock.lock().expect("clock file lock");
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(line.as_bytes())
-    }
-    fn marked(&self) -> io::Result<Option<ClockReading>> {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut file = self.clock.lock().expect("clock file lock");
-        file.seek(SeekFrom::Start(0))?;
-        let mut held = Vec::new();
-        file.read_to_end(&mut held)?;
-        if held.is_empty() {
-            return Ok(None);
-        }
-        // What follows the first line is left of a longer one.
-        let line = held.split_inclusive(|byte| *byte == b'\n').next().and_then(|line| line.strip_suffix(b"\n"));
-        let mark = line.and_then(|line| std::str::from_utf8(line).ok()).and_then(|line| line.split_once(' '));
-        let mark = mark.and_then(|(tick, epoch)| Some(ClockReading { epoch: epoch.to_owned(), tick: tick.parse().ok()? }));
-        mark.map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Tender's clock mark is malformed"))
     }
 }
 
