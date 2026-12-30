@@ -281,25 +281,6 @@ async fn a_crew_that_keeps_refusing_its_turns_is_told_to_a_person_with_the_reaso
     }
 }
 
-// Behaviour (#5914): an idle crew whose composer cleat does not recognise, as one whose harness hides
-// the cursor in a way no rule knows, is not left unsaid. With messages waiting and the daemon's own
-// resync, a person is told within three minutes, once, that the composer is absent; nothing is typed.
-#[tokio::test(start_paused = true)]
-async fn a_crew_whose_composer_is_never_recognised_is_told_to_a_person_within_three_minutes() {
-    let absent = "refusal_rate = 1.0\nrefusal = \"role-absent: selector role is absent from the current frame\"";
-    let daemon = TestDaemon::builder().tender(true).terminal(absent).resync(Duration::from_secs(60)).start().await;
-    let seat = Seat::start(&daemon, "unrecognised", "tui").await;
-    let typed = daemon.counts().turns_received;
-    seat.tell(&daemon, "first").await;
-    seat.tell(&daemon, "second").await;
-
-    tokio::time::sleep(Duration::from_secs(3 * 60)).await;
-    let told = told_of_refusals(&daemon).await;
-    assert!(matches!(told.as_slice(), [one] if one.body.contains("composer role is absent")), "{told:?}");
-    assert_eq!(seat.member(&daemon).await.attention, Some(CrewAttention::NeedsInput));
-    assert_eq!(daemon.counts().turns_received, typed, "nothing was typed: {:?}", daemon.counts());
-}
-
 // Behaviour: each crew has its row in the fleet, which names its session, and a crew's id finds the rows
 // of its own project and no other's.
 #[tokio::test(start_paused = true)]

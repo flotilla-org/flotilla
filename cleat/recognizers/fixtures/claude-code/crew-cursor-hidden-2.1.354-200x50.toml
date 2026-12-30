@@ -1,78 +1,60 @@
 # Executable expectations for every recorded marker.
 # Recorded harness: Claude Code 2.1.354 under flotilla crew settings at 200x50,
 # CLAUDE_CODE_NATIVE_CURSOR unset and no remote settings: the terminal's cursor is hidden
-# and the caret is a drawn block (flotilla-org/flotilla#5914). Every draft reads as no composer.
+# and the caret is a drawn block (flotilla-org/flotilla#5914). No box reads as a composer,
+# so no guarded send is admitted, over a draft or not.
 
 [[marker]]
 name = "empty"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "draft"
+role = []
 
 [[marker]]
 name = "draft-caret-home"
+role = []
 
 [[marker]]
 name = "cleared"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "draft-space"
+role = []
 
 [[marker]]
 name = "draft-newline-caret-up"
+role = []
 
 [[marker]]
 name = "cleared-newline"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "working"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "sent-while-working"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "drained"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "delivered"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "unfocused"
+role = []
 
 [[marker]]
 name = "focused"
-guards = ["composer[value='']"]
-[[marker.role]]
-role = "composer"
-value = ""
+role = []
 
 [[marker]]
 name = "question"

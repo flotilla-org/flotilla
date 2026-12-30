@@ -24,7 +24,8 @@ The launch follows the [crew-settings reproduction below](#reproduction) with `-
   stream: a Bash call for the sleep prompt, an AskUserQuestion call for the question prompt, the
   word asked for, else `Done.`.
 - `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, as crews have it.
-- `CLEAT_RECOGNIZERS_DIR` named the rules of this change, so guarded sends were judged by them.
+- `CLEAT_RECOGNIZERS_DIR` named a trial rule set that read the hidden cursor's drawn block as an
+  empty box. It was not kept: the bundled rules refuse the sends the hidden session admitted.
 
 One script drove both sessions.
 
@@ -45,8 +46,8 @@ One script drove both sessions.
 | `focused` | Focus reported again (`ESC [ I`). |
 | `question` | AskUserQuestion: Blue, Green and `3. Type something else`. |
 
-With the cursor hidden only the empty box reads as a composer. Drafts, and the box with no block,
-have no `composer` role, so a guarded send is refused.
+With the cursor hidden no box has a `composer` role, so every guarded send is refused and a draft
+is left alone. Flotilla sets the variable for its crews, so theirs is shown.
 
 One draft cannot be told from an empty box in either session: spaces with the caret moved back
 before them. Claude Code erases the line after the caret, so the cells are the same.

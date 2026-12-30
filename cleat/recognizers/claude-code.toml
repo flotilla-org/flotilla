@@ -1,5 +1,5 @@
 id = "claude-code"
-revision = 5
+revision = 4
 min_engine = "0.1.0"
 verified = ["claude-code =2.1.287", "claude-code =2.1.303", "claude-code =2.1.337", "claude-code =2.1.354"]
 
@@ -26,15 +26,6 @@ select = 'screen > region:matches(/^─+$/) + region:has(cursor):matches(/^❯/)
 role = "composer"
 value = ""
 state = "idle"
-
-# With its native cursor off, Claude Code hides the terminal's cursor and draws a block in the
-# caret's cell. The box is empty when that block is one blank cell right after the marker and
-# nothing else is on its only row. Any draft moves the block or puts text or a row beside it, and
-# reads as no composer here, so it is left alone (flotilla-org/flotilla#5914).
-[[rule]]
-select = 'screen:not(:has(cursor)) > region:matches(/^─+$/) + region:matches(/^❯[^\S\n]+$/):has(span:matches(/^❯\s$/) + span[inverse]:matches(/^ $/)):has(+ region:matches(/^─+$/))'
-role = "composer"
-value = ""
 
 # This placeholder says Claude Code holds messages it has not started on.
 [[rule]]

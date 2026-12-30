@@ -46,10 +46,8 @@ same crew scenarios plus working and the question dialog, which 2.1.354 draws
 without the rule before its footer. Two 200×50 recordings, of 2.1.337 and 2.1.354,
 cover messages waiting in Claude Code's own queue: the box is empty (`composer`
 is `""`) and the `queue` role is present. Two more 2.1.354 recordings cover the
-terminal's cursor shown (`CLAUDE_CODE_NATIVE_CURSOR=1`) and hidden. With it hidden,
-Claude Code draws a block in the caret's cell, and only an empty box, with that block
-right after the marker, reads as a composer: a draft there, or a box with no block,
-has no `composer` role.
+terminal's cursor shown (`CLAUDE_CODE_NATIVE_CURSOR=1`) and hidden. With it hidden
+no box has a `composer` role, empty or not, so every guarded send is refused.
 Select it explicitly with `--recognizer claude-code`.
 
 `codex` is verified against the recorded 0.160.0 and 0.162.1 harnesses;
