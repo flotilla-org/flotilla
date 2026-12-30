@@ -139,10 +139,10 @@ fn short(function: &str) -> String {
         rest = end.map_or("", |end| &given[end..]);
     }
     out.push_str(rest);
-    let closure = out.split("::{").next().unwrap_or(&out).len();
     // `{impl#0}::method` names a method, not a closure.
-    if !out[closure..].starts_with("::{impl") {
-        out.truncate(closure);
+    let closure = out.match_indices("::{").find(|(at, _)| !out[*at..].starts_with("::{impl")).map(|(at, _)| at);
+    if let Some(at) = closure {
+        out.truncate(at);
     }
     out
 }
@@ -215,5 +215,6 @@ mod tests {
         }
         assert_eq!(short("<flotilla_a::B<u8>>::map::<u8, fn(u8) -> u8>::{closure#1}::{closure#0}"), "<flotilla_a::B<u8>>::map");
         assert_eq!(short("flotilla_a::{impl#3}::get"), "flotilla_a::{impl#3}::get");
+        assert_eq!(short("flotilla_a::{impl#3}::get::{closure#0}"), "flotilla_a::{impl#3}::get");
     }
 }
