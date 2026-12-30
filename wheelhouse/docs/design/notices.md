@@ -81,3 +81,14 @@ Bring back, beside New section, and the shortcuts are added, removed and
 dragged. Settings can't be removed.
 
 The bottom status bar shows no notices.
+
+## Pictures
+
+Each state in both themes, with a narrow sidebar and a wide one, as
+`--notices_diagnostics --notices_screenshots:DIR` draws them:
+[nothing to read](notices/1-quiet.png), [the list](notices/2-list.png),
+[something just failed](notices/3-just-failed.png),
+[the fleet is lost](notices/4-fleet-lost.png),
+[arranging](notices/5-arranging.png), and with the sidebar hidden
+[the count](notices/6-hidden.png) and
+[the fleet lost](notices/6-hidden-fleet-lost.png).
