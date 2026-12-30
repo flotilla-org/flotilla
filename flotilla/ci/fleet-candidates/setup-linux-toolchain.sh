@@ -8,6 +8,7 @@ toolchain_root="$PWD/.fleet-cache/toolchains"
 export CARGO_HOME="$PWD/.fleet-cache/cargo"
 export RUSTUP_HOME="$toolchain_root/rustup"
 source "$(dirname "${BASH_SOURCE[0]}")/../toolchain/pin.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/../../../buck2/fetch.sh"
 # The orchestration checkout's compiler pin. Zig and every other tool are Buck's downloads.
 orchestration_rust_pin="$(dirname "${BASH_SOURCE[0]}")/../../../rust-toolchain.toml"
 rust_toolchain="$(read_rust_pin "$orchestration_rust_pin")"
@@ -17,10 +18,8 @@ mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$toolchain_root"
 
 if [[ ! -x "$CARGO_HOME/bin/rustup" ]]; then
   rustup_installer="$toolchain_root/rustup-init"
-  curl --proto '=https' --tlsv1.2 --fail --show-error --silent \
-    "https://static.rust-lang.org/rustup/archive/$rustup_version/x86_64-unknown-linux-gnu/rustup-init" \
-    -o "$rustup_installer"
-  printf '%s  %s\n' "$rustup_sha256" "$rustup_installer" | sha256sum --check --status
+  fetch_checked "https://static.rust-lang.org/rustup/archive/$rustup_version/x86_64-unknown-linux-gnu/rustup-init" \
+    "$rustup_sha256" "$rustup_installer"
   chmod 0755 "$rustup_installer"
   "$rustup_installer" -y --no-modify-path --profile minimal \
     --default-toolchain "$rust_toolchain"
@@ -40,10 +39,8 @@ rustup default "$rust_toolchain"
 
 if [[ ! -x "$node_root/bin/node" ]]; then
   node_archive="$toolchain_root/node-v$node_version.tar.xz"
-  curl --proto '=https' --tlsv1.2 --fail --show-error --silent \
-    "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-x64.tar.xz" \
-    -o "$node_archive"
-  printf '%s  %s\n' "$node_sha256" "$node_archive" | sha256sum --check --status
+  fetch_checked "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-x64.tar.xz" \
+    "$node_sha256" "$node_archive"
   rm -rf "$node_root"
   mkdir -p "$node_root"
   tar -xJf "$node_archive" --strip-components=1 -C "$node_root"

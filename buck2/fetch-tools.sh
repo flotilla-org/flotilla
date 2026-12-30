@@ -12,6 +12,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bin="$root/.tools/bin"
 mkdir -p "$bin"
+# shellcheck source=buck2/fetch.sh
+source "$root/buck2/fetch.sh"
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
@@ -53,14 +55,6 @@ pins() {
   esac
 }
 
-check_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    echo "$1  $2" | sha256sum --check --quiet -
-  else
-    echo "$1  $2" | shasum -a 256 --check --quiet -
-  fi
-}
-
 # Where no zstd is installed, buck2/unzstd.c is built from zstd's pinned
 # source with the host's C compiler (cc), once.
 ZSTD_RELEASE=1.5.7
@@ -78,9 +72,8 @@ unzstd_to() {
     fi
     local src
     src="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 --output "$src/zstd.tar.gz" \
-      "https://github.com/facebook/zstd/releases/download/v$ZSTD_RELEASE/zstd-$ZSTD_RELEASE.tar.gz"
-    check_sha256 "$ZSTD_SOURCE_SHA256" "$src/zstd.tar.gz"
+    fetch_checked "https://github.com/facebook/zstd/releases/download/v$ZSTD_RELEASE/zstd-$ZSTD_RELEASE.tar.gz" \
+      "$ZSTD_SOURCE_SHA256" "$src/zstd.tar.gz"
     tar -xzf "$src/zstd.tar.gz" -C "$src"
     local lib="$src/zstd-$ZSTD_RELEASE/lib"
     cc -O2 -DZSTD_DISABLE_ASM -I"$lib" -o "$src/unzstd" "$root/buck2/unzstd.c" \
@@ -99,8 +92,7 @@ while read -r name url digest; do
     continue
   fi
   tmp="$(mktemp -d)"
-  curl --fail --location --silent --show-error --retry 3 --output "$tmp/$name.zst" "$url"
-  check_sha256 "$digest" "$tmp/$name.zst"
+  fetch_checked "$url" "$digest" "$tmp/$name.zst"
   unzstd_to "$tmp/$name.zst" "$tmp/$name"
   chmod +x "$tmp/$name"
   mv "$tmp/$name" "$bin/$name"

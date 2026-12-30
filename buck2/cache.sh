@@ -65,8 +65,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 die() { echo "buck2/cache.sh: $*" >&2; exit 1; }
-# macOS has shasum, and sha256sum only in its newer releases.
-sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+# shellcheck source=buck2/fetch.sh
+source "$root/buck2/fetch.sh"
 
 BAZEL_REMOTE_RELEASE=2.6.4
 BAZEL_REMOTE_SHA256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
@@ -134,9 +134,9 @@ bazel_remote() {
     mkdir -p "$tools"
     local tmp
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --output "$tmp/bazel-remote" \
-      "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64"
-    echo "$BAZEL_REMOTE_SHA256  $tmp/bazel-remote" | sha256sum --check --quiet -
+    # `start` calls this in a command substitution, where `set -e` is off.
+    fetch_checked "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64" \
+      "$BAZEL_REMOTE_SHA256" "$tmp/bazel-remote" || return 1
     chmod +x "$tmp/bazel-remote"
     mv "$tmp/bazel-remote" "$bin"
     echo "$BAZEL_REMOTE_SHA256" > "$stamp"
