@@ -555,6 +555,9 @@ where
     tokio::pin!(connection);
     tokio::pin!(shutdown);
     tokio::select! {
+        // The connection first: hyper closes one it has read nothing from, though the application
+        // may hold its request's first bytes.
+        biased;
         result = &mut connection => result.map_err(io::Error::other),
         () = &mut shutdown => {
             connection.as_mut().graceful_shutdown();
