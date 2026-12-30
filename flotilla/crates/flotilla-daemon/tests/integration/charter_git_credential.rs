@@ -415,6 +415,9 @@ async fn a_charter_that_cannot_be_fetched_names_the_cause_and_keeps_what_was_app
         let CommandValue::FleetHealth(health) = daemon.execute(CommandAction::QueryFleetHealth {}).await else { panic!("fleet health") };
         let conditions = health.hosts.iter().flat_map(|host| host.degraded_conditions.clone()).collect::<Vec<_>>();
         assert!(conditions.iter().any(|condition| condition.contains(CREDENTIAL)), "{conditions:?}");
+        // What was applied stands, so the charter is not refused.
+        assert!(health.hosts.iter().all(|host| host.charter_refusals.is_empty()), "{:?}", health.hosts);
+        assert!(health.hosts.iter().any(|host| host.charters_not_fetched.iter().any(|error| error.contains(CREDENTIAL))));
 
         // Long enough for a fallback to have been tried, and for retries.
         tokio::time::sleep(Duration::from_secs(120)).await;

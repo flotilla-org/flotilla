@@ -87,7 +87,12 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Memory) => run_memory_command(&cli, format).await,
         Some(SubCommand::Fleet { command: None }) => run_fleet_health(&cli, format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Check) }) => {
-            fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))
+            let charters = fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))?;
+            charters.lines().for_each(|line| eprintln!("{line}"));
+            if !charters.refused.is_empty() {
+                std::process::exit(fleet_health::CHARTER_REFUSED_EXIT);
+            }
+            Ok(())
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Spread) }) => {
             let result = query_installer_health(&cli).await;

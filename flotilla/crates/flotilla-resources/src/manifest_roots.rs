@@ -14,6 +14,10 @@ use chrono::{DateTime, Utc};
 
 use crate::{CharterSource, DocumentKey, DocumentState, ManifestRootSpec, ManifestRootStatus, ResolutionAction};
 
+/// Begins the error of a source that could not be fetched, as while its forge is unreachable: what
+/// was last applied stands, and nothing it declares was judged.
+pub const SOURCE_NOT_FETCHED: &str = "charter source not fetched";
+
 /// Who declares a root, and what it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootDeclaration {
@@ -40,17 +44,26 @@ pub struct RootView {
 }
 
 impl RootView {
-    /// Why its declaring host's charter is not applied as it stands: the source's error, or each
-    /// refused document's reason. None for a project's ops root, and none for a document kept after
-    /// its removal, which awaits an operator but refuses nothing the charter declares.
+    /// Why its declaring host's charter is refused: the source's error, or each refused document's
+    /// reason. None for a project's ops root, for a source not fetched ([`SOURCE_NOT_FETCHED`]),
+    /// and for a document kept after its removal, which awaits an operator but refuses nothing the
+    /// charter declares.
     pub fn charter_refusal(&self) -> Option<String> {
         if self.name.starts_with("ops-") {
             return None;
         }
-        self.status.source_error.clone().or_else(|| {
+        // A delegated charter's error names the charter first.
+        let source = self.status.source_error.clone().filter(|error| !error.contains(SOURCE_NOT_FETCHED));
+        source.or_else(|| {
             let refused = self.status.documents.iter().filter(|(_, document)| document.phase == crate::DocumentPhase::Refused);
             refusal_evidence(refused.map(|(key, document)| (key, document.reason.as_deref().unwrap_or("refused"))))
         })
+    }
+
+    /// The error of a charter whose source could not be fetched ([`SOURCE_NOT_FETCHED`]).
+    pub fn charter_not_fetched(&self) -> Option<&str> {
+        let error = self.status.source_error.as_deref()?;
+        (!self.name.starts_with("ops-") && error.contains(SOURCE_NOT_FETCHED)).then_some(error)
     }
 
     /// The baseline the root recorded for `key`: the hash its reconciler last applied.

@@ -750,8 +750,12 @@ impl ReadProjections<'_> {
         let mut manifest_needs_by_host = HashMap::<HostName, usize>::new();
         let mut manifest_reasons_by_host = HashMap::<HostName, Vec<String>>::new();
         let mut charter_refusals_by_host = HashMap::<HostName, Vec<String>>::new();
+        let mut charters_not_fetched_by_host = HashMap::<HostName, Vec<String>>::new();
         for root in self.manifest_roots.roots(namespace).await? {
             let Some(host) = host_refs.get(&root.spec.host) else { continue };
+            if let Some(error) = root.charter_not_fetched() {
+                charters_not_fetched_by_host.entry(host.clone()).or_default().push(format!("ManifestRoot/{}: {error}", root.name));
+            }
             if let Some(refusal) = root.charter_refusal() {
                 charter_refusals_by_host.entry(host.clone()).or_default().push(format!("ManifestRoot/{}: {refusal}", root.name));
             }
@@ -842,6 +846,7 @@ impl ReadProjections<'_> {
                     .map(|condition| format!("{}: {}", condition.condition_type, condition.message))
                     .collect();
                 degraded_conditions.extend(manifest_reasons_by_host.remove(&host).unwrap_or_default());
+                let charters_not_fetched = charters_not_fetched_by_host.remove(&host).unwrap_or_default();
                 let charter_refusals = charter_refusals_by_host.remove(&host).unwrap_or_default();
                 let credential_attention =
                     status.map(|status| host_credential_attention(status, now, credential_warning_window)).unwrap_or_default();
@@ -865,6 +870,7 @@ impl ReadProjections<'_> {
                         .observation_agreement(observation_agreement)
                         .degraded_conditions(degraded_conditions)
                         .charter_refusals(charter_refusals)
+                        .charters_not_fetched(charters_not_fetched)
                         .credential_attention(credential_attention)
                         .build(),
                 );

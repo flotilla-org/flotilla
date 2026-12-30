@@ -649,8 +649,8 @@ authority, and empty entitlements on all three executables and every bundled
 dynamic library. Consumer Macs hold no signing credential.
 
 The installer confirms readiness with the current generation's `flotilla --socket
-SOCKET fleet check`. It requires an exact wire-generation/protocol handshake, a local
-fleet row and a charter of this host that is not refused; it never starts a daemon or re-execs a different generation. The shell
+SOCKET fleet check`. It requires an exact wire-generation/protocol handshake and a local
+fleet row, and reports a refused charter without failing confirmation; it never starts a daemon or re-execs a different generation. The shell
 keeps the confirmation deadline, watchdog and rollback policy, and reports the
 last refusal after the deadline expires. Status delegates
 wire-generation grouping to `flotilla --socket SOCKET fleet spread`.

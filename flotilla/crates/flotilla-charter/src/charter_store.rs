@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use flotilla_resources::CharterSource;
+use flotilla_resources::{manifest_roots::SOURCE_NOT_FETCHED, CharterSource};
 use sha2::{Digest, Sha256};
 
 use flotilla_vcs::vcs::{TreeEntry, Vcs, REVISION_FETCH_TIMEOUT, REVISION_FETCH_UNAVAILABLE};
@@ -17,7 +17,7 @@ use flotilla_vcs::vcs::{TreeEntry, Vcs, REVISION_FETCH_TIMEOUT, REVISION_FETCH_U
 pub async fn source_read<T>(read: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
     tokio::time::timeout(std::time::Duration::from_secs(30), read)
         .await
-        .map_err(|_| "charter source read exceeded 30 seconds".to_string())?
+        .map_err(|_| format!("{SOURCE_NOT_FETCHED}: charter source read exceeded 30 seconds"))?
 }
 
 /// Bounds on one source read. A read that would exceed any bound is refused
@@ -172,9 +172,9 @@ pub struct GitRevisionedTree<'a> {
 impl RevisionedTree for GitRevisionedTree<'_> {
     async fn resolve(&self, reference: &str) -> Result<String, String> {
         self.vcs.fetch_revision(self.cache, self.repo, reference).await.map_err(|error| match error.as_str() {
-            REVISION_FETCH_TIMEOUT => format!("fetch charter branch {reference}: timed out after 60s"),
+            REVISION_FETCH_TIMEOUT => format!("{SOURCE_NOT_FETCHED}: fetch charter branch {reference}: timed out after 60s"),
             REVISION_FETCH_UNAVAILABLE => "bound charter inspection is unavailable".into(),
-            _ => error,
+            _ => format!("{SOURCE_NOT_FETCHED}: {error}"),
         })
     }
 
@@ -880,11 +880,14 @@ mod tests {
             GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(runner.clone(), ExecutionEnvironmentPath::new(dir.path())));
         let vcs = FlotillaVcs::new(ExecutionEnvironmentPath::new(dir.path()), runner, strategy);
         let tree = GitRevisionedTree { vcs: &vcs, cache: dir.path(), repo: "https://example.test/repo", limits: SOURCE_LIMITS };
-        assert_eq!(tree.resolve("main").await.expect_err("source refusal"), "fetch charter branch main: timed out after 60s");
+        assert_eq!(
+            tree.resolve("main").await.expect_err("source refusal"),
+            "charter source not fetched: fetch charter branch main: timed out after 60s"
+        );
         let source = CharterSource::Repository { repo: "https://example.test/repo".into(), branch: "main".into(), path: ".".into() };
         assert_eq!(
             read_charter_source(&source, dir.path(), Some(&vcs)).await.expect_err("source refusal"),
-            "charter source read exceeded 30 seconds"
+            "charter source not fetched: charter source read exceeded 30 seconds"
         );
     }
 

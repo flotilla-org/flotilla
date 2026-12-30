@@ -3,18 +3,40 @@ use std::{collections::BTreeMap, fmt::Write};
 
 use flotilla_protocol::CommandValue;
 
+/// What `flotilla fleet check` exits with when the daemon serves this host and only its charter is
+/// refused. `fleet-install` reads it (`CHARTER_REFUSED` in `generation_validation.py`): the build
+/// runs, so it stays installed.
+pub const CHARTER_REFUSED_EXIT: i32 = 3;
+
+/// This host's charters that need attention, of a daemon that answers for it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Charters {
+    pub refused: Vec<String>,
+    /// Their source could not be fetched; what was last applied stands, and the host is healthy.
+    pub not_fetched: Vec<String>,
+}
+
+impl Charters {
+    /// One line for each, as `fleet-install` finds and prints them.
+    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let refused = self.refused.iter().map(|reason| ("refused", reason));
+        let every = refused.chain(self.not_fetched.iter().map(|reason| ("not fetched", reason)));
+        every.map(|(what, reason)| format!("charter {what}: {}", reason.split_whitespace().collect::<Vec<_>>().join(" ")))
+    }
+}
+
 /// The matching CLI/daemon handshake has already succeeded. Readiness additionally
-/// requires the control plane to return a fleet response containing this host, whose charter is
-/// not refused.
-pub fn check(result: Result<CommandValue, String>) -> Result<(), String> {
+/// requires the control plane to return a fleet response containing this host. Its charters that
+/// need attention are returned: one refused is not healthy, but is no fault of the build.
+pub fn check(result: Result<CommandValue, String>) -> Result<Charters, String> {
     match result? {
         CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => {
-            let local = response.hosts.iter().filter(|host| host.is_local);
-            let refusals: Vec<&str> = local.flat_map(|host| &host.charter_refusals).map(String::as_str).collect();
-            match refusals.is_empty() {
-                true => Ok(()),
-                false => Err(format!("this host's charter is refused: {}", refusals.join("; "))),
+            let mut charters = Charters::default();
+            for host in response.hosts.into_iter().filter(|host| host.is_local) {
+                charters.refused.extend(host.charter_refusals);
+                charters.not_fetched.extend(host.charters_not_fetched);
             }
+            Ok(charters)
         }
         CommandValue::Error { message } => Err(message),
         _ => Err("daemon did not return fleet health containing the local host".into()),
@@ -116,14 +138,19 @@ mod tests {
         }
     }
 
-    // Behaviour (#5840): a host whose own charter is refused is not healthy, and the check says why;
-    // another host's refused charter is that host's to report.
+    // Behaviour (#5840): the check names this host's charters that are refused or could not be
+    // fetched, apart and a line each; another host's are that host's to report.
     #[test]
-    fn a_refused_charter_is_not_healthy() {
-        let refused = |local| FleetHostRow { charter_refusals: vec!["ManifestRoot/m: a.yaml: bad".into()], ..host("feta", local, None) };
-        let error = check(Ok(response(vec![refused(true)]))).expect_err("refused");
-        assert!(error.contains("charter is refused") && error.contains("a.yaml: bad"), "{error}");
-        assert_eq!(check(Ok(response(vec![host("kiwi", true, None), refused(false)]))), Ok(()));
+    fn the_check_names_this_hosts_charters_that_need_attention() {
+        let troubled = |local| FleetHostRow {
+            charter_refusals: vec!["ManifestRoot/m: a.yaml: bad\n  at line 2".into()],
+            charters_not_fetched: vec!["ManifestRoot/n: no route".into()],
+            ..host("feta", local, None)
+        };
+        let charters = check(Ok(response(vec![troubled(true)]))).expect("ready");
+        let lines: Vec<_> = charters.lines().collect();
+        assert_eq!(lines, ["charter refused: ManifestRoot/m: a.yaml: bad at line 2", "charter not fetched: ManifestRoot/n: no route"]);
+        assert_eq!(check(Ok(response(vec![host("kiwi", true, None), troubled(false)]))), Ok(Charters::default()));
     }
 
     // A converged fleet groups by its interface versions even though each
