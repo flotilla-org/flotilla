@@ -1,44 +1,26 @@
-use std::time::Instant;
+use std::{future::Future, sync::Arc, time::Instant};
 
-use chrono::Utc;
-use flotilla_provider_runtime::CommandOutput;
-use flotilla_provider_runtime::ObservationError;
+use flotilla_provider_runtime::{CommandOutput, ObservationError};
+use flotilla_resources::clock;
 
-use crate::github::github_rate_limit_from_document;
-use crate::github::parse_gh_api_response;
-use crate::github::response_header;
-use crate::github::GhApiResponse;
-use crate::github::GithubRateLimit;
+use crate::reply::{awaited, GraphqlBody, GraphqlData, ReplyFacts};
 
-/// Every observer call derives accounting and decoding from this one JSON parse.
+/// A query's reply: what it says of the call, and the data `T` it was asked for.
 #[derive(bon::Builder)]
-pub struct ParsedObservationResponse {
-    pub response: GhApiResponse,
+pub struct ParsedObservationResponse<T> {
+    pub facts: Arc<ReplyFacts>,
     pub success: bool,
     pub stderr: String,
-    headers: String,
-    pub document: Result<serde_json::Value, serde_json::Error>,
-    pub limit: Option<GithubRateLimit>,
+    pub body: Result<GraphqlBody<T>, serde_json::Error>,
 }
-impl ParsedObservationResponse {
-    pub fn from_output(output: CommandOutput) -> Self {
-        let raw = output.stdout.as_str();
-        let response = parse_gh_api_response(raw);
-        let document = serde_json::from_str(&response.body);
-        let limit = document.as_ref().ok().and_then(|document| github_rate_limit_from_document(raw, response.status, document, Utc::now()));
-        // Keep only header text for telemetry, not a second copy of PR content.
-        let headers = raw.split_once("\r\n\r\n").or_else(|| raw.split_once("\n\n")).map_or(raw, |(headers, _)| headers).to_owned();
-        Self::builder()
-            .response(response)
-            .document(document)
-            .maybe_limit(limit)
-            .success(output.success())
-            .stderr(output.stderr)
-            .headers(headers)
-            .build()
+impl<T: GraphqlData> ParsedObservationResponse<T> {
+    /// The reply to `call`, a `gh api graphql --include`.
+    pub async fn read(call: impl Future<Output = Result<CommandOutput, String>>) -> Result<Self, String> {
+        let (output, facts, body) = awaited(|raw, _| ReplyFacts::graphql(raw, clock::now()), call).await?;
+        Ok(Self::builder().facts(facts).success(output.success()).stderr(output.stderr).body(body).build())
     }
-    pub fn into_document(self) -> Result<serde_json::Value, ObservationError> {
-        self.document.map_err(|error| format!("decode GitHub GraphQL observation: {error}").into())
+    pub fn into_body(self) -> Result<GraphqlBody<T>, ObservationError> {
+        self.body.map_err(|error| format!("decode GitHub GraphQL observation: {error}").into())
     }
 }
 
@@ -94,34 +76,40 @@ impl<'a> ObservationTelemetry<'a> {
         ObservationCall { telemetry: self, pending: Some((shape, subjects, Instant::now())) }
     }
 
-    pub fn record(&mut self, shape: QueryShape, subjects: usize, parsed: Option<&ParsedObservationResponse>, elapsed: std::time::Duration) {
+    pub fn record<T>(
+        &mut self,
+        shape: QueryShape,
+        subjects: usize,
+        parsed: Option<&ParsedObservationResponse<T>>,
+        elapsed: std::time::Duration,
+    ) {
         self.calls += 1;
         self.history_calls += usize::from(shape.is_history());
-        let headers = parsed.map(|parsed| parsed.headers.as_str()).unwrap_or_default();
-        let document = parsed.and_then(|parsed| parsed.document.as_ref().ok()).unwrap_or(&serde_json::Value::Null);
-        let cost = document["data"]["rateLimit"]["cost"].as_u64();
+        let facts = parsed.map(|parsed| &*parsed.facts);
+        let header = |name| facts.and_then(|facts| facts.header(name));
+        let cost = facts.and_then(|facts| facts.cost);
         if let Some(cost) = cost {
             self.cost += cost;
         } else {
             self.unknown_cost_calls += 1;
         }
-        let errors = document["errors"].as_array();
-        let error_types = errors.into_iter().flatten().filter_map(|error| error["type"].as_str()).collect::<Vec<_>>();
-        let error_messages = errors.into_iter().flatten().filter_map(|error| error["message"].as_str()).collect::<Vec<_>>();
-        let limit = parsed.and_then(|parsed| parsed.limit.as_ref());
+        let errors = parsed.and_then(|parsed| parsed.body.as_ref().ok()).map_or(&[][..], GraphqlBody::errors);
+        let error_types = errors.iter().filter_map(|error| error["type"].as_str()).collect::<Vec<_>>();
+        let error_messages = errors.iter().filter_map(|error| error["message"].as_str()).collect::<Vec<_>>();
+        let limit = facts.and_then(|facts| facts.limit.as_ref());
         tracing::info!(
             observer = "change request", scope = %self.scope, query_shape = shape.as_str(), subject_count = subjects,
-            status = ?parsed.map(|parsed| parsed.response.status).filter(|status| *status != 0), transport_failure = parsed.is_none(),
-            x_ratelimit_limit = ?response_header(headers, "x-ratelimit-limit"),
-            x_ratelimit_remaining = ?response_header(headers, "x-ratelimit-remaining"),
-            x_ratelimit_used = ?response_header(headers, "x-ratelimit-used"),
-            x_ratelimit_reset = ?response_header(headers, "x-ratelimit-reset"),
-            x_ratelimit_resource = ?response_header(headers, "x-ratelimit-resource"),
-            retry_after = ?response_header(headers, "retry-after"),
+            status = ?facts.map(|facts| facts.status).filter(|status| *status != 0), transport_failure = parsed.is_none(),
+            x_ratelimit_limit = ?header("x-ratelimit-limit"),
+            x_ratelimit_remaining = ?header("x-ratelimit-remaining"),
+            x_ratelimit_used = ?header("x-ratelimit-used"),
+            x_ratelimit_reset = ?header("x-ratelimit-reset"),
+            x_ratelimit_resource = ?header("x-ratelimit-resource"),
+            retry_after = ?header("retry-after"),
             graphql_error_types = ?error_types, graphql_error_messages = ?error_messages,
-            rest_error_message = ?document["message"].as_str(),
+            rest_error_message = ?facts.and_then(|facts| facts.message.as_deref()),
             rate_limit_kind = ?limit.as_ref().map(|limit| limit.kind.as_str()),
-            response_class = if let Some(limit) = &limit { limit.kind.as_str() } else if parsed.is_none() || parsed.is_some_and(|parsed| !parsed.success || parsed.response.status >= 400 || parsed.document.is_err()) || errors.is_some_and(|errors| !errors.is_empty()) { "other-error" } else { "success" },
+            response_class = if let Some(limit) = &limit { limit.kind.as_str() } else if parsed.is_none() || parsed.is_some_and(|parsed| !parsed.success || parsed.facts.status >= 400 || parsed.body.is_err()) || !errors.is_empty() { "other-error" } else { "success" },
             retry_source = ?limit.as_ref().map(|limit| limit.retry_source.as_str()),
             retry_at = ?limit.as_ref().and_then(|limit| limit.retry_at),
             cost = ?cost, elapsed_ms = elapsed.as_millis() as u64,
@@ -136,7 +124,7 @@ pub struct ObservationCall<'call, 'scope> {
     pending: Option<(QueryShape, usize, Instant)>,
 }
 impl ObservationCall<'_, '_> {
-    pub fn finish(mut self, parsed: Option<&ParsedObservationResponse>) {
+    pub fn finish<T>(mut self, parsed: Option<&ParsedObservationResponse<T>>) {
         if let Some((shape, subjects, started)) = self.pending.take() {
             self.telemetry.record(shape, subjects, parsed, started.elapsed());
         }
@@ -145,7 +133,7 @@ impl ObservationCall<'_, '_> {
 impl Drop for ObservationCall<'_, '_> {
     fn drop(&mut self) {
         if let Some((shape, subjects, started)) = self.pending.take() {
-            self.telemetry.record(shape, subjects, None, started.elapsed());
+            self.telemetry.record::<()>(shape, subjects, None, started.elapsed());
         }
     }
 }
@@ -167,6 +155,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::reply::RateLimitOnly;
+
+    fn parsed(stdout: &str, stderr: &str, exit_code: i32) -> ParsedObservationResponse<RateLimitOnly> {
+        let (facts, body) = ReplyFacts::graphql(stdout, clock::now());
+        ParsedObservationResponse::builder().facts(facts.into()).success(exit_code == 0).stderr(stderr.into()).body(body).build()
+    }
 
     fn record(
         telemetry: &mut ObservationTelemetry<'_>,
@@ -175,9 +169,7 @@ mod tests {
         raw: Option<&str>,
         elapsed: std::time::Duration,
     ) {
-        let parsed = raw.map(|stdout| {
-            ParsedObservationResponse::from_output(CommandOutput { stdout: stdout.into(), stderr: String::new(), exit_code: Some(0) })
-        });
+        let parsed = raw.map(|stdout| parsed(stdout, "", 0));
         telemetry.record(shape, subjects, parsed.as_ref(), elapsed);
     }
 
@@ -227,11 +219,8 @@ mod tests {
             );
             // A failed subprocess can still return valid JSON with measured cost.
             // It must remain an error event, and stderr is not telemetry content.
-            let failed = ParsedObservationResponse::from_output(CommandOutput {
-                stdout: "HTTP/2 200 OK\r\nX-RateLimit-Used: 99\r\n\r\n{\"data\":{\"rateLimit\":{\"cost\":1}}}".into(),
-                stderr: "private-stderr".into(),
-                exit_code: Some(1),
-            });
+            let failed =
+                parsed("HTTP/2 200 OK\r\nX-RateLimit-Used: 99\r\n\r\n{\"data\":{\"rateLimit\":{\"cost\":1}}}", "private-stderr", 1);
             telemetry.record(QueryShape::BoundBatch, 0, Some(&failed), std::time::Duration::ZERO);
         });
         let text = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf8");

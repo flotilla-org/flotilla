@@ -11,6 +11,7 @@ pub mod github;
 pub mod github_observation;
 pub mod github_poll;
 pub mod pull_revision;
+pub mod reply;
 
 /// Call `GhApi::get` with an automatically derived channel label.
 #[macro_export]
