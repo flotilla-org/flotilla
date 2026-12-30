@@ -51,10 +51,13 @@ pub enum Message {
     /// for an absent one, over the Scope and the `where` clauses that read
     /// another field. A watch sends again only the entries that changed, a
     /// count of 0 for one gone. `more`: there are more values than these.
+    /// `whole`: these are all it lists, in place of what an earlier stream's
+    /// gave.
     Values {
         field: String,
         values: Vec<(Wire, u64)>,
         more: bool,
+        whole: bool,
         sequence: Option<u64>,
     },
     /// A message of a type this crate does not know, kept whole.
@@ -654,6 +657,7 @@ impl Message {
                     field,
                     values,
                     more: matches!(map.get("more"), Some(Wire::Bool(true))),
+                    whole: matches!(map.get("whole"), Some(Wire::Bool(true))),
                     sequence: sequence(&map),
                 }
             }
@@ -731,6 +735,7 @@ impl Message {
                 field,
                 values,
                 more,
+                whole,
                 sequence,
             } => {
                 put("field", Wire::Text(field.clone()));
@@ -744,6 +749,9 @@ impl Message {
                     .collect();
                 put("values", Wire::Array(values));
                 put("more", Wire::Bool(*more));
+                if *whole {
+                    put("whole", Wire::Bool(true));
+                }
                 if let Some(sequence) = sequence {
                     put("sequence", Wire::Int((*sequence).into()));
                 }

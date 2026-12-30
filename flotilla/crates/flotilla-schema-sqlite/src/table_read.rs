@@ -464,8 +464,8 @@ pub(crate) fn log_since(
             continue;
         }
         let page = view.core.log.of_kind(home, kind, since + 1, PAGE)?;
-        // Read after the entries: those removed between the two reads raised it.
-        if since < view.resume_floor(home)? {
+        // Asked after the entries: some may have been removed between the two reads.
+        if !view.reaches(home, since)? {
             return expired(home, &format!("no longer reaches back to position {since}"));
         }
         let mut archived = Archived::of(view, projection.set, home);

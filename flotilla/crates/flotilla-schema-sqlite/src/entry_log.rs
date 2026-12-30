@@ -120,6 +120,8 @@ const ENTRY_WRITTEN: &str = "SELECT position, what, kind, name FROM entry WHERE 
 const WRITTEN_PAGE: usize = 4096;
 const ENTRY_ABOUT: &str = "SELECT log, position, what, body FROM entry \
      WHERE about = ?1 AND (log, position) > (?2, ?3) ORDER BY log, position LIMIT ?4";
+/// The newest entries at or before a position, by what each is.
+const ENTRY_WHAT_BACK: &str = "SELECT what FROM entry WHERE log = ?1 AND position <= ?2 ORDER BY position DESC LIMIT ?3";
 const ENTRY_CLEAR: &str = "DELETE FROM entry WHERE log = ?1";
 const ENTRY_HELD: &str = "SELECT 1 FROM entry WHERE log = ?1 AND position = ?2";
 const ENTRY_RECORD_POSITIONS: &str = "SELECT max(position) FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3";
@@ -268,6 +270,27 @@ impl SqliteLog {
             File::Inspected(readers) => readers,
         };
         Ok(readers.read(read)?)
+    }
+
+    /// Whether `log` holds an entry it was itself written with at or before the one after `position`.
+    ///
+    /// A full copy replaces every entry up to where it was made, and brings of those only the edges
+    /// and changes its records name: so a create, edit, delete or expunge there says that no copy was
+    /// taken past `position`. Where the newest entries there are all of the others, it says no.
+    pub(crate) fn written_before_copies(&self, log: &str, position: u64) -> Result<bool, LogError> {
+        let Some(meta) = self.meta(log) else { return Ok(false) };
+        let through = to_i64(position.saturating_add(1))?;
+        self.read_with(|read| {
+            let mut written = false;
+            read.walk(ENTRY_WHAT_BACK, params![meta.id, through, WRITTEN_PAGE as i64], |row| {
+                written = match row.value(0)? {
+                    ValueRef::Text(what) => matches!(What::parse(what), Some(What::Create | What::Edit | What::Delete | What::Expunge)),
+                    _ => false,
+                };
+                Ok::<_, Error>(if written { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
+            })?;
+            Ok(written)
+        })
     }
 
     /// Queues [`EntryLog::remove_documents`], in its order among the writes queued.

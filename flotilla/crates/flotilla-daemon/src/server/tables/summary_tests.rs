@@ -84,7 +84,10 @@ impl Mirror {
     pub(crate) fn apply(&mut self, message: &Message) {
         match message {
             Message::Count { count, total, .. } => self.count = Some((*count, *total)),
-            Message::Values { field, values, more, .. } => {
+            Message::Values { field, values, more, whole, .. } => {
+                if *whole {
+                    self.values.remove(field);
+                }
                 let (held, held_more) = self.values.entry(field.clone()).or_default();
                 for entry in values {
                     if entry.count == 0 {
@@ -166,7 +169,7 @@ pub(crate) fn check_mirror(mirror: &Mirror, fresh: &[Message]) {
     assert_eq!(mirror, &Mirror::of(fresh), "the watch's summary equals a fresh read's");
 }
 
-mod sources {
+pub(super) mod sources {
     //! The contract over the resource, engine and derived sources; named queries are checked
     //! through a daemon in `http/surface_tests.rs`.
     use super::{
@@ -205,10 +208,10 @@ mod sources {
     const RESOURCE_VALUES: &[&str] = &["status.phase", "metadata.labels", "metadata.name"];
 
     #[derive(Clone, Copy, Debug)]
-    struct Sample {
-        phase: usize,
-        group: usize,
-        number: i64,
+    pub(in super::super) struct Sample {
+        pub phase: usize,
+        pub group: usize,
+        pub number: i64,
     }
 
     fn sample(tc: &hegel::TestCase) -> Sample {
@@ -279,10 +282,10 @@ mod sources {
         match message {
             Message::Table { sequence, .. }
             | Message::Rows { sequence, .. }
-            | Message::Synced { sequence }
+            | Message::Synced { sequence, .. }
             | Message::Upsert { sequence, .. }
             | Message::Delete { sequence, .. }
-            | Message::Progress { sequence }
+            | Message::Progress { sequence, .. }
             | Message::Count { sequence, .. }
             | Message::Values { sequence, .. } => Some(*sequence),
             Message::Resync { .. } => None,
@@ -382,11 +385,10 @@ mod sources {
         runtime().block_on(check_read(|params| read(&source, params), &[], &scope, &wheres, VALUES));
     }
 
-    /// An engine home serving AccessDelivery from a decided store in `test`, and its table; the
-    /// directory holds the store.
-    fn resource_source() -> (tempfile::TempDir, ResourceReads, TableSource) {
+    /// An engine home serving AccessDelivery from the decided store in `directory`, in `test`, and its
+    /// table.
+    pub(in super::super) fn resource_source(directory: &tempfile::TempDir) -> (ResourceReads, TableSource) {
         use flotilla_provisioning::engine::access_deliveries::EngineAccessDeliveries;
-        let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(
             flotilla_engine_store::stream::Service::open(
                 &directory.path().join("decided.sqlite"),
@@ -408,12 +410,12 @@ mod sources {
             run: "test".into(),
             subject: None,
         };
-        (directory, reads, source)
+        (reads, source)
     }
 
     /// Writes `name` with `sample`'s group as its convoy (none for the empty group) and its number
     /// in its place; its phase has no field to land in.
-    async fn write_delivery(reads: &ResourceReads, name: &str, sample: Sample) {
+    pub(in super::super) async fn write_delivery(reads: &ResourceReads, name: &str, sample: Sample) {
         let deliveries = reads.keyed::<AccessDelivery>();
         let meta = InputMeta::builder().name(name.into()).build();
         let spec = AccessDeliverySpec {
@@ -430,13 +432,18 @@ mod sources {
         }
     }
 
+    pub(in super::super) async fn delete_delivery(reads: &ResourceReads, name: &str) {
+        drop(reads.keyed::<AccessDelivery>().delete("test", name).await.unwrap());
+    }
+
     #[hegel::test(test_cases = 30)]
     fn resource_summaries_match_fresh_reads_through_a_watch(tc: hegel::TestCase) {
         let initial = samples(&tc);
         let (scope, wheres) = (clauses(&tc, RESOURCE_FIELDS, 2), clauses(&tc, RESOURCE_FIELDS, 3));
         let writes = ops(&tc);
         runtime().block_on(async move {
-            let (_directory, reads, source) = resource_source();
+            let directory = tempfile::tempdir().unwrap();
+            let (reads, source) = resource_source(&directory);
             let mut names = Names::default();
             for sample in initial {
                 write_delivery(&reads, &names.fresh(), sample).await;
@@ -447,7 +454,7 @@ mod sources {
                 async move {
                     match sample {
                         Some(sample) => write_delivery(&reads, &name, sample).await,
-                        None => drop(reads.keyed::<AccessDelivery>().delete("test", &name).await.unwrap()),
+                        None => delete_delivery(&reads, &name).await,
                     }
                 }
             })
@@ -524,7 +531,8 @@ mod sources {
     // watch's list stays a fresh read's.
     #[tokio::test(start_paused = true)]
     async fn values_hold_the_hundred_most_frequent_through_deltas() {
-        let (_directory, reads, source) = resource_source();
+        let directory = tempfile::tempdir().unwrap();
+        let (reads, source) = resource_source(&directory);
         // Every name is distinct; group `b` is the most frequent label and `a` the next.
         for index in 0..105 {
             let group = if index < 3 { 0 } else { 1 };

@@ -1,10 +1,23 @@
 //! A watch of a table: what it asked for, where in the records it has read to, and the counts its
 //! summary needs. It holds no rows.
 //!
-//! A table of the store's records is followed by position. What was written since is read from the
-//! log, each record the write concerns is looked up by its key, before the write and after it, and the
-//! difference is sent. A record a row joins is a write that concerns the row. Where the log, or what the
-//! store keeps of replaced records, does not reach back, the client gets `resync` and the rows again.
+//! A table of the store's records is followed by position. What was written since is read from the log,
+//! which names each record written, and each of those is looked up by its key, with the rows that join
+//! it. A row is told as it is now where a field its filter or its columns are read from was set since
+//! ([`Reread`]), so one that changed and changed back is told too. Where the store still holds what
+//! the records were and there was one write, or nothing came of it, the two are compared.
+//!
+//! A client that comes back gives the position it was last given ([`super::place`]) and its watch
+//! starts there: it is told what changed since, a step at a time, and then `synced`. It may have been
+//! told some of it before it left, so nothing is left out for having been the same at the position.
+//!
+//! What a record was is needed only to take it out of a summary's counts, and to name the rows gone
+//! from a child table. The store holds what its newest writes replaced; past that a record is built
+//! again from its own entries, one at a time. Where those do not go back far enough, the counts are
+//! made again by one pass, and a child table's rows are sent again.
+//!
+//! The rows are also sent again, after `resync`, where the log does not say all that was written since:
+//! another home's log copied whole past the position.
 //!
 //! A kind's log is followed by position as well: the entries written since are its new rows, and those
 //! of a record archived since are gone.
@@ -15,8 +28,9 @@
 //! A table whose changes name no record is computed again at each change by its owner, and its watch
 //! holds each row's key and digest to say what differs ([`Held::Digests`]).
 use super::{
-    decided::{off_runtime, Changed, From, Logged as Entry, Since, State},
+    decided::{off_runtime, Changed, From, Known, Logged as Entry, Record, Reread, Since, State, Want},
     encode::{Carrier, Sent, BATCH},
+    place,
     read::{Found, Judged, Opening, Reading, Rows, Said, Told},
     row::{Cells, Contribution},
     Failure, Query, Resume, Summary, TableSource, Tally, Weigh, PROGRESS,
@@ -81,6 +95,12 @@ pub(super) struct Live {
     /// What `held`, `tally` and `pending` hold.
     claim: Claim,
     catching: Option<Box<Catching>>,
+    /// How this build reads the rows, which a position it gives names.
+    reading: String,
+    /// Whether the client has come back and is not yet told all that changed while it was away.
+    returning: bool,
+    /// When a position is next given with the changes told.
+    due: Instant,
     failures: u8,
     done: bool,
     /// When a silent subscription next sends `progress`.
@@ -91,6 +111,7 @@ pub(super) struct Live {
 struct Catching {
     state: State,
     changed: Changed,
+    known: Known,
     records: btree_set::IntoIter<(String, String)>,
     through: BTreeMap<String, u64>,
     sequence: u64,
@@ -98,6 +119,41 @@ struct Catching {
     /// The rows gone, told after those that changed.
     gone: Vec<Vec<u8>>,
     told: bool,
+    /// Whether what a record counted for is not known, so the counts are made again at the end.
+    recount: bool,
+}
+
+impl Catching {
+    fn new(state: State, records: BTreeSet<(String, String)>, changed: Changed, before: Option<Summary>) -> Self {
+        let through = state.positions();
+        let sequence = through.values().sum();
+        let (known, gone, records) = (Known::default(), Vec::new(), records.into_iter());
+        Self { state, changed, known, records, through, sequence, before, gone, told: false, recount: false }
+    }
+}
+
+/// A row of a record as it is now, where the query makes something of it.
+struct Now {
+    /// The row as it is sent; none where the query does not serve it.
+    row: Option<Vec<u8>>,
+    /// Whether a field it was read from was set since the position.
+    set: bool,
+    counts: Option<Contribution>,
+}
+
+/// The rows of a record, the changed records they were read from, and what is wanted of the log.
+type Read<T> = (T, BTreeSet<Record>, BTreeSet<Want>);
+
+/// The rows of a record as they were, by key: what the query made of each, and the row as it was sent.
+type Were = BTreeMap<Vec<u8>, (Judged, Vec<u8>)>;
+
+/// The rows of a record as they were at a watch's position.
+struct Earlier {
+    /// None where they are not known.
+    rows: Option<Were>,
+    met: BTreeSet<Record>,
+    /// What has to be read of the log to know them, where it says.
+    wanted: BTreeSet<Want>,
 }
 
 /// What stops a watch from telling what changed.
@@ -153,18 +209,21 @@ pub(super) async fn woken_by(
     let reading = source.reading(&query).await?;
     let incarnation = source.incarnation(&reading.incarnation, &query)?;
     let sequence = reading.sequence;
-    let resumed = resume.as_ref().is_some_and(|resume| resume.incarnation == incarnation && resume.sequence == sequence);
-    if resume.is_some() && !resumed {
-        before.push(Message::Resync { reason: "stale cursor".into() });
-    }
-    let after = match query.after() {
-        Ok(after) => after,
-        Err(reason) => {
+    let by = place::reading(&query.shape);
+    let after = query.after();
+    let opened = off_runtime(move || -> Result<Flow, Failure> {
+        let back = match resume {
+            Some(resume) if resume.incarnation == incarnation => Back::of(&resume, sequence, &reading.rows, &query, &by, log.is_some())?,
+            Some(_) => Back::Again("stale cursor".into()),
+            None => Back::First,
+        };
+        if let Back::Again(reason) = &back {
+            before.push(Message::Resync { reason: reason.clone() });
+        }
+        let after = after.unwrap_or_else(|reason| {
             before.push(Message::Resync { reason });
             None
-        }
-    };
-    let opened = off_runtime(move || -> Result<(Opening, Option<Box<Live>>), Failure> {
+        });
         let mut digests = BTreeMap::new();
         let mut counted = Tree::default();
         let placed = match &reading.rows {
@@ -189,10 +248,14 @@ pub(super) async fn woken_by(
             (true, Some(_)) if query.summarised() => Some(&mut count),
             _ => None,
         };
-        let mut found = Found::of(&reading, &query, after, each)?;
-        let tally = found.tally.take();
+        // A client that comes back holds the rows: they are read again only to count them.
+        let mut found = match (&back, query.summarised() || each.is_some()) {
+            (Back::First | Back::Again(_), _) | (_, true) => Some(Found::of(&reading, &query, after, each)?),
+            _ => None,
+        };
+        let tally = found.as_mut().and_then(|found| found.tally.take());
         let summary = tally.as_ref().map(Tally::summary);
-        let live = wakes.map(|wakes| {
+        let mut live = wakes.map(|wakes| {
             Box::new(Live {
                 source,
                 query: Query { cursor: None, offset: 0, ..query.clone() },
@@ -209,22 +272,65 @@ pub(super) async fn woken_by(
                 pending: VecDeque::new(),
                 claim: open_table(),
                 catching: None,
+                reading: by,
+                returning: false,
+                due: Instant::now() + PROGRESS,
                 failures: 0,
                 done: false,
                 quiet: Instant::now() + PROGRESS,
             })
         });
-        let opening = match resumed {
-            true => Opening::resumed(query, carrier, sequence, summary.as_ref())?,
-            false => {
-                let said = Said { incarnation: &incarnation, schema, summary: summary.as_ref(), before };
-                Opening::new(query, carrier, reading, found, said)?
+        let position = live.as_ref().and_then(|live| live.position());
+        let opening = match (back, reading, found, &mut live) {
+            (Back::Same, ..) => Some(Opening::resumed(query, carrier, (sequence, position), summary.as_ref())?),
+            (Back::At(at, since), reading, _, Some(live)) => {
+                live.returns(at, since, reading, summary.as_ref())?;
+                None
             }
+            (_, reading, Some(found), _) => {
+                let said = Said { incarnation: &incarnation, schema, summary: summary.as_ref(), before, position };
+                Some(Opening::new(query, carrier, reading, found, said)?)
+            }
+            (_, _, None, _) => return Err(Failure::from("a table was not read".to_owned())),
         };
-        Ok((opening, live))
+        Ok(Flow { opening: opening.map(Box::new), live })
     });
-    let (opening, live) = opened.await??;
-    Ok(Flow { opening: Some(Box::new(opening)), live })
+    opened.await?
+}
+
+/// What becomes of a client's rows as its watch starts.
+enum Back {
+    /// It holds none.
+    First,
+    /// It holds them as they are.
+    Same,
+    /// It holds them as of a position, or was told some of what followed; and what was written since,
+    /// where the rows are read in place.
+    At(LogPosition, Option<(BTreeSet<(String, String)>, Changed)>),
+    /// It is sent them again, and why.
+    Again(String),
+}
+
+impl Back {
+    /// What becomes of a client that gives `resume`, of the incarnation it reads. Blocking.
+    fn of(resume: &Resume, sequence: u64, rows: &Rows, query: &Query, by: &str, logged: bool) -> Result<Self, String> {
+        let stale = || Ok(Self::Again("stale cursor".into()));
+        let Some(position) = &resume.position else {
+            // Shim `table-cursor-without-position`: it says only how far it read.
+            return if resume.sequence == sequence { Ok(Self::Same) } else { stale() };
+        };
+        let Some(at) = place::read(position, by).filter(|_| query.watch) else { return stale() };
+        match rows {
+            Rows::Held(state) => Ok(match state.since(&query.shape, &at.homes, false)? {
+                Since::Same => Self::Same,
+                Since::Changed(records, changed) => Self::At(at, Some((records, changed))),
+                Since::Expired(reason) => Self::Again(reason),
+            }),
+            Rows::Logged(_) => Ok(Self::At(at, None)),
+            Rows::Documents(..) if logged => Ok(Self::At(at, None)),
+            _ => stale(),
+        }
+    }
 }
 
 /// The next message of `opening`, made away from the runtime.
@@ -265,7 +371,7 @@ impl Flow {
             if live.done {
                 return None;
             }
-            let moved = match live.catching.is_some() || matches!(live.held, Held::Log { behind: true, .. }) {
+            let moved = match live.catching.is_some() || live.returning || matches!(live.held, Held::Log { behind: true, .. }) {
                 true => Ok(()),
                 false => match live.woken().await {
                     Some(woken) => woken,
@@ -341,6 +447,59 @@ impl Live {
         self.claim.set(size_of::<Self>() + self.held.heap_bytes() + tally + self.pending.heap_bytes());
     }
 
+    /// Where its client is, once it is sent all that waits; none for a table no log is read for.
+    fn position(&self) -> Option<String> {
+        let at = match &self.held {
+            Held::Positions(at) | Held::Log { at, .. } => LogPosition::logged(at.clone()),
+            Held::Named(at, _) => at.clone(),
+            Held::Digests(_) => return None,
+        };
+        place::written(at, &self.reading)
+    }
+
+    /// Says that all up to its position is told: that the client is back, where it was away.
+    fn arrive(&mut self) {
+        let (sequence, position) = (self.sequence, self.position());
+        self.due = Instant::now() + PROGRESS;
+        let message = match mem::take(&mut self.returning) {
+            true => Message::Synced { sequence, position },
+            false => Message::Progress { sequence, position },
+        };
+        self.say(&message);
+    }
+
+    /// Starts from `at`, where its client left, with `since`, what was written after it: the summary is
+    /// said whole, as the rows in `reading` count now, before what changed.
+    fn returns(
+        &mut self,
+        at: LogPosition,
+        since: Option<(BTreeSet<(String, String)>, Changed)>,
+        reading: Reading,
+        summary: Option<&Summary>,
+    ) -> Result<(), Failure> {
+        self.returning = true;
+        for mut message in self.query.summary(summary, self.sequence) {
+            // The client's lists are as of when it left.
+            if let Message::Values { whole, .. } = &mut message {
+                *whole = true;
+            }
+            self.say(&message);
+        }
+        match (&mut self.held, reading.rows, since) {
+            (Held::Positions(held), Rows::Held(state), Some((records, changed))) => {
+                *held = at.homes;
+                self.catching = Some(Box::new(Catching::new(state, records, changed, None)));
+            }
+            (Held::Log { at: held, behind }, ..) => {
+                self.sequence = at.homes.values().sum();
+                (*held, *behind) = (at.homes, true);
+            }
+            (Held::Named(held, _), ..) => *held = at,
+            _ => return Err(Failure::from("a table without positions was given one".to_owned())),
+        }
+        Ok(())
+    }
+
     fn say(&mut self, message: &Message) {
         match self.carrier.plain(message) {
             Ok(bytes) => self.pending.push_back(bytes),
@@ -356,7 +515,7 @@ impl Live {
                 Some(woken.unwrap_or_else(|| Err("table change feed ended".into())).map_err(Failure::from))
             }
             () = tokio::time::sleep_until(self.quiet) => {
-                self.say(&Message::Progress { sequence: self.sequence });
+                self.arrive();
                 None
             }
         }
@@ -392,19 +551,16 @@ impl Live {
         if self.catching.is_none() {
             let service = self.source.service().expect("a table of the store");
             let state = State::now(&service)?;
-            let through = state.positions();
-            let sequence = through.values().sum();
-            match state.since(&self.query.shape, at)? {
+            match state.since(&self.query.shape, at, true)? {
                 Since::Same => {
-                    (*at, self.sequence) = (through, sequence);
+                    *at = state.positions();
+                    self.sequence = at.values().sum();
                     return Ok(());
                 }
                 Since::Expired(reason) => return Err(Lost::Again(reason)),
                 Since::Changed(records, changed) => {
                     let before = self.tally.as_ref().map(Tally::summary);
-                    let records = records.into_iter();
-                    self.catching =
-                        Some(Box::new(Catching { state, changed, records, through, sequence, before, gone: Vec::new(), told: false }));
+                    self.catching = Some(Box::new(Catching::new(state, records, changed, before)));
                 }
             }
         }
@@ -441,7 +597,7 @@ impl Live {
         let gone = gone.iter().map(|row| carrier.key(shape, &Entry { row, shape })).collect::<Result<Vec<_>, _>>()?;
         let same = sequence == self.sequence;
         self.held = Held::Log { at, behind };
-        match same {
+        match same && !self.returning {
             true => Ok(()),
             false => self.finish(sequence, None, gone, !rows.is_empty()),
         }
@@ -449,60 +605,141 @@ impl Live {
 
     /// Tells what became of the rows of one record since the position.
     fn tell(&mut self, catching: &mut Catching, home: &str, name: &str) -> Result<(), Lost> {
-        let (query, carrier) = (&self.query, &self.carrier);
-        let plan = query.shape.plan.as_ref().expect("a table of the store's records");
-        let read = |changed| {
-            let mut rows: BTreeMap<Vec<u8>, (Judged, Vec<u8>)> = BTreeMap::new();
-            let known = catching.state.record(&query.shape, query.retired, (home, name), changed, &mut |row| {
-                let judged = query.judge(row)?;
-                if judged.kept || judged.counts.is_some() {
-                    let written = if judged.kept { carrier.row(query, row)? } else { Vec::new() };
-                    rows.insert(carrier.key(&query.shape, row)?, (judged, written));
-                }
-                Ok(())
-            })?;
-            Ok::<_, String>((rows, known))
+        // A client that comes back may have been told some of what followed the position it gives.
+        let exact = !self.returning;
+        let counted = self.tally.is_some() && exact && !catching.recount;
+        catching.known.trim();
+        let (mut now, mut met, mut wanted) = self.now(catching, (home, name), exact)?;
+        let mut was = self.was(catching, (home, name), exact)?;
+        while counted && was.rows.is_none() && !was.wanted.is_empty() {
+            catching.known.read(&catching.state, &catching.changed, was.wanted)?;
+            was = self.was(catching, (home, name), exact)?;
+        }
+        if let (true, None) = (counted, &was.rows) {
+            catching.recount = true;
+        }
+        met.append(&mut was.met);
+        // One write lies between the two readings, or the client holds the first of them: what differs
+        // is what it has not heard.
+        let one = catching.changed.entries(&met) <= 1;
+        let was = was.rows.filter(|_| one || exact);
+        let same = |was: &Were, key: &Vec<u8>, now: &Now| {
+            now.row.is_some() && was.get(key).is_some_and(|(before, held)| before.kept && now.row.as_ref() == Some(held))
         };
-        let (after, _) = read(None)?;
-        let (mut before, known) = read(Some(&catching.changed))?;
-        if !known {
-            // What the record was is no longer kept. A row that is its whole record can be told as it
-            // is; what else it took part in is read again.
-            if self.tally.is_some() || !plan.is_root() {
-                return Err(Lost::Again(format!("{home} wrote more than is kept of what its records were")));
-            }
-            before.clear();
-            if after.is_empty() {
-                catching.gone.push(carrier.key_of(&[home, name]));
-            }
+        let compared = was.as_ref().is_some_and(|was| one || !now.iter().any(|(key, now)| same(was, key, now)));
+        while !compared && !wanted.is_empty() {
+            catching.known.read(&catching.state, &catching.changed, wanted)?;
+            (now, _, wanted) = self.now(catching, (home, name), exact)?;
         }
-        if let Some(tally) = &mut self.tally {
-            before.values().filter_map(|(judged, _)| judged.counts.as_ref()).for_each(|counts| tally.count(counts, Weigh::Out));
-            after.values().filter_map(|(judged, _)| judged.counts.as_ref()).for_each(|counts| tally.count(counts, Weigh::In));
+        if let (true, false, Some(tally), Some(was)) = (counted, catching.recount, &mut self.tally, &was) {
+            was.values().filter_map(|(judged, _)| judged.counts.as_ref()).for_each(|counts| tally.count(counts, Weigh::Out));
+            now.values().filter_map(|now| now.counts.as_ref()).for_each(|counts| tally.count(counts, Weigh::In));
         }
-        for (key, (judged, row)) in &after {
-            let same = before.get(key).is_some_and(|(before, held)| before.kept && held == row);
-            if judged.kept && !same {
+        for (key, now) in &now {
+            let tell = match &was {
+                Some(was) if same(was, key, now) => !one && now.set,
+                Some(_) => true,
+                None => now.set,
+            };
+            if let Some(row) = now.row.as_ref().filter(|_| tell) {
                 catching.told = true;
-                self.pending.push_back(carrier.upsert(key, row, catching.sequence)?);
+                self.pending.push_back(self.carrier.upsert(key, row, catching.sequence)?);
             }
         }
-        for (key, (judged, _)) in before {
-            if judged.kept && !after.get(&key).is_some_and(|(after, _)| after.kept) {
-                catching.gone.push(key);
+        let served = |key: &Vec<u8>| now.get(key).is_some_and(|now| now.row.is_some());
+        match was {
+            Some(was) => catching.gone.extend(was.into_iter().filter(|(key, (judged, _))| judged.kept && !served(key)).map(|(key, _)| key)),
+            None => {
+                let mut gone: BTreeSet<Vec<u8>> =
+                    now.iter().filter(|(_, now)| now.row.is_none() && now.set).map(|(key, _)| key.clone()).collect();
+                gone.extend(self.went(catching, (home, name))?.into_iter().filter(|key| !now.contains_key(key)));
+                catching.gone.extend(gone);
             }
         }
         Ok(())
+    }
+
+    /// The rows of a record as they are, with what is wanted of the log to say which were set since.
+    fn now(&self, catching: &Catching, record: (&str, &str), exact: bool) -> Result<Read<BTreeMap<Vec<u8>, Now>>, String> {
+        let (query, carrier) = (&self.query, &self.carrier);
+        let reread = Reread::new(&catching.changed, &catching.known, false, exact);
+        let mut rows = BTreeMap::new();
+        catching.state.record(&query.shape, query.retired, record, Some(&reread), &mut |row, shown| {
+            // What the counts are read from is not what the client asked the rows for.
+            let kept = shown && query.keeps(row);
+            let written = kept.then(|| carrier.row(query, row)).transpose()?;
+            let set = reread.set();
+            let counts = if shown && self.tally.is_some() { query.judge(row)?.counts } else { None };
+            if kept || set || counts.is_some() {
+                rows.insert(carrier.key(&query.shape, row)?, Now { row: written, set, counts });
+            }
+            Ok(())
+        })?;
+        let (met, wanted) = reread.done();
+        Ok((rows, met, wanted))
+    }
+
+    /// The rows of a record as they were at the position, where that is known.
+    fn was(&self, catching: &Catching, record: (&str, &str), exact: bool) -> Result<Earlier, String> {
+        let (query, carrier) = (&self.query, &self.carrier);
+        let reread = Reread::new(&catching.changed, &catching.known, true, exact);
+        let mut rows = BTreeMap::new();
+        catching.state.record(&query.shape, query.retired, record, Some(&reread), &mut |row, _| {
+            let judged = query.judge(row)?;
+            if judged.kept || judged.counts.is_some() {
+                let written = if judged.kept { carrier.row(query, row)? } else { Vec::new() };
+                rows.insert(carrier.key(&query.shape, row)?, (judged, written));
+            }
+            Ok(())
+        })?;
+        let lost = reread.lost();
+        let (met, wanted) = reread.done();
+        // Once one record is not to be known, no other has to be read.
+        let wanted = if lost { BTreeSet::new() } else { wanted };
+        Ok(Earlier { rows: (!lost && wanted.is_empty()).then_some(rows), met, wanted })
+    }
+
+    /// The keys of the rows a record had at the position or since, where some may have gone.
+    fn went(&self, catching: &mut Catching, record: (&str, &str)) -> Result<Vec<Vec<u8>>, Lost> {
+        let (shape, carrier) = (&self.query.shape, &self.carrier);
+        if !catching.state.rows_went(shape, record, &catching.changed, &catching.known) {
+            return Ok(Vec::new());
+        }
+        if shape.plan.as_ref().is_some_and(|plan| plan.is_root()) {
+            return Ok(vec![carrier.key_of(&[record.0, record.1])]);
+        }
+        loop {
+            let mut keys = Vec::new();
+            let known = (&catching.changed, &catching.known);
+            let wanted = catching.state.passed(shape, record, known, &mut |row| {
+                keys.push(carrier.key(shape, row)?);
+                Ok(())
+            })?;
+            match wanted {
+                Some(wanted) if wanted.is_empty() => return Ok(keys),
+                Some(wanted) => catching.known.read(&catching.state, &catching.changed, wanted)?,
+                None => return Err(Lost::Again(format!("{}'s log no longer says which rows went from {}", record.0, record.1))),
+            }
+        }
     }
 
     /// Ends what a wake found: the rows gone, then the summary's changes, then the new position.
     fn caught(&mut self, catching: Catching) -> Result<(), Lost> {
-        let Catching { through, sequence, before, gone, told, .. } = catching;
-        self.finish(sequence, before.as_ref(), gone, told)?;
+        let Catching { state, through, sequence, before, gone, told, recount, .. } = catching;
+        if let (true, Some(tally)) = (recount, &mut self.tally) {
+            *tally = Tally::new(&self.query);
+            state.visit(&self.query.shape, self.query.retired, From::Start, &mut |_, row| {
+                if let Some(counts) = self.query.judge(row)?.counts {
+                    tally.count(&counts, Weigh::In);
+                }
+                Ok(true)
+            })?;
+        }
         self.held = Held::Positions(through);
-        Ok(())
+        self.finish(sequence, before.as_ref(), gone, told)
     }
 
+    /// Tells the rows gone and the summary's changes, once `held` is where that brings the client.
     fn finish(&mut self, sequence: u64, before: Option<&Summary>, gone: Vec<Vec<u8>>, mut told: bool) -> Result<(), Lost> {
         self.sequence = sequence;
         for key in gone {
@@ -515,8 +752,10 @@ impl Live {
                 self.say(&message);
             }
         }
-        if !told {
-            self.say(&Message::Progress { sequence });
+        let behind = matches!(self.held, Held::Log { behind: true, .. });
+        let due = Instant::now() >= self.due && !matches!(self.held, Held::Digests(_));
+        if !behind && (!told || due || self.returning) {
+            self.arrive();
         }
         Ok(())
     }
@@ -541,7 +780,7 @@ impl Live {
         let (query, carrier) = (&self.query, &self.carrier);
         let Held::Named(at, held) = &mut self.held else { return Ok(()) };
         *at = through;
-        if names.is_empty() && sequence == self.sequence {
+        if names.is_empty() && sequence == self.sequence && !self.returning {
             return Ok(());
         }
         let mut gone: BTreeSet<Vec<u8>> = names.iter().map(|name| carrier.key_of(&[name])).collect();
@@ -549,10 +788,12 @@ impl Live {
             // What a row counted for says whether the client was sent it.
             gone.retain(|key| {
                 let was = held.remove(key.as_slice());
-                was.is_some_and(|counts| {
+                let counted = was.is_some_and(|counts| {
                     tally.count(&counts, Weigh::Out);
                     counts.all
-                })
+                });
+                // One that comes back may hold a row that no longer counts.
+                counted || self.returning
             });
         }
         let mut told = false;

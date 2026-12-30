@@ -7,9 +7,12 @@ pub(crate) mod filter;
 mod keyed;
 mod live;
 mod login;
+mod place;
 mod position;
 mod query;
 mod read;
+#[cfg(test)]
+mod resume_tests;
 mod row;
 #[cfg(test)]
 pub(crate) mod summary_tests;
@@ -377,6 +380,7 @@ impl Query {
             values: distinct.ranked.iter().map(|(value, count)| ValueCount { value: value.clone(), count: *count }).collect(),
             more: distinct.more,
             sequence,
+            whole: false,
         });
         count.into_iter().chain(values).collect()
     }
@@ -389,7 +393,7 @@ impl Query {
         for ((field, before), (_, after)) in before.values.iter().zip(&after.values) {
             let values = before.changes(after);
             if !values.is_empty() || before.more != after.more {
-                messages.push(Message::Values { field: field.clone(), values, more: after.more, sequence });
+                messages.push(Message::Values { field: field.clone(), values, more: after.more, sequence, whole: false });
             }
         }
         messages
@@ -733,7 +737,7 @@ impl Catalog {
                     for (nth, home) in state.homes().into_iter().enumerate() {
                         let mut found = None;
                         // A read by name still finds a retired record.
-                        state.record(&shape, Retired::Read, (home, &record), None, &mut |row| {
+                        state.record(&shape, Retired::Read, (home, &record), None, &mut |row, _| {
                             if row.held(at)?.text().is_some_and(|text| text == address.as_str()) {
                                 found = Some(match nth {
                                     0 => Held::Here(whole(&shape, row)?),
@@ -774,11 +778,13 @@ pub(crate) enum Held {
     Nowhere,
 }
 
-/// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
+/// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied, and
+/// the `position` it was last given, where the server gave one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resume {
     pub incarnation: String,
     pub sequence: u64,
+    pub position: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1255,8 +1261,9 @@ impl TableSource {
             Self::Query(source) => source.events(),
         })
     }
-    /// The row messages of `query`. A `resume` naming the snapshot's incarnation and sequence
-    /// continues from it with `synced` alone; any other gets `resync` and a fresh snapshot.
+    /// The row messages of `query`. A `resume` with a position its logs reach back to gets what changed
+    /// since, then `synced`. One without, naming the snapshot's incarnation and sequence, gets `synced`
+    /// alone. Any other gets `resync` and a fresh snapshot.
     pub(crate) async fn messages(
         self,
         description: Description,
@@ -1340,7 +1347,7 @@ mod testing {
     pub(super) async fn next_past(messages: &mut BoxStream<'static, Message>, seen: u64) -> Message {
         for _ in 0..10_000 {
             match messages.next().await.expect("the watch continues") {
-                Message::Progress { sequence } if sequence <= seen => std::thread::sleep(Duration::from_millis(1)),
+                Message::Progress { sequence, .. } if sequence <= seen => std::thread::sleep(Duration::from_millis(1)),
                 message => return message,
             }
         }
@@ -1353,7 +1360,7 @@ mod testing {
         loop {
             let message = messages.next().await.expect("the first answer");
             answer.push(message.clone());
-            if let Message::Synced { sequence } = message {
+            if let Message::Synced { sequence, .. } = message {
                 return (answer, sequence);
             }
         }
@@ -1497,7 +1504,7 @@ mod properties {
         loop {
             let reading = Reading { rows: Rows::Computed(rows.clone()), sequence: 1, incarnation: "same".into() };
             let found = Found::of(&reading, &page_query, page_query.after().unwrap(), None).unwrap();
-            let said = Said { incarnation: "same", schema: json!({"fields": []}), summary: None, before: Vec::new() };
+            let said = Said { incarnation: "same", schema: json!({"fields": []}), summary: None, before: Vec::new(), position: None };
             let mut opening = Opening::new(page_query.clone(), carrier(), reading, found, said).unwrap();
             let messages = std::iter::from_fn(|| opening.next().unwrap()).map(|sent| serde_json::from_slice(&sent.bytes).unwrap());
             let mut cursor = None;
@@ -1668,7 +1675,7 @@ mod source_contract_tests {
         let (_, read) = testing::synced(&mut messages).await;
         write(ProjectedSample { served: 1, other: 2 });
         let told = testing::next_past(&mut messages, read).await;
-        let Message::Progress { sequence: moved } = told else { panic!("not progress: {told:?}") };
+        let Message::Progress { sequence: moved, .. } = told else { panic!("not progress: {told:?}") };
         write(ProjectedSample { served: 2, other: 2 });
         let told = testing::next_past(&mut messages, moved).await;
         assert!(
