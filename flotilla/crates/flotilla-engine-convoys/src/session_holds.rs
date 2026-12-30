@@ -91,9 +91,9 @@ pub fn holds(
 }
 
 /// What holds session `name`, homed at `home`, whatever its seat: a message it received, still pending
-/// at its home, and its teardown. It is all that can hold a session whose convoy was archived: the
-/// convoy retired once no message or stall was open to its seats and no change request of theirs was,
-/// and no one is left to take a reply its seat awaits.
+/// at its home, and its teardown. Nothing else is asked of a session whose convoy was archived: the
+/// convoy retired once its home saw no message, stall or change request open at its seats, and no one is
+/// left to take a reply one of them awaits.
 pub fn holds_apart(
     read: &impl EngineRead,
     name: &str,

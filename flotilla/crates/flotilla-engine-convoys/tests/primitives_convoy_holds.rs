@@ -40,6 +40,7 @@ use flotilla_provisioning::{
         self,
         checkout::{CheckoutKind, CheckoutRequest, Source},
         definition::ConvoyEnsureDefinition,
+        process::{ProcessKind, ProcessKindTag, ProcessRequest},
         Holder,
     },
 };
@@ -61,6 +62,7 @@ use flotilla_resources::{
     convoy_records::ConvoyRecords,
     convoy_records::{ConvoyEnd, Ending},
     engine_records::KindRecords,
+    terminal_session::TerminalBrief,
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
@@ -786,12 +788,9 @@ async fn settled(service: &Service) {
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 }
 
-/// Each try of `name` that `logs` tells, and each complaint that one could not be retired.
+/// Each try of `name` that `logs` tells.
 fn tries(logs: &Logs, name: &str) -> Vec<String> {
-    logs.lines()
-        .into_iter()
-        .filter(|line| line.contains("could not be retired") || (line.contains("trying ended") && line.contains(name)))
-        .collect()
+    logs.lines().into_iter().filter(|line| line.contains("trying ended") && line.contains(name)).collect()
 }
 
 /// Writes and deletes an access delivery that names no convoy here: a dependent gone without a trace, as
@@ -813,9 +812,10 @@ async fn delete_a_dependent(service: &Arc<Service>) {
     settled(service).await;
 }
 
-// Behaviour (#4691): a convoy the archive removed is forgotten at its removal, by a follower that
-// watched it retire and by one that started between the archive's delete and its expunge. Neither
-// write tries it, and nor does a dependent deleted outright, which tries every held convoy.
+// Behaviour (#4691): a convoy the archive removed is forgotten at its removal, by a follower that held
+// it and saw it retire and by one that started between the archive's delete and its expunge. Neither
+// write is complained of, and a dependent deleted outright, which tries every held convoy, does not
+// try it.
 #[tokio::test(start_paused = true)]
 async fn a_convoy_the_archive_removed_is_not_tried_again() {
     for starts_after_the_delete in [false, true] {
@@ -823,59 +823,45 @@ async fn a_convoy_the_archive_removed_is_not_tried_again() {
         let _logged = tracing::dispatcher::set_default(&dispatch);
         let dir = tempfile::tempdir().expect("tempdir");
         let fixture = Fixture::new(&dir);
-        let mut archive = Archive::of::<Resource<Convoy>>(&fixture.service, &fixture.launch);
+        let checkouts = fixture.checkouts();
+        let checkout = fixture.checkout(&checkouts, "ck");
         fixture.abandon();
-        if starts_after_the_delete {
-            assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000)), Ok(Retirement::Retired));
+        let follow = || retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
+        let release = || checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
+        let mut archive = Archive::of::<Resource<Convoy>>(&fixture.service, &fixture.launch);
+        let follower = if starts_after_the_delete {
+            release();
+            assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000)), Ok(Retirement::Retired));
             archive.delete();
             settled(&fixture.service).await;
-        }
-        let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
-        if !starts_after_the_delete {
+            follow()
+        } else {
+            let follower = follow();
+            delete_a_dependent(&fixture.service).await;
+            assert_eq!(tries(&logs, &fixture.launch).len(), 1, "a held convoy is tried as a dependent goes: {}", logs.text());
+            release();
+            settled(&fixture.service).await;
             assert_eq!(fixture.label(), ConvoyLabel::Retired);
+            follower
+        };
+        if !starts_after_the_delete {
             archive.delete();
             settled(&fixture.service).await;
         }
         archive.expunge();
         settled(&fixture.service).await;
+        assert!(!logs.text().contains("could not be retired"), "{}", logs.text());
+        let before = tries(&logs, &fixture.launch);
         delete_a_dependent(&fixture.service).await;
-        assert_eq!(tries(&logs, &fixture.launch), Vec::<String>::new(), "started after the delete: {starts_after_the_delete}");
+        assert_eq!(tries(&logs, &fixture.launch), before, "started after the delete: {starts_after_the_delete}");
         assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(9_500_000)), Ok(Retirement::Gone));
         follower.abort();
     }
 }
 
-// Behaviour (#4691): a held convoy removed behind a rescan of the log, which names no write, is forgotten
-// by the rescan.
-#[tokio::test(start_paused = true)]
-async fn a_held_convoy_removed_behind_a_rescan_is_forgotten() {
-    let (dispatch, logs) = capture(tracing::Level::DEBUG);
-    let _logged = tracing::dispatcher::set_default(&dispatch);
-    let dir = tempfile::tempdir().expect("tempdir");
-    let fixture = Fixture::new(&dir);
-    let checkouts = fixture.checkouts();
-    let checkout = fixture.checkout(&checkouts, "ck");
-    fixture.abandon();
-    let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
-    settled(&fixture.service).await;
-    // It retires and goes, and the rescan comes, before the follower is next polled.
-    checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
-    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000)), Ok(Retirement::Retired));
-    Archive::of::<Resource<Convoy>>(&fixture.service, &fixture.launch).delete();
-    let rescanned = fixture.service.with_store(|store| {
-        let mut write = store.write()?;
-        write.advance_watermark("home-b", Watermark::ZERO)?;
-        write.commit()
-    });
-    rescanned.expect("another home held here");
-    settled(&fixture.service).await;
-    delete_a_dependent(&fixture.service).await;
-    assert_eq!(tries(&logs, &fixture.launch), Vec::<String>::new());
-    follower.abort();
-}
-
-// Behaviour (#4691): an ended session held by nothing but its seat, whose convoy the archive removed,
-// retires: when the follower sees the convoy go, and when it starts after.
+// Behaviour (#4691): once the archive removed its convoy, an ended session's seat holds it no longer and
+// its teardown still does: it retires when its process is released, whether the follower saw the convoy
+// go or started after.
 #[tokio::test(start_paused = true)]
 async fn a_session_whose_convoy_the_archive_removed_retires() {
     for starts_after_the_delete in [false, true] {
@@ -886,9 +872,12 @@ async fn a_session_whose_convoy_the_archive_removed_retires() {
         let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
         let convoy = flotilla_schema::Ref::new(fixture.launch.as_str(), HOME);
         let request = AgentSessionRequest { started_by: None, convoy, role: "coder".into(), vessel: None };
-        messages.primitives().register("coder#1", request, Timestamp(0)).await.expect("session");
+        let processes: Arc<dyn Lifecycles<ProcessKind>> =
+            Arc::new(LifecycleHome::new(HOME, Home::with_log(HOME, StoreLog::new(fixture.service.store())).expect("home")));
+        let session = processes.request("feeder", feeder(), Timestamp(0)).expect("requested").name().to_owned();
+        messages.primitives().register(&session, request, Timestamp(0)).await.expect("session");
         let sessions = messages.primitives().sessions();
-        sessions.end("coder#1", EndReason::Completed, Timestamp(1)).expect("ended");
+        sessions.end(&session, EndReason::Completed, Timestamp(1)).expect("ended");
         // It awaits a reply no one will give its seat any more, which held it past its convoy's end.
         let awaited = AwaitingReplySpec {
             message: MessageRef::new(format!("{}/message:m1", operator()), HOME),
@@ -905,7 +894,7 @@ async fn a_session_whose_convoy_the_archive_removed_retires() {
         assert!(AwaitingReplies::open(HOME, &fixture.service).expect("awaiting").record(awaited, Timestamp(2_000_000)).expect("recorded"));
         fixture.abandon();
         assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000)), Ok(Retirement::Retired));
-        let label = || sessions.get("coder#1").expect("read").expect("the session").label();
+        let label = || sessions.get(&session).expect("read").expect("the session").label();
         let (_fleet, unknown) = tokio::sync::watch::channel(None);
         let follow = || {
             let (sessions, service) = (Arc::clone(sessions), Arc::clone(&fixture.service));
@@ -918,13 +907,39 @@ async fn a_session_whose_convoy_the_archive_removed_retires() {
         } else {
             let follower = follow();
             settled(&fixture.service).await;
-            assert_eq!(label(), AgentSessionLabel::Ended, "held by its seat's awaited reply");
             archive.delete();
-            settled(&fixture.service).await;
             follower
         };
+        settled(&fixture.service).await;
+        assert_eq!(label(), AgentSessionLabel::Ended, "held by its process");
+        processes.step(&session, &Step::Released, Timestamp(8_500_000)).expect("released");
+        settled(&fixture.service).await;
         assert_eq!(label(), AgentSessionLabel::Retired, "started after the delete: {starts_after_the_delete}");
         follower.abort();
+    }
+}
+
+/// A feeder's launch, whose AgentSession is named as it is.
+fn feeder() -> ProcessRequest {
+    ProcessRequest {
+        launch_of: "feeder".into(),
+        launch: 0,
+        kind: ProcessKindTag::Feeder,
+        environment: flotilla_schema::Ref::new("env", HOME),
+        holder: Holder::vessel("vessel"),
+        cwd: "/workspace".into(),
+        agent_session: None,
+        harness: "claude-code".into(),
+        model: None,
+        shape: "sdk".into(),
+        effort: None,
+        brief: Frozen::new(TerminalBrief {
+            path: "CLAUDE.md".into(),
+            content: "the brief".into(),
+            artifact_digest: None,
+            copies: Vec::new(),
+        })
+        .expect("freeze"),
     }
 }
 
