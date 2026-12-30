@@ -794,7 +794,9 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         .await
         .expect("Docker kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
+    let listings = tokio::sync::Mutex::new(ProbeListings::default());
     let observe = |previous: BTreeMap<String, FulfilmentFacts>| {
+        let listings = &listings;
         let (surface, lifecycles) = (daemon.resource_reads(), daemon.lifecycle_reads());
         let host_id = host_id.clone();
         let runner = runner.clone();
@@ -816,7 +818,7 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
                     harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                     pinned_harnesses: &Default::default(),
                     capabilities: &Default::default(),
-                    listings: &mut ProbeListings::default(),
+                    listings: &mut *listings.lock().await,
                 },
                 &mut ModelProbeState::default(),
             )
@@ -851,9 +853,15 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
     );
     convoy.admission_mut().expect("started").placement_decision = Some(decision);
     admit_convoy(&daemon, convoy).await;
-    let reused = observe(first.clone()).await;
+    let (reused, reads) = flotilla_store::load_metrics::measure(observe(first.clone())).await;
+    assert!(reads.contains_key("Vessel") && reads.contains_key("Convoy"), "the slots are counted again: {reads:?}");
     assert_eq!(reused["docker-feta"].observed_at, first["docker-feta"].observed_at, "the recent probe is reused");
     assert_eq!(reused["docker-feta"].free_vessel_slots, Some(1));
+
+    // With no vessel or convoy changed since, the next check reads none of them.
+    let (unchanged, reads) = flotilla_store::load_metrics::measure(observe(reused.clone())).await;
+    assert_eq!(unchanged["docker-feta"].free_vessel_slots, Some(1));
+    assert!(!reads.contains_key("Vessel") && !reads.contains_key("Convoy"), "{reads:?}");
 
     // Removing the cap from daemon.toml clears it from the Host on the next
     // registration, and the kind is unbounded again.

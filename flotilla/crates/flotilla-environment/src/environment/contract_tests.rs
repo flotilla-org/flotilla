@@ -379,7 +379,11 @@ fn docker_readiness_reports_endpoint_host_requirements(tc: hegel::TestCase) {
         .on_run(
             "docker",
             &["info", "--format", "{{json .}}"],
-            if case == 4 { Err("runtime socket denied".into()) } else { Ok("{}".into()) },
+            match case {
+                0 => Err("runtime absent".into()),
+                4 => Err("runtime socket denied".into()),
+                _ => Ok("{}".into()),
+            },
         )
         .build();
     let provider =
@@ -392,4 +396,20 @@ fn docker_readiness_reports_endpoint_host_requirements(tc: hegel::TestCase) {
         3 => assert!(matches!(readiness, ProviderReadiness::Unknown { reason } if reason.contains("platform probe failed"))),
         _ => assert!(matches!(readiness, ProviderReadiness::Unknown { reason } if reason.contains("runtime socket denied"))),
     }
+}
+
+// A check of a host whose Docker answers runs one process: its operating system is asked once, and
+// its Docker is asked for a version only when it does not answer.
+#[tokio::test]
+async fn a_docker_check_runs_only_what_can_have_changed() {
+    use flotilla_replay_testkit::testing::MockRunner;
+    let answers = ["{}", "Linux\n", "{}", "{}"].map(|answer| Ok(answer.to_owned()));
+    let runner = Arc::new(MockRunner::new(answers.into()));
+    let provider =
+        docker::DockerEnvironmentProvider::new(runner.clone()).with_vessel_slice(Some(super::docker_vessels::DockerVessels::for_tests()));
+    for _ in 0..3 {
+        assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
+    }
+    let ran = runner.calls().into_iter().map(|(command, args)| format!("{command} {}", args[0])).collect::<Vec<_>>();
+    assert_eq!(ran, ["docker info", "uname -s", "docker info", "docker info"]);
 }

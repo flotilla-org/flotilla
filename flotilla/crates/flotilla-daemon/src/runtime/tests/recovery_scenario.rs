@@ -423,7 +423,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
             flotilla_terminal::TerminalSession::builder()
                 .session_name(session.name().to_owned())
                 .status(TerminalStatus::Running)
-                .command("persisted process".to_string())
                 .working_directory(ExecutionEnvironmentPath::new(session.terminal().expect("a terminal").launch.cwd.clone()))
                 .build()
         })

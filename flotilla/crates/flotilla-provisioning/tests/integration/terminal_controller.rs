@@ -80,6 +80,8 @@ impl RecordingProvider {
 
 #[async_trait]
 impl TerminalProvider for RecordingProvider {
+    type Listings = ();
+
     async fn launch_waits_for(&self, _: &TerminalRecord) -> Result<Option<String>, String> {
         let asked = self.asked();
         Ok(asked.waits_for.clone())
@@ -97,7 +99,7 @@ impl TerminalProvider for RecordingProvider {
         })
     }
 
-    async fn liveness(&self, _: &TerminalRecord, _: &str) -> Result<TerminalLiveness, String> {
+    async fn liveness(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<TerminalLiveness, String> {
         Ok(self.asked().liveness.clone().unwrap_or(TerminalLiveness::Running))
     }
 
@@ -109,7 +111,7 @@ impl TerminalProvider for RecordingProvider {
         Ok(self.asked().exit_failure.clone())
     }
 
-    async fn screen_failure(&self, _: &TerminalRecord, _: &str) -> Result<Option<String>, String> {
+    async fn screen_failure(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<Option<String>, String> {
         Ok(self.asked().screen_failure.clone())
     }
 
@@ -117,7 +119,7 @@ impl TerminalProvider for RecordingProvider {
         Ok(self.asked().unreachable.clone())
     }
 
-    async fn read_screen(&self, _: &TerminalRecord, _: &str) -> Result<Option<ScreenReading>, String> {
+    async fn read_screen(&self, _: &TerminalRecord, _: &str, (): &()) -> Result<Option<ScreenReading>, String> {
         Ok(Some(ScreenReading { output_digest: None, attention: None, obstruction: None, occupancy: TerminalOccupancy::default() }))
     }
 
