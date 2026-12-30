@@ -7,12 +7,11 @@ use std::sync::Arc;
 use flotilla_engine_convoys_testkit::{agent, workflow, EngineHome};
 use flotilla_engine_messages::{EngineCharterNotices, MessagePrimitives};
 use flotilla_engine_messages_testkit::{designate_fleet, intent};
-use flotilla_messaging::{
-    reconcile_charter_notifications_with_receivers, CharterBriefInput, CharterBriefRenderer, CharterProseRenderer, MessageReceiverSnapshot,
-};
+use flotilla_messaging::{reconcile_charter_notifications, CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
 use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
 use flotilla_provisioning_testkit::TerminalsFixture;
 use flotilla_resources::{
+    convoy_reads, crew_sessions,
     definitions::{stamp, DefinitionOrigin},
     manifest_roots::{ManifestRoots, RootDeclaration},
     terminal_records::TerminalLaunchSource,
@@ -78,10 +77,12 @@ async fn apply_revision(home: &EngineHome, revision: &str) {
 
 /// One notification pass over what `home` holds, rendered by `renderer`.
 async fn pass(home: &EngineHome, notices: &EngineCharterNotices, renderer: &dyn CharterBriefRenderer) -> Result<(), ResourceError> {
-    let receivers = MessageReceiverSnapshot::load(home.lifecycle().as_ref()).expect("receivers");
+    let reads = home.lifecycle();
+    let convoys = convoy_reads::listed(reads.as_ref()).expect("convoys").convoys.into_iter().map(Arc::new).collect::<Vec<_>>();
+    let sessions = crew_sessions::listed(reads.as_ref()).expect("sessions");
     let projects = ReadResourceList { items: home.listed::<Project>().listed(NAMESPACE).await.expect("projects") };
     let sources = CascadeSources { projects: home.keyed(), designations: home.keyed(), crew_defaults: home.queried() };
-    reconcile_charter_notifications_with_receivers(notices, renderer, &sources, &receivers, &projects).await
+    reconcile_charter_notifications(notices, renderer, &sources, &convoys, &sessions, &projects).await
 }
 
 fn notices(primitives: &Arc<MessagePrimitives>) -> EngineCharterNotices {

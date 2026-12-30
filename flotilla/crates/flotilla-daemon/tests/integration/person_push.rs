@@ -138,7 +138,7 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
 
     // A coder whose stall escalates past its governor to the person.
     let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "to-the-person").await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a stalled crew", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
     assert_eq!(question.sender, "fleet:lab/role:stall-judge", "{question:?}");
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");

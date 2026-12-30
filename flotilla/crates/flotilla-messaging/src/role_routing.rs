@@ -310,40 +310,34 @@ pub trait CharterNotices: Send + Sync {
 
 /// Applied revisions generate receiver-homed notifications. Deterministic IDs make a restart
 /// idempotent; ordinary subject supersession coalesces revisions until the holder reaches a turn
-/// boundary. Reuses the receiver evidence the leaf engine already holds.
-pub async fn reconcile_charter_notifications_with_receivers(
+/// boundary. Only the holders of `sessions` are told, found among `convoys`.
+pub async fn reconcile_charter_notifications(
     inbox: &dyn CharterNotices,
     renderer: &dyn CharterBriefRenderer,
     sources: &CascadeSources,
-    receivers: &MessageReceiverSnapshot,
+    convoys: &[Arc<ConvoyRead>],
+    sessions: &[CrewSession],
     projects: &crate::ReadResourceList<Project>,
 ) -> Result<(), ResourceError> {
     let pass = inbox.pass();
     let _charter_pass = pass.lock().await;
-    reconcile_charter_notifications_from_receivers(
-        inbox,
-        renderer,
-        sources,
-        receivers,
-        projects.items.iter().map(|item| &item.object).collect(),
-    )
-    .await
+    admit_charter_notifications(inbox, renderer, sources, convoys, sessions, projects.items.iter().map(|item| &item.object).collect()).await
 }
 
-async fn reconcile_charter_notifications_from_receivers(
+async fn admit_charter_notifications(
     inbox: &dyn CharterNotices,
     renderer: &dyn CharterBriefRenderer,
     sources: &CascadeSources,
-    receivers: &MessageReceiverSnapshot,
+    convoys: &[Arc<ConvoyRead>],
+    sessions: &[CrewSession],
     projects: Vec<&ResourceObject<Project>>,
 ) -> Result<(), ResourceError> {
     use crate::{Intent, IntentExpectation, IntentReference, MessageRelation};
     let namespace = inbox.namespace();
     // Nothing is admitted before the fleet is designated.
     let Some(sender) = inbox.sender().await? else { return Ok(()) };
-    let convoys = receivers.convoys();
     let mut cascades = BTreeMap::new();
-    for holder in receivers.sessions() {
+    for holder in sessions {
         let Some(vessel) = holder.holder().filter(|_| holder.here() && holder.is_agent()) else { continue };
         let convoy = convoys.iter().find(|convoy| convoy.name() == vessel.convoy);
         let Some(project) = convoy.map(|convoy| &convoy.launch.project) else { continue };

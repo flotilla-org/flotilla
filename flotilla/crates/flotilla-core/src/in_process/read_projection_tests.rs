@@ -27,11 +27,13 @@ pub(super) async fn crew_message_views(
     sessions: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     namespace: &str,
 ) -> Result<Vec<flotilla_protocol::query::CrewMessageView>, String> {
-    let receivers = flotilla_messaging::MessageReceiverSnapshot::load(sessions.as_ref()).map_err(|error| error.to_string())?;
+    use flotilla_resources::{convoy_reads, crew_sessions};
+    let convoys = convoy_reads::one_of_each(convoy_reads::listed(sessions.as_ref())?.convoys);
+    let sessions = crew_sessions::listed(sessions.as_ref())?;
     message_views(
         &*reads.listed::<flotilla_resources::Message>(),
         namespace,
-        &super::projection_ports::MessageReceiverEvidence(receivers, None),
+        &super::projection_ports::MessageReceiverEvidence::of(convoys, sessions, None),
         None,
         &BTreeSet::new(),
     )

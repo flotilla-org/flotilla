@@ -2133,7 +2133,7 @@ mod busy_daemon_retry {
 
         let daemon = TestDaemon::builder().start().await;
         let name = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-        daemon.wait_convoy("Landed", |convoy| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
+        daemon.wait_convoy_named(&name, "Landed", |convoy| convoy.phase == ConvoyPhase::Landed).await;
         let dir = daemon.config_dir();
         let socket = flotilla_paths::path_policy::daemon_socket_path(&dir);
         std::fs::create_dir_all(socket.parent().expect("a socket directory")).expect("socket directory");

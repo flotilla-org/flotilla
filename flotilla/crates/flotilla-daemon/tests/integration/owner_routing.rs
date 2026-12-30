@@ -46,7 +46,7 @@ async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Op
         Some(TestDaemon::link(&here, &there).await)
     };
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait_convoy("the other host's convoy replicated", |record: &ConvoyRead| record.launch.name == convoy).await;
+    here.wait_convoy_named(&convoy, "the other host's convoy replicated", |_: &ConvoyRead| true).await;
     (here, there, peering, convoy)
 }
 
@@ -103,7 +103,7 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
     TestDaemon::trust(&here, &there).await;
     let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait_convoy("the other host's convoy followed", |record: &ConvoyRead| record.launch.name == convoy).await;
+    here.wait_convoy_named(&convoy, "the other host's convoy followed", |_: &ConvoyRead| true).await;
 
     let stopped = there.stop().await;
     let unfollowed = format!("stopped following a home: its front door is gone home={home}");
@@ -111,7 +111,7 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
 
     let there = stopped.start().await;
     let after = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait_convoy("the restarted host's convoy followed", |record: &ConvoyRead| record.launch.name == after).await;
+    here.wait_convoy_named(&after, "the restarted host's convoy followed", |_: &ConvoyRead| true).await;
     let followed = format!("following a home through its front door home={home}");
     assert!(logs.lines().iter().filter(|line| line.contains(&followed)).count() >= 2, "{}", logs.text());
 }
@@ -126,7 +126,7 @@ async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_
     TestDaemon::trust(&here, &there).await;
     let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait_convoy("the other host's convoy followed", |record: &ConvoyRead| record.launch.name == convoy).await;
+    here.wait_convoy_named(&convoy, "the other host's convoy followed", |_: &ConvoyRead| true).await;
 
     there.stop_answering();
     let retried = format!("change stream round failed; asking its front door again home={home}");
@@ -405,9 +405,7 @@ async fn a_verb_about_a_record_runs_at_its_home_wherever_it_is_invoked() {
     )
     .await;
     assert_eq!((status, &answer["outcomes"]), (200, &serde_json::json!([{ "subject": subject, "status": "done" }])), "{answer}");
-    there
-        .wait_convoy("abandoned at its home", |record: &ConvoyRead| record.launch.name == convoy && record.phase == ConvoyPhase::Abandoned)
-        .await;
+    there.wait_convoy_named(&convoy, "abandoned at its home", |record: &ConvoyRead| record.phase == ConvoyPhase::Abandoned).await;
     // The home ran it as the calling host's.
     logged(&logs, &[r#"verb.caller="host:here""#, r#"verb.name="convoy.abandon""#, r#"verb invoked outcomes=[{"subject""#]).await;
 }

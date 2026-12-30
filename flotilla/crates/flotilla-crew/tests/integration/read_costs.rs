@@ -1,7 +1,11 @@
 //! What the reconciles' reads cost (#3108 read-cost audit): a read of one convoy's records reads
 //! a number that does not grow with the unrelated records held.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use flotilla_capability_contract::{CredentialCapability, SessionCapabilitySource};
 use flotilla_crew::{
@@ -653,6 +657,38 @@ async fn a_sessions_change_is_read_once() {
     // The convoy listing composes each of the five convoys afresh, each with its work's newest
     // launch read by key; the listing reads the changed launch once.
     assert_eq!((gets.terminals, gets.vessels), (1, 5), "the change is read once, each convoy's vessel by key: {gets:?}");
+}
+
+// Behaviour: the sessions read of one convoy are those of the whole listing that belong to it, as
+// sessions change, end and are released, and its vessels are launched again.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_sessions_are_those_listed_of_it() {
+    use flotilla_resources::vessel_records::VesselStep;
+
+    let crewed = crewed_convoys(4, false).await;
+    let reads = crewed.convoys.reads().as_ref();
+    let names: Vec<String> = crewed.launches.iter().map(|(launch, ..)| launch.clone()).collect();
+    let agree = |after: &str| {
+        let described = |sessions: Vec<CrewSession>| {
+            sessions.iter().map(|session| (session.name().to_owned(), format!("{session:?}"))).collect::<BTreeMap<_, _>>()
+        };
+        let listed = crew_sessions::listed(reads).expect("the sessions");
+        for name in &names {
+            let of_it = listed.iter().filter(|session| session.convoy() == Some(name.as_str()));
+            let read = crew_sessions::of_convoy(reads, name).expect("its sessions");
+            assert_eq!(described(read), described(of_it.cloned().collect()), "{name} after {after}");
+        }
+        listed.len()
+    };
+    assert_eq!(agree("their launch"), 5);
+    let [(_, _, exited), (again, vessel, session), ..] = crewed.launches.as_slice() else { panic!("two convoys") };
+    crewed.engine.terminals.exited(exited, "done");
+    assert_eq!(agree("an exit"), 5);
+    crewed.engine.terminals.release(session);
+    crewed.engine.vessels.step(vessel, VesselStep::Released);
+    agree("a release");
+    crewed.engine.vessels.request(again, "work", "host");
+    agree("another launch");
 }
 
 // Behaviour: the held joins hold live work, not history. Once half the convoys end and their

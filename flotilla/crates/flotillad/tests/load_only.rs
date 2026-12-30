@@ -159,7 +159,7 @@ fn killed_at_work(state: &Path) -> String {
     runtime.block_on(async {
         let daemon = TestDaemon::builder().start().await;
         let running = daemon.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
-        daemon.wait_convoy("Active", |convoy| convoy.launch.name == running && convoy.phase == ConvoyPhase::Active).await;
+        daemon.wait_convoy_named(&running, "Active", |convoy| convoy.phase == ConvoyPhase::Active).await;
         daemon.request_convoy(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
         let from = daemon.config_dir();
         let _stopped = daemon.crash().await;

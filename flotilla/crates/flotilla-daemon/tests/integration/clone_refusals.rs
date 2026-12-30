@@ -226,7 +226,7 @@ async fn a_host_refused_a_repository_is_offered_only_to_projects_not_needing_it(
     assert!(message.contains(REFUSED), "{message}");
 
     let other = hosts.start("other", catalog::FLEET_PROJECT, Some(DUMMY_FULFILMENT_KIND)).await;
-    hosts.closed.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == other && convoy.phase == ConvoyPhase::Landed).await;
+    hosts.closed.wait_convoy_named(&other, "Landed", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Landed).await;
 }
 
 /// What gives a host access to the repository again.
