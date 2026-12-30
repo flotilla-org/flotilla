@@ -19,7 +19,7 @@ pub use super::image_failure::failure_summary;
 use super::{
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageBuildService, ImageDeliveryTarget, OwnedBuilderSettings},
     image_dockerfile::{generate_build, GeneratedBuild},
-    image_failure::is_transient,
+    image_failure::{is_transient, MAX_REASON_CHARS},
     LocalImageCache, RegistryAuth,
 };
 

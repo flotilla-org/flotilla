@@ -3,7 +3,7 @@
 //! `buck2/crew_image.py` compiles this file alone with `rustc`, so that CI judges a failed build as a
 //! host does: it uses only the standard library.
 
-const MAX_REASON_CHARS: usize = 2048;
+pub const MAX_REASON_CHARS: usize = 2048;
 
 // Status holds a bounded diagnostic, while the Artifact retains the full output.
 // BuildKit's final ERROR summary follows the progress stream. Never classify
