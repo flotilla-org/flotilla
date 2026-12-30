@@ -521,6 +521,7 @@ enum PlannedPatch {
         seating: Box<Seating>,
     },
     Lost {
+        environment: String,
         message: String,
     },
     /// It cannot be realised. A `retryable` failure is one try, which the kind's policy repeats up
@@ -1334,7 +1335,7 @@ impl VesselPlanner for VesselPlanning {
                     seats::Seated::All => VesselPlan::Ready { environment: environment_ref, held },
                 }
             }
-            PlannedPatch::Lost { message } => VesselPlan::Lost { reason: message },
+            PlannedPatch::Lost { environment, message } => VesselPlan::Lost { environment, reason: message },
             PlannedPatch::Failed { message, retryable } => VesselPlan::Failed { cause: message, retryable },
         })
     }
@@ -1354,10 +1355,13 @@ fn environment_dependency(environment: &EnvironmentRecord, retained: &[String]) 
             if !retained.is_empty() {
                 message = format!("{message}; recover work from retained checkout(s): {}", retained.join(", "));
             }
-            Some(VesselPrepared { patch: PlannedPatch::Lost { message }, held: Vec::new() })
+            Some(VesselPrepared { patch: PlannedPatch::Lost { environment: environment.name.clone(), message }, held: Vec::new() })
         }
         LifecycleReading::Released => Some(VesselPrepared {
-            patch: PlannedPatch::Lost { message: format!("environment {} {}", environment.name, reading.reason().unwrap_or_default()) },
+            patch: PlannedPatch::Lost {
+                environment: environment.name.clone(),
+                message: format!("environment {} {}", environment.name, reading.reason().unwrap_or_default()),
+            },
             held: Vec::new(),
         }),
         _ => None,
@@ -2361,7 +2365,7 @@ mod tests {
         assert!(
             matches!(
                 &plan.patch,
-                super::PlannedPatch::Lost { message }
+                super::PlannedPatch::Lost { message, .. }
                     if message == "lost: environment env disappeared; its next launch replaces it"
             ),
             "{:?}",

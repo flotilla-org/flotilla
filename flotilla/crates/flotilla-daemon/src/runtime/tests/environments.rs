@@ -852,9 +852,9 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
         observed,
         [
             lost("b-gone", "environment b-gone is gone: LifetimeCapReached"),
-            lost("d-gone-unexplained", "environment d-gone-unexplained is gone: its provider stated no cause"),
-            lost("e-stopped-unexplained", "environment e-stopped-unexplained stopped: its provider stated no cause"),
-            lost("g-halted-unexplained", "environment g-halted-unexplained stopped: its provider stated no cause"),
+            lost("d-gone-unexplained", "environment d-gone-unexplained is gone: cause unknown, its provider stated none"),
+            lost("e-stopped-unexplained", "environment e-stopped-unexplained stopped: cause unknown, its provider stated none"),
+            lost("g-halted-unexplained", "environment g-halted-unexplained stopped: cause unknown, its provider stated none"),
         ]
     );
     for name in ["a-unknown", "c-stale", "f-suspended", SUSPENDED_DURING_THE_LOOK] {
@@ -1378,4 +1378,26 @@ async fn a_vessel_captured_before_its_writable_base_exists_trusts_the_proxy() {
     let environment = environment.lock().expect("environment").clone();
     assert_eq!(environment.get("SSL_CERT_FILE").map(PathBuf::from), Some(directory.join("trust.pem")));
     assert_eq!(environment.get("NODE_EXTRA_CA_CERTS").map(PathBuf::from), Some(directory.join("ca.pem")));
+}
+
+// Behaviour (#5638): what waited for a silent agent is told once as it answers again. An agent that
+// kept answering is no news: its vessel's unmade checkouts are not tried again at every look.
+#[tokio::test]
+async fn an_agent_returns_only_after_it_was_silent() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, HostName::new("dinghy")).await;
+    let registry = Arc::new(ProviderRegistry::new());
+    let state = ControllerRuntimeState::new(daemon, config, registry, None, "host-test".into(), "host-direct-host-test".into());
+    let mut returned = state.agents_returned.subscribe();
+    let vessel = EnvironmentId::new("env-coder");
+    state.agent_answers(&vessel);
+    state.agent_answers(&vessel);
+    assert!(returned.try_recv().is_err(), "it was never silent");
+    state.agent_silent(&vessel, "no hello");
+    state.agent_answers(&vessel);
+    state.agent_answers(&vessel);
+    assert_eq!(returned.try_recv().ok(), Some(vessel));
+    assert!(returned.try_recv().is_err(), "told once");
 }

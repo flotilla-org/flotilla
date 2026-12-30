@@ -67,6 +67,7 @@ use super::{
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
+    environments::gone_or_silent,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
@@ -948,14 +949,22 @@ impl FeederProvider for FearnoughtServers {
             if let Ok(Some(why)) = self.too_old(record).await {
                 return Err(LaunchFailure::refused(why));
             }
-            let started = self.start_continued(record).await;
-            if started.is_ok() {
-                return started;
-            }
+            let failure = match self.start_continued(record).await {
+                Ok(started) => return Ok(started),
+                Err(failure) => failure,
+            };
             self.ended(record).await;
             // One whose environment went, or whose agent fell silent, under it waits for it.
+            let gone = gone_or_silent(&self.state, &record.environment).await;
             if self.waits.missing(&record.environment).await.is_none() {
-                return started;
+                return Err(match gone {
+                    Some(gone) => {
+                        // Its agent answered meanwhile: the next look that finds it answering asks for the next try.
+                        self.wait(record);
+                        LaunchFailure::waits(gone)
+                    }
+                    None => failure,
+                });
             }
         }
     }

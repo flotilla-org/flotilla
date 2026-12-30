@@ -1539,6 +1539,8 @@ fn spawn_checkout_controller(
     tasks.push(tokio::spawn(attributed(caller("checkout rechecks"), checkouts::recheck_on_discovered_refresh(Arc::clone(state)))));
     let taken_up = state.environments_taken_up.subscribe();
     tasks.push(tokio::spawn(attributed(caller("checkout adoption waits"), checkouts::recheck_on_take_up(Arc::clone(state), taken_up))));
+    let returned = state.agents_returned.subscribe();
+    tasks.push(tokio::spawn(attributed(caller("checkout agent waits"), checkouts::recheck_on_take_up(Arc::clone(state), returned))));
     match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes)
         .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
     {
