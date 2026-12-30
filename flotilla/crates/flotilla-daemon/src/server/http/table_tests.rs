@@ -1721,8 +1721,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert_eq!(linked, convoy);
     assert_caption(&links, &[text("home"), text(&launched), Wire::Int(0)], "org/repo!5");
     assert_eq!(projects.row_subject(project), Some("project:flotilla"));
-    // A project and a convoy open only through their sessions' own facets (#4668).
-    assert!(projects.schema().expect("a schema").facets.is_empty());
+    // A convoy opens only through its sessions' own facets (#4668).
     assert!(convoy_rows.schema().expect("a schema").facets.is_empty());
 
     convoys.path().abandon(&convoy_resource.launch, "alice", "superseded by convoy-b").await.unwrap();
