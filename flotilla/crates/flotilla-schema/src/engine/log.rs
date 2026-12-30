@@ -269,6 +269,9 @@ pub enum LogError {
     Unreadable(String),
     #[error("the log is closed")]
     Closed,
+    /// The log was opened to read alone.
+    #[error("this daemon only loads its store: nothing is written to it")]
+    ReadOnly,
     #[error("log storage: {0}")]
     Storage(String),
 }

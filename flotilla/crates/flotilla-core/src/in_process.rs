@@ -876,6 +876,8 @@ pub struct DaemonState {
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
     change_request_observer: flotilla_observation::change_request_observer::ChangeRequestRefresher,
     issue_observer: flotilla_observation::issue_observer::IssueRefresher,
+    /// Which home observes each forge source: every reader of it shares the elections it holds.
+    forge_ownership: flotilla_observation::forge_observation::SourceOwnership,
     /// The crew commands running, which a stop waits for: each writes this daemon's store.
     crew_commands: tokio_util::task::TaskTracker,
     repos: Arc<RwLock<HashMap<flotilla_protocol::RepoIdentity, RepoState>>>,
@@ -1038,6 +1040,15 @@ pub struct ComposedEngine {
 
 /// Opens the decided store once the daemon's identity is resolved; the composition root supplies it.
 pub type EngineOpener = Box<dyn FnOnce(EngineIdentity) -> futures::future::BoxFuture<'static, Result<ComposedEngine, String>> + Send>;
+
+/// What a daemon is composed for.
+enum Purpose {
+    Run,
+    /// To be read as `home`'s: its node key is not read, and nothing that writes on its own starts.
+    Load {
+        home: NodeId,
+    },
+}
 
 /// The project a command admits a convoy of, and the repositories its standing role selects.
 struct AwaitedBranches {
@@ -1345,7 +1356,22 @@ impl InProcessDaemon {
         clock: Arc<dyn Clock>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
-        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine);
+        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine, Purpose::Run);
+        flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
+    }
+
+    /// Composes a daemon of `home` to be read and not run, starting none of what writes on its own.
+    /// It reaches and writes only what it is given: `discovery`'s runner and HTTP client, `config`'s
+    /// directories and the store `engine` opens ([`decided::loader`]).
+    pub async fn load(
+        config: Arc<ConfigStore>,
+        discovery: DiscoveryRuntime,
+        host_name: HostName,
+        clock: Arc<dyn Clock>,
+        engine: EngineOpener,
+        home: NodeId,
+    ) -> Result<Arc<Self>, String> {
+        let composed = Self::compose(Vec::new(), config, discovery, host_name, clock, engine, Purpose::Load { home });
         flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
     }
 
@@ -1357,6 +1383,7 @@ impl InProcessDaemon {
         host_name: HostName,
         clock: Arc<dyn Clock>,
         engine: EngineOpener,
+        purpose: Purpose,
     ) -> Result<Arc<Self>, String> {
         use flotilla_discovery::DiscoveryResult;
 
@@ -1375,9 +1402,12 @@ impl InProcessDaemon {
         let config_machine_id = daemon_config.machine_id.as_deref();
         let local_environment_state_dir =
             resolve_local_environment_state_dir(config.state_dir().as_path(), config_machine_id, &*discovery.runner).await;
-        let local_node_id = resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
-            .await
-            .expect("failed to resolve local node id");
+        let local_node_id = match &purpose {
+            Purpose::Run => resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
+                .await
+                .expect("failed to resolve local node id"),
+            Purpose::Load { home } => home.clone(),
+        };
         event_source.runs_at(local_node_id.clone(), host_name.to_string());
         let discovered_checkouts = DiscoveredCheckouts::default();
         let default_branch_lookups = DefaultBranchLookups::default();
@@ -1633,7 +1663,7 @@ impl InProcessDaemon {
 
         let repos = Arc::new(RwLock::new(repos));
         // One per host: every provider this daemon builds shares its forge read cache.
-        let ownership = source_ownership(&resource_reads, &local_node_id);
+        let ownership = source_ownership(&resource_reads, &local_node_id, Arc::clone(&engine.hosts) as _);
         let forge_reads =
             flotilla_observation::forge_observation::ForgeReads::new(ownership.clone(), DEFAULT_PROVISIONING_NAMESPACE.into())
                 .with_clock(Arc::clone(&clock));
@@ -1800,16 +1830,18 @@ impl InProcessDaemon {
         // The planners' wakes hear each Host change as it lands.
         let hosts = Arc::clone(&engine.hosts);
         drop(hosts.follow()?);
-        // This home retires its ended convoys as their holds release,
-        drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
-        // and its ended sessions as theirs release.
         let fleet_homes = tokio::sync::watch::Sender::new(None);
-        drop(flotilla_engine_convoys::session_retire::follow(
-            Arc::clone(messages.sessions()),
-            Arc::clone(&engine.service),
-            Arc::clone(&clock),
-            fleet_homes.subscribe(),
-        )?);
+        if let Purpose::Run = purpose {
+            // This home retires its ended convoys as their holds release,
+            drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
+            // and its ended sessions as theirs release.
+            drop(flotilla_engine_convoys::session_retire::follow(
+                Arc::clone(messages.sessions()),
+                Arc::clone(&engine.service),
+                Arc::clone(&clock),
+                fleet_homes.subscribe(),
+            )?);
+        }
         let convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown> = Arc::new(CrewTeardown(Arc::clone(&crew)));
         let convoy_ensures = flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler::builder()
             .teardown(Arc::clone(&convoy_teardown))
@@ -1933,6 +1965,7 @@ impl InProcessDaemon {
             hosts,
             change_request_observer,
             issue_observer,
+            forge_ownership: ownership,
             crew_commands: tokio_util::task::TaskTracker::new(),
             resource_reads,
             attentions,
@@ -1963,7 +1996,7 @@ impl InProcessDaemon {
             Arc::clone(&engine.observations) as Arc<dyn flotilla_resources::observation_records::ObservationRecords>
         )?;
         engine.owners.install(Arc::new(flotilla_observation::forge_observation::DaemonOwners::new(
-            ownership,
+            daemon.forge_ownership(),
             Arc::clone(&daemon.provisioning_namespace),
         )))?;
         daemon.install_observation_records(engine.observations, engine.observation_failures)?;
@@ -2846,6 +2879,11 @@ impl InProcessDaemon {
         Arc::clone(&self.attentions) as _
     }
 
+    /// Which home observes each forge source, as this daemon's observers judge it.
+    pub fn forge_ownership(&self) -> flotilla_observation::forge_observation::SourceOwnership {
+        self.forge_ownership.clone()
+    }
+
     /// The Host port the planners read (#4413): the engine's Host records.
     pub fn host_records(&self) -> Arc<dyn flotilla_resources::host_records::HostRecords> {
         self.hosts.clone()
@@ -3611,9 +3649,8 @@ impl InProcessDaemon {
         let namespace = self.provisioning_namespace().await;
         let Ok((repository, _)) = self.repository_address_of(&namespace, repo_ref).await else { return };
         let Some((service, scope)) = flotilla_resources::address::stored_service_scope(&repository) else { return };
-        let ownership = source_ownership(&self.resource_reads(), self.node_id());
         let source = flotilla_protocol::IssueSource { service, scope };
-        flotilla_observation::forge_observation::elected_elsewhere(&ownership, &namespace, &source, home).await
+        flotilla_observation::forge_observation::elected_elsewhere(&self.forge_ownership, &namespace, &source, home).await
     }
 
     /// Repository `repo_ref`'s address, from the first of its remotes the namespace's Forges
@@ -6728,13 +6765,15 @@ fn message_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_engin
 fn source_ownership(
     reads: &flotilla_read_surface::ResourceReads,
     home: &NodeId,
+    hosts: Arc<dyn flotilla_resources::host_records::ObserverHosts>,
 ) -> flotilla_observation::forge_observation::SourceOwnership {
     flotilla_observation::forge_observation::SourceOwnership {
         home: home.clone(),
         forges: reads.listed(),
         projects: reads.listed(),
         repositories: reads.keyed(),
-        hosts: reads.listed(),
+        hosts,
+        elections: Arc::default(),
     }
 }
 

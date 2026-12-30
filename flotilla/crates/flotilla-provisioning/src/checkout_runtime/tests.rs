@@ -383,7 +383,7 @@ impl Launches {
                 role: String::new(),
                 ensure_admission: None,
                 naming: None,
-                dispatching_principal_ref: flotilla_protocol::PrincipalRef { namespace: NAMESPACE.into(), name: "robert".into() },
+                dispatching_principal_ref: Some(flotilla_protocol::PrincipalRef { namespace: NAMESPACE.into(), name: "robert".into() }),
                 continuation: None,
                 inputs: Default::default(),
                 repositories: Vec::new(),

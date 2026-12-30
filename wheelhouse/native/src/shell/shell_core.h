@@ -795,6 +795,11 @@ struct RD_WindowState
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
   B32 menu_bar_focused;
 
+  // What the system's text input writes in, and whether it asked again this
+  // frame (rd_claim_text_input).
+  WM_TextInput text_input;
+  B32 text_input_claimed;
+
   // Arrange mode, and what the core says of it for this frame.
   WheelhouseArrange *arrange;
   WheelhouseArrangeState arrange_state;
@@ -1812,6 +1817,10 @@ internal UIShell_WorkspaceMount *uishell_controlled_split_selected_mount(UIShell
 internal Rng2F32 uishell_controlled_split_control_rect(UIShell_ControlledSplit *split, Rng2F32 rect);
 internal Rng2F32 uishell_controlled_split_workspace_rect(UIShell_ControlledSplit *split, Rng2F32 rect);
 internal void rd_window_frame(void);
+// Each build while it has the window's keys, by whatever the system's text
+// input writes in; and by it before it goes.
+internal void rd_claim_text_input(WM_TextInput *input);
+internal void rd_forget_text_input(void *user);
 
 ////////////////////////////////
 //~ Completion

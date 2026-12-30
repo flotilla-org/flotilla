@@ -119,18 +119,6 @@ fn convoy_record_name(daemon: &InProcessDaemon, role: &str) -> String {
     convoys_at(daemon).into_iter().find(|convoy| convoy.role() == role).expect("convoy should exist").launch.name
 }
 
-/// Who `daemon` judges observes each forge source, as its observers do.
-fn source_ownership(daemon: &InProcessDaemon) -> flotilla_observation::forge_observation::SourceOwnership {
-    let reads = daemon.resource_reads();
-    flotilla_observation::forge_observation::SourceOwnership {
-        home: daemon.node_id().clone(),
-        forges: reads.listed(),
-        projects: reads.listed(),
-        repositories: reads.keyed(),
-        hosts: reads.listed(),
-    }
-}
-
 fn test_config_store(config_dir: std::path::PathBuf) -> Arc<ConfigStore> {
     test_config_store_with_floor(config_dir, None)
 }
@@ -1465,7 +1453,7 @@ async fn convoy_creation_attribution_scenario() {
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
     let convoy = convoy_seen(&leader, &launch).expect("created convoy");
-    assert_eq!(convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref, principal_ref);
+    assert_eq!(convoy.launch.dispatching_principal(), Some(&principal_ref));
 }
 
 /// A frozen workflow of one work, `implement`, crewed by an agent seat for `coder`.
@@ -2761,7 +2749,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let convoy = &convoys[0];
     assert_eq!(
         convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        expected_principal,
+        Some(expected_principal),
         "crew caller reaches admission across the front door"
     );
 

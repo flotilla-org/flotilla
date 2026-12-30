@@ -386,11 +386,15 @@ impl ConvoyRecord {
         }
     }
 
-    /// Who asked for it, in `namespace`: what admission recorded, else the namespace's own
-    /// principal, whom a standing role's convoy is admitted for.
-    pub fn dispatching_principal(&self, namespace: &str) -> PrincipalRef {
-        let admitted = self.admission.as_deref().map(|admission| admission.dispatching_principal_ref.clone());
-        admitted.unwrap_or_else(|| PrincipalRef::implicit_for_namespace(namespace))
+    /// Who asked for it, where admission recorded it.
+    pub fn dispatching_principal(&self) -> Option<&PrincipalRef> {
+        self.admission.as_deref()?.dispatching_principal_ref.as_ref()
+    }
+
+    /// The name what waits on its dispatcher is sent to: who asked for it, else nobody's name,
+    /// which reaches the operator role.
+    pub fn dispatcher_name(&self) -> &str {
+        self.dispatching_principal().map_or(PrincipalRef::IMPLICIT_NAME, |principal| &principal.name)
     }
 
     /// The document its crew was admitted with, to change before it is written.

@@ -9,6 +9,8 @@ flotilla-protocol = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
 flotilla-resources = {workspace = true}
 async-trait.workspace = true
+serde.workspace = true
+serde.features = ["derive"]
 serde_json.workspace = true
 tracing.workspace = true
 tracing.default-features = true

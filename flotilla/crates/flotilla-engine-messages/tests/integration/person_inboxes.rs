@@ -9,11 +9,11 @@ use flotilla_store::kind_ports::ApplyMeta;
 
 const NAMESPACE: &str = "flotilla";
 
-/// Project `name`, whose charter declares `principal_role` held by a principal, if given.
-async fn project(home: &EngineHome, name: &str, principal_role: Option<&str>) {
+/// Project `name`, whose charter declares a role held by a person, if given with how it names them.
+async fn project(home: &EngineHome, name: &str, held: Option<(&str, &str)>) {
     let mut spec = ProjectSpec::builder().display_name(name.into()).default_workflow_ref("work".into()).repositories(Vec::new()).build();
-    if let Some(role) = principal_role {
-        spec.role_definitions.insert(role.into(), RoleDefinition { principal: Some("principal:alice".into()), ..Default::default() });
+    if let Some((role, person)) = held {
+        spec.role_definitions.insert(role.into(), RoleDefinition { principal: Some(person.into()), ..Default::default() });
     }
     home.keyed::<Project>().apply(NAMESPACE, ApplyMeta::named(name), spec).await.expect("project");
 }
@@ -35,13 +35,18 @@ async fn person_inboxes_follow_the_projects_changes() {
     let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");
     assert!(!inboxes.contains(&operator), "no project alpha yet: {inboxes:?}");
 
-    project(&home, "alpha", Some("owner")).await;
-    let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");
-    assert!(inboxes.contains(&owner) && inboxes.contains(&operator), "alpha's declared and person roles: {inboxes:?}");
+    for alice in ["principal:alice", "person:alice"] {
+        project(&home, "alpha", Some(("owner", alice))).await;
+        let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");
+        assert!(inboxes.contains(&owner) && inboxes.contains(&operator), "alpha's declared and person roles: {inboxes:?}");
+        let hers = primitives.person_role(NAMESPACE, "alice", Some("alpha")).await.expect("alice's inbox");
+        assert_eq!(hers, owner, "{alice}");
+        assert_eq!(primitives.person_holding(NAMESPACE, &owner).await.expect("holder").as_deref(), Some("alice"), "{alice}");
 
-    project(&home, "alpha", None).await;
-    let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");
-    assert!(!inboxes.contains(&owner) && inboxes.contains(&operator), "the declaration is gone: {inboxes:?}");
+        project(&home, "alpha", None).await;
+        let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");
+        assert!(!inboxes.contains(&owner) && inboxes.contains(&operator), "the declaration is gone: {inboxes:?}");
+    }
 
     home.keyed::<Project>().delete(NAMESPACE, "alpha").await.expect("delete");
     let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");

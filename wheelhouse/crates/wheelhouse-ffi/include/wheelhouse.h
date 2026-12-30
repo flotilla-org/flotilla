@@ -1474,6 +1474,59 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Drawn as a space, advancing to the next tab stop.
 #define WH_TEXT_CLUSTER_TAB 64
 
+#define WH_TEXT_FIELD_NOTHING 0
+
+#define WH_TEXT_FIELD_DONE 1
+
+// The text would pass the field's limit: none of it was put in.
+#define WH_TEXT_FIELD_TOO_LONG 2
+
+// Move the caret by motion.
+#define WH_TEXT_FIELD_MOVE 0
+
+// Erase the selection, or from the caret by motion.
+#define WH_TEXT_FIELD_ERASE 1
+
+// Type text over the selection.
+#define WH_TEXT_FIELD_TYPE 2
+
+// The same, as an undo step of its own.
+#define WH_TEXT_FIELD_PASTE 3
+
+// Put the caret at x and y.
+#define WH_TEXT_FIELD_POINT 4
+
+#define WH_TEXT_FIELD_SELECT_ALL 5
+
+#define WH_TEXT_FIELD_UNDO 6
+
+#define WH_TEXT_FIELD_REDO 7
+
+// Keep half-typed text as it stands.
+#define WH_TEXT_FIELD_FINISH 8
+
+#define WH_TEXT_FIELD_LEFT 0
+
+#define WH_TEXT_FIELD_RIGHT 1
+
+#define WH_TEXT_FIELD_WORD_LEFT 2
+
+#define WH_TEXT_FIELD_WORD_RIGHT 3
+
+#define WH_TEXT_FIELD_LINE_START 4
+
+#define WH_TEXT_FIELD_LINE_END 5
+
+// From the first line, to the start of the text.
+#define WH_TEXT_FIELD_UP 6
+
+// From the last line, to its end.
+#define WH_TEXT_FIELD_DOWN 7
+
+#define WH_TEXT_FIELD_TEXT_START 8
+
+#define WH_TEXT_FIELD_TEXT_END 9
+
 // A finger landed, moved, or lifted.
 #define WHEELHOUSE_TOUCH_BEGIN 0
 
@@ -1507,6 +1560,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // Safe to use from several threads at once.
 typedef struct WhText WhText;
+
+// Not safe to use from several threads at once.
+typedef struct WhTextField WhTextField;
 
 typedef struct WheelhouseAgentOutput WheelhouseAgentOutput;
 
@@ -3504,9 +3560,13 @@ typedef struct {
   uint32_t has_url;
   // Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
   uint32_t dismissible;
-  // How the crew it presents ended, in the words its row says it with
-  // (Landed, Abandoned, Finished); empty for any other node.
+  // How the crew it presents ended, or that it failed, in the words its
+  // row says it with (Landed, Abandoned, Failed, Finished); empty for any
+  // other node.
   WheelhouseText outcome;
+  // Why the crew it presents failed, on one line; empty where its fleet
+  // didn't say, and for any other node.
+  WheelhouseText why;
   // What its close control offers (WHEELHOUSE_CLOSE_*).
   uint32_t close;
   uint32_t collapsed;
@@ -4024,6 +4084,69 @@ typedef struct {
   WhTextSegment *segments;
   size_t count;
 } WhTextSegments;
+
+// Only what kind says is read. Text not UTF-8 has U+FFFD for what is not.
+typedef struct {
+  // WH_TEXT_FIELD_MOVE to WH_TEXT_FIELD_FINISH.
+  uint32_t kind;
+  // WH_TEXT_FIELD_LEFT to WH_TEXT_FIELD_TEXT_END.
+  uint32_t motion;
+  // A move or a point drags the selection with it.
+  uint32_t extend;
+  WheelhouseText text;
+  float x;
+  float y;
+} WhTextFieldEdit;
+
+typedef struct {
+  // WH_TEXT_FAMILY_*.
+  uint32_t family;
+  // In points, as is line_height; the context's scale makes them pixels.
+  float size;
+  // CSS weight.
+  float weight;
+  float line_height;
+  // In pixels.
+  float width;
+  // In pixels: how much of a selected line break shows.
+  float break_width;
+} WhTextFieldShape;
+
+// What a frame draws. The arrays are the field's, until it is next changed,
+// drawn or freed.
+typedef struct {
+  WhTextLayout layout;
+  WhTextCaret caret;
+  // Bytes: the selection's end that moves, and the other.
+  size_t caret_offset;
+  size_t anchor_offset;
+  const WhTextRect *selection;
+  size_t selection_count;
+  // Half-typed text, and the part of it being converted.
+  const WhTextRect *marked;
+  size_t marked_count;
+  const WhTextRect *clause;
+  size_t clause_count;
+  // Changes whenever the text does.
+  uint64_t revision;
+  uint32_t can_undo;
+  uint32_t can_redo;
+} WhTextFieldFrame;
+
+// In UTF-16 code units, as systems' text input counts them. A start of
+// WHEELHOUSE_NONE is no range.
+typedef struct {
+  size_t start;
+  size_t len;
+} WhTextFieldRange;
+
+// What a system's text input asks of a field whenever it likes.
+typedef struct {
+  // The whole text's length.
+  size_t len;
+  WhTextFieldRange selected;
+  WhTextFieldRange marked;
+} WhTextFieldState;
 
 typedef struct {
   // WHEELHOUSE_TOUCH_POINT and the rest.
@@ -6874,6 +6997,62 @@ uint32_t wh_text_selection_rects(const WhTextLayout *layout,
 // A run id is (Block key, line, segment, generation). Returns 0 for a
 // malformed layout or a failed allocation.
 uint32_t wh_text_segments(const WhTextLayout *layout, WhTextAllocator alloc, WhTextSegments *out);
+
+// Holds at most limit bytes of text. Free it with wh_text_field_free.
+WhTextField *wh_text_field_create(size_t limit);
+
+void wh_text_field_free(WhTextField *field);
+
+// Half-typed text and all; valid until the field next changes.
+WheelhouseText wh_text_field_text(const WhTextField *field);
+
+// Changes whenever the text does.
+uint64_t wh_text_field_revision(const WhTextField *field);
+
+// Replaces everything from outside, with no undoing it. WH_TEXT_FIELD_TOO_LONG
+// if it was, and nothing changed.
+uint32_t wh_text_field_set_text(WhTextField *field, WheelhouseText text);
+
+// Returns WH_TEXT_FIELD_NOTHING, _DONE or _TOO_LONG.
+uint32_t wh_text_field_edit(WhTextField *field, const WhText *ctx, const WhTextFieldEdit *edit);
+
+// Lays out again only when the text, the shape, the fonts or the scale
+// changed. Returns 0, leaving out alone, for a NULL argument.
+uint32_t wh_text_field_frame(WhTextField *field,
+                             const WhText *ctx,
+                             const WhTextFieldShape *shape,
+                             WhTextFieldFrame *out);
+
+// Finished text, over replace, else over the half-typed text, else over the
+// selection.
+uint32_t wh_text_field_insert(WhTextField *field, WheelhouseText text, WhTextFieldRange replace);
+
+// Half-typed text, over the same. selected and clause are within text; empty
+// text ends the composition.
+uint32_t wh_text_field_mark(WhTextField *field,
+                            WheelhouseText text,
+                            WhTextFieldRange selected,
+                            WhTextFieldRange clause,
+                            WhTextFieldRange replace);
+
+uint32_t wh_text_field_state(WhTextField *field, WhTextFieldState *out);
+
+// The text of range, cut to what there is and to whole characters, which
+// actual then says. Valid until the field next changes.
+WheelhouseText wh_text_field_substring(WhTextField *field,
+                                       WhTextFieldRange range,
+                                       WhTextFieldRange *actual);
+
+// Where range shows, from the field's top left: its first line, and actual
+// says how much of it that is. An empty range is a caret's place.
+uint32_t wh_text_field_rect(WhTextField *field,
+                            const WhText *ctx,
+                            WhTextFieldRange range,
+                            WhTextRect *out,
+                            WhTextFieldRange *actual);
+
+// The UTF-16 offset nearest a point.
+size_t wh_text_field_index_at(WhTextField *field, const WhText *ctx, float x, float y);
 
 WheelhouseTouch *wheelhouse_touch_create(void);
 

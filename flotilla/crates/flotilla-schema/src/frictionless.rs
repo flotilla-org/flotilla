@@ -102,7 +102,7 @@ impl Table {
                     ColumnType::Frozen | ColumnType::Cbor => "object",
                     _ => "string",
                 };
-                let mut field = json!({"name":column.name,"type":ty,"constraints":{"required":!column.nullable}});
+                let mut field = json!({"name":column.name,"type":ty,"constraints":{"required":!column.may_lack()}});
                 if column.ty == ColumnType::Blob {
                     field["format"] = json!("binary");
                 }

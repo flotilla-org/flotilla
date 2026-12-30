@@ -232,22 +232,16 @@ impl ReadProjections<'_> {
         convoy: &ConvoyRead,
         launches: &[flotilla_resources::vessel_records::VesselRecord],
     ) -> Result<Vec<flotilla_protocol::ExplainedVesselLoss>, String> {
-        use flotilla_protocol::LifecycleReading;
-        let environments = self.lifecycles.environments()?;
         let mut own = launches.iter().filter(|launch| launch.convoy_home == convoy.launch.home).collect::<Vec<_>>();
         own.sort_by_key(|launch| (launch.requested_at, launch.launch_number()));
         let mut losses = Vec::new();
         for (at, launch) in own.iter().enumerate() {
-            let LifecycleReading::Lost { reason } = &launch.reading else { continue };
-            let recorded = environments.held(&launch.name)?.into_iter().find_map(|environment| match environment.reading {
-                LifecycleReading::Lost { reason } if environment.home == launch.home => reason,
-                _ => None,
-            });
+            let Some(loss) = flotilla_resources::relaunches::loss_of(self.lifecycles, launch)? else { continue };
             losses.push(flotilla_protocol::ExplainedVesselLoss {
                 vessel: launch.work().to_owned(),
                 launch: launch.name.clone(),
-                lost_at: launch.since,
-                reason: recorded.or_else(|| reason.clone()),
+                lost_at: loss.at,
+                reason: loss.reason,
                 relaunched_at: own[at + 1..].iter().find(|next| next.launch_of == launch.launch_of).map(|next| next.requested_at),
             });
         }

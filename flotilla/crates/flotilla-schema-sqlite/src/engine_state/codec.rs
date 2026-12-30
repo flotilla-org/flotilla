@@ -258,7 +258,7 @@ impl Codec {
                             Some(at) => held(column, &values[*at]),
                             None => match column.default() {
                                 Some(default) => Value::Int(default),
-                                None if column.nullable => Value::Null,
+                                None if column.may_lack() => Value::Null,
                                 None => {
                                     return Err(refuse(format!(
                                         "record {}: column {} is missing and may not be empty",

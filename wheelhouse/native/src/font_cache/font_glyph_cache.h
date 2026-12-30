@@ -45,6 +45,11 @@ typedef U32 FNT_GlyphSynthesis;
 enum
 {
   FNT_GlyphSynthesis_Embolden = (1<<0),
+  // As a label (dr_text) draws it, to sit beside labels: its coverage only
+  // thins the ink, where a mask's darkens it too; and thickened by the
+  // platform's smoothing, where it has one and labels are smoothed.
+  FNT_GlyphSynthesis_Label    = (1<<1),
+  FNT_GlyphSynthesis_Smoothed = (1<<2),
 };
 
 typedef struct FNT_GlyphParams FNT_GlyphParams;
@@ -88,6 +93,8 @@ typedef struct FNT_GlyphRaster FNT_GlyphRaster;
 struct FNT_GlyphRaster
 {
   FNT_GlyphKind kind;
+  // Colour pixels that are white, for the text's ink.
+  B32 inked;
   Vec2S16 dim;
   S16 left;
   S16 top;
@@ -114,6 +121,7 @@ struct FNT_Glyph
   // 0 when it couldn't be placed: drawn next frame, or never if bigger than a page.
   B32 ok;
   FNT_GlyphKind kind;
+  B32 inked;
   // The backend's page; 0, with an empty region, for a glyph with no pixels.
   U64 page;
   Rng2S16 region;

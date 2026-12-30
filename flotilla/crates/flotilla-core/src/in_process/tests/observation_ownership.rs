@@ -311,5 +311,5 @@ async fn continuation_resolves_branch_without_pr_and_refuses_terminal_pr() {
 
 /// What judges, at `daemon`, which home observes a forge source.
 fn ownership(daemon: &InProcessDaemon) -> flotilla_observation::forge_observation::SourceOwnership {
-    crate::in_process::source_ownership(&daemon.resource_reads(), daemon.node_id())
+    daemon.forge_ownership()
 }

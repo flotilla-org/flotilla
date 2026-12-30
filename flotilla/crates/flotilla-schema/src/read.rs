@@ -78,7 +78,7 @@ use crate::{
     cell::{held_code, AsCell, Cell, RecordName},
     code::Code,
     codec::EncodeError,
-    edge::{ColumnOf, RecordsOf, StateOf},
+    edge::{ColumnOf, MapOf, RecordsOf, StateOf},
     frozen::Frozen,
     history::Labelled,
     query::{Arg, EqCells, IndexQuery},
@@ -293,7 +293,19 @@ impl<K, H: HeldRecord> Record<K, H> {
     /// The rows of a `records` field, in position order.
     pub fn rows<R>(&self, records: RecordsOf<K, R>) -> Result<impl Iterator<Item = RecordRowIn<'_, R, H, impl RowCells<'_>>>, ReadError> {
         let table = records.table();
-        Ok(self.held.table(table)?.map(move |row| RecordRowIn { held: &self.held, table, row, rows_of: PhantomData }))
+        Ok(self.held.table(table)?.map(move |row| RecordRowIn {
+            held: &self.held,
+            table,
+            row,
+            fields: RECORD_COLUMNS,
+            rows_of: PhantomData,
+        }))
+    }
+
+    /// The values of a map field, in key order.
+    pub fn values<Q, V>(&self, map: MapOf<K, Q, V>) -> Result<impl Iterator<Item = RecordRowIn<'_, V, H, impl RowCells<'_>>>, ReadError> {
+        let table = map.table();
+        Ok(self.held.table(table)?.map(move |row| RecordRowIn { held: &self.held, table, row, fields: 0, rows_of: PhantomData }))
     }
 
     fn cell<F: InPlace>(&self, at: usize, field: &'static str) -> Result<F::Read<'_>, ReadError> {
@@ -312,18 +324,20 @@ fn unreadable(held: &impl HeldRecord, field: &'static str) -> ReadError {
     ReadError::Unreadable { record: held.name().identity(), field }
 }
 
-/// One row of a `records` field, holding an `R`.
+/// One row of a `records` field or a map, holding an `R`.
 pub struct RecordRowIn<'r, R, H, C> {
     held: &'r H,
     table: usize,
     row: C,
+    /// How many of the row's columns come before its fields.
+    fields: usize,
     rows_of: PhantomData<fn() -> R>,
 }
 
 impl<'r, R, H: HeldRecord, C: RowCells<'r>> RecordRowIn<'r, R, H, C> {
     /// The field's value.
     pub fn get<F: FieldIn<R>>(&self, field: F) -> Result<<F::Of as InPlace>::Read<'r>, ReadError> {
-        let cell = self.row.value(RECORD_COLUMNS + field.at()).unwrap_or(Cell::Null);
+        let cell = self.row.value(self.fields + field.at()).unwrap_or(Cell::Null);
         F::Of::read(cell).ok_or_else(|| unreadable(self.held, field.name()))
     }
 
@@ -335,7 +349,7 @@ impl<'r, R, H: HeldRecord, C: RowCells<'r>> RecordRowIn<'r, R, H, C> {
         let (held, owner) = (self.held, self.row);
         let table = self.table + records.table();
         let under = held.table(table)?.filter(move |row| (0..owner.key_len()).all(|at| row.key(at) == owner.key(at)));
-        Ok(under.map(move |row| RecordRowIn { held, table, row, rows_of: PhantomData }))
+        Ok(under.map(move |row| RecordRowIn { held, table, row, fields: RECORD_COLUMNS, rows_of: PhantomData }))
     }
 }
 

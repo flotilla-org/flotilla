@@ -129,24 +129,24 @@ pub struct LogFilePattern {
 }
 
 impl LogFilePattern {
-    /// The thread a path belongs to, where it matches this pattern.
+    /// The thread a path belongs to, where it matches this pattern. Nothing but the thread returned is
+    /// allocated: a listing matches every file it finds.
     pub fn thread(&self, path: &str) -> Option<ThreadId> {
-        let patterns: Vec<&str> = self.pattern.split('/').collect();
-        let segments: Vec<&str> = path.split('/').collect();
-        if patterns.len() != segments.len() {
-            return None;
-        }
+        let (mut patterns, mut segments) = (self.pattern.split('/'), path.split('/'));
         let mut thread = None;
-        for (pattern, segment) in patterns.iter().zip(&segments) {
-            let pattern: Vec<char> = pattern.chars().collect();
-            let segment: Vec<char> = segment.chars().collect();
-            match glob(&pattern, &segment)? {
-                Some(found) if thread.as_ref().is_some_and(|thread| thread != &found) => return None,
+        loop {
+            let (pattern, segment) = match (patterns.next(), segments.next()) {
+                (Some(pattern), Some(segment)) => (pattern, segment),
+                (None, None) => break,
+                _ => return None,
+            };
+            match glob(pattern, segment)? {
+                Some(found) if thread.is_some_and(|thread| thread != found) => return None,
                 Some(found) => thread = Some(found),
                 None => {}
             }
         }
-        ThreadId::new(thread?).ok()
+        thread.filter(|thread| is_segment(thread)).map(|thread| ThreadId(thread.to_owned()))
     }
 }
 
@@ -154,21 +154,22 @@ const THREAD: &str = "{thread}";
 
 /// Matches one segment, returning what `{thread}` captured, if the segment has one: the longest
 /// run of thread-id characters that lets the rest of the segment match.
-fn glob(pattern: &[char], segment: &[char]) -> Option<Option<String>> {
-    let thread: Vec<char> = THREAD.chars().collect();
-    match pattern.first() {
-        None => segment.is_empty().then_some(None),
-        Some('*') => (0..=segment.len()).find_map(|skip| glob(&pattern[1..], &segment[skip..])),
-        Some('?') => glob(&pattern[1..], segment.get(1..)?),
-        Some(_) if pattern.starts_with(&thread) => {
-            let run = segment.iter().take_while(|c| is_file_thread_char(**c)).count();
-            (1..=run).rev().find_map(|take| {
-                let rest = glob(&pattern[thread.len()..], &segment[take..])?;
-                rest.is_none().then(|| Some(segment[..take].iter().collect()))
-            })
-        }
-        Some(c) => (segment.first() == Some(c)).then(|| glob(&pattern[1..], &segment[1..])).flatten(),
+fn glob<'a>(pattern: &str, segment: &'a str) -> Option<Option<&'a str>> {
+    if let Some(rest) = pattern.strip_prefix(THREAD) {
+        // Thread-id characters are ASCII, so each is one byte.
+        let run = segment.chars().take_while(|c| is_file_thread_char(*c)).count();
+        return (1..=run).rev().find_map(|take| glob(rest, &segment[take..])?.is_none().then(|| Some(&segment[..take])));
     }
+    let mut left = pattern.chars();
+    let Some(first) = left.next() else { return segment.is_empty().then_some(None) };
+    let rest = left.as_str();
+    if first == '*' {
+        let mut ends = segment.char_indices().map(|(at, _)| at).chain([segment.len()]);
+        return ends.find_map(|skip| glob(rest, &segment[skip..]));
+    }
+    let mut left = segment.chars();
+    let next = left.next()?;
+    (first == '?' || first == next).then(|| glob(rest, left.as_str())).flatten()
 }
 
 /// How a harness writes its logs, as recorded against the real harness.

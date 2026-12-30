@@ -61,6 +61,7 @@ pub mod suite;
 pub mod tables;
 pub mod tables_provider;
 pub mod text;
+pub mod text_field;
 pub mod touch;
 pub use acts::*;
 pub use agent_documents::*;
@@ -85,6 +86,7 @@ pub use source::*;
 pub use stream::*;
 pub use strip::*;
 pub use text::*;
+pub use text_field::*;
 pub use touch::*;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
@@ -305,7 +307,7 @@ unsafe fn provider(provider: Text) -> Result<String, String> {
 /// was built against.
 #[no_mangle]
 pub extern "C" fn wheelhouse_abi_version() -> u32 {
-    27
+    28
 }
 /// A sidebar configured with a template catalog (KDL), or NULL with an
 /// error.

@@ -288,7 +288,7 @@ def native_checks(build):
 
     # fontique's font picks beside fontconfig's or CoreText's (#560): the
     # tables it prints are docs/research/fontique-parity.md's evidence.
-    _run("fontique-parity", ["$(location :wheelhouse-text-test-parity)", "--ignored", "--nocapture"], UNIX)
+    _run("fontique-parity", ["$(location //rigging:rigging-text-test-parity)", "--ignored", "--nocapture"], UNIX)
 
     # --- macOS ----------------------------------------------------------------------
     # CoreText and the real font cache and draw runs, without a window or GPU.
@@ -300,9 +300,9 @@ def native_checks(build):
         oses = MACOS,
     )
 
-    # The window manager's key, scroll and touch event translation; they need a
+    # The window manager's key, text input, scroll and touch event translation; they need a
     # graphical login, which GitHub's macOS runners have.
-    for name, source in [("mac-key-events", "key_events"), ("mac-scroll-events", "scroll_events"), ("mac-touch-events", "touch_events")]:
+    for name, source in [("mac-key-events", "key_events"), ("mac-text-input", "text_input"), ("mac-scroll-events", "scroll_events"), ("mac-touch-events", "touch_events")]:
         _harness(
             build,
             name = name,

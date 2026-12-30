@@ -202,10 +202,10 @@ uishell_picker_diag_open(UIShell_PickerDiag *d, char *last_time)
   d->workspace = uishell_sidebar_workspace(uishell_workspace_id_make());
   WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_NEW_WORKSPACE, .workspace_id = d->workspace, .project = uishell_sidebar_text(str8_lit("flotilla"))};
   ok = ok && wheelhouse_apply_intent(d->core, &intent, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
+  uishell_text_field_release(&d->view.message);
   MemoryZeroStruct(&d->view);
   arena_clear(d->view_arena);
   d->view.arena = d->view_arena;
-  uishell_text_box_clear(&d->view.message);
   d->make = 0;
   d->starts = 0;
   d->mouse = v2f32(-100, -100);
@@ -236,6 +236,14 @@ uishell_picker_diag_event(UIShell_PickerDiag *d, UI_Event *event)
   }
   d->starts += start;
   ui_end_build();
+}
+
+// An edit as its command sends it: addressed to the text that has the edits.
+internal void
+uishell_picker_diag_edit(UIShell_PickerDiag *d, UI_Event event)
+{
+  event.edit_owner_key = ui_state->edit_owner_key.u64[0];
+  uishell_picker_diag_event(d, &event);
 }
 
 internal void
@@ -466,6 +474,7 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
                                          else { fprintf(stderr, "PASS picker page: %s\n", label); } } while(0)
 
 global String8 uishell_picker_diag_screenshots_dir;
+global String8 uishell_picker_diag_message = str8_lit_comp("Keep the sidebar's width when the window is made narrower.\n\nThe names in it should wrap instead of being cut off, and a crew's row should still say how many agents it has.\n- try \xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e and \xf0\x9f\x87\xac\xf0\x9f\x87\xa7");
 
 internal B32
 uishell_picker_page_diagnostics(RD_WindowState *ws)
@@ -593,7 +602,110 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
   uishell_picker_diag_click(d, str8_lit("###picker_0_choice"));
   uishell_picker_diag_type(d, str8_lit("Fix it"));
-  PageCheck(str8_match(uishell_text_box_text(&d->view.message), str8_lit("Fix it"), 0), "after a choice by mouse, typing goes on in the message box");
+  PageCheck(str8_match(uishell_text_field_text(&d->view.message), str8_lit("Fix it"), 0), "after a choice by mouse, typing goes on in the message box");
+
+  //- The message box: long text whole or not at all, undone and redone, and
+  // half-typed text in place.
+  {
+    UIShell_TextField *t = &d->view.message;
+    UIShell_EditClipboard clip = {0};
+    WM_ClipboardIO saved_clip = wm_clipboard_io;
+    wm_clipboard_io = (WM_ClipboardIO){&clip, uishell_edit_clip_write, uishell_edit_clip_read};
+    UI_Event undo = {.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Undo}, redo = {.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Redo};
+    uishell_picker_diag_state(d, UIShell_PickerShot_Chosen);
+    uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
+    uishell_picker_diag_type(d, str8_lit("Fix"));
+    String8 most = {push_array(arena, U8, UISHELL_TEXT_FIELD_LIMIT), UISHELL_TEXT_FIELD_LIMIT - 3};
+    MemorySet(most.str, 'x', most.size);
+    UI_Event paste = {.kind = UI_EventKind_Text, .flags = UI_EventFlag_Paste, .string = most};
+    uishell_picker_diag_edit(d, paste);
+    PageCheck(uishell_text_field_text(t).size == UISHELL_TEXT_FIELD_LIMIT && !t->refused, "a long paste goes in whole");
+    B32 can_undo = ui_state->edit_owner_undo && !ui_state->edit_owner_redo;
+    uishell_picker_diag_edit(d, undo);
+    B32 undone = str8_match(uishell_text_field_text(t), str8_lit("Fix"), 0);
+    uishell_picker_diag_edit(d, undo);
+    undone = undone && uishell_text_field_text(t).size == 0 && !ui_state->edit_owner_undo && ui_state->edit_owner_redo;
+    uishell_picker_diag_edit(d, redo);
+    PageCheck(can_undo && undone && str8_match(uishell_text_field_text(t), str8_lit("Fix"), 0), "undo takes back the paste, then the typing, and redo puts it back");
+    uishell_picker_diag_type(d, str8_lit("ed"));
+    uishell_picker_diag_edit(d, paste);
+    uishell_picker_diag_frames(d, 2);
+    PageCheck(str8_match(uishell_text_field_text(t), str8_lit("Fixed"), 0) && !ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_too_long_line_0"))),
+              "a paste past the limit leaves the text as it was, and says so");
+    uishell_picker_diag_type(d, str8_lit(" it"));
+    PageCheck(ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_too_long_line_0"))), "typing on clears that");
+
+    // As an input method does it, between frames.
+    Rng1U64 none = r1u64(max_U64, max_U64), actual = {0};
+    uishell_text_field_input_mark(t, str8_lit("\xe3\x81\xab\xe3\x81\xbb"), r1u64(2, 2), r1u64(0, 1), none);
+    WM_TextInputState state = uishell_text_field_input_state(t);
+    Rng2F32 field = ui_box_from_key(t->key)->rect;
+    Rng2F32 marked = uishell_text_field_input_rect(t, state.marked, &actual);
+    B32 there = state.count == 10 && state.marked.min == 8 && state.marked.max == 10 && state.selected.min == 10 && actual.min == 8 && actual.max == 10;
+    PageCheck(there && contains_2f32(field, center_2f32(marked)) && uishell_text_field_input_index_at(t, v2f32(marked.x0, marked.y0 + 1)) == 8,
+              "half-typed text is in the text, and its place is where it shows");
+    uishell_text_field_input_insert(t, str8_lit("\xe6\x97\xa5\xe6\x9c\xac"), none);
+    uishell_picker_diag_frames(d, 1);
+    B32 typed = str8_match(uishell_text_field_text(t), str8_lit("Fixed it\xe6\x97\xa5\xe6\x9c\xac"), 0) && uishell_text_field_input_state(t).marked.min == max_U64;
+    uishell_picker_diag_edit(d, undo);
+    PageCheck(typed && str8_match(uishell_text_field_text(t), str8_lit("Fixed it"), 0), "what it became is one step to undo");
+
+    uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Navigate, .flags = UI_EventFlag_KeepMark, .delta_unit = UI_EventDeltaUnit_Word, .delta_2s32 = v2s32(-1, 0)});
+    uishell_picker_diag_edit(d, (UI_Event){.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Copy|UI_EventFlag_Delete});
+    B32 cut = str8_match(uishell_text_field_text(t), str8_lit("Fixed "), 0) && str8_match(str8(clip.bytes, clip.size), str8_lit("it"), 0);
+    uishell_picker_diag_edit(d, (UI_Event){.kind = UI_EventKind_Edit, .flags = UI_EventFlag_Copy|UI_EventFlag_Delete});
+    PageCheck(cut && str8_match(uishell_text_field_text(t), str8_lit("Fixed "), 0), "cut takes the selection, and nothing without one");
+    UI_Event elsewhere = {.kind = UI_EventKind_Text, .flags = UI_EventFlag_Paste, .string = str8_lit("no"), .edit_owner_key = t->key.u64[0] + 1};
+    uishell_picker_diag_event(d, &elsewhere);
+    PageCheck(str8_match(uishell_text_field_text(t), str8_lit("Fixed "), 0), "a paste for other text is not this one's");
+    // Its menu is about what is selected, or else the place clicked.
+    B32 kept = 0;
+    for(U32 selected = 0; selected < 2; selected += 1)
+    {
+      if(selected) { uishell_picker_diag_edit(d, (UI_Event){.kind = UI_EventKind_Navigate, .flags = UI_EventFlag_KeepMark, .delta_unit = UI_EventDeltaUnit_Word, .delta_2s32 = v2s32(+1, 0)}); }
+      d->mouse = uishell_text_field_input_rect(t, r1u64(2, 3), &actual).p0;
+      d->mouse.y += 1;
+      uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_RightMouseButton, .pos = d->mouse});
+      uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_RightMouseButton, .pos = d->mouse});
+      Rng1U64 now = uishell_text_field_input_state(t).selected;
+      kept = t->menu_wanted && now.min == 2 && (selected ? now.max > 3 : now.max == 2);
+      t->menu_wanted = 0;
+      if(!kept) { break; }
+    }
+    d->mouse = v2f32(-100, -100);
+    PageCheck(kept, "a right click asks for the menu, and moves the caret there unless it is on the selection");
+    uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Whole, .delta_2s32 = v2s32(0, +1)});
+    uishell_picker_diag_key(d, WM_Key_Return, WM_Modifier_Shift);
+    uishell_picker_diag_key(d, WM_Key_J, WM_Modifier_Ctrl);
+    PageCheck(str8_match(uishell_text_field_text(t), str8_lit("Fixed \n\n"), 0), "Shift+Enter and Ctrl+J break the line");
+    U64 starts = d->starts;
+    uishell_picker_diag_key(d, WM_Key_Return, 0);
+    PageCheck(d->starts == starts + 1, "Enter starts it");
+    wm_clipboard_io = saved_clip;
+
+#if OS_MAC
+    // The same through the window itself, as the system's text input has it.
+    uishell_picker_diag_state(d, UIShell_PickerShot_Chosen);
+    uishell_picker_diag_type(d, str8_lit("Fix "));
+    NSWindow *window = mac_wm_window_from_handle(ws->os)->ns_window;
+    MAC_WM_ContentView *view = (MAC_WM_ContentView *)[window contentView];
+    wm_window_set_text_input(ws->os, &ws->text_input);
+    B32 has_keys = ws->text_input_claimed && ws->text_input.user == t && [window firstResponder] == view;
+    [view setMarkedText:@"\u306b\u307b" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+    uishell_picker_diag_frames(d, 1);
+    B32 half = [view markedRange].location == 4 && str8_match(uishell_text_field_text(t), str8_lit("Fix \xe3\x81\xab\xe3\x81\xbb"), 0);
+    NSRect rect = [window convertRectFromScreen:[view firstRectForCharacterRange:NSMakeRange(4, 1) actualRange:0]];
+    Rng2F32 shown = ui_box_from_key(t->key)->rect;
+    F32 top = (F32)([view bounds].size.height - rect.origin.y - rect.size.height);
+    B32 placed = rect.size.width > 0 && rect.origin.x > shown.x0 && rect.origin.x < shown.x1 && top >= shown.y0 && top < shown.y1;
+    [view insertText:@"\u65e5\u672c" replacementRange:NSMakeRange(NSNotFound, 0)];
+    uishell_picker_diag_frames(d, 1);
+    PageCheck(has_keys && half && placed && str8_match(uishell_text_field_text(t), str8_lit("Fix \xe6\x97\xa5\xe6\x9c\xac"), 0),
+              "an input method composes in the message box, where it shows");
+    uishell_text_field_release(t);
+    PageCheck([window firstResponder] == window && [view selectedRange].location == NSNotFound, "a message box that goes takes its text input with it");
+#endif
+  }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
   uishell_picker_canned.texts = 14;
@@ -699,10 +811,34 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
       PageCheck(made && uishell_diag_screenshot(r2f32p(0, 0, d->dim.x, d->dim.y), ui_state->root, path), uishell_picker_shot_names[shot]);
       scratch_end(scratch);
     }
+    //- The message box: empty, with several lines, some selected, and half-typed.
+    for EachElement(t, themes) for(U32 state = 0; state < 4; state += 1)
+    {
+      char *names[] = {"empty", "lines", "selected", "marked"};
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
+      d->dim = v2f32(700, 560);
+      uishell_picker_diag_state(d, UIShell_PickerShot_Chosen);
+      uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
+      if(state >= 1) { uishell_picker_diag_type(d, uishell_picker_diag_message); }
+      if(state == 2)
+      {
+        for(U32 i = 0; i < 2; i += 1)
+        { uishell_picker_diag_event(d, &(UI_Event){.kind = UI_EventKind_Navigate, .flags = UI_EventFlag_KeepMark, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(0, -1)}); }
+      }
+      if(state == 3)
+      {
+        // "Japanese input", as half-typed, its second word being converted.
+        uishell_text_field_input_mark(&d->view.message, str8_lit("\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe5\x85\xa5\xe5\x8a\x9b"), r1u64(5, 5), r1u64(3, 5), r1u64(max_U64, max_U64));
+      }
+      uishell_picker_diag_frames(d, 40);
+      String8 path = push_str8f(arena, "%S/message-%s-%s.ppm", uishell_picker_diag_screenshots_dir, names[state], themes[t].name);
+      PageCheck(uishell_diag_screenshot(r2f32p(0, 0, d->dim.x, d->dim.y), ui_state->root, path), (char *)push_str8f(arena, "message box, %s", names[state]).str);
+    }
     access_close(access);
   }
 
   fprintf(stderr, "picker page diagnostics %s (%u failures)\n", failures == 0 ? "passed" : "failed", failures);
+  uishell_text_field_release(&d->view.message);
   wheelhouse_destroy(d->core);
   ui_state_release(ws->ui);
   ws->ui = saved_window_ui;

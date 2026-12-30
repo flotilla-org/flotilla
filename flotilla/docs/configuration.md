@@ -1187,7 +1187,7 @@ token_file = "~/.config/flotilla/ntfy-robert-token"
 ```
 
 `person` names the person as `person:<name>`. Their Messages are those waiting
-in a person role's inbox whose charter declares `principal:<name>` holds it, and
+in a person role's inbox whose charter declares `person:<name>` (or `principal:<name>`) holds it, and
 those in the fleet's `role:operator` inbox, which one person holds. The token file
 holds one ntfy publishing token for the topic and is read on each publish; keep
 it readable only by the daemon's account. It is never staged to crews.
@@ -1638,6 +1638,14 @@ flotillad --record-allocations           # or --record-allocations=65536, for a 
 flotilla allocations stop -o heap.pb.gz
 ```
 
+To read a recording without another tool, list its stacks, largest first. Each is cut down to
+flotilla's own functions, innermost first, and stacks that are then the same are one:
+
+```bash
+flotilla allocations show heap.pb.gz              # what was still held at the end
+flotilla allocations show heap.pb.gz --allocated  # all that was allocated
+```
+
 SQLite and other C libraries allocate past Rust's allocator, so they are in no recording. The
 recording's own tables, up to about 60 MB and resident as they fill, are not in it either, though
 `flotilla_heap_in_use_bytes` has them.
@@ -1654,6 +1662,28 @@ flotilla allocations stop -o heap.pb.gz --symbols ./flotillad
 A Linux fleet build keeps its own for 30 days, as the artifact
 `flotillad-symbols-linux-x86_64-gnu2.36` of the run that built the candidate. A Darwin build
 keeps none, so its profiles name functions.
+
+### What a store holds with nothing running
+
+To tell what flotillad holds for its records from what running leaves, load a copy of a host's state
+directory and start nothing:
+
+```bash
+flotillad store file STATE/engine.sqlite --copy-to COPY/engine.sqlite
+flotillad --load-only COPY --record-allocations=4096   # prints the socket it serves
+flotilla --socket SOCKET memory
+flotilla --socket SOCKET allocations stop -o heap.pb.gz
+```
+
+It is composed as a running daemon is and serves the same reads, such as `flotilla table`. It runs
+no command, reaches no host, reads no configuration or credentials, and writes nothing to the copy:
+a command that would answers that this daemon only loads. SQLite may leave its index
+(`engine.sqlite-shm`) and an empty log beside the store. A directory that a running flotillad has
+open is refused, and so is an earlier build's store, which a start would move.
+
+The store says whose it is by the one home it never heard from another host. Where that is not
+clear, name the home with `--home`. Copy the directory that holds `host-id` too, and the host's own
+Host record is read as its own.
 
 ## Resource manifests
 

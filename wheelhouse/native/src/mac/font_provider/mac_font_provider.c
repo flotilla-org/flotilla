@@ -699,8 +699,8 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
         B32 smooth = !!(params->flags & FP_RasterFlag_Smooth);
         CGContextSetAllowsAntialiasing(ctx, smooth);
         CGContextSetShouldAntialias(ctx, smooth);
-        CGContextSetAllowsFontSmoothing(ctx, 0);
-        CGContextSetShouldSmoothFonts(ctx, 0);
+        CGContextSetAllowsFontSmoothing(ctx, params->smoothed);
+        CGContextSetShouldSmoothFonts(ctx, params->smoothed);
         CGContextSetAllowsFontSubpixelPositioning(ctx, 1);
         CGContextSetShouldSubpixelPositionFonts(ctx, 1);
         CGContextSetAllowsFontSubpixelQuantization(ctx, 0);

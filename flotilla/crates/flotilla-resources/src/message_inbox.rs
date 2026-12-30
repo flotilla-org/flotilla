@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::convoy_reads::ConvoyRead;
 use crate::{ResourceError, TurnDeliveryOutcome};
 pub const ROLE_ADDRESS_ANNOTATION: &str = "flotilla.work/role-address";
@@ -34,6 +36,16 @@ pub fn validate_message_address(address: &str) -> Result<(), ResourceError> {
         )));
     }
     Ok(())
+}
+
+/// A person as a charter names them, spelled `principal:<name>` as every reader here compares it;
+/// any other address as it is. Shim `charter-person-principal`: a charter may already say
+/// `person:<name>`, the spelling that replaces it (#5696).
+pub fn charter_person(address: &str) -> Cow<'_, str> {
+    match address.strip_prefix("person:") {
+        Some(name) => Cow::Owned(format!("principal:{name}")),
+        None => Cow::Borrowed(address),
+    }
 }
 
 /// The role address of `role` in `vessel` of launch `convoy` in `project`: the old 4-part spelling

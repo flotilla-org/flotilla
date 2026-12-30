@@ -319,7 +319,11 @@ fn view(
                 .filter_map(|(document, record)| {
                     Some((
                         key_of(document)?,
-                        Resolution { action: action(record.act), token: record.token.to_string(), requested_by: record.by.to_string() },
+                        Resolution {
+                            action: action(record.act),
+                            token: record.token.to_string(),
+                            requested_by: record.by.0.as_ref().map(Text::to_string),
+                        },
                     ))
                 })
                 .collect(),
@@ -502,7 +506,7 @@ impl ManifestRoots for EngineManifestRoots {
             ResolutionAction::Adopt => Act::Adopt,
         };
         let by = if requested_by.is_empty() { "unknown".to_owned() } else { requested_by.to_owned() };
-        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone(), by })?;
+        self.apply(&engine, RequestResolution { document: document_name(key)?.0.into(), act, token: token.clone(), by: Some(by) })?;
         Ok(token)
     }
 

@@ -3,7 +3,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -452,6 +452,12 @@ async fn changed_epoch_and_backward_clock_expire_on_reload() {
 struct SwitchStore {
     inner: MemoryStore,
     fail: AtomicBool,
+    saves: AtomicUsize,
+}
+impl SwitchStore {
+    fn new() -> Self {
+        Self { inner: MemoryStore::default(), fail: AtomicBool::new(false), saves: AtomicUsize::new(0) }
+    }
 }
 impl Store for SwitchStore {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
@@ -461,12 +467,83 @@ impl Store for SwitchStore {
         if self.fail.load(Ordering::SeqCst) {
             return Err(io::Error::other("disk full"));
         }
+        self.saves.fetch_add(1, Ordering::SeqCst);
         self.inner.save(bytes)
     }
 }
+
+// Reads that find only that time passed save nothing and tell watchers nothing, while the
+// deadline one of them passes is saved and told once.
+#[tokio::test]
+async fn time_passing_alone_saves_nothing_and_tells_nobody() {
+    let store = Arc::new(SwitchStore::new());
+    let mut rig = Rig::new(false, false);
+    rig.authority = MemoryTender::hosted(rig.session.pinned_host.clone(), rig.clock.clone(), store.clone()).unwrap();
+    rig.attach();
+    rig.authorize(100);
+    let _published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
+    let mut watch = rig.client.watch(&rig.session).await.unwrap();
+    assert_eq!(watch.recv().await.unwrap()[0].availability, Availability::Available);
+    let saves = store.saves.load(Ordering::SeqCst);
+    for tick in 1..100 {
+        rig.clock.set(tick);
+        rig.client.browse(&rig.session).await.unwrap();
+    }
+    assert_eq!(store.saves.load(Ordering::SeqCst), saves);
+    assert!(watch.try_recv().is_err());
+    for tick in 100..110 {
+        rig.clock.set(tick);
+        rig.client.browse(&rig.session).await.unwrap();
+    }
+    assert_eq!(store.saves.load(Ordering::SeqCst), saves + 1);
+    assert_eq!(watch.try_recv().unwrap()[0].availability, Availability::Withdrawn);
+    assert!(watch.try_recv().is_err());
+}
+
+// Generated clocks, kills and reboots. A killed host has saved nothing of the ticks it only read
+// at, and its clock goes on from there, or a reboot starts another epoch at 0. However often it is
+// killed, a grant until tick 10 admits until then and never after, nor past a reboot.
+#[hegel::test]
+fn no_grant_outlives_its_time_through_kills_and_reboots(tc: TestCase) {
+    use hegel::generators as gs;
+    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+    // How far each step moves the clock, and whether the host is killed before it, and reboots.
+    let steps: Vec<_> = (0..count)
+        .map(|_| (tc.draw(gs::integers::<u64>().min_value(0).max_value(6)), tc.draw(gs::booleans()), tc.draw(gs::booleans())))
+        .collect();
+    runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let mut rig = Rig::new(false, false);
+        rig.authorize(10);
+        let _published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
+        let (mut tick, mut ended) = (0, false);
+        for (step, (passed, killed, reboots)) in steps.into_iter().enumerate() {
+            tick += passed;
+            if killed && reboots {
+                rig.clock.0.lock().unwrap().epoch = format!("boot {step}");
+                (tick, ended) = (passed, true);
+            }
+            ended |= tick >= 10;
+            rig.clock.set(tick);
+            if killed {
+                // Over what the store holds now, with nothing the host would write as it stopped.
+                let left = MemoryStore::default();
+                left.save(&rig.store.load().unwrap().unwrap()).unwrap();
+                rig.store = Arc::new(left);
+                rig.authority = MemoryTender::hosted(rig.session.pinned_host.clone(), rig.clock.clone(), rig.store.clone()).unwrap();
+                rig.attach();
+            }
+            let state = rig.client.browse(&rig.session).await.unwrap()[0].availability;
+            assert_eq!(state == Availability::Withdrawn, ended, "at {tick}");
+            if ended {
+                assert!(matches!(rig.client.publish(&rig.session, rig.request("service")).await, Err(Error::GrantExpired)));
+            }
+        }
+    });
+}
+
 #[tokio::test]
 async fn storage_failure_closes_streams_and_refuses_new_work() {
-    let store = Arc::new(SwitchStore { inner: MemoryStore::default(), fail: AtomicBool::new(false) });
+    let store = Arc::new(SwitchStore::new());
     let mut rig = Rig::new(false, false);
     rig.authority = MemoryTender::hosted(rig.session.pinned_host.clone(), rig.clock.clone(), store.clone()).unwrap();
     rig.attach();

@@ -3108,6 +3108,7 @@ dependencies = [
  "flotilla-provider-runtime",
  "flotilla-resources",
  "hegeltest 0.49.2",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -4411,6 +4412,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "http",
  "rigging-alloc",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4863,6 +4865,8 @@ dependencies = [
  "rigging-process",
  "rigging-replay-testkit",
  "rigging-tls",
+ "serde",
+ "serde_json",
  "sha2",
  "sysinfo",
  "tempfile",
@@ -5223,6 +5227,7 @@ dependencies = [
  "flotilla-build-features-logging",
  "flotilla-build-features-os",
  "flotilla-build-features-types",
+ "flotilla-connector-claude-code",
  "flotilla-connector-codex",
  "flotilla-environment",
  "flotilla-provider-runtime",
@@ -5231,12 +5236,14 @@ dependencies = [
  "futures",
  "hegeltest 0.49.2",
  "object_store",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -5265,6 +5272,7 @@ dependencies = [
  "flotilla-schema",
  "hegeltest 0.49.2",
  "libc",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "smallvec",
@@ -9718,6 +9726,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-text"
+version = "0.1.0"
+dependencies = [
+ "fontique",
+ "hegeltest 0.49.2",
+ "insta",
+ "objc2-core-foundation",
+ "objc2-core-text",
+ "parley",
+ "read-fonts",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "rigging-text-field"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "rigging-text",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "rigging-tls"
 version = "0.1.0"
 dependencies = [
@@ -12188,6 +12220,8 @@ dependencies = [
  "prism-overview",
  "rich-text",
  "rigging-alloc",
+ "rigging-text",
+ "rigging-text-field",
  "serde_json",
  "tempfile",
  "tender-types",
@@ -12197,7 +12231,6 @@ dependencies = [
  "wheelhouse-tables",
  "wheelhouse-tables-http",
  "wheelhouse-testkit",
- "wheelhouse-text",
 ]
 
 [[package]]
@@ -12311,21 +12344,6 @@ version = "0.1.0"
 dependencies = [
  "hegeltest 0.49.2",
  "wheelhouse-core",
-]
-
-[[package]]
-name = "wheelhouse-text"
-version = "0.1.0"
-dependencies = [
- "fontique",
- "hegeltest 0.49.2",
- "insta",
- "objc2-core-foundation",
- "objc2-core-text",
- "parley",
- "read-fonts",
- "windows",
- "windows-core",
 ]
 
 [[package]]

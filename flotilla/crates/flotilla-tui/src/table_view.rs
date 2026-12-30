@@ -1296,7 +1296,9 @@ fn convoy_description(row: &ConvoySummary) -> Vec<DetailField> {
         DetailField { label: "Workflow", value: row.workflow_ref.clone() },
         DetailField {
             label: "Dispatcher",
-            value: format!("{}/{}", row.dispatching_principal_ref.namespace, row.dispatching_principal_ref.name),
+            value: (row.dispatching_principal_ref.as_ref())
+                .map(|principal| format!("{}/{}", principal.namespace, principal.name))
+                .unwrap_or_default(),
         },
         DetailField { label: "Phase", value: convoy_phase_detail(row) },
         DetailField { label: "Message", value: row.message.clone().unwrap_or_default() },
@@ -1595,7 +1597,7 @@ mod tests {
             name: "tables".into(),
             origin_host: None,
             workflow_ref: "implement-review".into(),
-            dispatching_principal_ref: Default::default(),
+            dispatching_principal_ref: Some(Default::default()),
             phase: Some(ConvoyPhase::Active),
             unreadable: None,
             message: None,

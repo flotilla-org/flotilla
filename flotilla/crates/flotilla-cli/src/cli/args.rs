@@ -274,6 +274,18 @@ pub enum AllocationsSubCommand {
         #[arg(long, value_name = "FLOTILLAD")]
         symbols: Option<PathBuf>,
     },
+    /// List a recording's stacks, each cut down to flotilla's own functions, largest first
+    Show {
+        /// What `flotilla allocations stop` wrote
+        #[arg(value_name = "FILE", default_value = "allocations.pb.gz")]
+        file: PathBuf,
+        /// All that was allocated, rather than what was still held at the end
+        #[arg(long)]
+        allocated: bool,
+        /// List this many stacks, and the rest summed in one line
+        #[arg(long, default_value_t = 40)]
+        top: usize,
+    },
 }
 
 #[derive(clap::Args)]

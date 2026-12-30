@@ -24,12 +24,12 @@ use std::{
 };
 
 use flotilla_agent::SharedAgentStateStore;
-use flotilla_config::ConfigStore;
-use flotilla_core::in_process::InProcessDaemon;
+use flotilla_config::{ConfigStore, DaemonConfig};
+use flotilla_core::in_process::{decided, InProcessDaemon};
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
-    ConnectionRole, EnvironmentId, HostName, Message,
+    ConnectionRole, EnvironmentId, HostName, Message, NodeId,
 };
 use flotilla_schema::reads::operation;
 use flotilla_store::load_metrics::{attributed, caller as reads_caller};
@@ -414,8 +414,7 @@ impl DaemonServer {
         idle_timeout: Duration,
     ) -> Result<Self, String> {
         let daemon_config = config.load_daemon_config()?;
-        let host_name = daemon_config.host_name.map(HostName::new).unwrap_or_else(HostName::local);
-        let load_metrics = Arc::new(http::metrics::LoadMetrics::default());
+        let host_name = daemon_config.host_name.clone().map(HostName::new).unwrap_or_else(HostName::local);
         let engine = crate::runtime::engine_opener(&config);
         let daemon = phase(
             "initialize_in_process_daemon",
@@ -429,6 +428,36 @@ impl DaemonServer {
             ),
         )
         .await?;
+        Self::over(daemon, &config, &daemon_config, socket_path, socket_discovery_path, idle_timeout)
+    }
+
+    /// Serves the store in `state_dir` as `home`'s, by a daemon that only loads: see
+    /// [`InProcessDaemon::load`].
+    pub(crate) async fn loading(
+        state_dir: &Path,
+        home: NodeId,
+        config: Arc<ConfigStore>,
+        discovery: DiscoveryRuntime,
+        socket_path: PathBuf,
+        socket_discovery_path: PathBuf,
+        idle_timeout: Duration,
+    ) -> Result<Self, String> {
+        let daemon_config = config.load_daemon_config()?;
+        let (clock, engine) = (Arc::new(flotilla_resources::SystemClock), decided::loader(state_dir));
+        let daemon = InProcessDaemon::load(Arc::clone(&config), discovery, HostName::local(), clock, engine, home).await?;
+        Self::over(daemon, &config, &daemon_config, socket_path, socket_discovery_path, idle_timeout)
+    }
+
+    /// A server of `daemon`.
+    fn over(
+        daemon: Arc<InProcessDaemon>,
+        config: &ConfigStore,
+        daemon_config: &DaemonConfig,
+        socket_path: PathBuf,
+        socket_discovery_path: PathBuf,
+        idle_timeout: Duration,
+    ) -> Result<Self, String> {
+        let load_metrics = Arc::new(http::metrics::LoadMetrics::default());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (shutdown_request_tx, shutdown_request_rx) = mpsc::unbounded_channel();
 

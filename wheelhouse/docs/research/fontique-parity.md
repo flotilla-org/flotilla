@@ -9,7 +9,7 @@ that it agrees with each platform's own fallback, and records where it doesn't.
 
 ## Method
 
-`crates/wheelhouse-text/tests/parity.rs` lays out a corpus with parley and
+`rigging/crates/rigging-text/tests/parity.rs` lays out a corpus with parley and
 fontique: Latin with ligatures, accented Latin, Greek and Cyrillic, Japanese,
 Simplified and Traditional Chinese, Korean, emoji (modifiers, ZWJ families, a
 flag, a tag sequence), Arabic with Arabic-Indic digits, Hebrew with points,
@@ -31,7 +31,7 @@ code points (the platform) is tofu. Three passes:
 - **system**: fontique's fallback alone.
 - **wheelhouse**: the base family, then Wheelhouse's bundled fallbacks
   (`DEFAULT_FALLBACKS`: Noto Sans Symbols 2, Math, Symbols, Color Emoji,
-  Emoji), as wheelhouse-text stacks them.
+  Emoji), as rigging-text stacks them.
 - **configured**: `wheelhouse`, plus `Collection::set_fallbacks` for each
   line's script and language where `system` differed, giving it the platform's
   family. Whatever still differs here can't be configured away.

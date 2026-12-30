@@ -304,7 +304,7 @@ impl ChangeRequestRefresher {
             let declarations = [
                 ("Project", DemandEvent::Ownership, reads.ownership.projects.changes()),
                 ("Repository", DemandEvent::Ownership, reads.ownership.repositories.changes()),
-                ("Host", DemandEvent::Ownership, reads.ownership.hosts.changes()),
+                ("Host", DemandEvent::Ownership, Box::pin(async { reads.ownership.hosts.changes().await.map_err(ResourceError::other) })),
                 ("Forge", DemandEvent::Convoys, reads.ownership.forges.changes()),
             ];
             for (kind, event, subscribe) in declarations {
@@ -1469,7 +1469,7 @@ mod tests {
             namespace: NS.into(),
             change_requests: home.listed(),
             convoys: Arc::clone(home.convoys.reads()),
-            ownership: ownership(home, at),
+            ownership: ownership(&home.engine),
         };
         ChangeRequestRefresher::new(reads, at.into(), source, cadence)
     }
@@ -1972,6 +1972,71 @@ mod tests {
         )
         .expect("subject")
     }
+    fn open_source() -> Arc<MutableSource> {
+        let open = r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[],"mergeable":"MERGEABLE"}"#;
+        let status = parse_gh_observation(open, flotilla_resources::clock::now()).expect("open");
+        Arc::new(MutableSource(Mutex::new(status), AtomicUsize::new(0)))
+    }
+
+    // Behaviour: one election answers for every change request of its source, so the Host
+    // records read do not grow with the change requests watched.
+    #[tokio::test(start_paused = true)]
+    async fn the_hosts_read_do_not_grow_with_the_change_requests_watched() {
+        let home = home("node");
+        own_host(&home, NS, "node", true).await;
+        let source = open_source();
+        let observer = observer(&home, source.clone());
+        let mut hosts_read = Vec::new();
+        for watched in [1, 20] {
+            // The next election is made anew.
+            let hosts = home.keyed::<flotilla_resources::Host>();
+            let host = hosts.get(NS, "node").await.expect("the Host");
+            let spec = flotilla_resources::HostSpec { max_vessels: Some(watched), ..host.spec };
+            hosts.update(NS, &InputMeta::from(&host.metadata), &host.metadata.resource_version, spec).await.expect("a Host write");
+            let (refreshed, reads) = flotilla_store::load_metrics::measure(async {
+                for number in 1..=u64::from(watched) {
+                    observer.refresh_once(&test_subject(number)).await?;
+                }
+                Ok::<_, ObservationError>(())
+            })
+            .await;
+            refreshed.expect("each is refreshed");
+            hosts_read.push(["Host", "HostObservation"].map(|kind| reads.get(kind).copied().unwrap_or_default()));
+        }
+        assert_eq!(source.1.load(Ordering::SeqCst), 21, "each refresh observes the forge");
+        assert!(hosts_read[0].iter().all(|reads| reads.keyed > 0 && reads.whole_kind == 0 && reads.decoded == 0), "{hosts_read:?}");
+        assert_eq!(hosts_read[0], hosts_read[1]);
+    }
+
+    // Behaviour: a source's records move to another home once the elected one is silent, and
+    // back once it is heard from again. Neither writes anything, and the election is held meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn records_move_to_another_home_when_the_elected_one_stops_and_back_when_it_returns() {
+        let (elected, other) = (home("elected"), home("other"));
+        own_host(&elected, NS, "elected", true).await;
+        flotilla_provisioning_testkit::replicate_home(&elected.engine.service, "elected", &other.engine.service);
+        own_host(&other, NS, "other", true).await;
+        let _hearing = other.engine.ports.hosts.follow().expect("the Hosts followed");
+        let source = open_source();
+        let observer = observer(&other, source.clone());
+        let subject = test_subject(7);
+        observer.refresh_once(&subject).await.expect("left to the elected home");
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (0, 0));
+
+        tokio::time::sleep(Duration::from_secs(179)).await;
+        observer.refresh_once(&subject).await.expect("still left to it");
+        assert_eq!(source.1.load(Ordering::SeqCst), 0);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        observer.refresh_once(&subject).await.expect("taken over");
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await), (1, vec![subject.record_name()]));
+
+        let mut told = flotilla_resources::host_records::HostRecords::changes(other.engine.ports.hosts.as_ref());
+        flotilla_provisioning_testkit::replicate_home_tail(&elected.engine.service, "elected", &other.engine.service);
+        told.recv().await.expect("the Hosts of the home heard from again");
+        observer.refresh_once(&subject).await.expect("given back");
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (1, 0));
+    }
+
     // #3710: an already merged demanded record never reaches the forge, even
     // after ten minutes or when explicitly refreshed for completion.
     #[tokio::test(start_paused = true)]

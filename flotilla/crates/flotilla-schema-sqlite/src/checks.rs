@@ -46,7 +46,7 @@ pub(crate) fn check_rows(set: &TableSet, record: &Flat) -> Result<(), StoreError
 
 fn fits(column: &ColumnDef, value: Cell<'_>) -> bool {
     match (&column.ty, value) {
-        (_, Cell::Null) => column.nullable,
+        (_, Cell::Null) => column.may_lack(),
         (ColumnType::Bool, Cell::Int(value)) => matches!(value, 0 | 1),
         (ColumnType::Integer | ColumnType::Timestamp, Cell::Int(_)) => true,
         (ColumnType::Text, Cell::Text(_)) | (ColumnType::Code(_), Cell::Code(_) | Cell::Text(_)) => true,

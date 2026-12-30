@@ -193,7 +193,7 @@ fn each_standing_generation_is_its_own_launch(tc: hegel::TestCase) {
                 .apply(
                     "standing",
                     Abandon {
-                        by: SeatName::new("operator", ""),
+                        by: Some(SeatName::new("operator", "")),
                         cause: AbandonCause::Operator,
                         reason: "next generation".into(),
                         authority: Ref::new("operator"),
@@ -245,7 +245,7 @@ fn admitted_before_roles_and_branches_were_stored(role: &str, repository: &str, 
         role: role.into(),
         ensure_admission: None,
         naming: None,
-        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
+        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }),
         continuation: None,
         inputs: Default::default(),
         repositories: vec![ConvoyRepositorySpec {

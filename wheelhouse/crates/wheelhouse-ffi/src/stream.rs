@@ -166,6 +166,7 @@ struct StreamNode {
     has_url: bool,
     dismissible: bool,
     outcome: &'static str,
+    why: String,
     close: u32,
     collapsed: bool,
     pinned: bool,
@@ -335,6 +336,7 @@ impl WheelhouseDelta {
             has_url: false,
             dismissible: false,
             outcome: "",
+            why: String::new(),
             close: WHEELHOUSE_CLOSE_NONE,
             collapsed: false,
             pinned: section.pinned,
@@ -377,6 +379,7 @@ impl WheelhouseDelta {
             has_url: node.has_url,
             dismissible: node.dismissible,
             outcome: node.outcome.map_or("", Outcome::label),
+            why: node.why.clone().unwrap_or_default(),
             close: close_code(node.close),
             collapsed: node.collapsed,
             pinned: false,
@@ -491,9 +494,13 @@ pub struct StreamNodeView {
     pub has_url: u32,
     /// Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
     pub dismissible: u32,
-    /// How the crew it presents ended, in the words its row says it with
-    /// (Landed, Abandoned, Finished); empty for any other node.
+    /// How the crew it presents ended, or that it failed, in the words its
+    /// row says it with (Landed, Abandoned, Failed, Finished); empty for any
+    /// other node.
     pub outcome: Text,
+    /// Why the crew it presents failed, on one line; empty where its fleet
+    /// didn't say, and for any other node.
+    pub why: Text,
     /// What its close control offers (WHEELHOUSE_CLOSE_*).
     pub close: u32,
     pub collapsed: u32,
@@ -557,6 +564,7 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         has_url: n.has_url as u32,
         dismissible: n.dismissible as u32,
         outcome: Text::borrowed(n.outcome),
+        why: Text::borrowed(&n.why),
         close: n.close,
         collapsed: n.collapsed as u32,
         pinned: n.pinned as u32,

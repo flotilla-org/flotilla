@@ -190,6 +190,51 @@ fn an_unlisted_failed_convoys_workspace_says_it_failed() {
     assert_eq!(primary(&fleet, workspace), ("This crew failed".into(), WHY.into()), "removed while watched");
 }
 
+/// A profile with a workspace open for each of three attempts at the
+/// governor that failed and were dropped, and the live one's
+/// (wheelhouse#997): only the live governor has a row.
+#[test]
+fn only_the_live_governor_has_a_row() {
+    let mut before = Fleet::new();
+    before.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+    let attempts = ["g%235838", "g%235928", "g%235973", "g%236619"];
+    before.rows("convoys", attempts.iter().map(|name| governor(name, "Failed")).collect());
+    let mut open = vec![];
+    for (at, name) in attempts.iter().enumerate() {
+        let entity = subject(&before, name);
+        let effects = before.sidebar.dispatch(Action::Activate { entity }).unwrap();
+        let [HostEffect::Materialize { request_id, .. }] = effects[..] else { panic!("expected materialize: {effects:?}") };
+        let workspace = tab_workspace_id(at as u64 + 1);
+        before.sidebar.complete(request_id, Ok(Some(workspace)));
+        open.push(workspace);
+        show(&mut before, &open);
+    }
+    let labels =
+        |fleet: &Fleet| fleet.tree().into_iter().filter(|(_, kind, _)| kind == "convoy").map(|(_, _, label)| label).collect::<Vec<_>>();
+    assert_eq!(labels(&before), ["governor #5838", "governor #5928", "governor #5973", "governor #6619"], "each is told apart");
+
+    // Started again, showing the live one.
+    open.rotate_right(1);
+    let mut fleet = restart(&before, open[0]);
+    show(&mut fleet, &open);
+    assert_eq!(fleet.sidebar.follow_finished(1), [], "nothing goes before its fleet is read");
+    read(&mut fleet, vec![governor("g%236619", "Active")]);
+    for effect in fleet.sidebar.follow_finished(2) {
+        let HostEffect::ReadOutcome { request_id, .. } = effect else { panic!("unexpected {effect:?}") };
+        fleet.sidebar.complete_outcome(request_id, None);
+    }
+    let mut closed = vec![];
+    for effect in fleet.sidebar.follow_finished(2) {
+        match effect {
+            HostEffect::CloseWorkspace { workspace, kept: false } => closed.push(workspace),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(closed, open[1..]);
+    show(&mut fleet, &open[..1]);
+    assert_eq!(labels(&fleet), ["governor"], "alone, it needs no number");
+}
+
 /// Any kind of subject goes by the same rule, one Wheelhouse has no rule for
 /// included: its state as described, and whether its provider lists it.
 #[test]

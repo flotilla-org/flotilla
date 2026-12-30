@@ -102,7 +102,7 @@ pub use descriptor::{
 };
 pub use edge::{
     AppendTo, ColumnOf, Edge, EdgeAppend, EdgeCollection, EdgeError, EdgeHeader, EdgeParts, EdgeRow, EdgeSet, FieldOf, HistoryOf,
-    LabelCheck, RecordsOf, RowPath, StateOf,
+    LabelCheck, MapOf, RecordsOf, RowPath, StateOf,
 };
 pub use event::{
     decode_arguments, whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange, Step,
@@ -130,7 +130,7 @@ pub use text::Text;
 pub use time::{CreatedAt, Timestamp};
 pub use token::{Token, Tokens};
 pub use traits::{
-    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, StateData, SUPPORTED_ATTRIBUTES,
+    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, MayLack, StateData, SUPPORTED_ATTRIBUTES,
 };
 pub use value::{Hash, Identity, KindCode, Row, Rows, Value};
 pub use view::{column_count, enum_columns, render_table_view, render_view, state_data, WIDE};

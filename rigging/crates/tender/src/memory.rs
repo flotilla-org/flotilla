@@ -200,12 +200,10 @@ impl MemoryTender {
                     record.expires_at = 0;
                 }
             }
-            if invalid || reading.tick != state.now {
-                state.now = state.now.max(reading.tick);
-                state.expire();
+            state.now = state.now.max(reading.tick);
+            // Most calls only find that time passed: they save nothing and tell nobody.
+            if state.expire() || invalid {
                 state.notify()?;
-            } else {
-                state.expire();
             }
         }
         Ok(state)
@@ -628,12 +626,15 @@ impl State {
     }
 
     /// Retire expired publications, and forget those withdrawn for longer
-    /// than [`WITHDRAWN_RETENTION`]. Their streams run on to close.
-    fn expire(&mut self) {
+    /// than [`WITHDRAWN_RETENTION`]. Their streams run on to close. Whether
+    /// there were any.
+    fn expire(&mut self) -> bool {
         let now = self.now;
+        let mut changed = false;
         for record in self.records.values_mut() {
-            if record.expires_at <= now {
+            if record.expires_at <= now && record.publication.availability != Availability::Withdrawn {
                 retire(record, false, now);
+                changed = true;
             }
         }
         let forgotten: Vec<_> = self
@@ -644,6 +645,7 @@ impl State {
             })
             .map(|(id, _)| id.clone())
             .collect();
+        changed |= !forgotten.is_empty();
         for id in forgotten {
             // Forgotten entirely: a caller that had bound it reads it as one
             // that never existed, as any other caller does.
@@ -654,6 +656,7 @@ impl State {
             self.lingering.extend(carried);
         }
         self.lingering.retain(|lingering| !lingering.stream.task.is_finished());
+        changed
     }
 
     fn persist(&mut self) -> Result<(), Error> {

@@ -6,6 +6,7 @@
 //! record not yet read asks for it, and the spelling runs again once it is read.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
 };
@@ -165,9 +166,9 @@ impl FramingRecords {
 
     /// The roles `project`'s own charter declares a principal holds, with that principal.
     /// Declarations stay local: an inherited role shape names no holder in a child project.
-    pub fn principal_backed(&self, project: &str) -> impl Iterator<Item = (&str, &str)> {
+    pub fn principal_backed(&self, project: &str) -> impl Iterator<Item = (&str, Cow<'_, str>)> {
         self.project(project).into_iter().flat_map(|project| {
-            project.role_definitions.iter().filter_map(|(role, definition)| Some((role.as_str(), definition.principal.as_deref()?)))
+            project.role_definitions.iter().filter_map(|(role, definition)| Some((role.as_str(), definition.holder()?)))
         })
     }
 
@@ -299,7 +300,7 @@ pub fn snapshot_work(snapshot: &WorkflowSnapshot, role: &str) -> Option<String> 
 
 impl ViewLookups for FramingRecords {
     fn principal_of(&self, project: &str, role: &str) -> Option<String> {
-        self.principal_backed(project).find(|(declared, _)| *declared == role).map(|(_, principal)| principal.to_owned())
+        self.principal_backed(project).find(|(declared, _)| *declared == role).map(|(_, principal)| principal.into_owned())
     }
     /// From the convoy's snapshot, which every engine convoy freezes at admission.
     fn vessel(&self, convoy: &str, role: &str) -> Option<String> {
