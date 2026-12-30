@@ -557,7 +557,14 @@ survive process restarts and include suspend time. Reboot changes the epoch and
 expires prior grants. On other platforms inject an equivalent boot-scoped clock,
 or use `ProcessClock` with conservative expiry of all prior grants on restart.
 Epoch mismatch or clock regression fails closed, never rebases deadlines into a
-fresh lifetime. The store remembers the sampled tick high-water mark.
+fresh lifetime.
+
+The record holds the tick of the last save, not of the last sample: a call that
+finds nothing changed but the time saves nothing. A restart therefore checks the
+clock against the last save alone. That is enough because neither clock goes back
+within an epoch: `CLOCK_BOOTTIME` does not within a boot, and `ProcessClock`
+takes a new epoch at every start. A `Clock` that could go back would have to
+change its epoch when it did.
 
 `runtime::Store` has memory and atomic file adapters. File saves sync a private
 temporary file, atomically replace the record, and sync the directory before
