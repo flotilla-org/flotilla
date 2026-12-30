@@ -9,6 +9,7 @@ All external operations pass through Commands, the process boundary used by
 contract tests. No test-only success path exists in the production gate.
 """
 import argparse
+import ctypes
 import http.client
 import json
 import os
@@ -52,6 +53,32 @@ class Interrupted(BaseException):
         self.signum = signum
 
 
+# The whole canary's time, and its cleanup's after that. A flotillad that finds a Docker engine removes, ten
+# minutes after its start, each flotilla container there that it has no record of, so none of the canary's
+# may live that long, besides being given no engine.
+DEADLINE = 300
+CLEANUP = 120
+
+
+class Budget:
+    """The one deadline that every wait, command and request of the canary keeps."""
+
+    def __init__(self):
+        self.ends = None
+
+    def start(self, seconds):
+        self.ends = time.monotonic() + seconds
+
+    def left(self, seconds):
+        """`seconds`, or what is left of the budget where that is less."""
+        return seconds if self.ends is None else min(seconds, max(0.1, self.ends - time.monotonic()))
+
+
+BUDGET = Budget()
+LIBC = ctypes.CDLL(None)
+PR_SET_PDEATHSIG = 1
+
+
 class UnixHTTPConnection(http.client.HTTPConnection):
     """HTTP to a Unix socket: flotillad's, drydockd's or a Docker engine's."""
     def __init__(self, path, timeout):
@@ -83,7 +110,7 @@ class Commands:
         self.log.flush()
         try:
             result = subprocess.run(args, cwd=cwd, env=self.environment, text=True,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=BUDGET.left(30))
         except subprocess.TimeoutExpired as error:
             raise CanaryFailure(f"command timed out: {' '.join(map(str, args))}") from error
         if result.returncode:
@@ -98,7 +125,7 @@ class Commands:
         this reads once."""
         self.log.write(json.dumps(['GET', str(daemon_socket), table]) + '\n')
         self.log.flush()
-        connection = UnixHTTPConnection(str(daemon_socket), timeout=30)
+        connection = UnixHTTPConnection(str(daemon_socket), timeout=BUDGET.left(30))
         try:
             connection.request('GET', f'/tables/{quote(table)}/rows?limit=10000',
                                headers={'Accept': 'application/x-ndjson', 'Connection': 'close'})
@@ -127,7 +154,7 @@ class Commands:
         """The JSON a Unix socket's HTTP API answers, or None for an empty answer."""
         self.log.write(json.dumps([method, str(unix_socket), path]) + '\n')
         self.log.flush()
-        connection = UnixHTTPConnection(str(unix_socket), timeout=60)
+        connection = UnixHTTPConnection(str(unix_socket), timeout=BUDGET.left(60))
         try:
             connection.request(method, path, headers={'Connection': 'close'})
             response = connection.getresponse()
@@ -143,9 +170,17 @@ class Commands:
         return json.loads(body) if body.strip() else None
 
     def start(self, args, log):
-        # Its starter holds signals back meanwhile, and a process takes that with it.
+        canary = os.getpid()
+
+        def prepare():
+            # The kernel kills it once the canary is dead, however that died.
+            LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+            if os.getppid() != canary:
+                os._exit(1)
+            # Its starter holds signals back meanwhile, and a process takes that with it.
+            signal.pthread_sigmask(signal.SIG_SETMASK, [])
         return subprocess.Popen(args, cwd='/', env=self.environment, stdout=log, stderr=log, start_new_session=True,
-                                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, []))
+                                preexec_fn=prepare)
 
     def reap_host_cleat(self, root, binary):
         # Host discovery can start an empty Cleat daemon even though the crew
@@ -183,6 +218,41 @@ class Commands:
                 raise CanaryFailure(f'host Cleat daemon could not be reaped: {error}') from error
             finally:
                 os.close(descriptor)
+
+
+def kill_processes_of(root):
+    """Kill whatever runs with the private HOME of the canary at `root`, which it gives all it starts and
+    nothing else has. Some of it leaves its parent's session and outlives it, as a Cleat daemon does."""
+    home = f'HOME={root}/home'.encode()
+    given_up = time.monotonic() + 10
+    while time.monotonic() < given_up:
+        found = False
+        for process in Path('/proc').glob('[0-9]*'):
+            try:
+                descriptor = os.pidfd_open(int(process.name))
+            except OSError:
+                continue
+            try:
+                # Read once the descriptor holds the process, so its number cannot have passed to another.
+                if home in (process / 'environ').read_bytes().split(b'\0'):
+                    signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                    found = True
+            except OSError:
+                pass  # It ended, or is another account's.
+            finally:
+                os.close(descriptor)
+        if not found:
+            return
+        time.sleep(0.05)
+
+
+def keep(root):
+    """The keeper: ends the canary's processes once the canary is gone, SIGKILL included, or its time is up.
+    The canary holds the other end of this process's stdin, which the kernel closes with it."""
+    for signum in STOPS:
+        signal.signal(signum, signal.SIG_IGN)
+    select.select([sys.stdin], [], [], DEADLINE + CLEANUP)
+    kill_processes_of(root)
 
 
 def names(column, name):
@@ -496,7 +566,7 @@ class Canary:
         return self.commands.rows(self.socket, table)
 
     def wait(self, assertion, probe):
-        deadline = time.monotonic() + self.timeout
+        deadline = time.monotonic() + BUDGET.left(self.timeout)
         last = 'no evidence'
         while time.monotonic() < deadline:
             if ended := self.ended():
@@ -522,15 +592,23 @@ class Canary:
         return {entry.get('name') for entry in self.rows(f'{table}.log')
                 if entry.get('to') == state and entry.get('name') in names}
 
-    def realised(self, table, held):
-        """The one live row of `table` that `held` selects, once its log shows it Realised.
-
-        A launch that ends is not restarted in place: its replacement is a new record, so
-        ended rows beside the live one are earlier attempts. One that gave up is final."""
+    def unfailed(self, table, held):
+        """The rows of `table` that `held` selects. One that gave up or failed is final: only a lost one is
+        replaced."""
         rows = [row for row in self.rows(table) if held(row)]
         for row in rows:
             if row.get('state') == 'GaveUp':
                 raise Refused(f'{table} {row["resource.name"]} gave up: {row.get("cause_detail")}')
+            if row.get('ending') == 'Failed':
+                raise Refused(f'{table} {row["resource.name"]} failed: {row.get("ending_reason")}')
+        return rows
+
+    def realised(self, table, held):
+        """The one live row of `table` that `held` selects, once its log shows it Realised.
+
+        A launch that ends is not restarted in place: its replacement is a new record, so
+        ended rows beside the live one are earlier attempts."""
+        rows = self.unfailed(table, held)
         live = [row for row in rows if row.get('state') in ('Requested', 'Realised')]
         if len(live) > 1:
             raise Refused(f'expected one {table}, found {sorted(row["resource.name"] for row in live)}')
@@ -576,6 +654,7 @@ class Canary:
             (self.root / directory).mkdir(parents=True)
         # drydockd refuses a socket directory another account can enter.
         self.drydock.parent.mkdir(parents=True, mode=0o700)
+        self.hide_docker()
         port = self.serve_repository()
         # drydockd starts first and names this host by its id, so the id is made here, where flotillad
         # keeps the one of the machine its daemon.toml names.
@@ -597,6 +676,15 @@ class Canary:
         self.wait("the candidate's drydockd reaches the Docker engine", self.provider_ready)
         self.admit_convoy()
 
+    def hide_docker(self):
+        """Give the canary's flotillad no Docker engine. It would take every flotilla container there that it
+        has no record of, as the live crews' are, for an orphan, and remove it. It finds an engine by the
+        `docker` on its PATH, where this one comes first; its drydockd reaches the engine by its socket."""
+        (self.root / 'bin').mkdir()
+        docker = self.root / 'bin/docker'
+        docker.write_text('#!/bin/sh\necho "the fleet canary has no Docker engine of its own" >&2\nexit 127\n')
+        docker.chmod(0o755)
+
     def start_drydockd(self):
         """The candidate's drydockd on a configuration of its own, whose one instance is the host's crew
         provider under the canary's name."""
@@ -613,7 +701,12 @@ class Canary:
             self.drydock, 'GET', '/v1/hello') is not None)
 
     def provider_ready(self):
-        for row in self.rows('host_observation_providers'):
+        rows = self.rows('host_observation_providers')
+        for row in rows:
+            if row.get('class') == 'Container':
+                raise Refused(f'the probe daemon found a container engine of its own, {row["key"]}, whose other '
+                              'containers it would remove')
+        for row in rows:
             if row['key'] == self.instance:
                 if row['readiness'] == 'Ready':
                     return True
@@ -695,7 +788,7 @@ class Canary:
         session = self.wait('terminal session Realised (Cleat accepted launch environment)',
                             lambda: self.realised('terminal_session', names('holder', vessel)))
         # The crew's report, and the message that lets it go, both pass through its vessel's agent.
-        report = self.wait('the crew reports through flotilla', lambda: self.report(launch))
+        report = self.wait('the crew reports through flotilla', lambda: self.report(launch, vessel))
         verify_baseline(report)
         why = self.clones() if report['checkout'] == 'clone' else None
         print(f"fleet-install: canary: the crew runs in a vessel on a {report['checkout']}" + (f': {why}' if why else ''),
@@ -759,8 +852,9 @@ class Canary:
         return [container['Id'] for container in self.commands.request(
             self.provider.engine, 'GET', f'/containers/json?all=1&filters={filters}')]
 
-    def report(self, launch):
+    def report(self, launch, vessel):
         """What the probe's crew stored as its report, once it has."""
+        self.unfailed('terminal_session', names('holder', vessel))
         stored = [row['resource.name'] for row in self.rows('artifact') if row.get('subject') == REPORT_SUBJECT
                   and row.get('artifact_kind') == 'test-report' and names('convoy', launch)(row)]
         if not stored:
@@ -791,14 +885,14 @@ class Canary:
         process = self.processes.pop(name, None)
         if process is None:
             return
-        for signum, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, None)):
+        for signum, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 10)):
             # The second signal ends what outlived its parent, too.
             try:
                 os.killpg(process.pid, signum)
             except ProcessLookupError:
                 pass
             try:
-                process.wait(timeout=seconds)
+                process.wait(timeout=BUDGET.left(seconds))
             except subprocess.TimeoutExpired:
                 pass
 
@@ -857,7 +951,9 @@ def isolated_environment(release, root):
     # The account's Tender is found by uid (/run/user/<uid>/tender), not HOME. TENDER_ROOT points the
     # probe at a directory where no Tender runs, so it never publishes its front door on the
     # account's Tender nor follows, or routes to, a fleet home through it.
-    environment = {'HOME': str(root / 'home'), 'PATH': f'{release}/bin:/usr/local/bin:/usr/bin:/bin',
+    environment = {'HOME': str(root / 'home'), 'PATH': f'{root}/bin:{release}/bin:/usr/local/bin:/usr/bin:/bin',
+                   # Should anything run another `docker` than the canary's, that has no engine either.
+                   'DOCKER_HOST': f'unix://{root}/no-docker.sock',
                    'CLEAT_RUNTIME_DIR': str(root / 'cleat'), 'TENDER_ROOT': str(root / 'tender'),
                    'FLOTILLA_FLEET_CANARY': '1',
                    'FLOTILLA_SKILLS_DIR': str(release / 'share/flotilla/skills'),
@@ -866,6 +962,10 @@ def isolated_environment(release, root):
     environment['DRYDOCK_HOST_BIN'] = f'{release}/bin/drydock-host'
     environment['DRYDOCK_AGENT_BIN_LINUX_AMD64'] = f'{release}/share/flotilla/guest-tools/linux-amd64/bin/drydock-agent'
     return environment
+
+
+# The keeper runs this file by its path, as nothing else about it may matter to the canary's arguments.
+KEEPER = 'import runpy, sys; from pathlib import Path; runpy.run_path(sys.argv[1])["keep"](Path(sys.argv[2]))'
 
 
 def main(argv=None):
@@ -877,6 +977,8 @@ def main(argv=None):
     root = Path(tempfile.mkdtemp(prefix='fleet-canary.', dir='/tmp'))
     root.chmod(0o700)
     environment = isolated_environment(args.release, root)
+    keeper = subprocess.Popen([sys.executable, '-c', KEEPER, str(Path(__file__).resolve()), str(root)],
+                              stdin=subprocess.PIPE, cwd='/', start_new_session=True)
 
     def interrupt(signum, _frame):
         # The first signal stops the canary; no other may cut its cleanup short.
@@ -885,10 +987,14 @@ def main(argv=None):
         raise Interrupted(signum)
     before = {signum: signal.signal(signum, interrupt) for signum in STOPS}
     result, clean = 1, False
+    BUDGET.start(DEADLINE)
     try:
         with (root / 'commands.log').open('w') as log:
             result, clean = probe(args, root, Commands(environment, log), log)
     finally:
+        keeper.stdin.close()
+        keeper.wait()
+        BUDGET.ends = None
         for signum, handler in before.items():
             signal.signal(signum, handler)
     if result == 1 or not clean:
@@ -922,6 +1028,7 @@ def probe(args, root, commands, log):
         # Nor may one that comes once the probe has its result.
         for signum in STOPS:
             signal.signal(signum, lambda *_: None)
+        BUDGET.start(CLEANUP)
         for what, remove in (('', canary.stop),
                              (' Cleat', lambda: commands.reap_host_cleat(root, args.release / 'bin/cleat'))):
             try:

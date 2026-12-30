@@ -733,6 +733,18 @@ publishes its front door, follows a fleet home or routes a command to one. Its
 `daemon.toml` names its host `fleet-canary`, never the machine's name, which a fleet
 host already has.
 
+**No Docker of its own.** The canary's `flotillad` must find no Docker engine: a
+daemon removes, after ten minutes, every flotilla container on its engine that it
+has no record of, and to the canary's those are the live crews'. It finds an engine
+by the `docker` on its PATH, so one that only refuses comes first there, and
+`DOCKER_HOST` names a socket that does not exist, whatever the host's own
+environment, contexts and default socket. The canary fails if its daemon advertises
+a container engine all the same. Its `drydockd` reaches the engine by the socket
+in its instance's settings.
+
+**Time.** The canary has five minutes in all, and two more to clean up, which begins
+by stopping its `flotillad`. No step waits longer than `--timeout` (180 seconds).
+
 **The repository.** The crew's scratch repository needs no forge. `git daemon`
 serves it on a loopback port while the canary runs. A vessel that cannot mount the
 host's worktree, as on a rootless engine, clones it through drydock, at the lab
@@ -774,13 +786,22 @@ directory and exits with 128 and the signal's number, even where something could
 be removed: it says what, and keeps the scratch directory. That is no result, so the
 follower does not record it and probes the generation again. Something can stay only
 after a SIGKILL or a crash of the machine, or when the engine was still creating a
-container as everything stopped. List every canary's containers, and once no
-canary is running remove one by its ID:
+container as everything stopped. After a SIGKILL that is its containers, its scratch
+directory and `flotillad`'s short name in `/tmp`, never a process: the kernel kills
+both daemons with the canary, and a small process beside it, the keeper, then kills
+whatever else has the canary's private `HOME`. List every canary's containers:
 
 ```sh
 docker -H unix://<engine socket> ps -a --filter label=drydock.provider \
   --format '{{.ID}} {{.Label "drydock.provider"}}' | grep ' fleet-canary-'
 ```
+
+Once no canary is running (`pgrep -af '[f]leet-canary'` prints nothing), remove each
+by its ID, with `docker -H unix://<engine socket> rm -f -v <ID>`. Another crew's
+container has another label and is not listed.
+
+**What a pass does not cover.** The crew is a script, so no harness, login or model
+is tried, and nothing starts `flotilla-mcp`.
 
 **A failure** names the step and the reason, for example `the candidate's drydockd
 answers: the candidate's drydockd exited (1): …` or `vessel Realised: … its
@@ -826,8 +847,9 @@ covers the probe's lifecycle scenarios through injected process and socket seams
 also runs the whole canary with the programs Buck builds
 (`scripts/test-fleet-canary-real.py`): drydock's `local` module makes the vessel, a
 directory in place of a container, and a stand-in answers for the Docker engine. It
-passes with an image of the lab's registry and with another's, fails on a vessel agent
-that does not start, and is stopped with a crew running. It chooses the crew image from the tables of a daemon running a dummy fleet
+passes with an image of the lab's registry and with another's, never calls the
+host's `docker`, fails on a vessel agent or a crew that does not start, and is stopped
+and killed with a crew running. It chooses the crew image from the tables of a daemon running a dummy fleet
 (`scripts/test-fleet-canary-tables.py`). The suite is each part in `scripts/fleet-install-tests/` as a test
 of its own (`//flotilla:fleet-install-linux` and so on), side by side, and a new
 part without being listed. `scripts/fleet-install-tests/linux.sh` runs one part

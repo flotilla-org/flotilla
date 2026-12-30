@@ -165,10 +165,10 @@ def processes_of(root):
     return found
 
 
-def ended(probe):
+def ended(probe, aliases=True):
     """Every process of the probe is gone, one just killed taking a moment to be, and every name for
     its directory elsewhere."""
-    assert not [alias for alias in Path('/tmp').glob('flt-e-*') if os.readlink(alias).startswith(str(probe))]
+    assert not aliases or not [alias for alias in Path('/tmp').glob('flt-e-*') if os.readlink(alias).startswith(str(probe))]
     deadline = time.monotonic() + 5
     while left := processes_of(probe):
         assert time.monotonic() < deadline, left
@@ -229,8 +229,33 @@ def run(root, release, engine, *, made, expect=None, image=IMAGE):
     return probe
 
 
+# Another flotilla's crews run on an engine whose `docker` is on the PATH of the canary's daemons. They
+# advertise none of it and never call it, so nothing there is listed or removed.
 def passes(root, release, engine, made):
-    probe = run(root, release, engine, made=made)
+    called = root / 'docker-calls'
+    docker = release / 'bin/docker'
+    docker.write_text(f'''#!/bin/sh
+echo "$@" >> {called}
+case $1 in
+  ps) printf '%064d\\tenv-of-a-live-crew\\n' 7 ;;
+  info) echo '{{}}' ;;
+  *) echo 'Docker version 29.0.0, build 1' ;;
+esac
+''')
+    docker.chmod(0o755)
+    advertised = []
+    ready = LocalCanary.provider_ready
+
+    def provider_ready(self):
+        advertised[:] = [(row['key'], row['class']) for row in self.rows('host_observation_providers')]
+        return ready(self)
+    try:
+        with patch.object(LocalCanary, 'provider_ready', provider_ready):
+            probe = run(root, release, engine, made=made)
+    finally:
+        docker.unlink()
+    assert not called.exists(), called.read_text()
+    assert advertised and not [row for row in advertised if 'docker' in row[0] or row[1] == 'Container'], advertised
     report = json.loads((probe / 'crew-report.json').read_text())
     # The vessel's discovery offers the canary's adapter only from its environment.
     assert report['environment']['FLOTILLA_FLEET_CANARY'] == '1', report
@@ -255,8 +280,20 @@ def names_an_agent_that_does_not_start(root, release, engine, made):
             agent.write_bytes(content)
 
 
-# A service manager stops the canary, its drydockd and its flotillad at once, with a crew running.
-def leaves_nothing_when_interrupted(root, release, engine, made):
+# A crew that ends at every launch: the canary says so, and does not wait for more.
+def names_a_terminal_that_does_not_start(root, release, engine, made):
+    agent = release / 'fleet-canary-agent.sh'
+    kept = agent.read_bytes()
+    try:
+        agent.write_text('#!/bin/sh\nexit 1\n')
+        run(root, release, engine, made=made, expect=['terminal_session', 'failed: ', 'exited with code 1 at launch', 'is not launched again'])
+    finally:
+        agent.write_bytes(kept)
+
+
+@contextlib.contextmanager
+def crew_running(root, release, engine, made):
+    """The canary as its own process, with its crew running: that process, and the canary's directory."""
     driver = '''
 import importlib.util, sys
 from pathlib import Path
@@ -282,14 +319,36 @@ with patch.object(canary, 'Canary', real.LocalCanary), patch.object(canary, 'iso
         engine.held['left-behind'] = said.strip().rpartition(' ')[2]
         assert process.stdout.readline() == 'crew running\n', process.communicate()[1]
         made += named(probe)
+        yield process, probe
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.communicate()
+
+
+# Nothing of a canary killed outright runs on: neither its daemons nor what they started. Its container
+# stays on the engine, under its label.
+def leaves_no_process_when_killed(root, release, engine, made):
+    with crew_running(root, release, engine, made) as (process, probe):
+        process.kill()
+        process.wait()
+        # What runs in the vessel is its container's to end, and stays with it.
+        subprocess.run(['pkill', '-KILL', '-f', f'^{root}/vessels/'], check=False)
+        ended(probe, aliases=False)
+    assert engine.held.pop('left-behind').startswith(f'{canary.OWNER_LABEL}=fleet-canary-'), engine.held
+    for alias in Path('/tmp').glob('flt-e-*'):
+        if os.readlink(alias).startswith(str(probe)):
+            alias.unlink()
+    shutil.rmtree(probe)
+
+
+# A service manager stops the canary, its drydockd and its flotillad at once, with a crew running.
+def leaves_nothing_when_interrupted(root, release, engine, made):
+    with crew_running(root, release, engine, made) as (process, probe):
         for name in ('drydockd', 'flotillad'):
             subprocess.run(['pkill', '-TERM', '-f', f'{release}/bin/{name} .*{probe}'], check=True)
         process.send_signal(signal.SIGTERM)
         _, stderr = process.communicate(timeout=60)
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.wait()
     assert process.returncode == 128 + signal.SIGTERM, (process.returncode, stderr)
     assert 'canary stopped by SIGTERM' in stderr, stderr
     assert engine.held == {'fleet-crew': f'{canary.OWNER_LABEL}=b3-docker'}, engine.held
@@ -310,7 +369,8 @@ def main():
         engine = Engine(root / 'engine.sock')
         try:
             with patch.dict(os.environ, {'HOME': str(home)}):
-                for scenario in (passes, passes_without_the_labs_registry, names_an_agent_that_does_not_start, leaves_nothing_when_interrupted):
+                for scenario in (passes, passes_without_the_labs_registry, names_an_agent_that_does_not_start,
+                                 names_a_terminal_that_does_not_start, leaves_no_process_when_killed, leaves_nothing_when_interrupted):
                     started = time.monotonic()
                     scenario(root, release, engine, made)
                     print(f'{scenario.__name__}: {time.monotonic() - started:.1f}s', flush=True)

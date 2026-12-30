@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """Lifecycle scenarios at the canary's process and socket boundary (#2828)."""
 import contextlib
-import io
-import shutil
-from unittest.mock import patch
 import copy
 import http.server
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import select
+import shutil
+import signal
+import socket
+import socketserver
 import subprocess
 import tempfile
-import time
-import signal
-import socketserver
 import threading
+import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import unquote
 
 spec = importlib.util.spec_from_file_location('fleet_canary', Path(__file__).with_name('fleet-canary.py'))
@@ -75,6 +77,7 @@ class Processes:
         # Containers the engine is already removing, and those it refuses to.
         self.removing, self.refused = [], []
         self.others = []
+        self.seen_running = False
 
     def containers(self):
         """The engine's containers by the instance that made them: a fleet crew's, and the probe's until
@@ -192,18 +195,24 @@ class Processes:
         if failure == 'terminal':
             session = ({'resource.name': self.SESSION, 'state': 'GaveUp', 'holder': 'vessel:' + self.VESSEL,
                         'cause_detail': 'cleat refused the launch'}, [])
+        lost = {'resource.name': 'terminal-lost', 'state': 'Gone', 'ending': 'Lost', 'holder': 'vessel:' + self.VESSEL}
+        sessions = [(lost, ['Realised', 'Gone']), session]
+        # A crew's terminal that ends at every launch: before one is seen running, or after.
+        if failure == 'terminal-ends' or (failure == 'terminal-ends-later' and self.seen_running):
+            sessions = [(lost, ['Realised', 'Gone']), ({**session[0], 'state': 'Gone', 'ending': 'Failed', 'ending_reason':
+                        'fleet-canary exited with code 1 at launch; its last output: version GLIBC_2.39 not found'}, ['Realised', 'Gone'])]
         vessel = {'resource.name': self.VESSEL, 'state': 'GaveUp', 'convoy': self.LAUNCH,
                   'cause_detail': 'adoption failed: the environment is stopped'}
         environment = {'resource.name': self.ENVIRONMENT, 'state': 'Requested', 'holder': 'vessel:' + self.VESSEL,
                        'last_failure_cause_detail': 'bootstrap: its agent did not answer'}
         return {
             'convoy': [(convoy, convoy_states)],
-            'artifact': [({'resource.name': 'report-1', 'artifact_kind': 'test-report', 'subject': 'fleet-canary-report',
+            'artifact': [] if failure == 'terminal-ends-later' else [({'resource.name': 'report-1', 'artifact_kind': 'test-report', 'subject': 'fleet-canary-report',
                            'convoy': self.LAUNCH}, [])],
             'vessel': [(vessel, [])] if failure == 'agent' else [lifecycle(self.VESSEL, ('Realised', None) if failure == 'resources' else
                                  ('Gone', 'Lost') if failure == 'lost' else released, convoy=self.LAUNCH)],
             'environment': [(environment, [])] if failure == 'agent' else [lifecycle(self.ENVIRONMENT, released, holder='vessel:' + self.VESSEL)],
-            'terminal_session': [session],
+            'terminal_session': sessions,
             'checkout': [lifecycle(self.CHECKOUT, released, holder='convoy:' + self.LAUNCH)],
         }
 
@@ -218,12 +227,15 @@ class Processes:
                 [] if self.failure == 'no-provider' else
                 [{**host, 'key': self.instance, 'readiness': 'Unavailable', 'readiness_reason': 'engine refused the slice'}]
                 if self.failure == 'provider' else
+                [{**host, 'key': 'docker', 'class': 'Container', 'readiness': 'Unknown', 'readiness_reason': None}]
+                if self.failure == 'own-engine' else
                 [{**host, 'key': self.instance, 'readiness': 'Ready', 'readiness_reason': None}]),
         }
         if table in observed:
             return observed[table]
         kind, _, log = table.partition('.')
         records = self.records()[kind]
+        self.seen_running |= table == 'terminal_session.log'
         if log != 'log':
             return [row for row, _ in records]
         return [{'name': row['resource.name'], 'to': state} for row, states in records for state in states]
@@ -610,12 +622,6 @@ credential = { kind = "file", path = "/token" }
                     self.assertRaisesRegex(canary.CanaryFailure, "names 'c'.*it has \\['a', 'b'\\]"):
                 canary.crew_provider(home)
 
-    # The canary environment must ignore ambient Docker login configuration.
-    def test_no_ambient_docker_config(self):
-        with patch.dict(os.environ, {'DOCKER_CONFIG': '/ambient/docker'}):
-            self.assertNotIn('DOCKER_CONFIG', canary.isolated_environment(Path('/release'), Path('/probe')))
-            self.assertNotIn('DOCKER_HOST', canary.isolated_environment(Path('/release'), Path('/probe')))
-
     # The probe never reaches the account's Tender (#4708): it is found by uid, so the probe names a
     # private Tender root where none runs, whatever the operator's environment says.
     def test_probe_has_no_account_tender(self):
@@ -704,6 +710,7 @@ credential = { kind = "file", path = "/token" }
                                                  'engine refused the slice'),
                                     ('agent', 'vessel Realised: vessel convoy-1f-work#9 gave up: adoption failed: the environment is '
                                               'stopped; its environment first failed: bootstrap: its agent did not answer'),
+                                    ('own-engine', 'the probe daemon found a container engine of its own, docker'),
                                     ('terminal', 'cleat refused the launch'), ('skills', 'crew skills'),
                                     ('settlement', 'convoy settles'), ('abandoned', 'abandoned by test'),
                                     ('resources', 'vessel not yet released: convoy-1f-work#9 Realised'),('lost', 'ended Gone Lost'),
@@ -713,6 +720,87 @@ credential = { kind = "file", path = "/token" }
             with self.subTest(failure=failure):
                 message, _ = self.exercise(failure)
                 self.assertIn(diagnostic, message)
+
+    # A crew's terminal that ends at every launch is a failure at once, with the crew's last words,
+    # whether or not one launch was seen running; the lost launches before it are not.
+    def test_a_terminal_that_ends_is_named_without_waiting(self):
+        for failure, step in (('terminal-ends', 'terminal session Realised'), ('terminal-ends-later', 'the crew reports')):
+            with self.subTest(failure=failure):
+                message, _ = self.exercise(failure)
+                self.assertTrue(message.startswith(step), message)
+                self.assertIn('failed: fleet-canary exited with code 1 at launch; its last output: version GLIBC_2.39', message)
+                self.assertNotIn('timed out', message)
+
+    # Whatever Docker the operator's environment names, the canary's daemons find none by it: neither
+    # the CLI of the host, which comes after the canary's own, nor an engine.
+    def test_the_probe_has_no_docker(self):
+        with patch.dict(os.environ, {'DOCKER_HOST': 'unix:///run/user/1000/docker.sock', 'DOCKER_CONTEXT': 'crews',
+                                     'DOCKER_CONFIG': '/home/crews/.docker'}), tempfile.TemporaryDirectory() as directory:
+            root, release = Path(directory) / 'probe', Path(directory) / 'release'
+            (release / 'bin').mkdir(parents=True)
+            root.mkdir()
+            (release / 'bin/docker').write_text('#!/bin/sh\necho Docker version 29.0.0\n')
+            (release / 'bin/docker').chmod(0o755)
+            environment = canary.isolated_environment(release, root)
+            canary.Canary(release, root, None).hide_docker()
+            self.assertEqual({key for key in environment if key.startswith('DOCKER')}, {'DOCKER_HOST'})
+            self.assertFalse(Path(environment['DOCKER_HOST'].removeprefix('unix://')).exists())
+            found = subprocess.run(['docker', '--version'], env=environment, capture_output=True, text=True)
+            self.assertEqual((found.returncode, found.stdout), (127, ''))
+
+    # Every wait, command and request keeps the one deadline, however long its own is.
+    def test_one_deadline_covers_every_step(self):
+        self.assertLess(canary.DEADLINE + canary.CLEANUP, 480)
+        self.addCleanup(setattr, canary.BUDGET, 'ends', None)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'silent.sock'
+            with contextlib.closing(socket.socket(socket.AF_UNIX)) as silent:
+                silent.bind(str(path))
+                silent.listen()
+                commands = canary.Commands({}, io.StringIO())
+                gate = canary.Canary(Path(directory), Path(directory), commands)
+
+                def never():
+                    raise canary.CanaryFailure('not yet')
+                for step in (lambda: commands.run(['/bin/sleep', '60']), lambda: commands.rows(path, 'host'),
+                             lambda: commands.request(path, 'GET', '/v1/hello'), lambda: gate.wait('a step', never)):
+                    canary.BUDGET.start(0.2)
+                    started = time.monotonic()
+                    with self.assertRaises(canary.CanaryFailure):
+                        step()
+                    self.assertLess(time.monotonic() - started, 5)
+
+    # A daemon dies with a canary that is killed outright, with no keeper to end it.
+    def test_a_daemon_dies_with_the_canary(self):
+        script = (f'import importlib.util, time; spec = importlib.util.spec_from_file_location("c", {canary.__file__!r}); '
+                  'c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c); '
+                  'print(c.Commands({}, None).start(["/bin/sleep", "60"], None).pid, flush=True); time.sleep(60)')
+        with subprocess.Popen([os.sys.executable, '-c', script], stdout=subprocess.PIPE, text=True) as process:
+            daemon = os.pidfd_open(int(process.stdout.readline()))
+            process.kill()
+        try:
+            self.assertTrue(select.select([daemon], [], [], 10)[0])
+        finally:
+            os.close(daemon)
+
+    # The keeper ends what left its parent's session, once the canary is gone, and nothing of another HOME.
+    def test_the_keeper_ends_what_the_canary_left(self):
+        with tempfile.TemporaryDirectory() as directory:
+            left, other = [subprocess.Popen(['/bin/sleep', '60'], env={'HOME': home}, start_new_session=True)
+                           for home in (f'{directory}/home', f'{directory}/home2')]
+            try:
+                keeper = subprocess.Popen([os.sys.executable, '-c', canary.KEEPER, canary.__file__, directory], stdin=subprocess.PIPE)
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    keeper.wait(0.5)
+                self.assertIsNone(left.poll())
+                keeper.stdin.close()
+                self.assertEqual(keeper.wait(10), 0)
+                self.assertEqual(left.wait(10), -signal.SIGKILL)
+                self.assertIsNone(other.poll())
+            finally:
+                for process in (left, other):
+                    process.kill()
+                    process.wait()
 
     @contextlib.contextmanager
     def gate(self, failure, interrupt=None, **processes_have):
