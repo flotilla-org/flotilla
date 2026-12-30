@@ -14,7 +14,9 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{SessionLogs, ThreadId};
 use flotilla_connector_codex::Codex;
 use flotilla_environment::environment::{host_direct::HostVesselAgent, EntryKind, VesselAgent};
-use flotilla_session_log_shipper::{read, Follow, Followed, Generation, Listed, ListedKind, Stream, StreamKey, VesselFiles};
+use flotilla_session_log_shipper::{
+    read, spawn, ByteSource, Follow, Followed, Generation, Listed, ListedKind, Settings, Stream, StreamKey, VesselFiles,
+};
 use object_store::{memory::InMemory, ObjectStore};
 use tokio::sync::watch;
 
@@ -29,6 +31,7 @@ trait Vessel: VesselFiles + Clone + 'static {
     /// Appends `bytes` to the file at `path` under the home, or writes a new file renamed over it.
     fn write(&self, path: &str, bytes: &[u8], replace: bool);
     fn bytes(&self, path: &str) -> Vec<u8>;
+    fn remove(&self, path: &str);
 }
 
 struct File {
@@ -78,6 +81,10 @@ impl Vessel for Fake {
 
     fn bytes(&self, path: &str) -> Vec<u8> {
         self.tree.lock().unwrap().files[&self.home().join(path)].bytes.clone()
+    }
+
+    fn remove(&self, path: &str) {
+        self.tree.lock().unwrap().files.remove(&self.home().join(path));
     }
 }
 
@@ -165,6 +172,10 @@ impl Vessel for HostDirect {
     fn bytes(&self, path: &str) -> Vec<u8> {
         std::fs::read(self.home().join(path)).unwrap()
     }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.home().join(path)).unwrap();
+    }
 }
 
 #[async_trait]
@@ -197,15 +208,18 @@ impl VesselFiles for HostDirect {
     }
 }
 
-/// A vessel's files, with each follow its agent was asked for: the file, from where.
+/// A vessel's files, with each follow its agent was asked for: the file, from where, and each
+/// directory it listed.
 struct Recorded<V> {
     vessel: V,
+    lists: Mutex<Vec<PathBuf>>,
     follows: Mutex<Vec<(PathBuf, u64)>>,
 }
 
 #[async_trait]
 impl<V: Vessel> VesselFiles for Recorded<V> {
     async fn list(&self, path: &Path) -> io::Result<Option<Vec<Listed>>> {
+        self.lists.lock().unwrap().push(path.to_path_buf());
         self.vessel.list(path).await
     }
 
@@ -221,7 +235,7 @@ impl<V: Vessel> VesselFiles for Recorded<V> {
 }
 
 fn recorded<V: Vessel>(vessel: &V) -> Arc<Recorded<V>> {
-    Arc::new(Recorded { vessel: vessel.clone(), follows: Mutex::default() })
+    Arc::new(Recorded { vessel: vessel.clone(), lists: Mutex::default(), follows: Mutex::default() })
 }
 
 /// Runs each scenario against each vessel.
@@ -242,10 +256,19 @@ macro_rules! scenarios {
     };
 }
 
-scenarios!(a_rollout_is_followed_as_it_grows_and_again_from_where_the_store_ends, a_revert_and_a_replacement_each_start_a_generation);
+scenarios!(
+    a_rollout_is_followed_as_it_grows_and_again_from_where_the_store_ends,
+    a_revert_and_a_replacement_each_start_a_generation,
+    a_found_rollout_is_not_searched_for_until_the_thread_may_have_moved,
+);
 
 fn rollout(stamp: &str, suffix: &str) -> String {
     format!("sessions/2026/12/03/rollout-2026-12-03T{stamp}-{THREAD}{suffix}.jsonl")
+}
+
+/// The rollout a revert on the next day starts.
+fn next_day() -> String {
+    format!("sessions/2026/12/04/rollout-2026-12-04T00-01-00-{THREAD}_1.jsonl")
 }
 
 fn source<V: Vessel>(vessel: &V, files: Arc<Recorded<V>>) -> Follow {
@@ -322,4 +345,70 @@ async fn a_revert_and_a_replacement_each_start_a_generation(vessel: impl Vessel)
     assert!(shipped[1].closed);
     assert_eq!((shipped[2].file.as_str(), shipped[2].start, shipped[2].closed), (reverted.as_str(), 0, false));
     assert_eq!(shipped[2].bytes, vessel.bytes(&reverted));
+}
+
+// Behaviour: once found, a rollout is looked at where it is: its directory is listed and no
+// other, which tells its length and a rollout a revert wrote beside it. A revert of another day is
+// found once the session acts, and a rollout that is gone is searched for at that look.
+async fn a_found_rollout_is_not_searched_for_until_the_thread_may_have_moved(vessel: impl Vessel) {
+    let files = recorded(&vessel);
+    let follow = source(&vessel, Arc::clone(&files));
+    let look = || async {
+        files.lists.lock().unwrap().clear();
+        let file = follow.transcript().await.unwrap().map(|file| (file.path, file.len));
+        (file, files.lists.lock().unwrap().clone())
+    };
+    let [first, beside, moved] = [rollout("11-47-05", ""), rollout("11-50-00", "_1"), next_day()];
+    let day = vessel.home().join("sessions/2026/12/03");
+    let whole_tree = 5;
+
+    vessel.write(&format!("sessions/2026/12/03/rollout-2026-12-03T11-48-00-{OTHER}.jsonl"), b"{}\n", false);
+    for _ in 0..2 {
+        let (file, listed) = look().await;
+        assert_eq!((file, listed.len()), (None, whole_tree), "searched for while there is none");
+    }
+    vessel.write(&first, b"{}\n", false);
+    assert_eq!(look().await.0, Some((first.clone(), 3)));
+    vessel.write(&first, b"{}\n", false);
+    assert_eq!(look().await, (Some((first, 6)), vec![day.clone()]), "its length now");
+    vessel.write(&beside, b"{}\n", false);
+    assert_eq!(look().await, (Some((beside.clone(), 3)), vec![day.clone()]), "a revert of the same day");
+
+    vessel.write(&moved, b"{}\n", false);
+    assert_eq!(look().await, (Some((beside.clone(), 3)), vec![day]));
+    follow.acted();
+    let (file, listed) = look().await;
+    assert_eq!((file, listed.len()), (Some((moved.clone(), 3)), whole_tree + 1), "a revert of another day");
+    assert_eq!(look().await.1.len(), 1);
+    vessel.remove(&moved);
+    assert_eq!(look().await.0, Some((beside, 3)), "one that is gone");
+}
+
+// Behaviour: a shipped rollout is polled where it is; when its session acts after a revert on
+// another day, the next poll ships the new rollout.
+#[tokio::test(start_paused = true)]
+async fn a_thread_moved_to_another_day_is_shipped_from_there_once_its_session_acts() {
+    let vessel = Fake::new();
+    let files = recorded(&vessel);
+    let store = Arc::new(InMemory::new());
+    let first = rollout("11-47-05", "");
+    vessel.write(&first, b"{\"n\":1}\n", false);
+    let stream = Stream::open(store.clone(), key(), "agent-session", 1).await.unwrap();
+    // Any finished line is shipped at the poll that finds it.
+    let shipping = spawn(stream, Arc::new(source(&vessel, Arc::clone(&files))), Settings { chunk_bytes: 1, ..Settings::default() });
+    let mut progress = shipping.progress();
+    progress.wait_for(|progress| progress.bytes == 8).await.unwrap();
+
+    files.lists.lock().unwrap().clear();
+    vessel.write(&first, b"{\"n\":2}\n", false);
+    progress.wait_for(|progress| progress.bytes == 16).await.unwrap();
+    let day = vessel.home().join("sessions/2026/12/03");
+    assert!(files.lists.lock().unwrap().iter().all(|listed| *listed == day), "a poll searched");
+
+    vessel.write(&next_day(), b"{\"n\":3}\n", false);
+    shipping.acted();
+    progress.wait_for(|progress| progress.generation == Some(1) && progress.bytes == 8).await.unwrap();
+    let shipped = stored(&store).await;
+    assert_eq!(shipped.iter().map(|part| part.file.clone()).collect::<Vec<_>>(), [first, next_day()]);
+    assert_eq!(shipped[1].bytes, vessel.bytes(&next_day()));
 }

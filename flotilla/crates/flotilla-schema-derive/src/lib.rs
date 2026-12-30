@@ -555,7 +555,8 @@ mod tests {
     // Behaviour (#3320 ruling 1): every field of a struct gets an edge handle named by the field in
     // upper case, with the field's visibility: a `StateOf` for the state field, a `ColumnOf` for
     // another column-shaped field (its adapter encodes it; a `cbor` field's is `AsCbor`), a
-    // `HistoryOf` or `RecordsOf` for a table of records, and none for a spec collection.
+    // `HistoryOf` or `RecordsOf` for a table of records, a `MapOf` for a map, and none for another
+    // spec collection.
     // Column-shaped fields of a row are declared as its fields; a state field's `State` declares
     // its own label and data fields, and its handle knows whether the state carries data.
     #[test]
@@ -567,6 +568,7 @@ mod tests {
                 #[store(history)] pub edges: Records<Event<T>>,
                 #[store(records)] notes: Records<Note>,
                 #[store(child)] refs: Vec<Reference>,
+                #[store(child)] labels: BTreeMap<Text, Label>,
                 pub(crate) body: T,
                 r#type: u8,
                 #[store(cbor)] args: Args,
@@ -579,6 +581,7 @@ mod tests {
             "Args : :: flotilla_schema :: Cbor",
             "pub const EDGES : :: flotilla_schema :: HistoryOf < Self , Event < T > > = :: flotilla_schema :: HistoryOf :: new (\"edges\")",
             "const NOTES : :: flotilla_schema :: RecordsOf < Self , Note >",
+            "const LABELS : :: flotilla_schema :: MapOf < Self , Text , Label >",
             "pub (crate) const BODY : :: flotilla_schema :: ColumnOf < Self , T >",
             "const TYPE : :: flotilla_schema :: ColumnOf < Self , u8 >",
             "< Phase as :: flotilla_schema :: StateData > :: DATA",

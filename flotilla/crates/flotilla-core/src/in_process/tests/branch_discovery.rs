@@ -183,10 +183,7 @@ async fn branch_lookup_for_validation_does_not_reuse_cached_absence() {
         let provider = Arc::new(FakeChangeRequest::new());
         let observed = Arc::new(flotilla_observation::forge_observation::ObservedChangeRequestTracker {
             inner: provider.clone(),
-            reads: flotilla_observation::forge_observation::ForgeReads::new(
-                crate::in_process::source_ownership(&fixture.daemon.resource_reads(), fixture.daemon.node_id()),
-                "flotilla".into(),
-            ),
+            reads: flotilla_observation::forge_observation::ForgeReads::new(fixture.daemon.forge_ownership(), "flotilla".into()),
             source: flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "team/repo0".into() },
         });
         fixture.daemon.admission.repository_change_requests().write().await.get_mut(&fixture.keys[0]).expect("provider").provider =

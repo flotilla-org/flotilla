@@ -1381,6 +1381,11 @@ impl Write<'_> {
         })
     }
 
+    /// Whether another resource's row refers to `identity`, so that its expunge is refused.
+    pub fn is_referenced(&self, identity: &Identity) -> bool {
+        self.draft.state.is_referenced(identity)
+    }
+
     /// Forgets a deleted resource: its identity goes now, and its earlier entries once no kept
     /// snapshot needs them. The expunge entry stays, and says it was archived.
     pub fn expunge<'c, K: Kind>(&mut self, id: ResourceId, change: impl Into<InChange<'c>>) -> Result<u64, StoreError> {

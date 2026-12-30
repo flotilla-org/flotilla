@@ -102,7 +102,7 @@ pub use descriptor::{
 };
 pub use edge::{
     AppendTo, ColumnOf, Edge, EdgeAppend, EdgeCollection, EdgeError, EdgeHeader, EdgeParts, EdgeRow, EdgeSet, FieldOf, HistoryOf,
-    LabelCheck, RecordsOf, RowPath, StateOf,
+    LabelCheck, MapOf, RecordsOf, RowPath, StateOf,
 };
 pub use event::{
     decode_arguments, whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange, Step,

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use flotilla_engine_store::archive::{bundle_key, ArchiveError, ArchiveKinds, Archiver, Bundle, Due, Prepared, Stage, BUNDLE_MEDIA_TYPE};
 use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_resources::{Clock, ConditionValue, HostCondition};
-use flotilla_schema::{Identity, KindRegistry, Timestamp};
+use flotilla_schema::{reads::carry, Identity, KindRegistry, Timestamp};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -257,11 +257,11 @@ impl ArchiveShipper {
         op: impl FnOnce(&mut Archiver, &mut Store) -> Result<T, ArchiveError> + Send + 'static,
     ) -> Result<T, String> {
         let (archiver, store) = (Arc::clone(&self.archiver), Arc::clone(&self.store));
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(carry(move || {
             let mut archiver = archiver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut store = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             op(&mut archiver, &mut store)
-        })
+        }))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
