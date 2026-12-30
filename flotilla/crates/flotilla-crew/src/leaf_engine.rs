@@ -506,6 +506,17 @@ impl LeafSubscriptionTable {
         self.inner.rows.lock().await.values().cloned().collect()
     }
 
+    /// Those of [`Self::rows`] whose watcher is one of `convoys` in `namespace`.
+    pub(crate) async fn rows_of(&self, namespace: &str, convoys: &HashSet<String>) -> Vec<LeafSubscriptionRow> {
+        let rows = self.inner.rows.lock().await;
+        let watched = rows.values().filter(|row| {
+            row.namespace == namespace
+                && matches!(&row.watcher, LeafWatcher::ReconcilerWake { convoy } | LeafWatcher::TurnDelivery { convoy, .. }
+                    if convoys.contains(convoy))
+        });
+        watched.cloned().collect()
+    }
+
     pub async fn diagnostics(&self) -> Vec<(LeafSubscriptionRow, Vec<LeafFiringRecord>)> {
         let mut rows = self.rows().await;
         rows.sort_by_key(|row| row.created_at);

@@ -24,12 +24,29 @@ fn standing_generations<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -
     standing
 }
 
-/// Receiver evidence frozen for one batch. Shared view generations avoid
+/// Where a batch's sessions come from.
+enum Sessions {
+    /// Read with the batch.
+    Given(Arc<Vec<CrewSession>>),
+    /// Read when an address is resolved, of the one convoy it names.
+    Read(Arc<dyn LifecycleReads>),
+}
+
+impl std::fmt::Debug for Sessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Given(sessions) => sessions.fmt(f),
+            Self::Read(_) => f.write_str("read as they are resolved"),
+        }
+    }
+}
+
+/// Receiver evidence for one batch. Shared view generations avoid
 /// retaining a fresh inventory copy for each batch.
 #[derive(Debug)]
 pub struct MessageReceiverSnapshot {
     convoys: SharedConvoys,
-    sessions: Arc<Vec<CrewSession>>,
+    sessions: Sessions,
     /// Each standing role's current generations in this batch, by project and role: the newest
     /// live convoy of each ensure holding it. More than one is an ambiguous holder.
     standing: BTreeMap<(String, String), Vec<String>>,
@@ -104,6 +121,16 @@ impl MessageReceiverSnapshot {
 
     /// Freeze a receiver batch using the caller's immutable watch generations.
     pub fn from_shared_observations(convoys: SharedConvoys, sessions: Arc<Vec<CrewSession>>) -> Self {
+        Self::of(convoys, Sessions::Given(sessions))
+    }
+
+    /// The receivers in `convoys`, for a batch that resolves few of them: the sessions of a
+    /// convoy an address names are read from `reads` as it is resolved, and no other's are.
+    pub fn resolving(convoys: SharedConvoys, reads: Arc<dyn LifecycleReads>) -> Self {
+        Self::of(convoys, Sessions::Read(reads))
+    }
+
+    fn of(convoys: SharedConvoys, sessions: Sessions) -> Self {
         let standing = standing_generations(convoys.iter().map(Arc::as_ref));
         Self { convoys, sessions, standing }
     }
@@ -125,9 +152,13 @@ impl MessageReceiverSnapshot {
     pub(crate) fn convoys(&self) -> &[Arc<ConvoyRead>] {
         &self.convoys
     }
-    /// The sessions of this batch, at every home.
-    pub fn sessions(&self) -> &[CrewSession] {
-        &self.sessions
+
+    /// The sessions of this batch in convoy `convoy`, at every home.
+    fn sessions_of(&self, convoy: &str) -> Result<Vec<CrewSession>, ResourceError> {
+        match &self.sessions {
+            Sessions::Given(sessions) => Ok(sessions.iter().filter(|session| session.convoy() == Some(convoy)).cloned().collect()),
+            Sessions::Read(reads) => crew_sessions::of_convoy(reads.as_ref(), convoy).map_err(ResourceError::other),
+        }
     }
 
     pub fn resolve(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
@@ -174,8 +205,8 @@ impl MessageReceiverSnapshot {
             return Err(ResourceError::invalid("role address has multiple current convoy holders"));
         }
         let mut holders = self
-            .sessions
-            .iter()
+            .sessions_of(convoy.name())?
+            .into_iter()
             .filter(|session| {
                 session.convoy() == Some(convoy.name())
                 // Four-part addresses constrain both vessel and role. A project role
@@ -190,11 +221,11 @@ impl MessageReceiverSnapshot {
         // vessel launch's session does, as the vessel's single session did before
         // launches, so a refusal can still name why it ended.
         if holders.len() > 1 {
-            let ended = |session: &&CrewSession| session.launch().reading().ended();
+            let ended = |session: &CrewSession| session.launch().reading().ended();
             if holders.iter().any(|holder| !ended(holder)) {
                 holders.retain(|holder| !ended(holder));
             } else {
-                let launch = |session: &&CrewSession| session.holder().map(|vessel| vessel.launch_number());
+                let launch = |session: &CrewSession| session.holder().map(|vessel| vessel.launch_number());
                 if let Some(newest) = holders.iter().map(launch).max().flatten() {
                     holders.retain(|holder| launch(holder) == Some(newest));
                 }
@@ -204,7 +235,7 @@ impl MessageReceiverSnapshot {
         // deduplicates that pair. Multiple independent holders are not a guess.
         match holders.len() {
             0 => Ok(None),
-            1 => Ok(holders.pop().cloned()),
+            1 => Ok(holders.pop()),
             _ => Err(ResourceError::invalid(format!("role address `{address}` has multiple current holders"))),
         }
     }

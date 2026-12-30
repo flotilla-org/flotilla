@@ -22,7 +22,7 @@ async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
     let agent = "stall_rate = 1.0\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
     let fleet = TestDaemon::builder().agent(agent).resync(RESYNC).start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a stalled crew", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     let turns = fleet.counts().turns_received;
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");
     let inbox = flotilla_resources::convoy::engine::seat_address(&project, &name, "coder").expect("the coder's seat");
@@ -80,7 +80,7 @@ pub(crate) fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
 /// Dispatches a coder that stalls at once, and waits for the stall: its convoy's name.
 async fn stalled_coder(fleet: &TestDaemon) -> String {
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a stalled crew", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     name
 }
 

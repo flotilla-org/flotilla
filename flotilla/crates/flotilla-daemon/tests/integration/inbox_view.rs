@@ -17,7 +17,7 @@ use flotilla_resources::CrewWorkPhase;
 use serde_json::{json, Value};
 
 use crate::person_push::get_page;
-use crate::stalls_to_people::{earlier_builds_message, end, fleet, resume, start, worker_in, End};
+use crate::stalls_to_people::{a_day_unheld, earlier_builds_message, end, fleet, resume, start, worker_in, End};
 
 /// The person's inbox.
 const MINE: &str = r#"to == "operator""#;
@@ -195,7 +195,7 @@ async fn each_waiting_line_says_what_its_problem_is() {
     let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
     let seat = |role: &str| flotilla_resources::convoy::engine::seat_address(&project, &convoy, role).expect("the seat").to_string();
     send(&fleet, "unread", ("fleet:lab/role:standing", &seat("coder")), "Read the second part.\nThen stop.", "nothing").await;
-    tokio::time::sleep(Duration::from_secs(25 * 60 * 60)).await;
+    a_day_unheld().await;
 
     let routing = "; no live governor for project flotilla (no matching convoy in replica view)";
     let escalated = |evidence: &str| {

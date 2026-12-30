@@ -159,7 +159,7 @@ async fn first_name(lab: &Lab) -> String {
 async fn an_explicit_branch_a_change_request_holds_is_refused_naming_it() {
     let fleet = TestDaemon::builder().start().await;
     let first = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("the first convoy landed", in_phase(&first, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy_named(&first, "the first convoy landed", in_phase(ConvoyPhase::Landed)).await;
     // Its coder's change request, merged, came from the branch its crew worked on.
     let merged = format!("dummy/{first}/coder");
     let CommandAction::ConvoyStart { mut intent } = catalog::dispatch("second", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)
@@ -180,7 +180,7 @@ async fn a_convoy_that_failed_after_admission_stays_listed_with_its_reason() {
     let fleet = TestDaemon::builder().start().await;
     fleet.vendor().refuse_provisioning(true);
     let failed = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("the convoy failed", in_phase(&failed, ConvoyPhase::Failed)).await;
+    fleet.wait_convoy_named(&failed, "the convoy failed", in_phase(ConvoyPhase::Failed)).await;
     // Its environment, refused, holds it until the vendor answers again; then it retires.
     fleet.vendor().refuse_provisioning(false);
     // Retired, it leaves the convoys' listing, which `convoy list` is drawn from. A read by name
@@ -196,6 +196,6 @@ async fn a_convoy_that_failed_after_admission_stays_listed_with_its_reason() {
     assert!(row.crew_state.starts_with("failed: ") && row.crew_state.contains("dummy vendor refuses to provision"), "{row:?}");
 }
 
-fn in_phase<'a>(name: &'a str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + 'a {
-    move |convoy| convoy.launch.name == name && convoy.phase == phase
+fn in_phase(phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool {
+    move |convoy| convoy.phase == phase
 }

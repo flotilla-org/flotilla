@@ -126,8 +126,8 @@ impl Fleet {
     }
 }
 
-fn landed(name: &str) -> impl Fn(&ConvoyRead) -> bool + '_ {
-    move |convoy| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed
+fn landed(convoy: &ConvoyRead) -> bool {
+    convoy.phase == ConvoyPhase::Landed
 }
 
 // Behaviour (#4969): a crew starts a child task and ends its turn. The child asks a question by
@@ -140,7 +140,7 @@ async fn a_starting_seat_is_told_its_childs_question_and_then_its_report() {
     let fleet = fleet().await;
     let parent = fleet.start("parent", "delegator ask=Which-file-decides-X?").await;
     let parent_record = fleet.convoy("parent").await.launch.name;
-    fleet.fleet.wait_convoy("the starter Landed", landed(&parent_record)).await;
+    fleet.fleet.wait_convoy_named(&parent_record, "the starter Landed", landed).await;
 
     let asked = fleet.told("Child ").await.into_iter().filter(|body| body.contains(" asks: ")).collect::<Vec<_>>();
     let [asked] = asked.try_into().unwrap_or_else(|asked| panic!("one question turn: {asked:?}"));
@@ -294,7 +294,7 @@ async fn a_person_at_another_home_waits_on_a_convoy_answers_it_and_reads_its_rep
     TestDaemon::trust(&here.fleet, &there.fleet).await;
     let asking = there.start("asking", "reporter ask=Which-file?").await;
     let record = there.convoy("asking").await.launch.name;
-    here.fleet.wait_convoy("the convoy's copy here", |convoy: &ConvoyRead| convoy.launch.name == record).await;
+    here.fleet.wait_convoy_named(&record, "the convoy's copy here", |_: &ConvoyRead| true).await;
     let mut asked = Value::Null;
     for _ in 0..40 {
         asked = here.wait(&asking, 30).await;
@@ -376,7 +376,7 @@ async fn a_wait_whose_convoys_home_is_unreachable_says_so_and_answers_from_its_c
     let _linked = TestDaemon::link(&here.fleet, &there.fleet).await;
     let child = there.start("child", "reporter").await;
     let record = there.convoy("child").await.launch.name;
-    here.fleet.wait_convoy("the child's copy Landed here", landed(&record)).await;
+    here.fleet.wait_convoy_named(&record, "the child's copy Landed here", landed).await;
     let answer = here.wait(&child, 1).await;
     assert_eq!(answer["phase"], json!("Landed"), "{answer}");
     assert!(answer["unreached"].as_str().unwrap_or_default().contains("there's front door"), "names the home: {answer}");

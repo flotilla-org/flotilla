@@ -221,7 +221,7 @@ async fn a_convoy_not_started_at_its_own_home_holds_its_role_until_it_is_ended()
     let abandon = CommandAction::ConvoyAbandon { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: "not wanted".into() };
     let ended = daemon.execute(abandon).await;
     assert!(!matches!(ended, CommandValue::Error { .. }), "{ended:?}");
-    daemon.wait_convoy("ended", |convoy| convoy.launch.name == name && convoy.is_over()).await;
+    daemon.wait_convoy_named(&name, "ended", |convoy| convoy.is_over()).await;
     started(&daemon, "fleet", "waiting").await;
 }
 

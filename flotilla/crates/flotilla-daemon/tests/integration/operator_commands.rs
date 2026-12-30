@@ -122,7 +122,7 @@ async fn deleting_a_name_this_home_does_not_hold_is_not_found() {
 async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a supervisable stall", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a supervisable stall", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     let session = crate::crew_terminal(&fleet, &name, "coder").await;
     let completed = fleet
         .execute(CommandAction::CrewComplete {
@@ -139,8 +139,8 @@ async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() 
         .await;
     assert_eq!(completed, CommandValue::Ok);
     let convoy = fleet
-        .wait_convoy("Landing or Landed", |convoy: &ConvoyRead| {
-            convoy.launch.name == name && matches!(convoy.phase, ConvoyPhase::Landing | ConvoyPhase::Landed)
+        .wait_convoy_named(&name, "Landing or Landed", |convoy: &ConvoyRead| {
+            matches!(convoy.phase, ConvoyPhase::Landing | ConvoyPhase::Landed)
         })
         .await;
     assert_eq!(convoy.crew["coder"]["coder"].phase, CrewWorkPhase::Done);
