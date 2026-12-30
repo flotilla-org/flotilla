@@ -390,11 +390,13 @@ impl VesselRecords for EngineVessels {
     }
 
     /// Read by the `live_by_host_realisation` index.
-    fn live_on(&self, host: &str) -> Result<Vec<VesselRecord>, String> {
-        self.records(&format!("live on {host}"), |read| {
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.records(&format!("live on {host} at {home}"), |read| {
             let mut found = Vec::new();
             read.views().walk_readable::<_, Resource<Vessel>>(&VesselSpec::live_on(&Host::new(host), None), false, |vessel| {
-                found.push(vessel);
+                if *vessel.home == *home {
+                    found.push(vessel);
+                }
                 true
             })?;
             found.into_iter().map(|vessel| view(read, vessel)).collect()

@@ -273,10 +273,15 @@ impl ReadProjections<'_> {
         let mut told = BTreeMap::new();
         for work in waiting {
             let reference = work.decision.target_host.reference.as_str();
-            let Some(host) = hosts.iter().map(|host| &host.object).find(|host| host.metadata.name == reference) else { continue };
+            let Some(host) = hosts.iter().find(|host| host.object.metadata.name == reference) else { continue };
+            let home = match &host.provenance {
+                ResourceProvenance::Local => self.lifecycles.home()?,
+                ResourceProvenance::Replica { origin_root, .. } => origin_root.as_str(),
+            };
+            let host = &host.object;
             let kind = definition(&*self.reads.fulfilment_kinds, namespace, &work.kind()).await?;
             let realisation = kind.and_then(|kind| LeaseRealisation::of(&kind.spec.realisation));
-            let leases = self.lifecycles.vessels()?.live_on(reference)?;
+            let leases = self.lifecycles.vessels()?.live_on(reference, home)?;
             let host = LeasingHost {
                 below_floor: host.status.as_ref().and_then(|status| status.below_free_space_floor),
                 units: &host.spec.units,

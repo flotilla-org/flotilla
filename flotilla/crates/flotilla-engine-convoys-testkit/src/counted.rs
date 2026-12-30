@@ -220,8 +220,8 @@ impl VesselRecords for CountedVessels {
         self.port().at(home)
     }
 
-    fn live_on(&self, host: &str) -> Result<Vec<VesselRecord>, String> {
-        self.port().live_on(host)
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.port().live_on(host, home)
     }
 
     fn every(&self) -> Result<Vec<VesselRecord>, String> {

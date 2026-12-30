@@ -237,13 +237,11 @@ impl ConvoyReconciler {
             };
             units = declared.units(work.requirement.every_need());
         }
-        let (reads, name) = (Arc::clone(&self.lifecycle_reads), host.name.clone());
-        let leases = tokio::task::spawn_blocking(carry(move || reads.vessels()?.live_on(&name)))
+        let (reads, name, home) = (Arc::clone(&self.lifecycle_reads), host.name.clone(), host.home.clone());
+        let leases = tokio::task::spawn_blocking(carry(move || reads.vessels()?.live_on(&name, &home)))
             .await
             .map_err(|error| ResourceError::other(format!("read the host's leases: {error}")))?
             .map_err(ResourceError::other)?;
-        // Its home counts the leases it wrote: a host that moved home may have others' held here.
-        let leases = leases.into_iter().filter(|lease| lease.home == host.home).collect::<Vec<_>>();
         let leasing = LeasingHost { below_floor: status.below_free_space_floor, units: &host.units, cap: host.lease_cap(realisation) };
         Ok(work.held_by(leasing, &units, &leases).map(|hold| hold.refusal(&work.decision.target_host.display_name)))
     }

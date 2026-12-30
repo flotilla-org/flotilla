@@ -380,9 +380,10 @@ pub trait VesselRecords: Send + Sync {
     }
     /// Every launch held at `home`, ended or not; refused while one of them cannot be read.
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String>;
-    /// Every live launch leased on `host`, at any home, that can be read.
-    fn live_on(&self, host: &str) -> Result<Vec<VesselRecord>, String> {
-        Ok(self.every()?.into_iter().filter(|record| record.host == host && !record.reading.ended()).collect())
+    /// Every live launch leased on `host` by `home` that can be read. A host's home counts the
+    /// leases it wrote: one that moved home may have its earlier home's held here too.
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.readable_at(home)?.into_iter().filter(|record| record.host == host && !record.reading.ended()).collect())
     }
     /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<VesselRecord>, String>;
