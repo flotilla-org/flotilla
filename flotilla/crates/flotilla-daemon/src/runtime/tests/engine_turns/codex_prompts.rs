@@ -23,6 +23,12 @@ async fn codex_showing(scenario: &str, screen: ScreenActivity) -> Playback {
     crew
 }
 
+/// The daemon stops gracefully, and what its hooks told is forgotten.
+async fn stop_daemon(crew: &mut Playback) {
+    crew.stop_daemon().await;
+    crew.crew.daemon.crew_progress().forget(&crew.crew.launch);
+}
+
 async fn received<const N: usize>(crew: &Playback, names: [&str; N]) -> [bool; N] {
     let mut received = [false; N];
     for (name, received) in names.iter().zip(&mut received) {
@@ -231,7 +237,7 @@ async fn a_message_dropped_behind_a_turn_that_ended_unheard_is_held_until_its_la
         crew.send("dropped", "Dropped.").await;
         tokio::time::sleep(SEEN_TYPED).await;
         if graceful {
-            crew.stop_daemon().await;
+            stop_daemon(&mut crew).await;
             crew.unheard = true;
         } else {
             crew.kill_daemon().await;
@@ -281,7 +287,7 @@ async fn a_message_waiting_at_a_graceful_stop_is_typed_to_the_next_launch_where_
     crew.play_through("PreToolUse").await;
     crew.send("waiting", "Waiting message 1.").await;
     tokio::time::sleep(SEEN_TYPED).await;
-    crew.stop_daemon().await;
+    stop_daemon(&mut crew).await;
     assert_eq!(received(&crew, ["waiting"]).await, [false], "nothing shows it taken up");
     crew.start_daemon().await;
     let first = crew.crew.launch.clone();
@@ -299,7 +305,7 @@ async fn a_message_waiting_at_a_graceful_stop_is_received_once_its_launch_takes_
     crew.play_through("PreToolUse").await;
     crew.send("waiting", "Waiting message 1.").await;
     tokio::time::sleep(SEEN_TYPED).await;
-    crew.stop_daemon().await;
+    stop_daemon(&mut crew).await;
     crew.start_daemon().await;
     tokio::time::sleep(SEEN_TYPED).await;
     crew.send("newer", "Waiting message 2.").await;

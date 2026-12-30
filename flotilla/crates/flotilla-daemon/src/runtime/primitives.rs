@@ -53,7 +53,7 @@ use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::EnvironmentId;
 use flotilla_resources::{
-    agent_activity::{AgentActivityView, Submission},
+    agent_activity::Submission,
     attentions::{Attention, Attentions, Fact, Sender, Subject},
     crew_sessions::{self, CrewState},
     lifecycle_reads::{ChangeCursor, TerminalsOnly},
@@ -153,8 +153,10 @@ struct InFlight {
     /// The same, for a harness whose transcript has only the prompts taken up: evidence beside its
     /// hooks, which say what waits.
     shown: Option<Arc<TypedPrompt>>,
-    /// Whether an earlier daemon typed it, as the pool says, and `shown` follows it: what that daemon heard
-    /// of the agent is lost, so only its own prompt, there or in a hook, is evidence of it.
+    /// Whether its harness has prompt hooks, which tell what its agent takes up.
+    hooked: bool,
+    /// Whether the pool had accepted it already and it is `hooked`: what was heard of the agent then is
+    /// lost, so only its own prompt, in `shown` or a hook, is evidence of it.
     before: bool,
     /// Whether its feeder's thread showed the run it was given as, for a feeder: then nothing else
     /// is evidence of it.
@@ -1115,7 +1117,7 @@ impl MessageDelivery {
         };
         let mut collected = Collected::default();
         for (session, delivery) in finished {
-            let Some(turn) = self.inflight.remove(&session) else { continue };
+            let Some(mut turn) = self.inflight.remove(&session) else { continue };
             let outcome = match delivery {
                 Some(delivery) => delivery.task.await.unwrap_or_else(|error| Err(error.to_string())),
                 None => Err("terminal delivery reservation was taken".into()),
@@ -1173,20 +1175,21 @@ impl MessageDelivery {
                         self.hold_typed(turn, typed_at);
                         continue;
                     }
-                    let before = turn.shown.as_ref().is_some_and(|shown| !shown.absent());
-                    let mut turn = InFlight { before, ..turn };
-                    let reads = self.state.daemon.lifecycle_reads();
-                    let agent = reads.agent_sessions().and_then(|agents| agents.read(&turn.consumer.id, None)).ok().flatten();
-                    let hooked = agent.as_ref().is_some_and(AgentActivityView::hooks_heard);
+                    // Its agent may still take it up, or have dropped it: nothing says which, so it is not
+                    // typed again there (#5496).
+                    if turn.hooked {
+                        turn.submission.at = typed_at.unwrap_or(turn.submission.at);
+                        self.hold_waiting(InFlight { before: true, ..turn });
+                        continue;
+                    }
                     if let Some(typed_at) = typed_at {
                         turn.submission.at = typed_at;
-                        if let Some(agent) = agent {
+                        let reads = self.state.daemon.lifecycle_reads();
+                        if let Ok(Some(agent)) = reads.agent_sessions().and_then(|agents| agents.read(&turn.consumer.id, None)) {
                             turn.submission = agent.submitted_before(turn.submission.clone());
                         }
                     }
-                    // Its agent may still take it up, or have dropped it: nothing says which, so it is not
-                    // typed again there (#5496).
-                    if hooked || self.waits(&turn) {
+                    if self.waits(&turn) {
                         self.hold_waiting(turn);
                         continue;
                     }
@@ -1410,7 +1413,7 @@ impl MessageDelivery {
             .held_turns
             .iter()
             .filter(|turn| !turn.confirmed && (turn.prompt.is_none() || turn.submission.at <= shown))
-            .filter(|turn| !turn.waiting || self.passed_over(turn))
+            .filter(|turn| !turn.waiting || turn.before || self.passed_over(turn))
             .filter(|turn| turn.members.iter().any(|message| self.held.is_held(&message.name)))
         {
             let why = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable().map(str::to_owned));
@@ -1441,10 +1444,6 @@ impl MessageDelivery {
     fn passed_over(&self, turn: &InFlight) -> bool {
         if turn.prompt.is_some() || self.ending(&turn.consumer.id).unwrap_or(true) {
             return false;
-        }
-        // The hook that said its last turn was over may be lost.
-        if let Some(shown) = turn.shown.as_ref().filter(|_| turn.before) {
-            return !shown.busy();
         }
         let reads = self.state.daemon.lifecycle_reads();
         let agent = reads.agent_sessions().and_then(|agents| agents.read(&turn.consumer.id, None)).ok().flatten();
@@ -1595,10 +1594,7 @@ impl MessageDelivery {
         let waits = |name: &String| {
             let holder = self.holders.get(name)?;
             let HeldLaunch::Terminal { launch, .. } = &holder.launch else { return None };
-            let adapter = &launch.agent()?.adapter;
-            let hooked = flotilla_agent::parser_for_harness(adapter).is_ok()
-                || flotilla_protocol::agent_choice::session_logs(adapter).is_some_and(|logs| logs.records_prompts());
-            if !hooked || !launch.is_agent() {
+            if !hooked(launch) || !launch.is_agent() {
                 return None;
             }
             let agent = self.state.daemon.lifecycle_reads().agent_sessions().and_then(|agents| agents.read(&holder.consumer.id, None));
@@ -1628,10 +1624,14 @@ impl MessageDelivery {
         if turn.shown.as_ref().is_some_and(|shown| shown.standing() == Standing::TakenUp) {
             return Ok(true);
         }
-        if turn.before {
+        // A rollout that can be read has its prompt, whatever its hooks leave out.
+        if turn.before && turn.shown.as_ref().is_some_and(|shown| !shown.absent()) {
             return Ok(turn.submission.typed.taken_up());
         }
         let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
+        if turn.before {
+            return Ok(agent.is_some_and(|agent| agent.prompted(&turn.submission)));
+        }
         Ok(agent.is_some_and(|agent| agent.took_up(&turn.submission)))
     }
 
@@ -2284,7 +2284,7 @@ impl MessageDelivery {
         let waiting = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id && !turn.unanswered);
         let waiting = waiting.map(|turn| turn.submission.prompt).max();
         let facts = self.state.daemon.crew_progress();
-        let hooked = agent.as_ref().is_some_and(AgentActivityView::hooks_heard);
+        let hooked = matches!(&holder.launch, HeldLaunch::Terminal { launch, .. } if hooked(launch));
         let submission = facts.get(&holder.consumer.id).submission(
             agent.as_ref(),
             submitted_at,
@@ -2357,6 +2357,7 @@ impl MessageDelivery {
                 unanswered: false,
                 prompt,
                 shown,
+                hooked,
                 before: false,
                 taken,
             },
@@ -2478,8 +2479,16 @@ pub(super) struct Typed<'a> {
     pub(super) prompt: Option<&'a TypedPrompt>,
     /// Whether this daemon held it until its hold ran out: the pool's own time for it is later.
     pub(super) hold_over: bool,
-    /// Whether its agent's hooks tell what it takes up.
+    /// Whether its harness has prompt hooks, which tell what its agent takes up.
     pub(super) hooked: bool,
+}
+
+/// Whether the harness `launch` runs has hooks that say when its agent takes a prompt up.
+fn hooked(launch: &TerminalRecord) -> bool {
+    launch.agent().is_some_and(|agent| {
+        flotilla_agent::parser_for_harness(&agent.adapter).is_ok()
+            || flotilla_protocol::agent_choice::session_logs(&agent.adapter).is_some_and(|logs| logs.records_prompts())
+    })
 }
 
 /// When the hold of a turn held from now runs out.

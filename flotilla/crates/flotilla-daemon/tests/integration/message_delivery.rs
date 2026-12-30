@@ -396,5 +396,5 @@ async fn a_message_dropped_before_a_graceful_stop_is_not_typed_again_in_its_laun
     assert_eq!(fleet.counts().turns_received, before + 1, "it is not typed again");
     assert!(fleet.end_crew(&name, "coder"), "its launch ends");
     tokio::time::sleep(Duration::from_secs(60)).await;
-    assert!(!received(&fleet, "dropped").await, "its launch never took it up, so it waits for the next");
+    assert!(!received(&fleet, "dropped").await, "its launch never took it up");
 }

@@ -426,8 +426,8 @@ impl AgentActivityView {
     }
 
     /// `submission`, typed before now. Where an earlier daemon typed it, what that heard of the launch's
-    /// prompts is lost: that its agent has finished a turn since tells instead. A turn under way does not:
-    /// it may be the one it was on then, or that of another typed before this one.
+    /// prompts is lost: what its agent has done since tells instead, unless it is still on the turn it
+    /// was on then.
     pub fn submitted_before(&self, submission: Submission) -> Submission {
         if self.progress.is_some_and(|progress| progress.watched_from <= submission.at) {
             return submission;
@@ -435,10 +435,7 @@ impl AgentActivityView {
         if submission.typed.seen() == Seen::Awaited {
             submission.typed.see(Seen::Untold);
         }
-        let behind = match self.live_activity() {
-            Some(AgentActivity::Working | AgentActivity::NeedsInput | AgentActivity::Interrupted) => Behind::Turn,
-            _ => Behind::Nothing,
-        };
+        let behind = if self.working_since().is_some_and(|since| since <= submission.at) { Behind::Turn } else { Behind::Nothing };
         Submission { behind, ..submission }
     }
 
@@ -452,6 +449,17 @@ impl AgentActivityView {
             Behind::Nothing => false,
             Behind::Turn => self.hooks_heard(),
             Behind::Brief => true,
+        }
+    }
+
+    /// Whether a prompt this daemon heard is `submission`'s own, told by its text, or by its place where
+    /// the harness's prompts come without. Nothing else the agent did tells of one an earlier daemon typed:
+    /// it may be of another turn, and a harness may have dropped this one since.
+    pub fn prompted(&self, submission: &Submission) -> bool {
+        match submission.typed.seen() {
+            Seen::TakenUp => true,
+            Seen::Awaited => false,
+            Seen::Untold => self.progress.is_some_and(|progress| progress.prompts >= submission.prompt),
         }
     }
 
@@ -481,7 +489,7 @@ impl AgentActivityView {
     }
 
     /// Whether this daemon has heard the agent's hooks, or its record holds what they reported.
-    pub fn hooks_heard(&self) -> bool {
+    fn hooks_heard(&self) -> bool {
         self.hook_seen_since(DateTime::<Utc>::MIN_UTC)
     }
 
