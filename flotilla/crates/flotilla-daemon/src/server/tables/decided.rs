@@ -94,7 +94,7 @@ pub(super) struct Unread<'a> {
 }
 
 impl Cells for Unread<'_> {
-    fn field(&self, at: usize) -> Result<Field<'_>, String> {
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
         let UnreadableRecord { kind, name, home, column, value, reason, created_at, .. } = self.record;
         let text = |text: &str| Field::Text(Cow::Owned(text.to_owned()));
         Ok(match self.shape.name(at) {
@@ -853,7 +853,7 @@ struct HeldRow<'a> {
 }
 
 impl Cells for HeldRow<'_> {
-    fn field(&self, at: usize) -> Result<Field<'_>, String> {
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
         let RecordName { name, home, .. } = self.held.named();
         Ok(match &self.plan.columns[at] {
             Column::Home => Field::Text(home.into()),
@@ -889,7 +889,7 @@ impl<'a> HeldRow<'a> {
     /// The text of the row's field `name`; none for null.
     fn text(&self, name: &str) -> Result<Option<String>, String> {
         let at = self.shape.place(name).ok_or_else(|| format!("earlier field {name} of a read field"))?;
-        Ok(self.field(at)?.text().map(Cow::into_owned))
+        Ok(self.held(at)?.text().map(Cow::into_owned))
     }
 
     /// The record `join` finds: none where it does not read, which [`UNREADABLE`] lists.
@@ -903,7 +903,7 @@ impl<'a> HeldRow<'a> {
             let RecordName { name, home, .. } = self.held.named();
             return Ok(held(find(name, home)?));
         };
-        let on = self.field(on)?;
+        let on = self.held(on)?;
         let Field::Text(name) = &on else { return Ok(None) };
         match find(name, &self.state.here)? {
             Found::Held(own) => return Ok(Some(own)),
@@ -985,7 +985,7 @@ pub(super) struct Logged<'a> {
 }
 
 impl Cells for Logged<'_> {
-    fn field(&self, at: usize) -> Result<Field<'_>, String> {
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
         Ok(match (&self.row[at], &self.shape.column(at).ty) {
             (Stored::Null, _) => Field::Null,
             (Stored::Int(value), ColumnType::Timestamp) => Field::Time(*value),

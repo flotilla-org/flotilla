@@ -281,6 +281,7 @@ mod tests {
         for file in [
             "bin/flotilla-vessel",
             "bin/flotilla-table",
+            "bin/flotilla-mcp",
             "bin/cleat",
             "lib/libghostty-vt.so.0",
             "share/terminfo/x/xterm-ghostty",

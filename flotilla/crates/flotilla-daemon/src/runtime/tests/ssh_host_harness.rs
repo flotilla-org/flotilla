@@ -144,6 +144,10 @@ impl CommandRunner for FakeHost {
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
         match (cmd, args) {
+            ("test", ["-e", path]) => {
+                let absent = self.entry(path).is_none();
+                Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(i32::from(absent)) })
+            }
             ("sh", ["-c", "command -v claude"]) => {
                 Ok(CommandOutput { stdout: "/tools/claude\n".into(), stderr: String::new(), exit_code: Some(0) })
             }

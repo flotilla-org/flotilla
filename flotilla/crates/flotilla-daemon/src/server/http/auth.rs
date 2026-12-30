@@ -1,6 +1,7 @@
 //! How a listener authenticated the caller. Each listener attaches one [`CallerAuth`] to the
 //! request before routing; routes read it and never inspect the transport (ADR 0065).
 
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::{collections::HashMap, sync::Arc};
 
@@ -11,10 +12,10 @@ use axum::{
     Json,
 };
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::{AgentHookTerminalRef, CallerHost, CommandCaller, EnvironmentId, PrincipalRef};
+use flotilla_protocol::{AgentHookTerminalRef, CallerCrew, CallerHost, CommandCaller, EnvironmentId, PrincipalRef};
 use rigging_http_wire::Encoding;
 
-use super::{login::SessionId, session_api, RouterState};
+use super::{login::SessionId, session_api, HttpRouter, RouterState};
 use crate::server::{
     caller::{self, CallerResolution, PeerCredential},
     environment_connection, CallerPerson,
@@ -82,8 +83,9 @@ impl CallerAuth {
             Self::Host(host) => Some((StatusCode::FORBIDDEN, format!("this route is not available to host:{}", host.name))),
         }
     }
-    /// The refusal for a caller of the read-only table routes: a trusted host reads the fleet
-    /// data it already replicates, so only a host is let in beyond what [`Self::user_refusal`] allows.
+    /// The refusal for a caller of the read-only fleet data: a trusted host reads what it already
+    /// replicates, so only a host is let in beyond what [`Self::user_refusal`] allows. The table routes
+    /// let a crew in besides ([`table_reader`]).
     pub(super) fn table_refusal(&self) -> Option<(StatusCode, String)> {
         match self {
             Self::Host(_) => None,
@@ -134,16 +136,7 @@ impl FromRequestParts<RouterState> for VerbCaller {
             let (status, message) = authenticated.user_refusal().expect("refused callers are not the user");
             return Err(encoding.error_code(status, "unauthorized", message));
         }
-        let in_band = match parts.headers.get(flotilla_protocol::CREW_CLAIMS_HEADER) {
-            None => Default::default(),
-            Some(value) => match value.to_str().ok().and_then(|text| serde_json::from_str(text).ok()) {
-                Some(claims) => claims,
-                None => {
-                    let message = format!("{} is a JSON object of claims", flotilla_protocol::CREW_CLAIMS_HEADER);
-                    return Err(encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", message));
-                }
-            },
-        };
+        let in_band = stated_claims(&parts.headers, encoding)?;
         let RouterState(router) = state;
         let Some(daemon) = router.daemon.as_ref() else {
             return Err(encoding.error(StatusCode::SERVICE_UNAVAILABLE, "the daemon is unavailable"));
@@ -161,12 +154,52 @@ impl FromRequestParts<RouterState> for VerbCaller {
                 }
                 Ok(Self { caller, namespace })
             }
-            Err((status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), message)) => {
-                Err(encoding.error_code(status, "unauthorized", message))
-            }
-            Err((status, message)) => Err(encoding.error(status, message)),
+            Err(refused) => Err(unresolved(refused, encoding)),
         }
     }
+}
+
+/// The claims a caller states in the [`flotilla_protocol::CREW_CLAIMS_HEADER`].
+fn stated_claims(headers: &HeaderMap, encoding: Encoding) -> Result<BTreeMap<String, String>, Response> {
+    let Some(value) = headers.get(flotilla_protocol::CREW_CLAIMS_HEADER) else { return Ok(BTreeMap::new()) };
+    value.to_str().ok().and_then(|text| serde_json::from_str(text).ok()).ok_or_else(|| {
+        let message = format!("{} is a JSON object of claims", flotilla_protocol::CREW_CLAIMS_HEADER);
+        encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", message)
+    })
+}
+
+/// The refusal for a caller [`command_caller`] did not resolve.
+fn unresolved((status, message): (StatusCode, String), encoding: Encoding) -> Response {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => encoding.error_code(status, "unauthorized", message),
+        _ => encoding.error(status, message),
+    }
+}
+
+/// Whether `crew` may read the described tables: every crew may, each with the rows the user sees
+/// (#4345). A privilege only some crews hold would be asked for here.
+fn reads_tables(_crew: &CallerCrew) -> bool {
+    true
+}
+
+/// Refuses a caller that may not read the described tables. A caller in a vessel may once its
+/// evidence and claims name one crew there, as [`VerbCaller`] resolves it.
+pub(super) async fn table_reader(
+    router: &HttpRouter,
+    caller: &CallerAuth,
+    headers: &HeaderMap,
+    encoding: Encoding,
+) -> Result<(), Response> {
+    if let (CallerAuth::Environment { .. }, Some(daemon)) = (caller, &router.daemon) {
+        let claims = stated_claims(headers, encoding)?;
+        let namespace = daemon.provisioning_namespace().await;
+        let resolved =
+            command_caller_claiming(daemon, &namespace, caller, &claims).await.map_err(|refused| unresolved(refused, encoding))?;
+        if resolved.caller.crew.as_ref().is_some_and(reads_tables) {
+            return Ok(());
+        }
+    }
+    caller.table_refusal().map_or(Ok(()), |(status, message)| Err(encoding.error_code(status, "unauthorized", message)))
 }
 
 /// Who an authenticated caller is to the command and verb routes: a crew when its evidence names
@@ -186,7 +219,7 @@ async fn command_caller_claiming(
     daemon: &InProcessDaemon,
     namespace: &str,
     authenticated: &CallerAuth,
-    in_band: &std::collections::BTreeMap<String, String>,
+    in_band: &BTreeMap<String, String>,
 ) -> Result<CallerResolution, (StatusCode, String)> {
     match authenticated {
         CallerAuth::Socket(Some(peer)) => main_socket_caller(daemon, namespace, *peer).await,

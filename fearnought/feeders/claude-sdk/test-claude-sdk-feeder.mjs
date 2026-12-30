@@ -260,17 +260,19 @@ test('a turn that ends well publishes the account\'s usage windows', async () =>
   assert.deepEqual(documents('rate-limits'), [recorded('ok').find((m) => m.type === 'rate_limit_event').rate_limit_info]);
 });
 
-test('a session takes the settings and the claude it is given', async () => {
-  const given = startFeeder(['--new', '--cwd', '/w', '--settings', 'user,project', '--settings-file', '/w/overlay.json', '--claude', '/opt/claude']);
+test('a session takes the settings, the MCP servers and the claude it is given', async () => {
+  const servers = { mine: { type: 'stdio', command: 'mine', args: ['mcp'] } };
+  const given = startFeeder(['--new', '--cwd', '/w', '--settings', 'user,project', '--settings-file', '/w/overlay.json',
+    '--mcp-servers', JSON.stringify(servers), '--claude', '/opt/claude']);
   const isolated = startFeeder(['--new', '--cwd', '/w', '--settings', ''], { PATH: '/usr/bin:/bin' });
   try {
     const asked = async (from) => {
       await until(() => from.recorded().length, 'the session');
-      const { settingSources, settings, claude } = from.recorded()[0];
-      return { settingSources, settings, claude };
+      const { settingSources, settings, mcpServers, claude } = from.recorded()[0];
+      return { settingSources, settings, mcpServers, claude };
     };
-    assert.deepEqual(await asked(given), { settingSources: ['user', 'project'], settings: '/w/overlay.json', claude: '/opt/claude' });
-    assert.deepEqual(await asked(isolated), { settingSources: [], settings: undefined, claude: undefined });
+    assert.deepEqual(await asked(given), { settingSources: ['user', 'project'], settings: '/w/overlay.json', mcpServers: servers, claude: '/opt/claude' });
+    assert.deepEqual(await asked(isolated), { settingSources: [], settings: undefined, mcpServers: undefined, claude: undefined });
   } finally {
     given.child.kill();
     isolated.child.kill();
