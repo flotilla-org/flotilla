@@ -219,12 +219,13 @@ impl TestVessels<'_> {
         let plan = self.planning.plan(launch).await?;
         let ready = matches!(reading(self.engine, launch), LifecycleReading::Ready { .. });
         let step = match &plan {
-            VesselPlan::Ready { environment, .. } if !ready => Some(VesselStep::Realised { environment: environment.clone() }),
-            VesselPlan::Lost { reason } if ready => Some(VesselStep::Lost { reason: reason.clone() }),
+            VesselPlan::Ready { environment, .. } | VesselPlan::Lost { environment, .. } if !ready => {
+                Some(VesselStep::Realised { environment: environment.clone() })
+            }
+            VesselPlan::Lost { reason, .. } if ready => Some(VesselStep::Lost { reason: reason.clone() }),
             VesselPlan::Failed { cause, .. } if ready => Some(VesselStep::Broke { reason: cause.clone() }),
-            VesselPlan::Lost { reason } => Some(VesselStep::Failed { cause: reason.clone(), retryable: true }),
             VesselPlan::Failed { cause, retryable } => Some(VesselStep::Failed { cause: cause.clone(), retryable: *retryable }),
-            VesselPlan::Waiting { .. } | VesselPlan::Ready { .. } => None,
+            VesselPlan::Waiting { .. } | VesselPlan::Ready { .. } | VesselPlan::Lost { .. } => None,
         };
         if let Some(step) = step {
             self.engine.vessels.step(launch, step);

@@ -108,6 +108,8 @@ pub(super) struct RuntimeFields {
     pub(super) agent_links: super::agent_links::AgentLinks,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
+    /// Each environment whose agent answers again after it did not.
+    pub(super) agents_returned: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Latched after one complete post-startup local Docker adoption pass.
     /// A fresh provider listing is still required for each absence judgement. Subscribers wake
     /// when it latches.
@@ -408,8 +410,10 @@ impl ControllerRuntimeState {
 
     /// Environment `env_id`'s agent answers: what waited for it is tried again.
     pub(super) fn agent_answers(&self, env_id: &EnvironmentId) {
-        self.agent_links.up(env_id.as_str(), None);
         // No receiver is nothing waiting.
+        if self.agent_links.up(env_id.as_str(), None) {
+            let _ = self.agents_returned.send(env_id.clone());
+        }
         let _ = self.agents_answering.send(env_id.clone());
     }
 
@@ -566,6 +570,7 @@ impl ControllerRuntimeState {
             unadopted: Arc::default(),
             agent_links: Default::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
+            agents_returned: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),
             terminal_deliveries: StdMutex::new(HashMap::new()),

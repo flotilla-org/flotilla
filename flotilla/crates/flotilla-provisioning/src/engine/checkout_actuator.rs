@@ -70,6 +70,11 @@ pub trait CheckoutProvider: Send + Sync + 'static {
     fn waits_for(&self, _environment: &str) -> Option<String> {
         None
     }
+    /// Why a checkout that could not be made in `environment` waits rather than fails: the
+    /// environment is gone, or stopped answering. None where it runs and answers.
+    async fn gone_or_silent(&self, _environment: &str) -> Option<String> {
+        None
+    }
     /// Whether `path` exists in `environment`; `None` where it is not on this host, as in a vessel.
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String>;
     /// Makes a worktree of the clone at `clone_path` on `branch`, from `base` when the branch is
@@ -533,6 +538,89 @@ impl<P> CheckoutActuator<P> {
 }
 
 impl<P: CheckoutProvider> CheckoutActuator<P> {
+    /// Makes checkout launch `name` in its environment.
+    async fn make(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
+        let environment = &request.environment.name;
+        let spec = spec_of(request);
+        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let inputs =
+            self.inputs.inputs(holder.as_ref(), &spec).await.map_err(|error| transient(format!("read checkout inputs: {error}")))?;
+        let reason = managed_checkout_reason(inputs.owner.as_deref(), launched(name));
+        let degraded = match &request.source {
+            Source::Adopted => {
+                return match self.provider.path_exists(environment, &request.path).await {
+                    Ok(Some(true)) => {
+                        self.staged.stage(name, CheckoutFacts { degraded: None });
+                        Ok(request.path.to_string())
+                    }
+                    Ok(Some(false)) => Err(ProviderFailure::new(
+                        Cause::new(CauseCategory::Misconfigured, format!("no checkout at {}", request.path)),
+                        false,
+                    )),
+                    Ok(None) => Err(transient(format!("{} cannot be observed from this host", request.path))),
+                    Err(error) => Err(transient(error)),
+                };
+            }
+            Source::Worktree => {
+                let clone_path = self.clone_path(request)?.ok_or_else(|| transient("a worktree names no clone"))?;
+                if request.holder.is_some() {
+                    self.admit_branch(name, request, inputs.continuing, false).await?;
+                }
+                let made = if inputs.continuing {
+                    self.provider.continue_worktree(environment, &clone_path, &request.branch, &request.path, &reason).await
+                } else {
+                    let base = request.base.as_deref();
+                    self.provider.create_worktree(environment, &clone_path, &request.branch, base, &request.path, &reason).await
+                };
+                made.map_err(materialisation_failure)?;
+                None
+            }
+            Source::FreshClone { url } => match self.clone_path(request)? {
+                Some(source) => {
+                    let sharing = self.sharing_ready_branch(name, request)?;
+                    if request.holder.is_some() {
+                        self.admit_branch(name, request, inputs.continuing, sharing).await?;
+                    }
+                    let intent = if inputs.continuing {
+                        LocalCloneIntent::ContinueBranch
+                    } else if sharing {
+                        LocalCloneIntent::ShareConvoyBranch
+                    } else {
+                        LocalCloneIntent::NewBranch
+                    };
+                    let local = LocalCloneRequest::builder()
+                        .source(&source)
+                        .url(url)
+                        .branch(&request.branch)
+                        .maybe_base_ref(request.base.as_deref())
+                        .target(&request.path)
+                        .intent(intent)
+                        .build();
+                    let (_, degraded) = self.provider.create_local_clone(environment, local).await.map_err(creation_failure)?;
+                    degraded
+                }
+                None => {
+                    if request.holder.is_some() {
+                        self.admit_branch(name, request, inputs.continuing, false).await?;
+                    }
+                    let clone = FreshClone {
+                        url,
+                        branch: &request.branch,
+                        base: request.base.as_deref(),
+                        target: &request.path,
+                        credentials: &inputs.credentials,
+                        continuing: inputs.continuing,
+                    };
+                    self.provider.create_fresh_clone(environment, clone).await.map_err(creation_failure)?;
+                    None
+                }
+            },
+        };
+        self.staged.stage(name, CheckoutFacts { degraded: degraded.map(Text::from) });
+        // Realised under its path, where the branch was checked out.
+        Ok(request.path.to_string())
+    }
+
     /// The clone launch `request` is made from: its path, once realised in the checkout's
     /// environment. A clone in another environment is a wrong input.
     fn clone_path(&self, request: &CheckoutRequest) -> Result<Option<String>, ProviderFailure> {
@@ -874,88 +962,18 @@ where
 
     async fn realise(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
         let environment = &request.environment.name;
-        if let Some(missing) = self.provider.waits_for(environment) {
+        let awaiting = |missing: String| {
             let record = Identity { kind: ENVIRONMENT, name: environment.to_string(), home: request.environment.home.to_string() };
-            return Err(ProviderFailure::awaiting(transient_cause(missing), record));
-        }
-        let spec = spec_of(request);
-        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
-        let inputs =
-            self.inputs.inputs(holder.as_ref(), &spec).await.map_err(|error| transient(format!("read checkout inputs: {error}")))?;
-        let reason = managed_checkout_reason(inputs.owner.as_deref(), launched(name));
-        let degraded = match &request.source {
-            Source::Adopted => {
-                return match self.provider.path_exists(environment, &request.path).await {
-                    Ok(Some(true)) => {
-                        self.staged.stage(name, CheckoutFacts { degraded: None });
-                        Ok(request.path.to_string())
-                    }
-                    Ok(Some(false)) => Err(ProviderFailure::new(
-                        Cause::new(CauseCategory::Misconfigured, format!("no checkout at {}", request.path)),
-                        false,
-                    )),
-                    Ok(None) => Err(transient(format!("{} cannot be observed from this host", request.path))),
-                    Err(error) => Err(transient(error)),
-                };
-            }
-            Source::Worktree => {
-                let clone_path = self.clone_path(request)?.ok_or_else(|| transient("a worktree names no clone"))?;
-                if request.holder.is_some() {
-                    self.admit_branch(name, request, inputs.continuing, false).await?;
-                }
-                let made = if inputs.continuing {
-                    self.provider.continue_worktree(environment, &clone_path, &request.branch, &request.path, &reason).await
-                } else {
-                    let base = request.base.as_deref();
-                    self.provider.create_worktree(environment, &clone_path, &request.branch, base, &request.path, &reason).await
-                };
-                made.map_err(materialisation_failure)?;
-                None
-            }
-            Source::FreshClone { url } => match self.clone_path(request)? {
-                Some(source) => {
-                    let sharing = self.sharing_ready_branch(name, request)?;
-                    if request.holder.is_some() {
-                        self.admit_branch(name, request, inputs.continuing, sharing).await?;
-                    }
-                    let intent = if inputs.continuing {
-                        LocalCloneIntent::ContinueBranch
-                    } else if sharing {
-                        LocalCloneIntent::ShareConvoyBranch
-                    } else {
-                        LocalCloneIntent::NewBranch
-                    };
-                    let local = LocalCloneRequest::builder()
-                        .source(&source)
-                        .url(url)
-                        .branch(&request.branch)
-                        .maybe_base_ref(request.base.as_deref())
-                        .target(&request.path)
-                        .intent(intent)
-                        .build();
-                    let (_, degraded) = self.provider.create_local_clone(environment, local).await.map_err(creation_failure)?;
-                    degraded
-                }
-                None => {
-                    if request.holder.is_some() {
-                        self.admit_branch(name, request, inputs.continuing, false).await?;
-                    }
-                    let clone = FreshClone {
-                        url,
-                        branch: &request.branch,
-                        base: request.base.as_deref(),
-                        target: &request.path,
-                        credentials: &inputs.credentials,
-                        continuing: inputs.continuing,
-                    };
-                    self.provider.create_fresh_clone(environment, clone).await.map_err(creation_failure)?;
-                    None
-                }
-            },
+            ProviderFailure::awaiting(transient_cause(missing), record)
         };
-        self.staged.stage(name, CheckoutFacts { degraded: degraded.map(Text::from) });
-        // Realised under its path, where the branch was checked out.
-        Ok(request.path.to_string())
+        if let Some(missing) = self.provider.waits_for(environment) {
+            return Err(awaiting(missing));
+        }
+        match self.make(name, request).await {
+            // What failed in an environment that is going says nothing of the checkout.
+            Err(failure) if !failure.retryable => Err(self.provider.gone_or_silent(environment).await.map_or(failure, awaiting)),
+            made => made,
+        }
     }
 
     async fn release(&self, _: &str, request: &CheckoutRequest, _: Option<&str>) -> Result<(), Cause> {

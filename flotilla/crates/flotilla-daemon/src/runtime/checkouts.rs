@@ -48,7 +48,14 @@ pub(super) struct EngineCheckoutProvider {
 impl CheckoutProvider for EngineCheckoutProvider {
     fn waits_for(&self, environment: &str) -> Option<String> {
         let registered = self.routing.state.daemon.resolve_environment_ref(environment).is_some();
-        (!registered).then(|| format!("environment {environment} is not registered on this host yet"))
+        if !registered {
+            return Some(format!("environment {environment} is not registered on this host yet"));
+        }
+        self.routing.state.waits_for_agent(environment)
+    }
+
+    async fn gone_or_silent(&self, environment: &str) -> Option<String> {
+        super::environments::gone_or_silent(&self.routing.state, environment).await
     }
 
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String> {
@@ -256,7 +263,7 @@ pub(super) async fn recheck_on_discovered_refresh(state: Arc<super::state::Contr
 }
 
 /// Names the checkout launches in each environment this daemon takes up to the Checkout controller,
-/// which could neither make nor observe them before.
+/// or whose agent answers again, which could neither make nor observe them before.
 pub(super) async fn recheck_on_take_up(
     state: Arc<super::state::ControllerRuntimeState>,
     mut taken_up: tokio::sync::broadcast::Receiver<flotilla_protocol::EnvironmentId>,
