@@ -2186,9 +2186,8 @@ impl AdmissionReadContext<'_> {
     }
 
     /// What this home holds `branch` with in any of `repositories`, as a refusal names it: a
-    /// checkout of it that has not ended, unless the convoy it was held for has, or that this build
-    /// cannot read; and, when
-    /// `open_convoys`, an open convoy of the project working on it.
+    /// checkout of it that has not ended, unless the convoy it was held for has; one that this build
+    /// cannot read; and, when `open_convoys`, an open convoy of the project working on it.
     async fn local_branch_holder(
         &self,
         project_ref: &str,
