@@ -152,6 +152,8 @@ class FollowTests(unittest.TestCase):
     def stop_followers(self):
         for follower in self.followers:
             if follower.poll() is None:
+                if os.getpgid(follower.pid) == follower.pid:
+                    os.killpg(follower.pid, signal.SIGKILL)
                 follower.kill()
                 follower.wait()
 
@@ -202,7 +204,8 @@ class FollowTests(unittest.TestCase):
     def follow(self, **extra):
         log = open(f"{self.home}.follow.{len(self.followers)}.log", "w+")
         self.addCleanup(log.close)
-        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(**extra), stdout=log, stderr=subprocess.STDOUT)
+        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(**extra), stdout=log, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
         self.followers.append(follower)
         follower.log = log
         return follower
@@ -486,6 +489,119 @@ class FollowTests(unittest.TestCase):
         self.assertIn(f"HEALTHY: generation {GENERATION_TWO}", body)
         _, events = self.connected()
         self.ended(follower, events)
+
+    def hook(self, name, script):
+        """A command a generation's fixture canary or validation runs, at that point of the step."""
+        hook = self.home / name
+        hook.write_text(f"#!/bin/sh\n{script}\n")
+        hook.chmod(0o755)
+        return str(hook)
+
+    def changed_by_activation(self):
+        """What an activation writes that the hold must leave alone."""
+        units = self.home / ".config/systemd/user"
+        return (self.current(), self.systemctl_log.read_text(), (self.fleet_root / "channel.json").read_text(),
+                {unit.name: unit.read_text() for unit in units.glob("*.service")})
+
+    def test_hold_placed_during_the_canary_leaves_the_channel_and_a_release_carries_on_from_the_pass(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        committed_dev = self.canary_runner()
+        # `dev` names a new generation too: the held step must not go on to install it.
+        self.stand_in.channel = channel(2, GENERATION_TWO)
+        self.stand_in.candidate = channel(4, GENERATION_TWO, name="candidate")
+        before = self.changed_by_activation()
+        hold = self.home / ".config/flotilla/fleet-follow.hold"
+        follower = self.follow(FLEET_CANARY_HOOK=self.hook("place-hold", f'touch "{hold}"'))
+        _, events = self.connected()
+        output = self.ended(follower, events)
+        self.assertIn(f"generation {GENERATION_TWO} passed its canary, but following is held ({hold}); channel dev was not moved", output)
+        self.assertEqual(committed_dev()["sequence"], 1)
+        self.assertEqual(self.changed_by_activation(), before)
+        self.assertTrue(self.stand_in.reads.empty())
+        self.assertTrue(self.stand_in.posts.empty())
+        hold.unlink()
+        follower = self.follow()
+        self.connected()
+        title, body = self.post()
+        self.assertEqual(title, f"fleet-canary {HOST}")
+        self.assertIn("passed its canary; channel dev moved to sequence 2", body)
+        self.assertEqual(committed_dev(), {**self.stand_in.candidate, "channel": "dev", "sequence": 2})
+        self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 1)
+        title, body = self.post()
+        self.assertEqual(title, f"fleet-install {HOST}")
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2", body)
+        # The continued follower has nothing left to do on either channel.
+        _, events = self.connected()
+        self.ended(follower, events)
+        self.assertTrue(self.stand_in.posts.empty())
+
+    def test_operator_reruns_a_canary_while_following_is_held(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        committed_dev = self.canary_runner()
+        self.stand_in.candidate = channel(4, GENERATION_TWO, name="candidate")
+        (self.home / ".config/flotilla/fleet-follow.hold").touch()
+        self.install("rerun-canary")
+        self.assertEqual(committed_dev()["sequence"], 2)
+
+    def test_hold_placed_during_validation_activates_nothing_and_a_release_installs(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        self.stand_in.channel = channel(2, GENERATION_TWO)
+        before = self.changed_by_activation()
+        hold = self.home / ".config/flotilla/fleet-follow.hold"
+        follower = self.follow(FLEET_VALIDATE_HOOK=self.hook("place-hold", f'touch "{hold}"'))
+        _, events = self.connected()
+        output = self.ended(follower, events)
+        self.assertIn(f"following is held ({hold}); generation {GENERATION_TWO} is staged but not activated", output)
+        self.assertEqual(self.changed_by_activation(), before)
+        self.assertTrue(self.stand_in.posts.empty())
+        # The hold is the follower's: an operator's install by hand goes ahead.
+        self.install(GENERATION_ONE)
+        hold.unlink()
+        self.assert_installs_generation_two()
+
+    def assert_installs_generation_two(self):
+        follower = self.follow()
+        self.connected()
+        _, body = self.post()
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", body)
+        self.assertEqual(self.current(), GENERATION_TWO)
+        _, events = self.connected()
+        self.ended(follower, events)
+        self.assertTrue(self.stand_in.posts.empty())
+
+    def follower_in_validation(self):
+        """A follower whose install of generation two has reached its validation and stays there."""
+        self.install_from_channel(1, GENERATION_ONE)
+        self.stand_in.channel = channel(2, GENERATION_TWO)
+        reached = self.home / "validating"
+        os.mkfifo(reached)
+        follower = self.follow(FLEET_VALIDATE_HOOK=self.hook("validating", f'echo reached >"{reached}"\nexec sleep {WAIT}'))
+        _, events = self.connected()
+        self.assertEqual(reached.read_text(), "reached\n")
+        return follower, events
+
+    def test_follower_stopped_during_validation_resumes_the_install(self):
+        follower, _ = self.follower_in_validation()
+        before = self.changed_by_activation()
+        # As systemd stops the unit: a signal to every process of it.
+        os.killpg(follower.pid, signal.SIGTERM)
+        follower.wait(timeout=WAIT)
+        self.assertEqual(self.changed_by_activation(), before)
+        self.assertTrue(self.stand_in.posts.empty())
+        self.assert_installs_generation_two()
+
+    def test_install_stopped_during_validation_is_started_again_by_the_same_follower(self):
+        follower, events = self.follower_in_validation()
+        before = self.changed_by_activation()
+        installer = int(os.readlink(self.fleet_root / ".install.lock").split("-")[0])
+        # The installer acts on the signal once its validation has ended.
+        os.kill(installer, signal.SIGTERM)
+        subprocess.run(["pkill", "-TERM", "-g", str(follower.pid), "-x", "sleep"], check=True)
+        output = self.ended(follower, events)
+        self.assertIn(f"installing generation {GENERATION_TWO} was stopped (exit 143) before it activated anything", output)
+        self.assertEqual(self.changed_by_activation(), before)
+        self.assertTrue(self.stand_in.posts.empty())
+        self.assert_installs_generation_two()
 
 
 if __name__ == "__main__":

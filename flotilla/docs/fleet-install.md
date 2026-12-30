@@ -76,11 +76,17 @@ follower continues as the new generation's installer. It:
 A dropped stream ends the process and its service manager reconnects it after
 a few seconds; every connect reads the channel again. There is no timer and no
 fixed poll. A failed install is not retried until the channel moves: the
-sequence is recorded once the pinned manifest is verified. While the hold file
-exists the follower reads nothing and installs nothing; remove it and restart the
+sequence is recorded once the install has succeeded or failed. One stopped by a
+signal before it switched has done neither, so the next message or restart starts
+it again. While the hold file exists the follower reads nothing and installs
+nothing. A hold placed during a step stops that step too: the follower reads the
+file again after [a canary](#the-canary-stage), before it moves `to`, and after an
+install's validation, before it activates the generation. It then says so in its
+log, leaves the channel and the current generation as they are, and carries on
+from there once released. Remove the file and restart the
 follower (`systemctl --user restart fleet-follow.service`, or `launchctl
 kickstart -k gui/$(id -u)/work.flotilla.fleet-follow`), or the next channel
-message resumes it. A manual install while following restarts the follower so it
+message resumes it. An install run by hand ignores the hold. A manual install while following restarts the follower so it
 runs the installer now current; the follower does not move the host until the
 channel moves again.
 
@@ -656,14 +662,15 @@ the host configured as the canary runner, never chosen by host name. Its
 Its follower, still following its own channel, also reads `from` on every
 message. When `from` names a generation at a sequence it has not probed (the
 sequence is recorded in `~/.local/opt/flotilla-fleet/canary.json` once the
-pinned manifest verifies, so a failure is not retried until `from` moves or an
+canary has its result, so a failure is not retried until `from` moves or an
 operator [runs it again](#running-a-refused-canary-again)), it
 stages that generation without activating it and runs the generation's own
 `fleet-canary.py`. On a pass it commits `channels/<to>.json` to `push_url`
 naming the same generations at its next sequence, with the deploy key (one that
 can push only to `lab/fleet-channels`) and the pinned host keys; every host
 following `to`, the runner included, then installs it. On a failure `to` stays
-put. Either result is posted to `fleet-status` as `fleet-canary <host>`, a
+put. It stays put too when the hold file appeared while the canary ran: the pass
+is kept, and once released the runner moves `to` without probing again. Either result is posted to `fleet-status` as `fleet-canary <host>`, a
 failure as `UNHEALTHY` with the tail of the log. Hosts installing a generation
 run no canary. The runner needs the existing package reader token, Docker setup
 (including registry authentication), and enough memory for the regular
@@ -747,7 +754,8 @@ It probes the generation `from` names now, whether or not this host has probed i
 and does what the follower does with the result: it moves `to` on a pass and posts
 to `fleet-status`. It exits non-zero unless `to` moved. The probe inherits its
 environment, so `FLEET_CANARY_IMAGE=<digest>` before the command selects the image
-for that one run. No file needs editing. It runs even while following is held.
+for that one run. No file needs editing. It runs, and moves `to`, even while
+following is held.
 
 `fleet-install --canary <generation>` stages and probes a named generation
 without activation, for an operator, and moves no channel. Rollback does not run a canary. The real-Codex optional probe is not implemented.
