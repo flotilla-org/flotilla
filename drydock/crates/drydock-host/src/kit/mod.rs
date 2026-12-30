@@ -3,8 +3,8 @@
 //! HTTPS or an endpoint drydock dials itself ([`endpoint`]), commands run
 //! in a guest ([`guest`]), destinations and addresses ([`egress`]),
 //! prepared-form names and prepare's checks ([`image`]), the user an image
-//! declares ([`image_user`]), tag values in
-//! vendors' narrow label form ([`labels`]), a relay over a
+//! declares ([`image_user`]), what a machine's journal says of a killed unit
+//! ([`journal`]), tag values in vendors' narrow label form ([`labels`]), a relay over a
 //! JSON-framed process stream ([`relay`]), credentials exchanged for
 //! short-lived tokens ([`exchange`]), and sizes, waits,
 //! lifecycle state tables and ownership tags (here). A module keeps only
@@ -17,6 +17,7 @@ pub mod feed;
 pub mod guest;
 pub mod image;
 pub mod image_user;
+pub mod journal;
 pub mod labels;
 pub mod relay;
 pub mod vessels;

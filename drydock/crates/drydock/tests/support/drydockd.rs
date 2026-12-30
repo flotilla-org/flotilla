@@ -50,7 +50,7 @@ impl Drydock {
             requires: vec![],
             endpoint: Carried::Unix("/run/engine.sock".into()),
         };
-        registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule));
+        registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule::default()));
         registry.insert("engine".into(), Arc::new(drydock_host::reference::CarriedReference(recipe)));
         registry.extend(modules);
         let (served, at) = (drydock_host::Host::new(registry), host.clone());

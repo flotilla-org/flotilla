@@ -136,6 +136,7 @@ impl ProviderApi for MemoryApi {
             mounts: None,
             image_user: self.image_user.lock().expect("image user").clone(),
             resources: None,
+            timestamp: None,
         };
         environments.insert(environment.id.clone(), environment.clone());
         Ok(Provisioned::Created(environment))

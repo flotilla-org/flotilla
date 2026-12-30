@@ -350,6 +350,9 @@ pub struct Environment {
     /// What the engine reports of its resources, on an inspect; absent where it reports none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
+    /// When it came to its state, as its engine states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
 }
 /// What an engine reports of one environment's resources, each absent when it does not state it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +374,9 @@ pub struct Resources {
     /// Its main process's exit code, once it has exited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// The words of its machine's journal that systemd-oomd killed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oomd_kill: Option<String>,
 }
 /// A mount as the engine reports it, as far as this adapter reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

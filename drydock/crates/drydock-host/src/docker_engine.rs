@@ -12,6 +12,7 @@ use crate::{
         endpoint::{Endpoint, Opened, TlsFiles},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
+        journal,
         relay::{multiplexed, read_output},
     },
     module::*,
@@ -28,6 +29,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -50,6 +52,8 @@ const ARCHIVE_HEAD: u64 = 8 << 10;
 const FOLLOWED: [&str; 6] = ["create", "start", "pause", "unpause", "die", "destroy"];
 /// How many times an exec's exit is asked for once its stream ends.
 const EXIT_POLLS: usize = 10;
+/// The exit code of a process a SIGKILL ended.
+const KILLED: i64 = 128 + 9;
 
 /// The engine says nothing of who stopped a container, nor whether a paused
 /// one will be unpaused; a created one will not start by itself.
@@ -233,7 +237,11 @@ struct ErrorDetail {
     message: Option<String>,
 }
 
-pub struct DockerEngineModule;
+#[derive(Default)]
+pub struct DockerEngineModule {
+    /// The `journalctl` that reads this machine's journal, instead of the one on the PATH.
+    pub journalctl: Option<PathBuf>,
+}
 
 /// Every key but `endpoint` has a default.
 #[derive(Deserialize)]
@@ -322,6 +330,7 @@ impl Module for DockerEngineModule {
         let base = kit::api::join(endpoint.base(), &[API_VERSION, ""])?;
         let api = Api::over(ENGINE, base, Auth::None, endpoint.clone());
         Ok(Arc::new(DockerEngine {
+            journalctl: self.journalctl.clone(),
             name: name.to_owned(),
             ownership: config.ownership,
             settings,
@@ -339,6 +348,7 @@ impl Module for DockerEngineModule {
 }
 
 pub struct DockerEngine {
+    journalctl: Option<PathBuf>,
     name: String,
     ownership: Ownership,
     settings: Settings,
@@ -458,6 +468,8 @@ fn resources(state: &State, host: Option<&HostConfig>) -> Resources {
         slice: host.and_then(|h| h.cgroup_parent.clone()).filter(|parent| parent.ends_with(".slice")),
         out_of_memory: state.oom_killed,
         exit_code: state.exit_code.filter(|_| matches!(&*state.status, "exited" | "dead")),
+        killed_unit: None,
+        oomd_kill: None,
     }
 }
 /// The owner of an archive's first entry.
@@ -632,11 +644,20 @@ impl DockerEngine {
         if matches!(&*s.status, "running" | "paused") {
             resources.memory_bytes = self.memory_in_use(&environment.id, c).await;
         }
+        // The engine counts only the kernel's kills, so any other SIGKILL is one it does not explain.
+        if resources.exit_code == Some(KILLED) && resources.out_of_memory != Some(true) {
+            resources.killed_unit = self.scope(&environment.id, c).await;
+        }
         environment.resources = Some(resources);
         if let Some(vendor) = &mut environment.vendor {
             vendor.reason = (!words.is_empty()).then(|| words.join(", "));
         }
         Ok(environment)
+    }
+    /// The systemd scope the engine ran a container in; none under another cgroup driver.
+    async fn scope(&self, id: &str, c: &Credentials) -> Option<String> {
+        let info: Info = self.api.get(self.url(&["info"]).ok()?, c).await.ok()?;
+        (info.cgroup_driver.as_deref() == Some("systemd")).then(|| format!("docker-{id}.scope"))
     }
     /// A process made by exec, as `user`, with stdin attached or stderr. Root
     /// is uid 0 inside the container, which a user-namespaced engine maps to
@@ -723,7 +744,18 @@ impl Provider for DockerEngine {
         vec![WayIn::Feed { heartbeat_ms: None }, WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
     }
     fn operations(&self) -> Operations<'_> {
-        Operations { exec: Some(self), files: Some(self), quota: Some(self), events: Some(self), feed: Some(self), ..Operations::default() }
+        // Only an engine at a socket this instance names itself is known to be on this machine:
+        // drydockd gives a child its parent's, which may be another.
+        let here = self.settings.endpoint.as_deref().is_some_and(|endpoint| endpoint.starts_with("unix://"));
+        Operations {
+            exec: Some(self),
+            files: Some(self),
+            quota: Some(self),
+            events: Some(self),
+            feed: Some(self),
+            journal: here.then_some(self),
+            ..Operations::default()
+        }
     }
     /// Access is the endpoint's own; no credential is delivered.
     fn readiness(&self, _: &Credentials) -> Readiness {
@@ -1070,6 +1102,13 @@ impl GuestFiles for DockerEngine {
         let deadline = Duration::from_secs(self.settings.upload_seconds);
         let body = Body::Bytes(archive.into(), "application/x-tar");
         self.api.call_within::<IgnoredAny>(Method::PUT, url, body, c, deadline).await.map(drop)
+    }
+}
+
+#[async_trait]
+impl Journal for DockerEngine {
+    async fn oomd_kill(&self, ended: &EndedUnit, _: &Credentials) -> Result<Option<String>> {
+        journal::read(self.journalctl.as_deref(), ended).await
     }
 }
 

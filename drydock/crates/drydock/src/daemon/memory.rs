@@ -76,6 +76,25 @@ impl Daemon {
     fn machine_of<'a>(&'a self, provider: &'a str, statuses: &[crate::HostStatus]) -> Option<&'a str> {
         self.ancestry(provider).into_iter().rfind(|name| self.declared(name, statuses).capabilities.machine_memory)
     }
+    /// `row`, saying so where its machine's journal says systemd-oomd killed
+    /// it: no engine knows of that. The journal is read by the instance
+    /// nearest the machine, as drydockd whoever asks.
+    pub(super) async fn killed(&self, provider: &str, mut row: Environment) -> Environment {
+        let (Some(resources), Some(at)) = (&mut row.resources, &row.timestamp) else { return row };
+        let Some(unit) = resources.killed_unit.clone() else { return row };
+        let statuses = self.statuses();
+        let Some(reader) = self.ancestry(provider).into_iter().rfind(|name| self.declared(name, &statuses).ports.journal) else {
+            return row;
+        };
+        let ended = EndedUnit { unit, at: at.clone() };
+        let own = Self::from_inner(self.inner.clone());
+        let read = async { own.runtime(reader)?.oomd_kill(reader, &ended).await };
+        match read.await {
+            Ok(said) => resources.oomd_kill = said,
+            Err(error) => tracing::warn!(%provider, %reader, unit = %ended.unit, %error, "why a unit was killed could not be read"),
+        }
+        row
+    }
     /// The memory of the machine `provider`'s environments run on, read from
     /// the instance nearest it.
     async fn machine_memory(&self, provider: &str) -> Result<MachineMemory, Error> {

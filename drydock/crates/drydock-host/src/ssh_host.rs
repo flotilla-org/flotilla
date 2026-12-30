@@ -13,7 +13,7 @@
 //! machine takes one vessel at a time, granted the whole machine.
 use crate::{
     kit::{
-        self,
+        self, journal,
         vessels::{self, AGENT, Capacity, Found, Grant, LOG, Machine, RECORD, Record, SOCKET, SUSPENDED, Vessels, unavailable},
     },
     module::*,
@@ -451,6 +451,12 @@ systemctl --user reset-failed "$u" 2>/dev/null
     async fn open(&self, path: &Path) -> Result<ByteStream> {
         let session = self.session().await?;
         session.open_unix(path).await.map_err(|e| unavailable(format!("{} on {} over SSH: {e}", path.display(), self.machine())))
+    }
+    async fn oomd_kill(&self, ended: &EndedUnit) -> Result<Option<String>> {
+        let arguments = journal::arguments(ended);
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let said = self.ok("reading the machine's journal", r#"exec journalctl "$@""#, &arguments).await?;
+        Ok(journal::oomd_kill(&said, &ended.unit))
     }
     fn states_capacity(&self) -> bool {
         true

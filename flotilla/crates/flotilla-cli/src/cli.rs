@@ -794,6 +794,11 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     for (vessel, reason) in &explanation.waiting_vessels {
         let _ = writeln!(output, "Vessel {vessel} waits for its host: {reason}");
     }
+    for loss in &explanation.vessel_losses {
+        let relaunched = loss.relaunched_at.map(|at| format!(" and was relaunched at {}", at.to_rfc3339())).unwrap_or_default();
+        let reason = loss.reason.as_deref().unwrap_or("its host recorded no reason");
+        let _ = writeln!(output, "Vessel {} stopped at {}{relaunched}: {reason}", loss.vessel, loss.lost_at.to_rfc3339());
+    }
     for (role, needs) in &explanation.role_needs {
         let _ = writeln!(output, "Needs for {role}: {}", if needs.is_empty() { "(none)".to_string() } else { needs.join(", ") });
     }
