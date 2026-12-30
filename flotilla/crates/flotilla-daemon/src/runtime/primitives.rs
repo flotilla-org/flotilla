@@ -2214,7 +2214,7 @@ impl MessageDelivery {
         let offer = Offer { channel, again: None, kept: (0..turns.len()).collect(), waits: None, searched: None, cleared: Vec::new() };
         let Channel::Fearnought { socket, thread, .. } = &offer.channel else { return offer };
         let (socket, thread) = (socket.clone(), thread.clone());
-        self.once(launch, session, turns, texts, carried, (&socket, &thread), offer).await.unwrap_or_else(|error| Offer {
+        self.once(launch, session, (turns, texts), carried, (&socket, &thread), offer).await.unwrap_or_else(|error| Offer {
             channel: Channel::Refused(format!("what its thread was given is not known: {error}")),
             again: None,
             kept: (0..turns.len()).collect(),
@@ -2228,8 +2228,7 @@ impl MessageDelivery {
         &self,
         launch: &flotilla_resources::feeder_records::FeederRecord,
         session: &str,
-        turns: &[Waiting],
-        texts: &[String],
+        (turns, texts): (&[Waiting], &[String]),
         carried: &[Carried],
         (socket, thread): (&std::path::Path, &str),
         offer: Offer,

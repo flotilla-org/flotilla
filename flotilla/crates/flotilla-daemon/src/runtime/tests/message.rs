@@ -261,6 +261,7 @@ async fn accepted_but_unconfirmed_delivery_is_never_retyped() {
 // and is retyped once, under a key naming when it was first accepted. Run 4 R4-5: either repeat is
 // logged at info, naming the turn's message and its session, though the pool writes nothing for it.
 // One whose agent's hooks tell what it takes up may still wait, however old (#5496): it is not retyped.
+// Nor is one judged lost that carries a message replaced since, which would be given again (#5921).
 #[tokio::test(start_paused = true)]
 async fn a_keyed_turn_is_typed_once_unless_it_was_judged_lost() {
     let now = flotilla_resources::clock::now();
@@ -269,7 +270,8 @@ async fn a_keyed_turn_is_typed_once_unless_it_was_judged_lost() {
     let lapsed = ms(now - flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR - chrono::Duration::minutes(1));
     let messages = vec!["message-review".to_string()];
     let key = turn_key(&messages);
-    for (accepted_at, hooked, retyped) in [(recent, false, false), (lapsed, false, true), (lapsed, true, false)] {
+    let turns = [(recent, false, true, false), (lapsed, false, true, true), (lapsed, true, true, false), (lapsed, false, false, false)];
+    for (accepted_at, hooked, all_wait, retyped) in turns {
         let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
         let _logging = tracing::dispatcher::set_default(&logging);
         let pool = KeyedPool { inner: FakeTerminalPool::new(), accepted: std::sync::Mutex::new([(key.clone(), accepted_at)].into()) };
@@ -280,10 +282,14 @@ async fn a_keyed_turn_is_typed_once_unless_it_was_judged_lost() {
                 .screen_activity(ScreenActivity::Stable)
                 .build()])
             .await;
-        let turn = Typed { text: "review", messages: &messages, prompt: None, hold_over: false, hooked, all_wait: true };
+        let turn = Typed { text: "review", messages: &messages, prompt: None, hold_over: false, hooked, all_wait };
         let outcome = type_turn(&pool, &ComposerDrafts::default(), None, "agent", turn, now).await.expect("an outcome");
         let written = pool.inner.delivered.lock().await.len();
         let logged = logs.text();
+        if !all_wait {
+            assert_eq!((written, outcome), (0, TerminalDeliveryOutcome::Lost), "{logged}");
+            continue;
+        }
         let repeat =
             logged.lines().find(|line| line.contains("a keyed turn repeat")).unwrap_or_else(|| panic!("no repeat logged: {logged}"));
         assert!(repeat.contains("INFO") && repeat.contains("session=agent") && repeat.contains("message-review"), "{repeat}");
