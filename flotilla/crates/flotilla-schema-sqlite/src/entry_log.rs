@@ -10,22 +10,25 @@
 
 use std::{
     collections::BTreeMap,
+    fs::File,
+    io,
     ops::ControlFlow,
-    path::Path,
+    path::{Path, PathBuf},
+    slice,
     sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use flotilla_schema::{
     engine::{
-        snapshot::digest, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page,
-        PageLimit, Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
+        snapshot::PartDigest, AppendListener, Batch, DraftPart, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite,
+        Logged, Page, PageLimit, Queued, ReadPart, SnapshotDraft, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
     },
     reads::operation,
     ChangeHeader, Event, Hash, KindCode, Timestamp, LOG_LIMITS,
 };
 use rigging_sqlite::{
     file::{Held, Jobs, Options, Readers, Reading, Shared as SharedStore, SharedOptions, WalCheckpoints},
-    params, Error, FromValue, Read, Row, Store, ToValue, ValueRef, Write,
+    params, BytesAt, Error, FromValue, Read, Row, Store, ToValue, ValueRef, Write,
 };
 
 /// The file format this build writes: `PRAGMA user_version`. A file with a higher number is refused.
@@ -145,8 +148,10 @@ const SNAPSHOT_FIRST: &str = "SELECT min(position) FROM snapshot WHERE log = ?1"
 const SNAPSHOT_DELETE: &str = "DELETE FROM snapshot WHERE log = ?1 AND position = ?2";
 const LOG_DELETE: &str = "DELETE FROM log WHERE id = ?1";
 const SNAPSHOT_CLEAR: &str = "DELETE FROM snapshot WHERE log = ?1";
-const SNAPSHOT_PART_INSERT: &str = "INSERT INTO snapshot_part (log, position, part, kind, digest, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
-const SNAPSHOT_PART_LIST: &str = "SELECT part, kind, digest, body FROM snapshot_part WHERE log = ?1 AND position = ?2 ORDER BY part";
+/// The body is filled after, a piece at a time.
+const SNAPSHOT_PART_INSERT: &str =
+    "INSERT INTO snapshot_part (log, position, part, kind, digest, body) VALUES (?1, ?2, ?3, ?4, ?5, zeroblob(?6)) RETURNING rowid";
+const SNAPSHOT_PART_LIST: &str = "SELECT part, kind, digest, rowid FROM snapshot_part WHERE log = ?1 AND position = ?2 ORDER BY part";
 
 /// One log as the writer and readers know it.
 #[derive(Debug, Clone, Copy)]
@@ -183,7 +188,7 @@ type Reply<T> = mpsc::SyncSender<Result<T, LogError>>;
 enum Job {
     Append { batch: Batch, bodies: Vec<Vec<u8>>, reply: Reply<u64> },
     Write { link: Option<u64>, steps: Vec<(LogStep, Vec<Vec<u8>>)>, reply: Reply<()> },
-    Snapshot { log: String, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>, reply: Reply<SnapshotInfo> },
+    Snapshot { log: String, position: u64, saved_at: Timestamp, draft: File, parts: Vec<DraftPart>, reply: Reply<SnapshotInfo> },
     Retain { log: String, keep: usize, reply: Reply<()> },
     RemoveRecord { log: String, kind: String, name: String, reply: Reply<usize> },
     RemoveExpunged { log: String, reply: Reply<usize> },
@@ -193,11 +198,13 @@ enum Job {
 
 /// The engine's log over one `engine.sqlite`.
 pub struct SqliteLog {
+    /// Where the log's file is.
+    directory: PathBuf,
     published: Arc<Published>,
-    file: File,
+    file: Opened,
 }
 
-enum File {
+enum Opened {
     Written(SharedStore<Writer>),
     /// Open to read alone.
     Inspected(Readers),
@@ -225,7 +232,7 @@ impl SqliteLog {
             published.metas().clone_from(&metas.logs);
             Ok::<_, Failed>((writer, metas))
         })?;
-        Ok(SqliteLog { published, file: File::Written(store) })
+        Ok(SqliteLog { directory: directory_of(path), published, file: Opened::Written(store) })
     }
 
     /// The log file at `path` as it is now, to read alone: a running daemon may be writing it.
@@ -233,13 +240,14 @@ impl SqliteLog {
     pub fn inspect(path: &Path) -> Result<SqliteLog, LogError> {
         let readers = Readers::inspect(path, &ENGINE_LOG, Options::default()).map_err(Failed::from)?;
         let metas = Mutex::new(readers.read(load_metas)?);
-        Ok(SqliteLog { published: Arc::new(Published { metas, ..Published::default() }), file: File::Inspected(readers) })
+        let published = Arc::new(Published { metas, ..Published::default() });
+        Ok(SqliteLog { directory: directory_of(path), published, file: Opened::Inspected(readers) })
     }
 
     fn written(&self) -> Option<&SharedStore<Writer>> {
         match &self.file {
-            File::Written(store) => Some(store),
-            File::Inspected(_) => None,
+            Opened::Written(store) => Some(store),
+            Opened::Inspected(_) => None,
         }
     }
 
@@ -266,8 +274,8 @@ impl SqliteLog {
     /// Runs `read` over the log as of one moment.
     fn read_with<T>(&self, read: impl FnOnce(&Read<'_>) -> Done<T>) -> Result<T, LogError> {
         let readers = match &self.file {
-            File::Written(store) => store.readers(),
-            File::Inspected(readers) => readers,
+            Opened::Written(store) => store.readers(),
+            Opened::Inspected(readers) => readers,
         };
         Ok(readers.read(read)?)
     }
@@ -312,6 +320,10 @@ impl SqliteLog {
     fn meta(&self, log: &str) -> Option<Meta> {
         self.published.metas().get(log).copied()
     }
+}
+
+fn directory_of(path: &Path) -> PathBuf {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_owned()
 }
 
 fn load_metas(read: &Read<'_>) -> Done<BTreeMap<String, Meta>> {
@@ -580,9 +592,15 @@ impl EntryLog for SqliteLog {
         })
     }
 
-    fn save_snapshot(&self, log: &str, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>) -> Result<SnapshotInfo, LogError> {
+    fn draft_snapshot(&self) -> Result<SnapshotDraft, LogError> {
+        // Without a name, so it goes with this process however that ends.
+        tempfile::tempfile_in(&self.directory).map(SnapshotDraft::new).map_err(LogError::storage)
+    }
+
+    fn save_snapshot(&self, log: &str, position: u64, saved_at: Timestamp, parts: SnapshotDraft) -> Result<SnapshotInfo, LogError> {
         let log = log.to_owned();
-        self.send(|reply| Job::Snapshot { log, position, saved_at, parts, reply })
+        let (draft, parts) = parts.end().map_err(LogError::storage)?;
+        self.send(|reply| Job::Snapshot { log, position, saved_at, draft, parts, reply })
     }
 
     fn snapshots(&self, log: &str) -> Result<Vec<SnapshotInfo>, LogError> {
@@ -601,37 +619,36 @@ impl EntryLog for SqliteLog {
             .collect())
     }
 
-    fn load_snapshot(&self, log: &str, position: u64) -> Result<SavedSnapshot, LogError> {
+    fn read_snapshot(&self, log: &str, position: u64, each: &mut ReadPart<'_>) -> Result<SnapshotInfo, LogError> {
         let refused = |reason: SnapshotRefusal| LogError::Snapshot { log: log.to_owned(), position, reason };
         let Some(meta) = self.meta(log) else { return Err(refused(SnapshotRefusal::Absent)) };
         let at = to_i64(position)?;
-        type Parts = Vec<(i64, String, Vec<u8>, Vec<u8>)>;
-        let (header, parts): (Option<(i64, i64)>, Parts) = self.read_with(|read| {
-            let header = read.first(SNAPSHOT_GET, params![meta.id, at], |row| Ok::<_, Error>((row.get(0)?, row.get(1)?)))?;
-            let parts = read.query(SNAPSHOT_PART_LIST, params![meta.id, at], |row| {
+        self.read_with(|read| {
+            let header = read.first(SNAPSHOT_GET, params![meta.id, at], |row| Ok::<(i64, i64), Error>((row.get(0)?, row.get(1)?)))?;
+            let Some((saved_at, count)) = header else { return Err(refused(SnapshotRefusal::Absent).into()) };
+            let count = u32::try_from(count).unwrap_or(u32::MAX);
+            let parts: Vec<(i64, String, Vec<u8>, i64)> = read.query(SNAPSHOT_PART_LIST, params![meta.id, at], |row| {
                 Ok::<_, Error>((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })?;
-            Ok((header, parts))
-        })?;
-        let Some((saved_at, count)) = header else { return Err(refused(SnapshotRefusal::Absent)) };
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
-        if parts.len() > count as usize {
-            return Err(refused(SnapshotRefusal::Unreadable(format!("{} parts stored, {count} declared", parts.len()))));
-        }
-        let mut stored = parts.into_iter().peekable();
-        let mut checked = Vec::new();
-        for expected in 0..count {
-            let Some((_, kind, stored_digest, body)) = stored.next_if(|part| part.0 == i64::from(expected)) else {
-                return Err(refused(SnapshotRefusal::Missing { part: expected, parts: count }));
-            };
-            if digest(&body).0[..] != stored_digest[..] {
-                return Err(refused(SnapshotRefusal::Damaged { part: expected, kind }));
+            if parts.len() > count as usize {
+                let reason = format!("{} parts stored, {count} declared", parts.len());
+                return Err(refused(SnapshotRefusal::Unreadable(reason)).into());
             }
-            checked.push(SnapshotPart { kind, body });
-        }
-        Ok(SavedSnapshot {
-            info: SnapshotInfo { log: log.to_owned(), position, saved_at: Timestamp(saved_at), parts: count },
-            parts: checked,
+            let mut stored = parts.into_iter().peekable();
+            for expected in 0..count {
+                let Some((_, kind, stored_digest, row)) = stored.next_if(|part| part.0 == i64::from(expected)) else {
+                    return Err(refused(SnapshotRefusal::Missing { part: expected, parts: count }).into());
+                };
+                let from = read.bytes(BytesAt { table: "snapshot_part", column: "body", row })?;
+                let mut body = Digesting { from, digest: PartDigest::default() };
+                let taken = each(&kind, &mut body);
+                // Its damage explains a refusal, so it is said first.
+                if body.end()?.0[..] != stored_digest[..] {
+                    return Err(refused(SnapshotRefusal::Damaged { part: expected, kind }).into());
+                }
+                taken.map_err(|reason| refused(SnapshotRefusal::Unreadable(format!("part {expected} ({kind}): {reason}"))))?;
+            }
+            Ok(SnapshotInfo { log: log.to_owned(), position, saved_at: Timestamp(saved_at), parts: count })
         })
     }
 
@@ -669,6 +686,45 @@ impl EntryLog for SqliteLog {
 
     fn close(&self) -> Result<(), LogError> {
         self.written().map_or(Ok(()), SharedStore::close).map_err(LogError::storage)
+    }
+}
+
+/// A part's body, digested as it is read.
+struct Digesting<R> {
+    from: R,
+    digest: PartDigest,
+}
+
+impl<R: io::Read> io::Read for Digesting<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.from.read(into)?;
+        self.digest.add(&into[..read]);
+        Ok(read)
+    }
+}
+
+impl<R: io::Read> Digesting<R> {
+    /// The whole body's digest, once what is left of it is read.
+    fn end(mut self) -> Result<Hash, LogError> {
+        let mut piece = vec![0; 64 * 1024];
+        while io::Read::read(&mut self, &mut piece).map_err(LogError::storage)? > 0 {}
+        Ok(self.digest.end())
+    }
+}
+
+/// The bodies of parts held in memory, one after another.
+struct Bodies<'p> {
+    left: slice::Iter<'p, SnapshotPart>,
+    body: &'p [u8],
+}
+
+impl io::Read for Bodies<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        while self.body.is_empty() {
+            let Some(part) = self.left.next() else { return Ok(0) };
+            self.body = &part.body;
+        }
+        self.body.read(into)
     }
 }
 
@@ -790,8 +846,8 @@ impl Work<'_, '_> {
         match job {
             Job::Append { batch, bodies, reply } => Answer::U64(reply, done(self.append(batch, bodies))),
             Job::Write { link, steps, reply } => Answer::Unit(reply, done(self.write(link, steps))),
-            Job::Snapshot { log, position, saved_at, parts, reply } => {
-                Answer::Info(reply, done(self.snapshot(&log, position, saved_at, parts)))
+            Job::Snapshot { log, position, saved_at, mut draft, parts, reply } => {
+                Answer::Info(reply, done(self.snapshot(&log, position, saved_at, &parts, &mut draft)))
             }
             Job::Retain { log, keep, reply } => Answer::Unit(reply, done(self.retain(&log, keep))),
             Job::RemoveRecord { log, kind, name, reply } => Answer::Count(reply, done(self.remove_record(&log, &kind, &name))),
@@ -889,7 +945,10 @@ impl Work<'_, '_> {
         for (hash, bytes) in &copy.documents {
             self.write.execute(DOCUMENT_INSERT, params![&hash.0[..], bytes])?;
         }
-        self.snapshot(&copy.log, copy.position, copy.saved_at, copy.parts)?;
+        let part =
+            |SnapshotPart { kind, body }: &SnapshotPart| DraftPart { kind: kind.clone(), bytes: body.len() as u64, digest: Hash::of(body) };
+        let parts: Vec<DraftPart> = copy.parts.iter().map(part).collect();
+        self.snapshot(&copy.log, copy.position, copy.saved_at, &parts, &mut Bodies { left: copy.parts.iter(), body: &[] })?;
         self.carry(&copy.log, &copy.carried, bodies)
     }
 
@@ -919,14 +978,24 @@ impl Work<'_, '_> {
         Ok(())
     }
 
-    fn snapshot(&mut self, log: &str, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>) -> Done<SnapshotInfo> {
+    /// Writes a snapshot of `parts`, whose bodies follow one another in `bodies`.
+    fn snapshot(
+        &mut self,
+        log: &str,
+        position: u64,
+        saved_at: Timestamp,
+        parts: &[DraftPart],
+        bodies: &mut dyn io::Read,
+    ) -> Done<SnapshotInfo> {
         let mut meta = self.ensure_log(log)?;
         let at = to_i64(position)?;
         let count = u32::try_from(parts.len()).map_err(|_| LogError::Refused { log: log.to_owned(), reason: "too many parts".into() })?;
         self.write.execute(SNAPSHOT_INSERT, params![meta.id, at, saved_at.0, i64::from(count)])?;
-        for (part, SnapshotPart { kind, body }) in parts.iter().enumerate() {
-            let part = i64::try_from(part).unwrap_or(i64::MAX);
-            self.write.execute(SNAPSHOT_PART_INSERT, params![meta.id, at, part, kind, &digest(body).0[..], body])?;
+        for (part, DraftPart { kind, bytes, digest }) in (0i64..).zip(parts) {
+            let row = one(self.write, SNAPSHOT_PART_INSERT, params![meta.id, at, part, kind, &digest.0[..], *bytes])?
+                .ok_or_else(|| LogError::Storage("a snapshot part has no row".into()))?;
+            let body = BytesAt { table: "snapshot_part", column: "body", row };
+            self.write.fill(body, &mut io::Read::take(&mut *bodies, *bytes))?;
         }
         meta.next = meta.next.max(position + 1);
         self.metas.logs.insert(log.to_owned(), meta);

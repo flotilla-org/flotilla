@@ -2,14 +2,14 @@
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
 };
 
 use rigging_sqlite::{
-    Database, Error, Store,
+    BytesAt, Database, Error, Store,
     file::{File, Options, copy, look, upgrade_copy},
     params,
 };
@@ -350,4 +350,41 @@ fn a_function_that_panics_leaves_the_store_usable() {
     assert!(panicked.is_err());
     assert_eq!(count(&db), 0);
     add(&db, "b").expect("write");
+}
+
+/// Behaviour: a value put there as zeros is filled in pieces and lent back in pieces, whatever its
+/// size; what is not exactly its length is refused, and what a failed write filled is undone.
+#[test]
+fn a_value_is_filled_and_read_in_pieces() {
+    const BLOBS: Store = Store {
+        name: "blobs",
+        version: 1,
+        prepare: |write, _| write.script("CREATE TABLE piece (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL) STRICT"),
+        unmarked: None,
+    };
+    let (_directory, path) = place();
+    let db = File::open(&path, &BLOBS, Options::default()).expect("open");
+    let put = |bytes: &[u8], len: usize| {
+        db.write(|write| {
+            let row = write.first("INSERT INTO piece (bytes) VALUES (zeroblob(?1)) RETURNING id", params![len as u64], |row| row.get(0))?;
+            let row: i64 = row.expect("an id");
+            write.fill(BytesAt { table: "piece", column: "bytes", row }, &mut &bytes[..])?;
+            Ok::<_, Error>(row)
+        })
+    };
+    for len in [0, 1, 256 * 1024, 3 * 1024 * 1024 + 7] {
+        let bytes: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
+        let row = put(&bytes, len).expect("fill");
+        let mut read = Vec::new();
+        db.read(|lent| {
+            io::Read::read_to_end(&mut lent.bytes(BytesAt { table: "piece", column: "bytes", row })?, &mut read).expect("read");
+            Ok::<_, Error>(())
+        })
+        .expect("bytes");
+        assert!(read == bytes, "{len} bytes come back");
+    }
+    assert!(put(b"short", 6).is_err());
+    assert!(put(b"too long", 6).is_err());
+    let kept: i64 = db.read(|read| read.first("SELECT count(*) FROM piece", &[], |row| row.get(0))).expect("count").expect("a row");
+    assert_eq!(kept, 4, "a refused fill leaves no row");
 }

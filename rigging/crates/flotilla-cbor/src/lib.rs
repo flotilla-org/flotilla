@@ -25,6 +25,7 @@
 //! huge array fails without allocating for it.
 
 mod frame;
+mod items;
 mod scan;
 
 use std::{fmt, io};
@@ -32,6 +33,7 @@ use std::{fmt, io};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
 
 pub use self::frame::{Framing, HEADER_LEN, MAGIC_LEN};
+pub use self::items::{array_head, map_head, Items};
 
 /// The ADR 0063 defaults for a protocol that sets no limits of its own.
 pub const DEFAULT_LIMITS: Limits = Limits { max_message: 1024 * 1024, max_depth: 64, max_elements: 65_536, max_byte_string: 1024 * 1024 };

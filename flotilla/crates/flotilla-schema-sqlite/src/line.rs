@@ -25,8 +25,8 @@ use std::{
 
 use flotilla_schema::{
     engine::{
-        replay_logs, save_snapshot, snapshot_documents, start_logs, EngineState, Entry, EntryLog, LogWrite, PageLimit, Saved, ScratchState,
-        SnapshotPart, Started,
+        keep_snapshot_documents, replay_logs, save_snapshot, start_logs, EngineState, Entry, EntryLog, LogWrite, PageLimit, Saved,
+        SnapshotDraft, SnapshotPart, Started,
     },
     reads,
     reads::operation,
@@ -544,8 +544,6 @@ impl Inner {
             let logs = state.log_names().map(|log| (log.to_string(), counted.get(&**log).copied().unwrap_or(0)));
             logs.filter(|(_, bytes)| due(*bytes)).collect()
         };
-        let kinds = Arc::clone(&self.kinds);
-        let scratch: Box<ScratchState> = Box::new(move || Box::new(MemoryState::new(&kinds)) as Box<dyn EngineState>);
         let mut taken = Vec::new();
         for (log, bytes) in logs {
             // Counted down before it is taken, so a failure waits for as much again.
@@ -556,11 +554,11 @@ impl Inner {
                 tracing::warn!(%log, ?kinds, "no snapshot: the log holds kinds this build does not know");
                 continue;
             }
-            let parts = state.parts(&log)?;
-            taken.extend(save_snapshot(&self.log, &log, state.through(&log), parts, now(), self.options.keep, &scratch)?);
+            let write = |draft: &mut SnapshotDraft| state.write_parts(&log, draft);
+            taken.extend(save_snapshot(&self.log, &log, state.through(&log), now(), self.options.keep, write)?);
         }
         if taken.iter().any(|saved| saved.removed > 0) || self.copies.load(Ordering::SeqCst) > 0 {
-            self.collect(&scratch)?;
+            self.collect()?;
         }
         Ok(taken)
     }
@@ -623,7 +621,7 @@ impl Inner {
     }
 
     /// Deletes the documents neither an entry, a kept snapshot nor the state names.
-    fn collect(&self, scratch: &ScratchState) -> Result<usize, StoreError> {
+    fn collect(&self) -> Result<usize, StoreError> {
         // Every copy counted here is on disk and published before anything below is read, so what it
         // names is seen; one queued later moves the count, and nothing goes.
         let (copies, queued) = {
@@ -631,23 +629,24 @@ impl Inner {
             (self.copies.load(Ordering::SeqCst), Base { number: line.queued, epoch: line.epoch })
         };
         self.wait_for(queued);
-        let mut unlinked = self.log.unlinked_documents()?;
-        if unlinked.is_empty() {
+        let mut unused: BTreeSet<Hash> = self.log.unlinked_documents()?.into_iter().collect();
+        if unused.is_empty() {
             return Ok(0);
         }
         let state = self.published();
         // What a kind this build does not know names cannot be told: nothing goes meanwhile.
-        let Some(mut named) = snapshot_documents(&self.log, scratch)?.filter(|_| !state.holds_unknown()) else { return Ok(0) };
-        for log in state.log_names() {
-            state.named_documents(log, &mut named);
+        if state.holds_unknown() || !keep_snapshot_documents(&self.log, &|kind| state.knows(kind), &mut unused)? {
+            return Ok(0);
         }
-        unlinked.retain(|hash| !named.contains(hash));
+        for log in state.log_names() {
+            state.keep_documents(log, &mut unused);
+        }
         // A full copy queued since may name one of these in no entry: its write and this removal
         // are ordered by the line's lock, and with one behind us the next collection does it.
         let removal = {
             let _line = lock(&self.line);
             match self.copies.load(Ordering::SeqCst) == copies {
-                true => self.log.queue_removal(unlinked)?,
+                true => self.log.queue_removal(unused.into_iter().collect())?,
                 false => return Ok(0),
             }
         };
