@@ -254,7 +254,7 @@ impl ConvoyEngine {
         let (convoys, now, named) = (Arc::clone(&self.convoys), self.now(), name.clone());
         match tokio::task::spawn_blocking(carry(move || convoys.retire(&named, now))).await {
             Ok(Ok(Retirement::Held(holds))) => holds,
-            Ok(Ok(Retirement::NotEnded | Retirement::Retired)) => BTreeSet::new(),
+            Ok(Ok(Retirement::NotEnded | Retirement::Retired | Retirement::Gone)) => BTreeSet::new(),
             Ok(Err(error)) => {
                 tracing::warn!(convoy = %name, %error, "an ended convoy was not retired; its home's follower tries it again");
                 BTreeSet::new()
