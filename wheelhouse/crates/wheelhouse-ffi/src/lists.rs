@@ -1,8 +1,8 @@
 //! Lists a person searches and picks from (wheelhouse-core's lists.rs).
-use super::settings::{query_from, WheelhouseSettingQuery};
+use super::settings::{query_from, WheelhouseSettingQuery, WheelhouseSettings};
 use super::*;
 use std::{ffi::c_void, ops::Range};
-use wheelhouse_core::lists::{find, Control, Declared, Item, List, RowKind};
+use wheelhouse_core::lists::{find, Control, Declared, Here, Item, List, RowKind};
 
 pub const WHEELHOUSE_LIST_COMMAND: u32 = 0;
 pub const WHEELHOUSE_LIST_SETTING: u32 = 1;
@@ -11,6 +11,8 @@ pub const WHEELHOUSE_LIST_THEME: u32 = 3;
 pub const WHEELHOUSE_LIST_VIEW: u32 = 4;
 pub const WHEELHOUSE_LIST_FOLDER: u32 = 5;
 pub const WHEELHOUSE_LIST_FILE: u32 = 6;
+/// Something to say about the rows after it, which does nothing.
+pub const WHEELHOUSE_LIST_NOTICE: u32 = 7;
 
 /// How a row's value is shown and changed.
 pub const WHEELHOUSE_LIST_NO_CONTROL: u32 = 0;
@@ -24,6 +26,12 @@ pub const WHEELHOUSE_LIST_SLIDER: u32 = 3;
 pub const WHEELHOUSE_LIST_FROM_HOST: u32 = 4;
 /// The host supplies the action, under the name `host`.
 pub const WHEELHOUSE_LIST_HOST_ACTION: u32 = 5;
+
+/// What a setting's row can do about this device differing: nothing, get a
+/// value of its own here, or go back to the same as everywhere.
+pub const WHEELHOUSE_LIST_HERE_NOTHING: u32 = 0;
+pub const WHEELHOUSE_LIST_HERE_CAN_DIFFER: u32 = 1;
+pub const WHEELHOUSE_LIST_HERE_DIFFERS: u32 = 2;
 
 /// A command, project, theme, View, folder or file to list.
 #[repr(C)]
@@ -55,6 +63,10 @@ pub struct WheelhouseListRow {
     /// What an editor of the value starts with.
     pub typed: Text,
     pub host: Text,
+    /// Where its value comes from: "This device", "You", "Default".
+    pub from: Text,
+    /// WHEELHOUSE_LIST_HERE_NOTHING to _DIFFERS.
+    pub here: u32,
     pub along: f32,
     pub depth: u32,
     /// A folder whose contents are listed under it.
@@ -131,6 +143,7 @@ pub unsafe extern "C" fn wheelhouse_list_item(h: *mut WheelhouseList, kind: u32,
         WHEELHOUSE_LIST_PROJECT => RowKind::Project,
         WHEELHOUSE_LIST_THEME => RowKind::Theme,
         WHEELHOUSE_LIST_VIEW => RowKind::View,
+        WHEELHOUSE_LIST_NOTICE => RowKind::Notice,
         _ => return,
     };
     (*h).0.item(kind, item(&*add));
@@ -150,10 +163,12 @@ pub unsafe extern "C" fn wheelhouse_list_file(
     (*h).0.file(kind == WHEELHOUSE_LIST_FOLDER, item(&*add), text(needle), depth) as u32
 }
 
-/// Adds the settings of `scope` that are shown, for `owner`.
+/// Adds the settings of `scope` that are shown, for `owner`, with what the
+/// person changed from `settings`.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_list_settings(
     h: *mut WheelhouseList,
+    settings: *const WheelhouseSettings,
     scope: Text,
     owner: u64,
     saved: WheelhouseListSaved,
@@ -162,7 +177,7 @@ pub unsafe extern "C" fn wheelhouse_list_settings(
     (*h).0.settings(text(scope), owner, |name| {
         let mut query = WheelhouseSettingQuery::named(Text::borrowed(name));
         saved(host, query.name, &mut query);
-        query_from(&query)
+        (*settings).settings.with_you(&query_from(&query))
     });
 }
 
@@ -171,13 +186,14 @@ pub unsafe extern "C" fn wheelhouse_list_settings(
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_list_declared(
     h: *mut WheelhouseList,
+    settings: *const WheelhouseSettings,
     add: *const WheelhouseListItem,
     default: f32,
     range: *const f32,
     saved: *const WheelhouseSettingQuery,
 ) {
     let range = (!range.is_null()).then(|| (*range, *range.add(1)));
-    (*h).0.declared(item(&*add), Declared { default, range }, &query_from(&*saved));
+    (*h).0.declared(item(&*add), Declared { default, range }, &(*settings).settings.with_you(&query_from(&*saved)));
 }
 
 #[no_mangle]
@@ -209,6 +225,7 @@ pub unsafe extern "C" fn wheelhouse_list_row(h: *const WheelhouseList, index: us
             RowKind::View => WHEELHOUSE_LIST_VIEW,
             RowKind::Folder => WHEELHOUSE_LIST_FOLDER,
             RowKind::File => WHEELHOUSE_LIST_FILE,
+            RowKind::Notice => WHEELHOUSE_LIST_NOTICE,
         },
         control,
         owner: row.owner,
@@ -218,6 +235,12 @@ pub unsafe extern "C" fn wheelhouse_list_row(h: *const WheelhouseList, index: us
         value: text(&row.value),
         typed: text(&row.typed),
         host: Text::borrowed(host),
+        from: Text::borrowed(row.from),
+        here: match row.here {
+            Here::Nothing => WHEELHOUSE_LIST_HERE_NOTHING,
+            Here::CanDiffer => WHEELHOUSE_LIST_HERE_CAN_DIFFER,
+            Here::Differs => WHEELHOUSE_LIST_HERE_DIFFERS,
+        },
         along,
         depth: row.depth,
         open: row.open as u32,

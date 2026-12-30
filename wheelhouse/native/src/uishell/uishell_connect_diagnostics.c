@@ -217,7 +217,7 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
     for EachElement(t, themes) for EachElement(wi, widths) for(U32 shot = 0; shot < UIShell_ConnectShot_COUNT; shot += 1)
     {
       Temp scratch = scratch_begin(&arena, 1);
-      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (CFG_NodePtrList){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->dim = v2f32(widths[wi], wi == 0 ? 860 : 640);
       uishell_connect_diag_state(d, shot);
       uishell_connect_diag_frames(d, 40);
