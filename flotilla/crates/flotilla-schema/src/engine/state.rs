@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    engine::log::{Entry, EntryLog, SnapshotPart},
+    engine::{
+        log::{Entry, EntryLog, SnapshotPart},
+        snapshot::PartSink,
+    },
     event::{ChangeHeader, ChangeItem},
     time::{CreatedAt, Timestamp},
     value::{Hash, KindCode, Rows},
@@ -105,9 +108,17 @@ pub trait EngineState: Send {
     /// position.
     fn deleted(&mut self, log: &str, kind: KindCode) -> Result<Vec<(String, u64)>, StateError>;
 
-    /// `log`'s state as snapshot parts, one per kind it holds, in kind order: kinds this build does
-    /// not know and columns it does not declare kept as the snapshot it was restored from had them.
-    fn snapshot(&mut self, log: &str) -> Result<Vec<SnapshotPart>, StateError>;
+    /// Writes `log`'s state as snapshot parts, one per kind it holds, in kind order: kinds this build
+    /// does not know and columns it does not declare kept as the snapshot it was restored from had
+    /// them. A record that would not be read back the same refuses the snapshot.
+    fn write_snapshot(&mut self, log: &str, to: &mut dyn PartSink) -> Result<(), StateError>;
+
+    /// The parts [`EngineState::write_snapshot`] writes, in memory.
+    fn snapshot(&mut self, log: &str) -> Result<Vec<SnapshotPart>, StateError> {
+        let mut parts = Vec::new();
+        self.write_snapshot(log, &mut parts)?;
+        Ok(parts)
+    }
 
     /// Replaces `log`'s state with the snapshot at `position` made of `parts`. A part that cannot
     /// be read refuses the whole snapshot and leaves the state as it was.
@@ -142,8 +153,8 @@ impl<S: EngineState + ?Sized> EngineState for Box<S> {
     fn deleted(&mut self, log: &str, kind: KindCode) -> Result<Vec<(String, u64)>, StateError> {
         (**self).deleted(log, kind)
     }
-    fn snapshot(&mut self, log: &str) -> Result<Vec<SnapshotPart>, StateError> {
-        (**self).snapshot(log)
+    fn write_snapshot(&mut self, log: &str, to: &mut dyn PartSink) -> Result<(), StateError> {
+        (**self).write_snapshot(log, to)
     }
     fn restore(&mut self, log: &str, position: u64, parts: &[SnapshotPart], documents: &dyn DocumentSource) -> Result<(), StateError> {
         (**self).restore(log, position, parts, documents)

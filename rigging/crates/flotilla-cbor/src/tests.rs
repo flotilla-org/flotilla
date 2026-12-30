@@ -279,3 +279,51 @@ fn a_repeated_key_is_refused_in_any_order() {
         check(&accepted, &DEFAULT_LIMITS).expect("no key repeats");
     }
 }
+
+/// Gives a byte at a time, as a slow source may.
+struct Trickle<'a>(&'a [u8]);
+
+impl std::io::Read for Trickle<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let end = into.len().min(1);
+        std::io::Read::read(&mut self.0, &mut into[..end])
+    }
+}
+
+/// Behaviour: heads and items written one by one are the bytes `to_vec` gives the whole, and `Items`
+/// reads them back whatever pieces they come in, an item larger than a piece among them.
+#[test]
+fn a_message_is_written_and_read_one_item_at_a_time() {
+    let texts: Vec<String> = [0, 1, 200_000, 3].into_iter().cycle().take(300).map(|len| "x".repeat(len / 7)).collect();
+    let whole = to_vec(&BTreeMap::from([("n", texts.clone())]), &Limits { max_message: 1 << 30, ..DEFAULT_LIMITS }).unwrap();
+    let limits = Limits { max_message: 1 << 20, ..DEFAULT_LIMITS };
+    let mut parts = map_head(1);
+    parts.extend(to_vec("n", &limits).unwrap());
+    parts.extend(array_head(texts.len()));
+    for text in &texts {
+        parts.extend(to_vec(text, &limits).unwrap());
+    }
+    assert_eq!(parts, whole);
+    let read = |from: &mut dyn std::io::Read| {
+        let mut items = Items::new(from, &limits);
+        assert_eq!(items.map().unwrap(), 1);
+        assert_eq!(from_slice::<String>(items.item().unwrap(), &limits).unwrap(), "n");
+        let len = items.array().unwrap();
+        (0..len).map(|_| from_slice::<String>(items.item().unwrap(), &limits).unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(read(&mut &whole[..]), texts);
+    assert_eq!(read(&mut Trickle(&whole)), texts);
+}
+
+/// Behaviour: what `Items` cannot step into, or finds cut short or over a limit, it refuses.
+#[test]
+fn items_refuse_what_the_profile_does() {
+    assert_eq!(kind(Items::new(&[0x81, 0x01][..], &DEFAULT_LIMITS).map()), ErrorKind::NotAMap);
+    assert_eq!(kind(Items::new(&[0xa0][..], &DEFAULT_LIMITS).array()), ErrorKind::Schema);
+    assert_eq!(kind(Items::new(&[0x9f, 0xff][..], &DEFAULT_LIMITS).array()), ErrorKind::IndefiniteLength);
+    assert_eq!(kind(Items::new(&[0x62, b'a'][..], &DEFAULT_LIMITS).item().map(<[u8]>::to_vec)), ErrorKind::Truncated);
+    assert_eq!(kind(Items::new(&[][..], &DEFAULT_LIMITS).array()), ErrorKind::Truncated);
+    let small = Limits { max_elements: 2, max_message: 8, ..DEFAULT_LIMITS };
+    assert_eq!(kind(Items::new(&[0x83, 1, 2, 3][..], &small).array()), ErrorKind::ElementLimit);
+    assert_eq!(kind(Items::new(&[0x69; 10][..], &small).item().map(<[u8]>::to_vec)), ErrorKind::MessageLimit);
+}

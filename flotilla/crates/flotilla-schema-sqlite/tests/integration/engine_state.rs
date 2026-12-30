@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_schema::{
     engine::{
-        snapshot::{SnapshotDocument, SnapshotTable},
+        snapshot::{part_documents, PartWriter, SnapshotDocument, SnapshotDocumentError, SnapshotRecord, SnapshotTable},
         EngineState, Entry, SnapshotPart, StateRecord, Why,
     },
     Hash, Kind, KindCode, KindRegistry, Value,
@@ -17,8 +17,8 @@ use rusqlite::Connection;
 
 pub(crate) use crate::fixtures::states::{apply_all, changes_of, entries_of, Documents};
 use crate::fixtures::{
-    message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource,
-    Service, TerminalSession, Ticket, Vessel, LOCAL,
+    addr, message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral,
+    Resource, Service, TerminalSession, Ticket, Vessel, LOCAL,
 };
 
 /// The backends, each empty, for `kinds`.
@@ -509,6 +509,52 @@ fn the_snapshot_document_is_canonical_and_read_additively() {
     assert_eq!(SnapshotDocument::decode(&with_field).expect("decode"), document);
     let newer = SnapshotDocument { v: 2, ..document };
     assert!(SnapshotDocument::decode(&newer.encode().expect("encode")).is_err());
+}
+
+// Behaviour: a part written a record at a time, of more records and deleted ones than one byte
+// counts, is the bytes its document encodes to whole, and gives the documents its records name.
+#[test]
+fn a_part_written_a_record_at_a_time_is_the_document_whole() {
+    let mut source = store();
+    for n in 0..600 {
+        let mut write = source.write().expect("write");
+        let stamp = write.insert(&format!("m{n}"), &message::sample_in(addr(&format!("inbox-{n}"))), &origin()).expect("insert");
+        if n % 2 == 0 {
+            write.delete::<Resource<Message>>(stamp, &origin()).expect("delete");
+        }
+        write.commit().expect("commit");
+    }
+    let entries = entries_of(&mut source, LOCAL);
+    for (backend, mut state) in backends(&registry) {
+        apply_all(&mut *state, &entries, &changes_of(&entries));
+        let parts = state.snapshot(LOCAL).expect("snapshot");
+        let part = part(&parts, "ms");
+        let document = SnapshotDocument::decode(&part.body).expect("decode");
+        assert_eq!((document.records.len(), document.deleted.len()), (300, 300), "{backend}");
+        assert!(document.encode().expect("encode") == part.body, "{backend}: the same bytes");
+        let mut named = BTreeSet::new();
+        part_documents(&part.body[..], &mut |hash| drop(named.insert(hash))).expect("documents");
+        assert!(!named.is_empty());
+        assert_eq!(named, state.documents(LOCAL).expect("the state's documents"), "{backend}");
+        assert!(part_documents(&part.body[..part.body.len() - 1], &mut |_| {}).is_err(), "{backend}: a part cut short is refused");
+    }
+}
+
+// Behaviour: a record a start would read otherwise than it is written, or could not read, refuses
+// the part, naming the record; so does a part that ends with fewer records than it said.
+#[test]
+fn a_record_that_would_not_read_back_the_same_refuses_the_part() {
+    let record = |n: &str| SnapshotRecord { n: n.into(), s: 1, c: None, w: None, r: vec![vec![vec![Value::Int(1)]]], u: false };
+    let mut parts: Vec<SnapshotPart> = Vec::new();
+    let mut part = PartWriter::begin(&mut parts, "k9", &[], std::iter::empty(), 3).expect("begin");
+    part.record(&record("same"), Ok).expect("the same");
+    let lost = part.record(&record("lost"), |read| Ok(SnapshotRecord { r: vec![Vec::new()], ..read }));
+    assert!(matches!(&lost, Err(SnapshotDocumentError::Differs { record }) if record == "lost"), "{lost:?}");
+    let refused = part.record(&record("refused"), |_| Err(std::io::Error::other("no such column").into()));
+    assert!(refused.is_err_and(|error| error.to_string().contains("no such column")));
+    let large = SnapshotRecord { r: vec![vec![vec![Value::Blob(vec![0; 1024 * 1024 + 1])]]], ..record("large") };
+    assert!(part.record(&large, Ok).is_err(), "a value over a reader's limit");
+    assert!(part.end().is_err(), "two of three records are missing");
 }
 
 /// A build whose badges are red alone.

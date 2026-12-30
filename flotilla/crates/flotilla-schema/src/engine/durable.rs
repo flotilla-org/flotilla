@@ -4,9 +4,11 @@
 //! and applies the entries after it. A write is appended to the log (flushed, and sharing its flush
 //! with every write waiting with it), then applied to the state in log order, and only then
 //! reported done. A snapshot is due after an amount of log written since the last one, not after
-//! a time: it is taken in memory between two writes, written by the log's writer, read back and
-//! compared, and only then are older snapshots dropped, keeping two; the entries of records
-//! expunged before the oldest one kept then go ([`EntryLog::remove_expunged`]).
+//! a time. The state as it is between two writes is written to a file a record at a time, each read
+//! back and compared as it goes, and the log's writer saves that file in one write. Once every part
+//! on disk matches its digest, older snapshots are dropped, keeping two; the entries of records
+//! expunged before the oldest one kept then go ([`EntryLog::remove_expunged`]). So a snapshot holds
+//! about one record in memory, however large the state is.
 //!
 //! A log with no usable snapshot starts from its first entry, and only if it holds every entry
 //! since its beginning: its floor is 0 (no entry was removed, which waits for a kept snapshot past
@@ -25,7 +27,8 @@ use std::{
 
 use crate::{
     engine::{
-        log::{Batch, Entry, EntryLog, LogError, LogInfo, Logged, PageLimit, SnapshotInfo, SnapshotPart, SnapshotRefusal},
+        log::{Batch, Entry, EntryLog, LogError, LogInfo, Logged, PageLimit, SnapshotDraft, SnapshotInfo},
+        snapshot::part_documents,
         state::{EngineState, StateError},
     },
     event::ChangeHeader,
@@ -76,14 +79,9 @@ pub enum DurableError {
     /// every later write is refused until the state is rebuilt from the log.
     #[error("the state no longer follows the log: {0}")]
     Diverged(String),
-    #[error("log {log}: the snapshot at {position} was not kept: {reason}")]
-    Snapshot { log: String, position: u64, reason: SnapshotRefusal },
     #[error("log {log} cannot start: {reason}")]
     Start { log: String, reason: String },
 }
-
-/// Makes an empty state of the same kinds: what a saved snapshot is read back into.
-pub type ScratchState = dyn Fn() -> Box<dyn EngineState> + Send + Sync;
 
 /// Where time comes from for a snapshot's `saved_at`.
 pub type Clock = dyn Fn() -> Timestamp + Send + Sync;
@@ -123,7 +121,6 @@ pub struct Durable<L, S> {
     inner: Mutex<Inner<S>>,
     applied: Condvar,
     options: DurableOptions,
-    scratch: Box<ScratchState>,
     clock: Box<Clock>,
 }
 
@@ -156,53 +153,55 @@ pub struct Saved {
     pub removed: usize,
 }
 
-/// Saves `parts`, `name`'s state as of `position`, as a snapshot; reads it back and compares it,
-/// into an empty state of the same kinds; and only then drops older ones, keeping `keep`, and the
-/// entries no kept snapshot needs. None when the newest snapshot already holds the position.
+/// Saves what `write` drafts, `name`'s state as of `position`, as a snapshot; checks each part on
+/// disk against its digest; and only then drops older ones, keeping `keep`, and the entries no kept
+/// snapshot needs. None when the newest snapshot already holds the position.
 pub fn save_snapshot<L: EntryLog>(
     log: &L,
     name: &str,
     position: u64,
-    parts: Vec<SnapshotPart>,
     saved_at: Timestamp,
     keep: usize,
-    scratch: &ScratchState,
+    write: impl FnOnce(&mut SnapshotDraft) -> Result<(), StateError>,
 ) -> Result<Option<Saved>, DurableError> {
-    if position == 0 || log.snapshots(name)?.first().is_some_and(|newest| newest.position >= position) {
+    if position == 0 || newest(log, name)? >= Some(position) {
         return Ok(None);
     }
-    let refused = |reason: SnapshotRefusal| DurableError::Snapshot { log: name.to_owned(), position, reason };
-    let info = log.save_snapshot(name, position, saved_at, parts.clone())?;
-    let saved = log.load_snapshot(name, position)?;
-    if saved.parts != parts {
-        return Err(refused(SnapshotRefusal::Differs("its parts read back differ from those written".into())));
-    }
-    let mut scratch = scratch();
-    scratch.restore(name, position, &saved.parts, log).map_err(|error| refused(SnapshotRefusal::Unreadable(error.to_string())))?;
-    if scratch.snapshot(name)? != parts {
-        return Err(refused(SnapshotRefusal::Differs("read into a state, it does not write back the same".into())));
-    }
+    let mut draft = log.draft_snapshot()?;
+    write(&mut draft)?;
+    let info = log.save_snapshot(name, position, saved_at, draft)?;
+    log.read_snapshot(name, position, &mut |_, _| Ok(()))?;
     log.retain_snapshots(name, keep)?;
     let removed = log.remove_expunged(name)?;
     Ok(Some(Saved { info, removed }))
 }
 
-/// Every document `log`'s kept snapshots name: each can be started from, so each keeps its own.
-/// None when this build cannot tell: one of them cannot be read, or holds a kind it does not know.
-pub fn snapshot_documents<L: EntryLog>(log: &L, scratch: &ScratchState) -> Result<Option<BTreeSet<Hash>>, DurableError> {
-    let mut named = BTreeSet::new();
+fn newest<L: EntryLog>(log: &L, name: &str) -> Result<Option<u64>, LogError> {
+    Ok(log.snapshots(name)?.first().map(|newest| newest.position))
+}
+
+/// Takes from `unused` every document one of `log`'s kept snapshots names: each can be started from,
+/// so each keeps its own. False when this build cannot tell: one of them cannot be read, or holds a
+/// kind it does not know.
+pub fn keep_snapshot_documents<L: EntryLog>(
+    log: &L,
+    knows: &dyn Fn(&str) -> bool,
+    unused: &mut BTreeSet<Hash>,
+) -> Result<bool, DurableError> {
     for info in log.logs()? {
         for snapshot in log.snapshots(&info.name)? {
-            let Ok(saved) = log.load_snapshot(&info.name, snapshot.position) else { return Ok(None) };
-            let mut scratch = scratch();
-            let read = scratch.restore(&info.name, snapshot.position, &saved.parts, log).is_ok();
-            if !read || saved.parts.iter().any(|part| !scratch.knows(&part.kind)) {
-                return Ok(None);
+            let read = log.read_snapshot(&info.name, snapshot.position, &mut |kind, part| {
+                if !knows(kind) {
+                    return Err(format!("kind {kind} is not known"));
+                }
+                part_documents(part, &mut |hash| drop(unused.remove(&hash))).map_err(|error| error.to_string())
+            });
+            if read.is_err() {
+                return Ok(false);
             }
-            named.extend(scratch.documents(&info.name)?);
         }
     }
-    Ok(Some(named))
+    Ok(true)
 }
 
 /// The change event `change` of `log` names: from `changes`, else read from the log.
@@ -230,13 +229,7 @@ fn remember(changes: &mut BTreeMap<u64, ChangeHeader>, change: &ChangeHeader) {
 
 impl<L: EntryLog, S: EngineState> Durable<L, S> {
     /// Starts every log `log` holds into `state`: see the module documentation.
-    pub fn open(
-        log: L,
-        mut state: S,
-        options: DurableOptions,
-        scratch: Box<ScratchState>,
-        clock: Box<Clock>,
-    ) -> Result<(Durable<L, S>, Vec<Started>), DurableError> {
+    pub fn open(log: L, mut state: S, options: DurableOptions, clock: Box<Clock>) -> Result<(Durable<L, S>, Vec<Started>), DurableError> {
         let mut started = Vec::new();
         let mut next = BTreeMap::new();
         let mut changes = BTreeMap::new();
@@ -252,7 +245,7 @@ impl<L: EntryLog, S: EngineState> Durable<L, S> {
             started.push(start);
         }
         let inner = Inner { state, next, pending: BTreeMap::new(), changes, written, unknown, diverged: None };
-        Ok((Durable { log, inner: Mutex::new(inner), applied: Condvar::new(), options, scratch, clock }, started))
+        Ok((Durable { log, inner: Mutex::new(inner), applied: Condvar::new(), options, clock }, started))
     }
 
     pub fn log(&self) -> &L {
@@ -343,34 +336,40 @@ impl<L: EntryLog, S: EngineState> Durable<L, S> {
     /// nothing yet, the newest snapshot already holds the state, or the log has an entry of a kind
     /// this build does not know.
     pub fn snapshot(&self, name: &str) -> Result<Option<SnapshotInfo>, DurableError> {
-        // Taken between two writes: commits apply under the same lock.
-        let (position, parts) = {
-            let mut inner = self.inner();
-            if let Some(reason) = &inner.diverged {
-                return Err(DurableError::Diverged(reason.clone()));
-            }
-            if inner.unknown.contains_key(name) {
-                return Ok(None);
-            }
-            let position = inner.state.position(name)?;
-            let parts = inner.state.snapshot(name)?;
-            inner.written.insert(name.to_owned(), 0);
-            (position, parts)
+        // Written between two writes: commits apply under the same lock.
+        let mut inner = self.inner();
+        if let Some(reason) = &inner.diverged {
+            return Err(DurableError::Diverged(reason.clone()));
+        }
+        if inner.unknown.contains_key(name) {
+            return Ok(None);
+        }
+        inner.written.insert(name.to_owned(), 0);
+        let position = inner.state.position(name)?;
+        let write = |draft: &mut SnapshotDraft| {
+            let written = inner.state.write_snapshot(name, draft);
+            drop(inner);
+            written
         };
-        let saved = save_snapshot(&self.log, name, position, parts, (self.clock)(), self.options.keep, &self.scratch)?;
+        let saved = save_snapshot(&self.log, name, position, (self.clock)(), self.options.keep, write)?;
         Ok(saved.map(|saved| saved.info))
     }
 
     /// Deletes the documents neither an entry, the state nor a kept snapshot names. Every kept
     /// snapshot can be started from, so each keeps what it names; while one of them cannot be read
-    /// whole ([`snapshot_documents`]), none is deleted.
+    /// whole ([`keep_snapshot_documents`]), none is deleted.
     pub fn collect_documents(&self) -> Result<usize, DurableError> {
-        let unlinked = self.log.unlinked_documents()?;
-        let Some(mut named) = snapshot_documents(&self.log, &self.scratch)? else { return Ok(0) };
-        for info in self.log.logs()? {
-            named.extend(self.inner().state.documents(&info.name)?);
+        let mut unused: BTreeSet<Hash> = self.log.unlinked_documents()?.into_iter().collect();
+        let logs = self.log.logs()?;
+        if !keep_snapshot_documents(&self.log, &|kind| self.inner().state.knows(kind), &mut unused)? {
+            return Ok(0);
         }
-        Ok(self.log.remove_documents(unlinked.into_iter().filter(|hash| !named.contains(hash)).collect())?)
+        for info in logs {
+            for hash in self.inner().state.documents(&info.name)? {
+                unused.remove(&hash);
+            }
+        }
+        Ok(self.log.remove_documents(unused.into_iter().collect())?)
     }
 
     /// The state, once every write is done.

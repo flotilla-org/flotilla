@@ -132,6 +132,9 @@ fn a_killed_writer_loses_nothing_reported_done() {
         let snapshot = lines.iter().filter_map(|line| line.strip_prefix("snapshot ")?.parse::<u64>().ok()).max();
         finished = lines.iter().any(|line| line == "finished");
 
+        let left = std::fs::read_dir(temp.path()).expect("the store's directory").map(|file| file.expect("file").file_name());
+        let beside: Vec<_> = left.filter(|name| !name.to_string_lossy().starts_with("engine.sqlite")).collect();
+        assert!(beside.is_empty(), "a snapshot under way leaves nothing beside the store: {beside:?}");
         let log = Arc::new(SqliteLog::open(&temp.path().join("engine.sqlite"), SharedOptions::default()).expect("reopen"));
         let mut held_entries = Vec::new();
         let mut from = 1;

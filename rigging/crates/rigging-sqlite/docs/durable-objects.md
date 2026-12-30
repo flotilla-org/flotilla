@@ -42,3 +42,4 @@ Object driver does the extra work.
 | Every integer is bound as `REAL` | Casts each one back to `INTEGER` |
 | Rows left unread by a statement that writes break the whole object's commit | Always reads every row |
 | 100 parameters, 100 columns, 100 kB of SQL | An error naming the limit |
+| No value is read or written in pieces | `Read::bytes` and `Write::fill` are errors naming the limit |

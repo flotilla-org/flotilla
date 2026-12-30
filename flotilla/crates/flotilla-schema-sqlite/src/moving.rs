@@ -22,7 +22,7 @@ use std::{
 };
 
 use flotilla_schema::{
-    engine::{start_logs, Entry, EntryLog, FullCopy, LogError, LogStep, LogWrite, Logged, PageLimit, StateRecord, Why},
+    engine::{start_logs, Entry, EntryLog, FullCopy, LogError, LogStep, LogWrite, Logged, PageLimit, SnapshotPart, StateRecord, Why},
     Event, Hash, KindCode, KindRegistry, Timestamp,
 };
 use rusqlite::{Connection, OpenFlags};
@@ -477,11 +477,10 @@ fn write_log(
             }
             Ok(())
         })?;
-        let mut parts = Vec::with_capacity(kinds.len());
+        let mut parts: Vec<SnapshotPart> = Vec::with_capacity(kinds.len());
         for (kind, (mut records, deleted)) in kinds {
             records.sort_by(|left, right| left.record.name.cmp(&right.record.name));
-            let deleted = deleted.iter().map(|(name, position)| (name.as_str(), *position));
-            parts.push(codec.write(kind, records, deleted).map_err(StoreError::from)?);
+            codec.write_held(home, kind, records, &deleted, &mut parts).map_err(StoreError::from)?;
         }
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));
         write(vec![LogStep::Replace(FullCopy { log: home.to_owned(), position, saved_at: now(), parts, documents, carried: Vec::new() })])?;

@@ -8,12 +8,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io,
     sync::Arc,
 };
 
 use flotilla_schema::{
     engine::{
-        snapshot::{SnapshotDeleted, SnapshotDocument, SnapshotRecord, SnapshotTable},
+        snapshot::{PartSink, PartWriter, SnapshotDeleted, SnapshotDocument, SnapshotDocumentError, SnapshotRecord, SnapshotTable},
         SnapshotPart, StateError, StateRecord,
     },
     Hash, KindCode, KindRegistry, Row, Rows, TableRole, Value,
@@ -87,7 +88,7 @@ impl RecordExtras {
     }
 
     /// Its column values only for rows `rows` still holds.
-    fn retained(&self, rows: &Rows) -> RecordExtras {
+    pub(super) fn retained(&self, rows: &Rows) -> RecordExtras {
         let columns = self
             .columns
             .iter()
@@ -232,150 +233,174 @@ impl Codec {
         let plans = document.tables.iter().map(|table| plan(sql, table)).collect::<Vec<_>>();
         let mut records = BTreeMap::new();
         for record in document.records {
-            if record.r.len() != document.tables.len() {
-                return Err(refuse(format!("record {} has {} tables of {}", record.n, record.r.len(), document.tables.len())));
-            }
-            let mut rows = Rows::with_tables(sql.tables.len());
-            let mut extras = RecordExtras::default();
-            for ((table, plan), table_rows) in document.tables.iter().zip(&plans).zip(record.r) {
-                let width = table.key.len() + table.columns.len();
-                if table_rows.iter().any(|row| row.len() != width) {
-                    return Err(refuse(format!("record {}: a row of table {:?} is not {width} values", record.n, table.path)));
-                }
-                let Some(plan) = plan else {
-                    if !table_rows.is_empty() {
-                        extras.tables.push((table.clone(), table_rows));
-                    }
-                    continue;
-                };
-                for row in table_rows {
-                    let (key, values) = row.split_at(table.key.len());
-                    let key: Vec<Value> =
-                        sql.tables[plan.table].columns.iter().zip(&plan.key).map(|(column, at)| held(column, &key[*at])).collect();
-                    let mut data = Vec::with_capacity(plan.columns.len());
-                    for (column, at) in sql.tables[plan.table].data().iter().zip(&plan.columns) {
-                        data.push(match at {
-                            Some(at) => held(column, &values[*at]),
-                            None => match column.default() {
-                                Some(default) => Value::Int(default),
-                                None if column.may_lack() => Value::Null,
-                                None => {
-                                    return Err(refuse(format!(
-                                        "record {}: column {} is missing and may not be empty",
-                                        record.n, column.name
-                                    )))
-                                }
-                            },
-                        });
-                    }
-                    if !plan.unknown.is_empty() {
-                        let entry = extras
-                            .columns
-                            .entry(plan.table)
-                            .or_insert_with(|| (plan.unknown.iter().map(|at| table.columns[*at].clone()).collect(), BTreeMap::new()));
-                        entry.1.insert(key.clone(), plan.unknown.iter().map(|at| values[*at].clone()).collect());
-                    }
-                    rows.tables[plan.table].push(Row { key, values: data });
-                }
-            }
-            if rows.tables[0].len() != 1 {
-                return Err(refuse(format!("record {} has {} root rows", record.n, rows.tables[0].len())));
-            }
-            rows.sort();
-            let held = Held {
-                record: StateRecord {
-                    kind,
-                    name: record.n.clone(),
-                    position: record.s,
-                    created: record.c,
-                    why: record.w,
-                    rows,
-                    unread: false,
-                },
-                marked: record.u,
-                extras,
-            };
-            records.insert(record.n, keep(held));
+            let held = read_record(kind, sql, &document.tables, &plans, record).map_err(&refuse)?;
+            records.insert(held.record.name.clone(), keep(held));
         }
         let deleted = document.deleted.into_iter().map(|deleted| (deleted.n, deleted.s)).collect();
         Ok(ReadPart { records, deleted })
     }
 
-    /// Writes `kind`'s records and deleted records as a part.
+    /// Writes `kind`'s records and deleted records, each in name order, as a part, a record at a time.
+    /// `undeclared` is what of any record this build does not declare. Each record is read back and
+    /// kept as `keep` keeps it, as a start does, and refused unless it is then written the same.
     pub(crate) fn write<'n>(
         &self,
+        log: &str,
         kind: KindCode,
-        records: impl IntoIterator<Item = Held>,
-        deleted: impl IntoIterator<Item = (&'n str, u64)>,
-    ) -> Result<SnapshotPart, StateError> {
+        undeclared: impl IntoIterator<Item = RecordExtras>,
+        records: impl ExactSizeIterator<Item = Held>,
+        deleted: impl ExactSizeIterator<Item = (&'n str, u64)>,
+        keep: impl Fn(Held) -> Held,
+        to: &mut dyn PartSink,
+    ) -> Result<(), StateError> {
+        let refuse = |error: SnapshotDocumentError| part_refused(log, kind.as_str(), error);
         let sql = self.kinds.get(&kind).ok_or_else(|| StateError::storage(format!("kind {kind} is not known")))?;
+        let layout = Layout::of(sql, undeclared);
+        let plans: Vec<_> = layout.tables.iter().map(|table| plan(sql, table)).collect();
+        let deleted = deleted.map(|(n, s)| SnapshotDeleted { n: n.to_owned(), s });
+        let mut part = PartWriter::begin(to, kind.as_str(), &layout.tables, deleted, records.len()).map_err(refuse)?;
+        for held in records {
+            let again = |read| {
+                let read = read_record(kind, sql, &layout.tables, &plans, read).map_err(io::Error::other)?;
+                Ok(layout.record(keep(read)))
+            };
+            part.record(&layout.record(held), again).map_err(refuse)?;
+        }
+        part.end().map_err(refuse)
+    }
+
+    /// [`Codec::write`], of `records` in name order held in their row form.
+    pub(crate) fn write_held(
+        &self,
+        log: &str,
+        kind: KindCode,
+        records: Vec<Held>,
+        deleted: &BTreeMap<String, u64>,
+        to: &mut dyn PartSink,
+    ) -> Result<(), StateError> {
+        let undeclared: Vec<_> = records.iter().map(|held| held.extras.retained(&held.record.rows)).collect();
+        let deleted = deleted.iter().map(|(name, position)| (name.as_str(), *position));
+        self.write(log, kind, undeclared, records.into_iter(), deleted, |read| read, to)
+    }
+}
+
+/// Why `log`'s part of `kind` was not written.
+pub(super) fn part_refused(log: &str, kind: &str, error: SnapshotDocumentError) -> StateError {
+    StateError::Snapshot { log: log.to_owned(), kind: kind.to_owned(), reason: error.to_string() }
+}
+
+/// One record of a part of `kind` whose tables are `tables`, mapped onto this build's by `plans`.
+fn read_record(
+    kind: KindCode,
+    sql: &KindSql,
+    tables: &[SnapshotTable],
+    plans: &[Option<Plan>],
+    record: SnapshotRecord,
+) -> Result<Held, String> {
+    if record.r.len() != tables.len() {
+        return Err(format!("record {} has {} tables of {}", record.n, record.r.len(), tables.len()));
+    }
+    let mut rows = Rows::with_tables(sql.tables.len());
+    let mut extras = RecordExtras::default();
+    for ((table, plan), table_rows) in tables.iter().zip(plans).zip(record.r) {
+        let width = table.key.len() + table.columns.len();
+        if table_rows.iter().any(|row| row.len() != width) {
+            return Err(format!("record {}: a row of table {:?} is not {width} values", record.n, table.path));
+        }
+        let Some(plan) = plan else {
+            if !table_rows.is_empty() {
+                extras.tables.push((table.clone(), table_rows));
+            }
+            continue;
+        };
+        for row in table_rows {
+            let (key, values) = row.split_at(table.key.len());
+            let key: Vec<Value> =
+                sql.tables[plan.table].columns.iter().zip(&plan.key).map(|(column, at)| held(column, &key[*at])).collect();
+            let mut data = Vec::with_capacity(plan.columns.len());
+            for (column, at) in sql.tables[plan.table].data().iter().zip(&plan.columns) {
+                data.push(match at {
+                    Some(at) => held(column, &values[*at]),
+                    None => match column.default() {
+                        Some(default) => Value::Int(default),
+                        None if column.may_lack() => Value::Null,
+                        None => return Err(format!("record {}: column {} is missing and may not be empty", record.n, column.name)),
+                    },
+                });
+            }
+            if !plan.unknown.is_empty() {
+                let entry = extras
+                    .columns
+                    .entry(plan.table)
+                    .or_insert_with(|| (plan.unknown.iter().map(|at| table.columns[*at].clone()).collect(), BTreeMap::new()));
+                entry.1.insert(key.clone(), plan.unknown.iter().map(|at| values[*at].clone()).collect());
+            }
+            rows.tables[plan.table].push(Row { key, values: data });
+        }
+    }
+    if rows.tables[0].len() != 1 {
+        return Err(format!("record {} has {} root rows", record.n, rows.tables[0].len()));
+    }
+    rows.sort();
+    let SnapshotRecord { n: name, s: position, c: created, w: why, u: marked, .. } = record;
+    Ok(Held { record: StateRecord { kind, name, position, created, why, rows, unread: false }, marked, extras })
+}
+
+/// The tables a part is written with: this build's, then what its records hold undeclared.
+struct Layout {
+    tables: Vec<SnapshotTable>,
+    /// How many are this build's, and how many columns each of those declares.
+    declared: Vec<usize>,
+}
+
+impl Layout {
+    fn of(sql: &KindSql, undeclared: impl IntoIterator<Item = RecordExtras>) -> Layout {
         let mut tables = Codec::headers(sql);
-        let declared = tables.len();
-        let records: Vec<Held> = records.into_iter().collect();
-        let extras: Vec<RecordExtras> = records.iter().map(|held| held.extras.retained(&held.record.rows)).collect();
+        let declared: Vec<usize> = tables.iter().map(|table| table.columns.len()).collect();
         // Undeclared columns, per declared table, in the order first met.
-        let mut extra_columns: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        for extra in &extras {
-            for (table, (names, _)) in &extra.columns {
-                let known = extra_columns.entry(*table).or_default();
+        for extra in undeclared {
+            for (table, (names, _)) in extra.columns {
+                let known = &mut tables[table].columns;
                 for name in names {
-                    if !known.contains(name) && !tables[*table].columns.contains(name) {
-                        known.push(name.clone());
+                    if !known.contains(&name) {
+                        known.push(name);
                     }
                 }
             }
-            for (header, _) in &extra.tables {
-                if !tables.contains(header) {
-                    tables.push(header.clone());
+            for (header, _) in extra.tables {
+                if !tables.contains(&header) {
+                    tables.push(header);
                 }
             }
         }
-        for (table, names) in &extra_columns {
-            tables[*table].columns.extend(names.iter().cloned());
+        Layout { tables, declared }
+    }
+
+    fn record(&self, held: Held) -> SnapshotRecord {
+        let extra = held.extras.retained(&held.record.rows);
+        let record = held.record;
+        let mut r: Vec<Vec<Vec<Value>>> = Vec::with_capacity(self.tables.len());
+        for ((table, mut rows), declared) in record.rows.tables.into_iter().enumerate().zip(&self.declared) {
+            let names = &self.tables[table].columns[*declared..];
+            let found = extra.columns.get(&table);
+            rows.sort_by(|left, right| left.key.cmp(&right.key));
+            let with_undeclared = |row: Row| {
+                let more = names.iter().map(|name| {
+                    let value = found.and_then(|(held_names, values)| {
+                        let at = held_names.iter().position(|held| held == name)?;
+                        values.get(&row.key)?.get(at).cloned()
+                    });
+                    value.unwrap_or(Value::Null)
+                });
+                let more: Vec<Value> = more.collect();
+                row.key.into_iter().chain(row.values).chain(more).collect()
+            };
+            r.push(rows.into_iter().map(with_undeclared).collect());
         }
-        let mut document = SnapshotDocument::new(kind.as_str(), tables.clone());
-        for (held, extra) in records.into_iter().zip(&extras) {
-            let record = held.record;
-            let mut r: Vec<Vec<Vec<Value>>> = Vec::with_capacity(tables.len());
-            for (table, rows) in record.rows.tables.into_iter().enumerate().take(declared) {
-                let names = extra_columns.get(&table).map(Vec::as_slice).unwrap_or_default();
-                let found = extra.columns.get(&table);
-                let mut sorted = rows;
-                sorted.sort_by(|left, right| left.key.cmp(&right.key));
-                r.push(
-                    sorted
-                        .into_iter()
-                        .map(|row| {
-                            let more = names.iter().map(|name| {
-                                let value = found.and_then(|(held_names, values)| {
-                                    let at = held_names.iter().position(|held| held == name)?;
-                                    values.get(&row.key)?.get(at).cloned()
-                                });
-                                value.unwrap_or(Value::Null)
-                            });
-                            let more: Vec<Value> = more.collect();
-                            row.key.into_iter().chain(row.values).chain(more).collect()
-                        })
-                        .collect(),
-                );
-            }
-            for header in &tables[declared..] {
-                r.push(extra.tables.iter().find(|(held, _)| held == header).map(|(_, rows)| rows.clone()).unwrap_or_default());
-            }
-            document.records.push(SnapshotRecord {
-                n: record.name,
-                s: record.position,
-                c: record.created,
-                w: record.why,
-                r,
-                u: held.marked,
-            });
+        for header in &self.tables[self.declared.len()..] {
+            r.push(extra.tables.iter().find(|(held, _)| held == header).map(|(_, rows)| rows.clone()).unwrap_or_default());
         }
-        document.records.sort_by(|left, right| left.n.cmp(&right.n));
-        document.deleted = deleted.into_iter().map(|(n, s)| SnapshotDeleted { n: n.to_owned(), s }).collect();
-        document.deleted.sort();
-        let body = document.encode().map_err(StateError::storage)?;
-        Ok(SnapshotPart { kind: kind.as_str().to_owned(), body })
+        SnapshotRecord { n: record.name, s: record.position, c: record.created, w: record.why, r, u: held.marked }
     }
 }
 
@@ -409,11 +434,6 @@ impl Extras {
                 self.kinds.entry(kind).or_default().insert(record.to_owned(), extras);
             }
         }
-    }
-
-    /// The parts of kinds this build does not know, as read.
-    pub(crate) fn unknown_parts(&self) -> impl Iterator<Item = SnapshotPart> + '_ {
-        self.parts.iter().map(|(kind, body)| SnapshotPart { kind: kind.clone(), body: body.0.clone() })
     }
 }
 

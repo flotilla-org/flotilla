@@ -15,6 +15,7 @@ rigging-alloc = {workspace = true}
 rigging-condition = {workspace = true}
 rigging-sqlite = {workspace = true}
 rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
+tempfile = {workspace = true}
 thiserror = {workspace = true}
 tracing = {workspace = true, default-features = true}
 
@@ -23,7 +24,6 @@ flotilla-quint-testkit = {workspace = true}
 flotilla-log-testkit = {workspace = true}
 serde_json = {workspace = true}
 flotilla-address = {workspace = true}
-tempfile = {workspace = true}
 chrono = {workspace = true, features = ["clock", "serde"]}
 # The engine's machine declarations are the integration tests' stored kinds (#3319); dev-only.
 flotilla-state-machines = {workspace = true}
