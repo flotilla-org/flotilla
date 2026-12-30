@@ -12,11 +12,16 @@
 //! | `vessels` | the client of each vessel's agent, its health check, configuration, and the forward each crew reaches the daemon by; with `session_logs` its file reads too | the containers. drydock's own agent serves each, in the other process |
 //! | `terminals` | the Cleat pool and the terminal check, with Codex's screen reading | cleat's answers, from the dummy sessions, on this process's memory as its output would be |
 //!
+//! With `github`, [`script`] can stand in for what goes on there, and [`relay`] for how flotillad hears
+//! of it; [`relay_costs`](crate::relay_costs) compares runs that do.
+//!
 //! Provisioning still writes into the dummy vessel's tree, and commands still run in it.
 
-mod github;
+pub(crate) mod github;
 mod logs;
 pub(crate) mod outside;
+pub(crate) mod relay;
+pub(crate) mod script;
 mod terminals;
 mod vessels;
 
@@ -117,6 +122,21 @@ impl Installed {
         }
     }
 
+    /// What the edges add to flotillad's configuration, after its other sections.
+    pub(crate) fn configuration(&self) -> String {
+        relay::configuration(&self.directory)
+    }
+
+    /// Has the script begin.
+    pub(crate) fn begin_script(&self) {
+        outside::begin(&self.directory);
+    }
+
+    /// What the script's run has to tell.
+    pub(crate) fn told(&self) -> outside::Told {
+        outside::told(&self.directory)
+    }
+
     pub(crate) fn options(&self, options: RuntimeOptions) -> RuntimeOptions {
         let session_log_stores = self.edges.session_logs.then(|| vec![("relay".to_owned(), logs::store(&self.directory))]);
         RuntimeOptions { session_log_stores: session_log_stores.or(options.session_log_stores), ..options }
@@ -128,6 +148,9 @@ impl Installed {
         if self.edges.github {
             github::declare(daemon, operator).await;
             clients.push(github::watch_issues(Arc::clone(daemon)));
+            if relay::Run::chosen().is_some() {
+                github::wait_on_issues(daemon).await;
+            }
         }
         if self.edges.session_logs {
             clients.push(logs::watch_conversations(Arc::clone(daemon), Arc::clone(&self.did.watched_bytes)));

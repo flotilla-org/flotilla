@@ -82,6 +82,46 @@ turns them on for `load_baseline` too (its convoys stay on the dummy forge). Wha
 transcripts and how fast they grow, `FLOTILLA_LOAD_WATCHED` says how many crews a client watches, and
 `FLOTILLA_LOAD_PULLS` and `FLOTILLA_LOAD_ISSUES` what the project on GitHub has.
 
+### GitHub use with the relay and without it
+
+`load_relay` runs the same crews and the same 20 minutes of changes at the stand-in GitHub four times,
+side by side: with no relay, with one, with one event lost, and with the relay away for five minutes.
+It prints one table: the calls to GitHub, how long until flotillad's record showed each change, the
+events, and what `load_edges` says of memory. It takes 25 minutes, and needs `sh` and `curl`:
+
+```bash
+buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- load_relay --ignored --nocapture
+```
+
+The changes are the list in `tests/dummy_fleet_load/edges/script.rs`. Without settings the relay is a
+small stand-in on loopback. A real one is named by all five of these:
+
+| Setting | What it is |
+|---|---|
+| `FLOTILLA_LOAD_RELAY_URL` | the relay's address, such as `https://api-staging.flotilla.work` |
+| `FLOTILLA_LOAD_RELAY_INSTALL` | the install |
+| `FLOTILLA_LOAD_RELAY_SOURCE` | its source, configured for GitHub with the field `head_ref` (see [Event relay](configuration.md#event-relay)) |
+| `FLOTILLA_LOAD_RELAY_TOKEN_FILE` | the file of the install's consumer token |
+| `FLOTILLA_LOAD_RELAY_SECRET_FILE` | the file of the source's webhook secret |
+
+| Setting | What it changes |
+|---|---|
+| `FLOTILLA_LOAD_RELAY_RUNS` | which runs to make, of `off,on,lost,away` (all) |
+| `FLOTILLA_LOAD_RELAY_LOSE` | the change whose event is lost (`merge #7`) |
+| `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` | for how long the relay is away, up to 13 (5) |
+| `FLOTILLA_LOAD_RELAY_REPORT` | a file to write what each run found to, change by change |
+| `FLOTILLA_LOAD_RUNNING` | the convoys of two crews in each run, 9 or more (24) |
+
+Each run's flotillad reads the relay through a line on loopback, where the faults are made, and which
+passes on only the events that run sent.
+
+To run it on another host, copy the built binary there (`buck2 build -c flotilla.release=true
+//flotilla:flotilla-daemon-test-dummy_fleet_load --show-full-output` prints where it is) and run it
+with the same arguments. It uses no flotillad, store or `gh` login of that host. Everything it writes
+is in one directory under `$TMPDIR` or `/tmp`, which its first line names and which it removes, but for
+the report. Use an install of its own on a real relay, and delete that afterwards: the relay keeps the
+events, some 1,300 for the three runs that use it.
+
 ## Git boundary check
 
 Install `uv` and Python 3.9+ on your desk or CI runner; the crew image already

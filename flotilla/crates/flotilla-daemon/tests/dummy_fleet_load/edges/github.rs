@@ -21,16 +21,18 @@ use flotilla_dummy_fleet::{catalog::CrewMix, DummyFleet};
 use flotilla_github_providers::factories::{change_request::GitHubChangeRequestFactory, issue_tracker::GitHubIssueProviderFactory};
 use flotilla_protocol::{
     commands::CommandValue, versions::RESOURCE_API_VERSION, CommandAction, ConvoyContinuation, QueryCursor, QueryId, QueryScope,
+    WaitSubscriptionRequest,
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, ProcessCommandRunner};
 use flotilla_resources::{ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec};
 use serde_json::json;
 use tokio_util::task::AbortOnDropHandle;
 
+use super::{relay::Run, script};
 use crate::{env_or, Operator, NAMESPACE};
 
-pub(super) const OWNER: &str = "flotilla-load";
-pub(super) const NAME: &str = "flotilla";
+pub(crate) const OWNER: &str = "flotilla-load";
+pub(crate) const NAME: &str = "flotilla";
 /// A page of them all is 2 MB.
 pub(super) const PULLS: u64 = 100;
 const PROJECT: &str = "load-github";
@@ -135,15 +137,33 @@ pub(super) fn watch_issues(daemon: Arc<InProcessDaemon>) -> AbortOnDropHandle<()
     }))
 }
 
-/// Which change request the next convoy is on: each in turn.
+/// Follows the issues the script changes, as `flotilla wait` does: for one to be updated in a century
+/// when none will be, so that no wait ends.
+pub(super) async fn wait_on_issues(daemon: &InProcessDaemon) {
+    let first = env_or("FLOTILLA_LOAD_PULLS", PULLS) + 1;
+    for number in first..first + script::ISSUES {
+        let leaf = format!("issue/github.com/{OWNER}/{NAME}/{number} .updated-at > 2126-01-01T00:00:00Z").parse().expect("a condition");
+        let wait = WaitSubscriptionRequest { namespace: NAMESPACE.into(), leaves: vec![leaf], freshness_demand: None };
+        daemon.subscribe_wait(uuid::Uuid::new_v4(), wait).await.expect("a wait");
+    }
+}
+
+/// Which change request the next convoy is on: each in turn. The script's first convoys each work on
+/// a branch it opens one from.
 #[derive(Default)]
 pub(super) struct Convoys(AtomicU64);
 
 impl Convoys {
     pub(super) fn on_a_change_request(&self, mut start: CommandAction) -> CommandAction {
         if let CommandAction::ConvoyStart { intent } = &mut start {
-            let number = self.0.fetch_add(1, Ordering::Relaxed) % env_or("FLOTILLA_LOAD_PULLS", PULLS) + 1;
+            let opened = if Run::chosen().is_some() { script::OPENED } else { 0 };
+            let nth = self.0.fetch_add(1, Ordering::Relaxed);
             intent.project_ref = PROJECT.into();
+            if nth < opened {
+                intent.branch = Some(script::opened_branch(nth + 1));
+                return start;
+            }
+            let number = (nth - opened) % env_or("FLOTILLA_LOAD_PULLS", PULLS) + 1;
             intent.branch = None;
             intent.continuation = Some(ConvoyContinuation::ChangeRequest(number.to_string()));
         }
