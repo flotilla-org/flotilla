@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_protocol::provider::ProviderAdvertisement;
 use flotilla_resources::{
     image_architecture::canonical_image_architecture, CredentialExpiry, FreeSpace, HostConnection, HostSpec, HostStatus,
-    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
+    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
     ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
     PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
@@ -32,13 +32,12 @@ const IGNORED_CAPABILITIES: [&str; 10] = [
 ];
 
 /// The capability keys carried into the observation.
-const CARRIED_CAPABILITIES: [&str; 7] = [
+const CARRIED_CAPABILITIES: [&str; 6] = [
     ENVIRONMENT_PROVIDERS_CAPABILITY,
     AGENT_ADAPTERS_CAPABILITY,
     HELD_CREDENTIALS_CAPABILITY,
     CREDENTIAL_EXPIRY_CAPABILITY,
     IMAGE_DIGESTS_CAPABILITY,
-    CODEX_CENTRAL_LOGIN_CAPABILITY,
     OWNING_DAEMON_CAPABILITY,
 ];
 
@@ -96,7 +95,6 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let agent_adapters: BTreeSet<String> = capability(status, AGENT_ADAPTERS_CAPABILITY)?;
     let credential_expiry: BTreeMap<String, CredentialExpiry> = capability(status, CREDENTIAL_EXPIRY_CAPABILITY)?;
     let images: LocalImageInventories = capability(status, IMAGE_DIGESTS_CAPABILITY)?;
-    let codex_central_login: Option<bool> = capability(status, CODEX_CENTRAL_LOGIN_CAPABILITY)?;
     let description = status.description.as_ref();
     Ok(HostObservation {
         daemon_generation: status.daemon_generation.as_deref().map(Text::from),
@@ -108,7 +106,6 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
             (None, None) => status.below_free_space_floor,
             (free_bytes, floor_bytes) => FreeSpace { free_bytes, floor_bytes }.below_floor(),
         },
-        codex_central_login,
         conditions,
         providers,
         // Shim `agent-adapter-baseline-fallback`: a status without a baseline compares against its
