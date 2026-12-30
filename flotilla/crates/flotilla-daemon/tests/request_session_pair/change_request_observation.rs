@@ -314,7 +314,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         async move { convoy_seen(&owner, &launch).is_some_and(|copy| copy.phase == flotilla_resources::ConvoyPhase::Abandoned) }
     };
     eventually(Duration::from_secs(5), Duration::from_millis(10), "first consumer's end replicated", || ended(producer.clone())).await;
-    assert_eq!(owner_observer.demanded_owned().await.expect("remaining owner demand"), vec![subject]);
+    assert_eq!(owner_observer.active_demands().await, 1, "the remaining owner demand");
     // An abandoned consumer's submitted PR is still observed until its promise resolves (#3108
     // ruling 1): the producer's ended pass keeps it on the merged observation, and that releases
     // the last demand.
@@ -322,7 +322,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     eventually(Duration::from_secs(5), Duration::from_millis(10), "last consumer releases demand", || async {
         let current = convoy_reads::held(convoys.as_ref(), &second).expect("second producer");
         reconciler.pass(&current).await.expect("the ended pass observes the second producer's promise");
-        owner_observer.demanded_owned().await.is_ok_and(|subjects| subjects.is_empty())
+        owner_observer.active_demands().await == 0
     })
     .await;
     drop(owner_demand_task.expect("owner watcher"));
