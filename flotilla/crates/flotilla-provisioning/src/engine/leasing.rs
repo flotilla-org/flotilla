@@ -37,7 +37,7 @@ pub struct Refused {
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "placement refused on host `{}`: {}", self.host, self.hold)
+        f.write_str(&self.hold.refusal(&self.host))
     }
 }
 

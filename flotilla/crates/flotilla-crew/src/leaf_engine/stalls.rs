@@ -1080,6 +1080,10 @@ impl ReconcilerWake {
         for (seat, cause) in stall_causes(convoy, unable, holding, unmoved, stuck, seats_stuck) {
             let seat = seat.as_ref().map(|(work, role)| (work.as_str(), role.as_str()));
             let held = convoy.notes.stalls.about(seat);
+            // A convoy waiting for capacity has a host to move it, and says so itself.
+            if seat.is_none() && held.is_some_and(|held| held.cause == Some(flotilla_resources::StallCause::Capacity)) {
+                continue;
+            }
             // A consumed ladder stays consumed until the crew makes progress.
             if let Some(held) = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase)) {
                 next.set(held.clone());
@@ -2240,6 +2244,15 @@ impl ReconcilerWake {
             .filter(|stall| convoy.notes.stalls.about(stall.seat()) != Some(*stall))
             .map(|stall| NotePatch::SetStall { condition: stall.clone() });
         for patch in ended.chain(set).collect::<Vec<_>>() {
+            // The Convoy controller may have noted a capacity wait since this pass read the notes.
+            let seatless = match &patch {
+                NotePatch::EndStall { seat } => seat.is_none(),
+                NotePatch::SetStall { condition } => condition.seat().is_none(),
+                _ => false,
+            };
+            if seatless && self.subscriptions.inner.convoy_engine.memory().get(convoy.name()).waits_for_capacity() {
+                continue;
+            }
             let written = self.note(convoy.name(), &patch);
             if let Err(error) = written {
                 tracing::warn!(namespace, convoy = %convoy.name(), %error, "write stalled condition failed");

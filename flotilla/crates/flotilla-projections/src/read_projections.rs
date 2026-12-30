@@ -263,38 +263,32 @@ impl ReadProjections<'_> {
         convoy: &ConvoyRead,
         launches: &[flotilla_resources::vessel_records::VesselRecord],
     ) -> Result<BTreeMap<String, String>, String> {
-        use flotilla_resources::{
-            vessel_records::{LeaseHold, LeaseRealisation, LeasingHost},
-            WorkPhase,
-        };
-        let launch_of = flotilla_resources::convoy::launch_of(convoy.name());
-        let waiting = convoy.workflow().vessels.iter().filter_map(|vessel| {
-            let starting = convoy.work.get(&vessel.name).is_some_and(|work| matches!(work.phase, WorkPhase::Ready | WorkPhase::Launching));
-            let of = flotilla_resources::vessel_resource_name(launch_of, &vessel.name);
-            let launched = launches.iter().any(|launch| launch.launch_of == of && !launch.reading.ended());
-            (starting && !launched).then(|| vessel_placement_decision(convoy, &vessel.name).map(|decision| (vessel, decision)))?
-        });
-        let waiting = waiting.collect::<Vec<_>>();
-        if convoy.is_over() || waiting.is_empty() {
+        use flotilla_resources::vessel_records::{LeaseRealisation, LeasingHost, WaitingWork};
+        let waiting = WaitingWork::of(convoy, launches);
+        if waiting.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let names = waiting.iter().map(|(_, decision)| decision.target_host.reference.to_string());
+        let names = waiting.iter().map(|work| work.decision.target_host.reference.to_string());
         let hosts = self.reads.hosts.query(namespace, &StoreQuery::names(names, true)).await.map_err(|error| error.to_string())?;
-        let live = self.lifecycles.vessels()?.every()?.into_iter().filter(|launch| !launch.reading.ended()).collect::<Vec<_>>();
         let mut told = BTreeMap::new();
-        for (vessel, decision) in waiting {
-            let reference = decision.target_host.reference.as_str();
-            let Some(host) = hosts.iter().map(|host| &host.object).find(|host| host.metadata.name == reference) else { continue };
-            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &decision.kind).await?;
+        for work in waiting {
+            let reference = work.decision.target_host.reference.as_str();
+            let Some(host) = hosts.iter().find(|host| host.object.metadata.name == reference) else { continue };
+            let home = match &host.provenance {
+                ResourceProvenance::Local => self.lifecycles.home()?,
+                ResourceProvenance::Replica { origin_root, .. } => origin_root.as_str(),
+            };
+            let host = &host.object;
+            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &work.kind()).await?;
             let realisation = kind.and_then(|kind| LeaseRealisation::of(&kind.spec.realisation));
-            let leases = live.iter().filter(|launch| launch.host == reference).cloned().collect::<Vec<_>>();
+            let leases = self.lifecycles.vessels()?.live_on(reference, home)?;
             let host = LeasingHost {
                 below_floor: host.status.as_ref().and_then(|status| status.below_free_space_floor),
                 units: &host.spec.units,
                 cap: host.spec.lease_cap(realisation),
             };
-            if let Some(hold) = LeaseHold::judged(host, &self.capabilities.units(vessel.every_need()), &leases) {
-                told.insert(vessel.name.clone(), format!("{}: {hold}", decision.target_host.display_name));
+            if let Some(hold) = work.held_by(host, &self.capabilities.units(work.requirement.every_need()), &leases) {
+                told.insert(work.requirement.name.clone(), format!("{}: {hold}", work.decision.target_host.display_name));
             }
         }
         Ok(told)

@@ -389,6 +389,20 @@ impl VesselRecords for EngineVessels {
         self.records(&format!("at {home}"), |read| scan(read, home, Scan::Whole, Ok))
     }
 
+    /// Read by the `live_by_host_realisation` index.
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.records(&format!("live on {host} at {home}"), |read| {
+            let mut found = Vec::new();
+            read.views().walk_readable::<_, Resource<Vessel>>(&VesselSpec::live_on(&Host::new(host), None), false, |vessel| {
+                if *vessel.home == *home {
+                    found.push(vessel);
+                }
+                true
+            })?;
+            found.into_iter().map(|vessel| view(read, vessel)).collect()
+        })
+    }
+
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
         let homes = (self.homes)();
         self.records("at every home", |read| {

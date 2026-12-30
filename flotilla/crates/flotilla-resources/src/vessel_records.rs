@@ -19,6 +19,7 @@ use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
 use crate::{
+    convoy_reads::ConvoyRead,
     crew_sessions::{self, newest_launches, CrewLaunch},
     unreadable, CrewSource, VesselPhase, VesselRequirement,
 };
@@ -199,6 +200,11 @@ pub struct LeasingHost<'a> {
 }
 
 impl LeaseHold {
+    /// The hold as the refusal of a lease on `host`, named as people name it.
+    pub fn refusal(&self, host: &str) -> String {
+        format!("placement refused on host `{host}`: {self}")
+    }
+
     /// Why `host` holds a lease of `units`, judged from its live `leases` as they are read here. Its
     /// home decides in the lease's own transaction, in this order; this tells a reader why.
     pub fn judged(host: LeasingHost<'_>, units: &BTreeMap<String, u32>, leases: &[VesselRecord]) -> Option<Self> {
@@ -212,6 +218,55 @@ impl LeaseHold {
                     leases.iter().filter(|lease| cap.of.is_none_or(|of| lease.realisation.is_some_and(|held| of.contains(&held))));
                 (counted.count() >= cap.limit as usize).then_some(Self::Full { limit: cap.limit })
             })
+    }
+}
+
+/// A work of a convoy that waits for a vessel: it runs on one now, and has no live launch.
+#[derive(Clone, Debug)]
+pub struct WaitingWork<'a> {
+    pub requirement: &'a VesselRequirement,
+    /// Where it was placed.
+    pub decision: &'a flotilla_protocol::PlacementDecision,
+    convoy: &'a ConvoyRead,
+}
+
+impl<'a> WaitingWork<'a> {
+    /// The placed works of `convoy` that wait, given its own `launches`.
+    pub fn of(convoy: &'a ConvoyRead, launches: &[VesselRecord]) -> Vec<Self> {
+        use crate::WorkPhase;
+        let runs = |vessel: &str| {
+            let phase = convoy.work.get(vessel).map(|work| work.phase);
+            matches!(phase, Some(WorkPhase::Ready | WorkPhase::Launching | WorkPhase::Interrupted))
+        };
+        convoy
+            .workflow()
+            .vessels
+            .iter()
+            .filter(|requirement| !convoy.is_over() && runs(&requirement.name))
+            .filter_map(|requirement| {
+                let decision = crate::vessel_placement_decision(convoy, &requirement.name)?;
+                Some(Self { requirement, decision, convoy })
+            })
+            .filter(|work| !launches.iter().any(|launch| !launch.reading.ended() && work.serves(launch)))
+            .collect()
+    }
+
+    /// The fulfilment kind its vessel is realised from, as its host's home reads it.
+    pub fn kind(&self) -> String {
+        crate::convoy::vessel_fulfilment_kind(self.convoy, &self.requirement.name)
+    }
+
+    fn serves(&self, launch: &VesselRecord) -> bool {
+        launch.convoy == self.convoy.name() && launch.convoy_home == self.convoy.launch.home && launch.work() == self.requirement.name
+    }
+
+    /// Why its `host` holds its lease of `units`, judged from the live `leases` there. None where
+    /// one of them is its own, granted since its launches were read.
+    pub fn held_by(&self, host: LeasingHost<'_>, units: &BTreeMap<String, u32>, leases: &[VesselRecord]) -> Option<LeaseHold> {
+        if leases.iter().any(|lease| self.serves(lease)) {
+            return None;
+        }
+        LeaseHold::judged(host, units, leases)
     }
 }
 
@@ -325,6 +380,11 @@ pub trait VesselRecords: Send + Sync {
     }
     /// Every launch held at `home`, ended or not; refused while one of them cannot be read.
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String>;
+    /// Every live launch leased on `host` by `home` that can be read. A host's home counts the
+    /// leases it wrote: one that moved home may have its earlier home's held here too.
+    fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.readable_at(home)?.into_iter().filter(|record| record.host == host && !record.reading.ended()).collect())
+    }
     /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<VesselRecord>, String>;
     /// Those of [`VesselRecords::every`] held at `home`.
