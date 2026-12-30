@@ -322,20 +322,7 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
   F32 pad = floor_f32(ui_top_font_size()*0.3f);
   Rng1F32 item_x = r1f32(rect.x0+pad, rect.x1-pad-border);
   F32 y = rect.y0 + pad;
-  // Arrange mode is the workspace's, so its button ends the workspace's strip.
-  F32 foot = rect.y1 - pad - item_h - divider_h;
-  if(foot > y)
-  {
-    UI_Rect(r2f32p(rect.x0+4, floor_f32(foot + divider_h/2), rect.x1-border-4, floor_f32(foot + divider_h/2)+1))
-      UI_BackgroundColor(ui_color_from_name(str8_lit("border")))
-    { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
-    UI_Signal sig = uishell_tool_strip_item(r2f32p(item_x.min, foot+divider_h+1, item_x.max, foot+divider_h+item_h-1),
-                                            rd_icon_kind_text_table[uishell_app_cmd_info_from_string(str8_lit("toggle_arrange")).icon_kind], 1,
-                                            ws->arrange_state.arranging, 0, 0, ui_key_from_string(ui_key_zero(), str8_lit("###tool_strip_arrange")));
-    uishell_tool_strip_tooltip(sig, rd_display_from_code_name(str8_lit("toggle_arrange")));
-    if(ui_clicked(sig)) { uishell_cmd("toggle_arrange"); }
-  }
-  else { foot = rect.y1 - pad; }
+  F32 foot = rect.y1 - pad;
   // Each section keeps its area, empty or not, so items stay put as Views
   // open and close and as the Visible Workspace changes.
   F32 sizes[UIShell_StripSection_COUNT] = {0};

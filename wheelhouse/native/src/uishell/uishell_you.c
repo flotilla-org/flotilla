@@ -70,7 +70,8 @@ uishell_you_open(CFG_Node *user)
   }
   else if(data.size == 0 && props.size != 0)
   {
-    log_user_errorf("Couldn't read your settings in \"%S\", so none are saved there.", d->you_path);
+    UIShell_NoticesFrom(str8_lit("Settings"), d->you_path)
+    { log_user_errorf("Couldn't read your settings in \"%S\", so none are saved there.", d->you_path); }
     d->you_path = str8_zero();
     wheelhouse_you_load(rd_state->settings, 0);
   }
@@ -79,7 +80,7 @@ uishell_you_open(CFG_Node *user)
     WheelhouseText text = rd_setting_text(data);
     wheelhouse_you_load(rd_state->settings, &text);
     String8 report = uishell_you_report();
-    if(report.size != 0) { log_user_error(report); }
+    if(report.size != 0) { UIShell_NoticesFrom(str8_lit("Settings"), d->you_path) { log_user_error(report); } }
   }
   rd_key_map_refresh();
   scratch_end(scratch);
@@ -103,7 +104,7 @@ uishell_you_save(void)
     String8 data = str8(out.data, out.len);
     if(uishell_dashboard_make_directories(str8_chop_last_slash(d->you_path)) && uishell_replace_file(scratch.arena, d->you_path, data))
     { wheelhouse_you_saved(rd_state->settings, rd_setting_text(data)); }
-    else { log_user_errorf("Couldn't save your settings to \"%S\".", d->you_path); }
+    else { UIShell_NoticesFrom(str8_lit("Settings"), d->you_path) { log_user_errorf("Couldn't save your settings to \"%S\".", d->you_path); } }
     wheelhouse_bytes_free(out);
   }
   scratch_end(scratch);

@@ -67,6 +67,8 @@ struct UIShell_Look
   Vec4F32 on_primary;
   // Text that says why something can't be done.
   Vec4F32 refusal;
+  // The theme's red as it is, for marks and edges.
+  Vec4F32 bad;
   // The ring of the box Tab and the arrow keys have reached.
   Vec4F32 focus;
 };
@@ -296,6 +298,17 @@ struct UIShell_MenuRow
   B32 selected;
   // Muted, and still chosen by a click.
   B32 dimmed;
+};
+
+// Something to tell the person: what it says, under it where it is from and
+// when, and then what they can do about it.
+typedef struct UIShell_NoticeRow UIShell_NoticeRow;
+struct UIShell_NoticeRow
+{
+  String8 text;
+  String8 from;
+  String8 links[4];
+  U64 link_count;
 };
 
 // What a list row's value is changed with.

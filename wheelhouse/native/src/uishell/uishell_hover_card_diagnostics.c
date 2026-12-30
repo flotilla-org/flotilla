@@ -450,27 +450,23 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       {
         CardCheck(uishell_sidebar_card_find(&missing, absent, 0) == WHEELHOUSE_NONE,
                   "never-existing host identity repeatedly returns NONE");
-        CardCheck(missing.error[0] == 0, "never-existing host identity has no error");
+        CardCheck(uishell_notice_newest().size == 0, "never-existing host identity has no error");
         CardCheck(missing.catalog_count == 0,
                   "never-existing host identity appends zero cards");
       }
     }
-    // Real ABI failures own their strings. Identical failures must overwrite
-    // the fixed status buffer with stable text rather than accumulate entries.
-    char first_error[sizeof(missing.error)] = {0};
+    // Real ABI failures own their strings. Identical failures are one notice.
+    uishell_notices_dismiss_all();
     for(U64 repeat = 0; repeat < 3; repeat++)
     {
       char *error = 0;
       B32 accepted = wheelhouse_apply_patch_json(missing.core, 4, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("{")), &error);
       CardCheck(!accepted && error != 0, "malformed patch returns an owned ABI error");
       CardCheck(!uishell_sidebar_result(&missing, accepted, error), "host reports repeated ABI failure");
-      CardCheck(missing.error[0] != 0, "ABI failure populates fixed status buffer");
-      if(repeat == 0) { MemoryCopy(first_error, missing.error, sizeof(first_error)); }
-      else
-      {
-        CardCheck(str8_match(str8_cstring(first_error), str8_cstring((char *)missing.error), 0),
-                  "identical failures keep stable status text");
-      }
+      WheelhouseNotice notice = {0};
+      WheelhouseNotices *store = uishell_notices()->store;
+      CardCheck(uishell_notice_newest().size != 0, "ABI failure is a notice");
+      CardCheck(!wheelhouse_notices_get(store, 1, uishell_notices_now(), &notice), "identical failures are one notice");
     }
     uishell_sidebar_release(&missing);
   }
@@ -910,11 +906,11 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       CardCheck(uishell_sidebar_card_action(&fixture, action_index, 0, &primary) &&
                 str8_match(uishell_sidebar_string(primary.intent), str8_lit("inspect"), 0), "a card without a URL inspects it");
       uishell_sidebar_card_queue_action(&fixture, action_node, 0);
-      fixture.error[0] = fixture.inspection[0] = 0;
+      uishell_notices_dismiss_all();
       uishell_sidebar_cards_dispatch(ws);
-      CardCheck(!fixture.error[0] && str8_match(str8_cstring((char *)fixture.inspection), str8_lit("cr: " HoverCr281), 0),
+      CardCheck(str8_match(uishell_notice_newest(), str8_lit("cr: " HoverCr281), 0),
                 "a card's action is applied as its intent, and its effect runs");
-      fixture.inspection[0] = 0;
+      uishell_notices_dismiss_all();
     }
   }
   if(fixture.core)
@@ -1627,7 +1623,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         {
           U64 workspaces_after = 0;
           for(CFG_Node *c = window->first; c != &cfg_nil_node; c = c->next) { workspaces_after += str8_match(c->string, str8_lit("workspace"), 0); }
-          queued = workspaces_after > workspaces_before || fixture.inspection[0] != 0;
+          queued = workspaces_after > workspaces_before || uishell_notice_newest().size != 0;
         }
         // Rows and cards draw no text of their own, so match keys by parent seed.
         for(UI_Box *b = test->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, test->root).next)

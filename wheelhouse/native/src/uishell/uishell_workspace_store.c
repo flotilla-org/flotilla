@@ -2027,6 +2027,22 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
   return result;
 }
 
+// Says that the last workspace a View's update failed in has it to retry, for
+// as long as it has.
+internal void
+uishell_store_update_failure(UIShell_SidebarState *state)
+{
+  Temp scratch = scratch_begin(0, 0);
+  CFG_ID owner = uishell_workspace_cfg_id_from_id(state->managed_error_workspace);
+  WheelhouseNoticePost post = {.text = uishell_sidebar_text(str8_lit("A View's update failed; select its workspace to retry")),
+    .from = uishell_sidebar_text(uishell_store_setting(cfg_node_from_id(owner), str8_lit("label"))), .window = state->window};
+  if(!post.from.len) { post.from = uishell_sidebar_text(str8_lit("Workspace")); }
+  wheelhouse_notices_hold(uishell_notices()->store, uishell_sidebar_text(push_str8f(scratch.arena, "update/%I64u", state->window)),
+    &post, uishell_workspace_id_match(state->managed_error_workspace, (UIShell_WorkspaceId){0}) ? 0 : 1, uishell_notices_now());
+  rd_request_frame();
+  scratch_end(scratch);
+}
+
 // Completes an update `apply` made (`shown`, or nil when it failed) and
 // records it on the View. `saved` is the portable resolution the plan
 // carried, tried first by a View starting without an instance.
@@ -2049,13 +2065,13 @@ uishell_store_complete(UIShell_SidebarState *state, CFG_Node *owner, String8 key
     scratch_end(scratch);
     for(U64 i = 0; i < ArrayCount(cleared); i++) { uishell_store_drop_setting(shown, cleared[i]); }
     if(uishell_workspace_id_match(state->managed_error_workspace, uishell_workspace_id_from_cfg(owner)))
-    { MemoryZeroStruct(&state->managed_error_workspace); state->error[0] = 0; }
+    { MemoryZeroStruct(&state->managed_error_workspace); uishell_store_update_failure(state); }
   }
   else if(cfg_node_from_id(view->id) == view)
   {
     uishell_store_set_setting(view, str8_lit("update_failed"), str8_lit("1"));
     state->managed_error_workspace = uishell_workspace_id_from_cfg(owner);
-    uishell_sidebar_set_error(state, str8_lit("A View's update failed; select its workspace to retry"));
+    uishell_store_update_failure(state);
   }
 }
 

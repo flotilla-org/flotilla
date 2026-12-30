@@ -150,8 +150,8 @@ now flags every section instead of clearing them.
 or never placed) by its hints, with an **equal share** of the dock: the new
 panel's weight is `1/(n+1)`, and the root's other `n` panels are scaled to
 share the rest, keeping their relative weights. Restoring a section that has a
-tab changes nothing; an undeclared key is invalid. This is the Sections menu's
-Restore.
+tab changes nothing; an undeclared key is invalid. This is what the
+footer's Bring back calls.
 
 `reset_sidebar_arrangement(expected)` is Reset To Default Panel Layout: it
 drops the user's arrangement, the closed sections and every flagged key, and
@@ -171,7 +171,7 @@ its key no longer resolves. The notes list every CLOSED section and
 UNRESOLVED key, every section PLACED since the host's last commit (so a stale
 commit still names what was placed meanwhile, and the host's retry keeps it),
 and what the last reconciliation or call did: RESTORED and DUPLICATE. The
-Sections menu lists the CLOSED notes.
+sidebar's footer lists the CLOSED notes while arranging.
 
 Poll `wheelhouse_sidebar_arrangement_generation` to learn when to read it
 again; it is cheap and builds no snapshot.

@@ -34,6 +34,7 @@ pub mod local_workspaces;
 pub mod locals;
 pub mod managed;
 mod metadata;
+pub mod notices;
 pub mod overview;
 pub mod picker;
 pub mod presentation;

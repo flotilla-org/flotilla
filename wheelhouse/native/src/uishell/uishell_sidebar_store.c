@@ -32,7 +32,7 @@
 //           local sections, which the core places while there are none
 //           (before Wheelhouse first publishes them), is not shown once they
 //           exist: they are, in its place.
-//   restore, reset   The Sections menu's Restore and Reset To Default Panel
+//   restore, reset   A closed section's Bring back and Reset To Default Panel
 //           Layout are wheelhouse_sidebar_restore_section and
 //           wheelhouse_sidebar_reset, then a follow.
 //
