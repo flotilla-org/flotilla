@@ -1868,7 +1868,7 @@ impl Aggregator {
             .name(name)
             .generation(launch.launch)
             .workflow_ref(launch.workflow_ref.as_deref().unwrap_or_default())
-            .maybe_dispatching_principal_ref(launch.admission.as_ref().map(|admission| admission.dispatching_principal_ref.clone()))
+            .maybe_dispatching_principal_ref(launch.dispatching_principal().cloned())
             .phase(convoy_phase(phase))
             .maybe_placement_decision(launch.placement().cloned())
             .maybe_message(
@@ -3384,13 +3384,13 @@ mod tests {
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission_mut().expect("started").dispatching_principal_ref = principal.clone();
+        convoy.launch.admission_mut().expect("started").dispatching_principal_ref = Some(principal.clone());
 
         hold_convoy(&mut aggregator, convoy).await;
 
         let result_set = state.result_set().await;
         let row = result_set.rows.as_convoys().expect("convoy rows").first().expect("convoy row");
-        assert_eq!(row.dispatching_principal_ref, principal);
+        assert_eq!(row.dispatching_principal_ref, Some(principal));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3646,14 +3646,14 @@ mod tests {
         for index in 0..20 {
             first.launch.title = Some(format!("progress-{index:02}"));
             first.launch.admission_mut().expect("started").dispatching_principal_ref =
-                PrincipalRef::implicit_for_namespace(format!("principal-{index:02}"));
+                Some(PrincipalRef::implicit_for_namespace(format!("principal-{index:02}")));
             hold_convoy(&mut aggregator, first.clone()).await;
         }
         let result = state.result_set().await;
         let rows = result.rows.as_convoys().unwrap();
         assert_eq!(rows.len(), 32);
         let row = rows.iter().find(|row| row.resource.name == "remote-0").expect("the changed row");
-        assert_eq!(row.dispatching_principal_ref, PrincipalRef::implicit_for_namespace("principal-19"));
+        assert_eq!(row.dispatching_principal_ref, Some(PrincipalRef::implicit_for_namespace("principal-19")));
         assert_eq!(aggregator.whole_projections.load(Ordering::Relaxed), whole);
         assert_eq!(aggregator.summarized_convoys.load(Ordering::Relaxed) - summarized, 20, "summarize only the changed convoy");
     }

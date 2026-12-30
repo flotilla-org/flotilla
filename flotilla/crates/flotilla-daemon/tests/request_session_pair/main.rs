@@ -1465,7 +1465,7 @@ async fn convoy_creation_attribution_scenario() {
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
     let convoy = convoy_seen(&leader, &launch).expect("created convoy");
-    assert_eq!(convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref, principal_ref);
+    assert_eq!(convoy.launch.dispatching_principal(), Some(&principal_ref));
 }
 
 /// A frozen workflow of one work, `implement`, crewed by an agent seat for `coder`.
@@ -2761,7 +2761,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let convoy = &convoys[0];
     assert_eq!(
         convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        expected_principal,
+        Some(expected_principal),
         "crew caller reaches admission across the front door"
     );
 

@@ -174,7 +174,7 @@ async fn a_hosts_call_runs_as_the_person_it_acts_for() {
     let (called, _) = here.call_home(&there.home(), call).await;
     assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
     let started = there.wait_convoy("alice's convoy", |convoy: &ConvoyRead| convoy.role() == "for-alice").await;
-    assert_eq!(started.launch.admission.as_ref().expect("started").dispatching_principal_ref, alice);
+    assert_eq!(started.launch.dispatching_principal(), Some(&alice));
 }
 
 /// The home's `gh`: opening a change request in the browser starts and never finishes, until the

@@ -175,7 +175,7 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
     let started = first.wait_convoy("james's convoy", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
     assert_eq!(
         started.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() }
+        Some(PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() })
     );
     // The connection's spans and the command's record name the person and the instance.
     logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=james via studio"]).await;

@@ -212,13 +212,15 @@ async fn kept_up_by_change_it_answers_as_one_opened_anew() {
     }
     watched.check("some are acknowledged").await;
 
-    watched.project(Some("principal:alice")).await;
-    let rows = watched.check("the owner is a person").await;
-    assert_eq!(
-        rows.iter().filter(|row| text(row, "to") == Some("operator")).count(),
-        12,
-        "the owner's six, the operator's five and the stall"
-    );
+    for owner in ["principal:alice", "person:alice"] {
+        watched.project(Some(owner)).await;
+        let rows = watched.check("the owner is a person").await;
+        assert_eq!(
+            rows.iter().filter(|row| text(row, "to") == Some("operator")).count(),
+            12,
+            "the owner's six, the operator's five and the stall"
+        );
+    }
     watched.project(None).await;
     let rows = watched.check("the owner is none").await;
     assert_eq!(rows.iter().filter(|row| text(row, "to") == Some(OWNER)).count(), 6);

@@ -74,7 +74,7 @@ fn empty_admission() -> Vec<u8> {
         role: String::new(),
         ensure_admission: None,
         naming: None,
-        dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
+        dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }),
         continuation: None,
         inputs: Default::default(),
         repositories: Vec::new(),
@@ -238,7 +238,7 @@ impl CheckoutFixture {
 
     /// Ends the newest launch of engine Convoy `name` as abandoned by the operator, for `reason`.
     pub fn abandon_convoy(&self, name: &str, reason: &str) {
-        let abandon = Abandon { by: lead(), cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
+        let abandon = Abandon { by: Some(lead()), cause: AbandonCause::Operator, reason: reason.into(), authority: Ref::new(AUTHORITY) };
         let launch = self.launch(name);
         self.convoys.apply(&launch, abandon, &convoy_world(), Self::now()).expect("convoy abandoned");
     }

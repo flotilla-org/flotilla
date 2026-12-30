@@ -107,7 +107,7 @@ async fn failed_while_stopped(daemon: TestDaemon, name: &str) -> TestDaemon {
         |_, world| {
             world.authority.put(&Ref::new("fail"), true);
             let (by, reason) = (SeatName::new("operator", "controller"), "work failed".into());
-            Ok((vec![Abandon { by, cause: AbandonCause::Failed, reason, authority: Ref::new("fail") }.into()], ()))
+            Ok((vec![Abandon { by: Some(by), cause: AbandonCause::Failed, reason, authority: Ref::new("fail") }.into()], ()))
         },
     );
     ended.expect("the run ends Failed");
