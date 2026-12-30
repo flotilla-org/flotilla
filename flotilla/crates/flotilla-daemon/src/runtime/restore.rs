@@ -20,7 +20,7 @@ use std::{
 };
 
 use flotilla_agent::adapter::ResumedThread;
-use flotilla_agent_connector::{log_set, LogRole, MemoryKey, PromptFate, SessionLog, ShapeId, StreamKey, ThreadId};
+use flotilla_agent_connector::{log_set, LogRole, MemoryKey, PromptFate, PromptRecord, SessionLog, ShapeId, StreamKey, ThreadId};
 use flotilla_engine_messages::{CrewSeat, EarlierThread};
 use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice;
@@ -34,6 +34,7 @@ use object_store::ObjectStore;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use super::typed_prompt::Reading;
 use super::{
     session_lineage,
     session_logs::{memory_key, AgentFiles, CrewLaunch, Stores, Waiting, CLOSE_BOUND},
@@ -46,9 +47,6 @@ const FILE_MODE: u32 = 0o600;
 /// How long a launch waits for its crew's last one to end: that one's home may itself take
 /// [`CLOSE_BOUND`] to close its log.
 const PREDECESSOR_BOUND: Duration = CLOSE_BOUND.saturating_mul(2);
-
-/// How much of a transcript is read at a time.
-const READ_BYTES: usize = 1 << 20;
 
 /// A crew's launch about to start its harness.
 pub(super) struct Launching<'a> {
@@ -335,21 +333,10 @@ impl Home<'_> {
         }
         let follow = Follow::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
         let file = follow.transcript().await.map_err(|error| error.to_string())?.ok_or("the home has no transcript of it")?;
-        let (mut from, mut unfinished) = (0, Vec::new());
-        while from < file.len {
-            let bytes = follow.read(&file, from, READ_BYTES).await.map_err(|error| error.to_string())?;
-            from += bytes.len() as u64;
-            follow.release(&file, from).await;
-            unfinished.extend(bytes);
-            let Some(finished) = unfinished.iter().rposition(|byte| *byte == b'\n') else { continue };
-            let given =
-                |line| log.prompt(line).is_some_and(|prompt| matches!(prompt.fate, PromptFate::TakenUp { .. }) && prompt.holds(brief));
-            if unfinished[..finished].split(|byte| *byte == b'\n').any(given) {
-                return Ok(true);
-            }
-            unfinished.drain(..=finished);
-        }
-        Ok(false)
+        let (mut reading, mut held) = (Reading::default(), false);
+        let holds = |prompt: PromptRecord| matches!(prompt.fate, PromptFate::TakenUp { .. }) && prompt.holds(brief);
+        while !held && reading.read_on(&follow, &file, log, &mut |prompt| held |= holds(prompt)).await? {}
+        Ok(held)
     }
 
     /// Puts what a resume of `thread` needs in the home, and returns the project directory it is

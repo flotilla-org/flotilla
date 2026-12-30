@@ -691,6 +691,7 @@ async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
     let spec = flotilla_resources::ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("other".into()).build();
     let gone = flotilla_engine_convoys_testkit::convoy("gone", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
     let gone = admit_convoy(&fixture.daemon, gone).await;
+    let mut changes = fixture.daemon.lifecycle_reads().convoys().expect("the convoys").changes();
     let reason = "unable to access 'https://crew:made-up@forge.example/team/app/': 403";
     for convoy in [&failing, &gone] {
         let launch = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), convoy).expect("the convoy").launch;
@@ -702,9 +703,10 @@ async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
     projects.create("flotilla", &project, spec).await.expect("the crew's project");
     let own = launch_of(&fixture.daemon, OWN.session);
     let claims = [("FLOTILLA_CREW_ID", own.as_str())];
-    let named = format!("metadata.name == \"{gone}\"");
-    while !rows_where(&fixture.guest, &claims, "convoys", &named).await.is_empty() {
-        tokio::task::yield_now().await;
+    let reads = fixture.daemon.lifecycle_reads();
+    let tabled = || convoy_reads::listed(reads.as_ref()).expect("the convoys read").convoys.iter().any(|convoy| convoy.name() == gone);
+    while tabled() {
+        changes.recv().await.expect("a convoy's change");
     }
     let seat = Seat { convoy: current_launch(&fixture.daemon, OWN.convoy), project: Some("flotilla".into()) };
     let list = Ask::every_convoy().from(&seat).expect("the list");

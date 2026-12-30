@@ -1196,20 +1196,8 @@ impl ReadProjections<'_> {
         });
         unshown.retain(|convoy, _| !shown.contains(convoy));
         for (name, (home, project, role, state)) in unshown {
-            let host = self.host_registry.host_name_for_node(&NodeId::new(home.clone())).await;
             let role = role.unwrap_or_else(|| name.clone());
-            fleet.rows.push(
-                FleetListRow::builder()
-                    .convoy(format!("{role} @ {project}"))
-                    .convoy_ref(name)
-                    .vessel("-")
-                    .crew("-")
-                    .crew_state(state)
-                    .host(if home == self.node_id.as_str() { self.host_name.clone() } else { host.unwrap_or_else(|| HostName::new(&home)) })
-                    .namespace(namespace)
-                    .staleness(FleetStaleness::Local)
-                    .build(),
-            );
+            fleet.rows.push(self.crewless_row(namespace, &home, format!("{role} @ {project}"), name, state).await);
         }
         fleet.declaration_attention.clear();
         fleet.replicas.clear();
@@ -1227,28 +1215,29 @@ impl ReadProjections<'_> {
         failed.retain(|record| !shown.contains(&record.name));
         failed.sort_by(|left, right| (&left.project, left.role(), &left.name).cmp(&(&right.project, right.role(), &right.name)));
         for record in failed {
-            let host = if record.home == self.node_id.as_str() {
-                self.host_name.clone()
-            } else {
-                self.host_registry
-                    .host_name_for_node(&NodeId::new(record.home.clone()))
-                    .await
-                    .unwrap_or_else(|| HostName::new(&record.home))
-            };
-            rows.push(
-                FleetListRow::builder()
-                    .convoy(format!("{} @ {}", record.role(), record.project))
-                    .convoy_ref(record.name.clone())
-                    .vessel("-")
-                    .crew("-")
-                    .crew_state(format!("failed: {}", record.failure().unwrap_or_default()))
-                    .host(host)
-                    .namespace(namespace)
-                    .staleness(FleetStaleness::Local)
-                    .build(),
-            );
+            let state = format!("failed: {}", record.failure().unwrap_or_default());
+            let label = format!("{} @ {}", record.role(), record.project);
+            rows.push(self.crewless_row(namespace, &record.home, label, record.name.clone(), state).await);
         }
         Ok(())
+    }
+
+    /// The fleet list's row of convoy `convoy_ref` at `home`, called `label`, that shows no crew of it.
+    async fn crewless_row(&self, namespace: &str, home: &str, label: String, convoy_ref: String, state: String) -> FleetListRow {
+        let host = match home == self.node_id.as_str() {
+            true => self.host_name.clone(),
+            false => self.host_registry.host_name_for_node(&NodeId::new(home)).await.unwrap_or_else(|| HostName::new(home)),
+        };
+        FleetListRow::builder()
+            .convoy(label)
+            .convoy_ref(convoy_ref)
+            .vessel("-")
+            .crew("-")
+            .crew_state(state)
+            .host(host)
+            .namespace(namespace)
+            .staleness(FleetStaleness::Local)
+            .build()
     }
 
     /// These projections over `reads`, a request snapshot's.
