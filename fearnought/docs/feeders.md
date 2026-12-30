@@ -143,8 +143,9 @@ were given under, before it declares the thread.
 
 ## stderr
 
-Diagnostics only. The server passes it through to its own, and gives the last
-of it with the reason a feeder failed.
+Diagnostics only. The server passes it through to its own. The entry of a feeder
+that failed gives the last of it as `output`, beside `why`; its conversations'
+readers aren't told it.
 
 Feeders are trusted: the server bounds neither a line's length nor how
 much a feeder writes. Both its endpoints are owner-only: a Unix socket at mode

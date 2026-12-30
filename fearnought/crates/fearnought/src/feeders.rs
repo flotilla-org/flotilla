@@ -49,6 +49,10 @@ pub enum FeederState {
     },
     Exited {
         why: String,
+        /// The last it wrote to stderr, where it failed. Kept out of `why`, which the
+        /// conversation's readers are told.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        output: String,
     },
 }
 
@@ -100,7 +104,7 @@ impl Feeder {
         let (helper, mut runs) = Helper::start(spec, Stderr);
         let mut run = match runs.next().await {
             Some(Ok(run)) => run,
-            Some(Err(ended)) => return Err(describe(ended)),
+            Some(Err(ended)) => return Err(describe(ended).0),
             None => return Err("it was stopped".into()),
         };
         let (controls, mut lines) = mpsc::unbounded_channel::<String>();
@@ -128,9 +132,9 @@ impl Feeder {
         }
         let (server, serving) = (server.clone(), feeder.clone());
         tokio::spawn(async move {
-            let why = serving.serve(&server, helper, runs, run).await;
+            let (why, output) = serving.serve(&server, helper, runs, run).await;
             eprintln!("fearnought: feeder {} exited: {why}", serving.id);
-            *serving.state.lock().unwrap() = FeederState::Exited { why: why.clone() };
+            *serving.state.lock().unwrap() = FeederState::Exited { why: why.clone(), output };
             serving.close_stdin();
             serving.pending.lock().unwrap().clear();
             server.feeder_exited(&serving, &why);
@@ -139,8 +143,9 @@ impl Feeder {
         Ok(feeder)
     }
 
-    /// Serves the feeder's stdout until the feeder has ended, and says why it did.
-    async fn serve(self: &Arc<Self>, server: &Server, helper: Helper, mut runs: Runs, mut run: Run) -> String {
+    /// Serves the feeder's stdout until the feeder has ended, and says why it did, and
+    /// what it said last where it failed.
+    async fn serve(self: &Arc<Self>, server: &Server, helper: Helper, mut runs: Runs, mut run: Run) -> (String, String) {
         let stdout = run.stdout.take();
         let reading = async {
             let refusal = match stdout {
@@ -161,12 +166,12 @@ impl Feeder {
         };
         let ending = async {
             select! {
-                ended = runs.next() => ended.and_then(Result::err).map_or_else(|| "it was stopped".into(), describe),
+                ended = runs.next() => ended.and_then(Result::err).map_or_else(stopped, describe),
                 // Its stdin closed, it is asked to end and then made to.
                 () = self.stop.notified() => {
                     self.close_stdin();
                     helper.stop().await;
-                    "it was stopped".into()
+                    stopped()
                 }
             }
         };
@@ -259,7 +264,7 @@ impl Feeder {
             // Until it declares itself it takes nothing, as a watch-only feeder.
             FeederState::Starting => Ok(json!({})),
             FeederState::Running { capabilities } => Ok(capabilities.clone()),
-            FeederState::Exited { why } => Err(why.clone()),
+            FeederState::Exited { why, .. } => Err(why.clone()),
         }
     }
 
@@ -306,7 +311,7 @@ impl Feeder {
         let (sender, replies) = mpsc::unbounded_channel();
         {
             let state = self.state.lock().unwrap();
-            if let FeederState::Exited { why } = &*state {
+            if let FeederState::Exited { why, .. } = &*state {
                 return Err(why.clone());
             }
             self.pending.lock().unwrap().insert(id.clone(), sender);
@@ -337,17 +342,16 @@ impl Feeder {
     }
 }
 
-/// Why a feeder ended, with the last it said where that wasn't as it should.
-fn describe(ended: Ended) -> String {
-    let why = match ended.why {
-        Why::Exited(status) if status.success() => return status.to_string(),
-        Why::Exited(status) => status.to_string(),
-        Why::Refused(why) | Why::NotStarted(why) => why,
-        Why::Stopped => return "it was stopped".into(),
-    };
-    if ended.output.is_empty() {
-        why
-    } else {
-        format!("{why}:\n{}", ended.output)
+/// Why a feeder ended, and the last it said where that wasn't as it should.
+fn describe(ended: Ended) -> (String, String) {
+    match ended.why {
+        Why::Exited(status) if status.success() => (status.to_string(), String::new()),
+        Why::Exited(status) => (status.to_string(), ended.output),
+        Why::Refused(why) | Why::NotStarted(why) => (why, ended.output),
+        Why::Stopped => stopped(),
     }
+}
+
+fn stopped() -> (String, String) {
+    ("it was stopped".into(), String::new())
 }

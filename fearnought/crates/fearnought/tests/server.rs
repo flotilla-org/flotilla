@@ -184,7 +184,9 @@ fn a_feeder_added_until_declared_is_answered_once_its_thread_is() {
     let (status, exited) = served.post("/feeders", json!({"argv": ["sh", "-c", "echo not signed in >&2; exit 4"], "until": "declared"}));
     assert_eq!(status, 201, "{exited}");
     assert_eq!(exited["state"], "exited");
-    assert!(exited["why"].as_str().unwrap().ends_with(": 4:\nnot signed in"), "{exited}");
+    // The status alone, by which Flotilla knows it; what it said is told beside it.
+    assert!(exited["why"].as_str().unwrap().ends_with(": 4"), "{exited}");
+    assert_eq!(exited["output"], "not signed in");
     // Not left asleep where a feeder doesn't die with its server.
     assert_eq!(served.delete("/feeders/1").0, 200);
 }
