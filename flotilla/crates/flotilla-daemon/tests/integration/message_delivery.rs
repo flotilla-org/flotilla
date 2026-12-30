@@ -401,7 +401,7 @@ async fn a_message_dropped_before_a_graceful_stop_is_not_typed_again_in_its_laun
 }
 
 /// Sends the coder of convoy `name` message `message`, whose text is its name, in place of `replaced`.
-async fn say(fleet: &TestDaemon, name: &str, message: &str, replaced: Option<&str>) {
+pub(crate) async fn say(fleet: &TestDaemon, name: &str, message: &str, replaced: Option<&str>) {
     let mut command = crate::moved_crews::message_to(name, message, &format!("<{message}>"));
     let CommandAction::ResourceApply { document, .. } = &mut command else { unreachable!("a message is applied") };
     if let Some(replaced) = replaced {

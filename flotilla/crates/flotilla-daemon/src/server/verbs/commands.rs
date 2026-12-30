@@ -172,7 +172,7 @@ impl ConvoyCommands for RoutedCommands {
         };
         let homes = HomeCalls { daemon: Arc::clone(&self.daemon) };
         let invoked = homes.invoke(home, caller, namespace, "convoy.wait", request).await.map_err(|not_run| match not_run {
-            NotRun::Refused(reason) | NotRun::Unreached(reason) => reason,
+            NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Lost(reason) => reason,
         })?;
         let outcome = invoked.outcomes.into_iter().next().ok_or("its home answered with no outcome")?;
         match outcome.result {
@@ -244,7 +244,8 @@ impl Homes for HomeCalls {
                 value => Err(NotRun::Refused(format!("the home answered with no outcome: {value:?}"))),
             },
             Called::Refused(reason) => Err(NotRun::Refused(reason)),
-            Called::Unreachable(reason) | Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
+            Called::Unreachable(reason) | Called::Incompatible(reason) => Err(NotRun::Unreached(reason)),
+            Called::Lost(reason) => Err(NotRun::Lost(reason)),
         }
     }
 

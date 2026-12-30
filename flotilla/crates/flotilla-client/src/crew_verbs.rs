@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
-    verbs::{Invocation, Invoked, Outcome, Status},
+    verbs::{unanswered, Invocation, Invoked, Outcome, Status},
     CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionCall, SessionOpen, SessionOpened,
     StallProposedDisposition, StallReason, CREW_CLAIMS_HEADER, SESSION_HEADER, SESSION_STREAM_PATH,
 };
@@ -444,7 +444,10 @@ pub async fn post_as<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<Invoked, String> {
     let body = serde_json::to_vec(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
     let call = Call { method: "POST", path: &format!("/verbs/{verb}"), body, claims, session };
-    let answer = exchange(stream, call, verb).await?;
+    let answer = exchange(stream, call, verb).await.map_err(|failed| match failed {
+        Failed::Unanswered(why) => unanswered(verb, &invocation.invocation, &why),
+        failed => failed.into(),
+    })?;
     let mut answer = serde_json::from_slice(&answer).map_err(|error| format!("{verb} answer: {error}"))?;
     untag_integers(&mut answer);
     serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
@@ -549,18 +552,38 @@ impl Call<'_> {
     }
 }
 
+/// Why a call has no answer to read.
+#[derive(Debug)]
+enum Failed {
+    /// It was not sent whole, or was refused: the daemon did nothing.
+    NotDone(String),
+    /// It was sent, and its answer did not come: the daemon may have done what it asked.
+    Unanswered(String),
+}
+
+impl From<Failed> for String {
+    fn from(failed: Failed) -> Self {
+        match failed {
+            Failed::NotDone(reason) | Failed::Unanswered(reason) => reason,
+        }
+    }
+}
+
 /// Sends `call` over `stream` and reads its answer's body. A refusal is an error naming `what` was
 /// asked for, its status and the daemon's message.
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, call: Call<'_>, what: &str) -> Result<Vec<u8>, String> {
-    let request = call.bytes()?;
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, call: Call<'_>, what: &str) -> Result<Vec<u8>, Failed> {
+    let request = call.bytes().map_err(Failed::NotDone)?;
+    stream.write_all(&request).await.map_err(|error| Failed::NotDone(format!("{what}: {error}")))?;
     let mut response = Vec::new();
-    let exchange = async {
-        stream.write_all(&request).await?;
+    let read = async {
         stream.flush().await?;
         stream.read_to_end(&mut response).await
     };
-    exchange.await.map_err(|error| format!("{what}: {error}"))?;
-    accepted(&response, what)
+    read.await.map_err(|error| Failed::Unanswered(error.to_string()))?;
+    if http_response(&response).is_none() {
+        return Err(Failed::Unanswered("the daemon closed the connection".into()));
+    }
+    accepted(&response, what).map_err(Failed::NotDone)
 }
 
 /// The body of a whole response, or, refused, an error naming `what`.

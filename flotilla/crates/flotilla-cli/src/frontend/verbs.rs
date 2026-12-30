@@ -22,11 +22,17 @@ use flotilla_commands::commands::{
 use flotilla_protocol::CommandValue;
 use flotilla_protocol::{output::OutputFormat, verbs::Invocation, CrewCommandContext};
 #[cfg(unix)]
-use flotilla_protocol::{table, verbs::Invoked, PersonInboxItem, PersonInboxResponse};
+use flotilla_protocol::{
+    table,
+    verbs::{unanswered, Invoked},
+    PersonInboxItem, PersonInboxResponse,
+};
 #[cfg(any(unix, test))]
 use serde_json::json;
 use serde_json::{Map, Value};
 
+#[cfg(unix)]
+use super::daemon_http::Failed;
 #[cfg(unix)]
 use crate::cli::args::MessageNoun;
 use crate::cli::args::{Cli, DomainCommand, MessageVerb, VerbSubCommand};
@@ -41,7 +47,10 @@ pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<In
 #[cfg(unix)]
 async fn invoke_at(daemon: &DaemonEndpoint, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
     let body = serde_json::to_value(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
-    let answer = super::daemon_http::post_json(daemon, &format!("/verbs/{verb}"), &body, verb).await?;
+    let answer = super::daemon_http::post_json(daemon, &format!("/verbs/{verb}"), &body, verb).await.map_err(|failed| match failed {
+        Failed::Unanswered(why) => unanswered(verb, &invocation.invocation, &why),
+        failed => failed.into(),
+    })?;
     serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
 }
 

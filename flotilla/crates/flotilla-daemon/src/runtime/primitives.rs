@@ -2088,7 +2088,8 @@ impl MessageDelivery {
         if let HeldLaunch::Terminal { launch, .. } = &holder.launch {
             if launch.requested_at < self.started_at {
                 let doubted: Vec<_> = (0..turns.len()).filter(|index| sent_at(&turns[*index]) < self.started_at).collect();
-                let typed = |index: &usize| typed_prompt::Carriable { text: texts[*index].clone(), sent: sent_at(&turns[*index]), waits: true };
+                let typed =
+                    |index: &usize| typed_prompt::Carriable { text: texts[*index].clone(), sent: sent_at(&turns[*index]), waits: true };
                 let typed: Vec<_> = doubted.iter().map(typed).collect();
                 let read = taken_up_so_far(&self.state, launch, &typed).instrument(info_span!("message_delivery.taken_up")).await;
                 // While it cannot be read, those sent since are offered without them.
@@ -2280,7 +2281,8 @@ impl MessageDelivery {
         // may have one queued while its agent is busy, so its thread is read once the agent is idle.
         let busy = unshown.is_none() && doubted.iter().any(|index| restarted(*index)) && !given_turns::idle(page).await?;
         if !doubted.is_empty() && !busy {
-            let sent: Vec<_> = carried.iter().map(|carried| (carried.message.message.message.name.to_string(), carried.text.clone())).collect();
+            let sent: Vec<_> =
+                carried.iter().map(|carried| (carried.message.message.message.name.to_string(), carried.text.clone())).collect();
             let given = |prompts: &[given_turns::Prompt]| {
                 let (id, held) = given_turns::turn(prompts, &sent, |index| carried[index].message.waits)?;
                 let held: BTreeSet<&String> = held.iter().map(|index| &sent[*index].0).collect();
@@ -2385,7 +2387,8 @@ impl MessageDelivery {
                 }
                 match channel {
                     Channel::Keystroke { pool, adapter } => {
-                        let typed = Typed { text: &typed, messages: &typed_members, prompt: typing.as_deref(), hold_over, hooked, all_wait };
+                        let typed =
+                            Typed { text: &typed, messages: &typed_members, prompt: typing.as_deref(), hold_over, hooked, all_wait };
                         type_turn(&*pool, &drafts, adapter.as_deref(), &session, typed, submitted_at).await
                     }
                     // The server answers once the feeder took the run: it is confirmed then.
@@ -2580,7 +2583,8 @@ fn turns_of(messages: &[Carried]) -> Vec<Vec<usize>> {
     let mut turns = Vec::new();
     for first in 0..messages.len() {
         for last in (first..messages.len()).rev() {
-            let mut waited: Vec<usize> = (first..=last).filter(|index| of(*index).until.is_none_or(|until| until >= of(last).sent)).collect();
+            let mut waited: Vec<usize> =
+                (first..=last).filter(|index| of(*index).until.is_none_or(|until| until >= of(last).sent)).collect();
             // Each that ended before the next was sent may have done so before the turn was typed.
             let next = messages.get(last + 1).map(|next| next.message.sent);
             let mut ends: Vec<_> = waited.iter().filter_map(|index| Some((of(*index).until?, *index))).collect();
