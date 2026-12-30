@@ -16,7 +16,7 @@ pub use rigging_stream::ByteStream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use super::super::power::{Activity, ProcessTree};
-use super::super::{DirEntry, EntryKind, FileFollow};
+use super::super::{DirEntry, FileFollow};
 pub use crate::platform::Platform;
 
 /// The agent's configuration. A configure replaces the whole document.
