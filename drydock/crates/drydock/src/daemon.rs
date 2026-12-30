@@ -506,6 +506,12 @@ impl Daemon {
             None => Ok(host),
         }
     }
+    /// What `provider` declares, once its host is ready: while it is not, its declaration says
+    /// that it can do nothing.
+    pub(crate) async fn declaration_when_ready(&self, provider: &str) -> Result<ProviderDeclaration, Error> {
+        self.ready_host(provider)?;
+        ProviderApi::provider(self, provider).await
+    }
     fn runtime(&self, provider: &str) -> Result<crate::runtime::Runtime, Error> {
         Ok(self.ready_host(provider)?.handle.client.credentialed(self.credential.clone()))
     }
