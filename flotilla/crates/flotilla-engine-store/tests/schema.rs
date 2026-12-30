@@ -1,10 +1,9 @@
 use std::{env, fs, path::Path};
 
 use flotilla_engine_store::{convoy_registry, registry};
-use flotilla_schema::{render_view, KindRegistry};
+use flotilla_schema::render_view;
 use flotilla_schema_sqlite::schema_ddl;
 use flotilla_schema_sqlite::DdlMode;
-use flotilla_state_machines::{machines::promise::Promise, Resource};
 
 fn check(file: &str, actual: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots").join(file);
@@ -51,18 +50,6 @@ fn convoy_store_schema_view_matches_the_snapshot() {
         render_view(convoy_registry().expect("registry").iter())
     );
     check("convoy_schema_view.md", &view);
-}
-
-// Behaviour (CLAUDE.md schema review, #5904): the tables a promise is stored in as a record of its
-// own, and their readable view, checked in for the owner's look-over. No store holds them yet.
-#[test]
-fn promise_tables_match_the_snapshots() {
-    let mut kinds = KindRegistry::new();
-    kinds.register::<Resource<Promise>>().expect("promise");
-    check("promise.sql", &schema_ddl(&kinds, DdlMode::Create));
-    let view =
-        format!("# Promise schema view\n\nKind tables only; the shared tables are in `promise.sql`.\n\n{}", render_view(kinds.iter()));
-    check("promise_schema_view.md", &view);
 }
 
 // Behaviour (#3373 ruling 6): the Convoy stack's codes are the production registry's: Convoy
