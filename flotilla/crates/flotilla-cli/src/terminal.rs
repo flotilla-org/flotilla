@@ -1,14 +1,19 @@
-//! The terminal viewer's child: a client process that holds this terminal while it runs, killed
-//! when what it views ends. Termination requests sent to this process alone reach it.
+//! The terminal viewer's child: a client process that holds this terminal while it runs, ended when
+//! what it views ends, or when this process is told to end. However it ends, the terminal is left as
+//! it was found.
 
 use std::process::Stdio;
 
-/// A running viewer client.
+/// A running viewer client. Dropping it ends it, puts the terminal back, and then, if a signal told
+/// this process to end meanwhile, ends this process by that signal.
 pub struct ChildSeat {
     child: tokio::process::Child,
     program: String,
     #[cfg(unix)]
-    forward: signal_forward::Guard,
+    found: Option<unix_terminal::Found>,
+    // Dropped last of these: it may end the process.
+    #[cfg(unix)]
+    signals: told::Signals,
     #[cfg(windows)]
     _console: windows_console::Raw,
 }
@@ -18,10 +23,11 @@ impl ChildSeat {
     pub fn spawn(program: &str, args: &[String]) -> Result<Self, String> {
         #[cfg(windows)]
         let console = windows_console::Raw::enter()?;
-        // Installed before the spawn so no signal can take the default action in between; until
-        // the child exists the handler only records them, and they are honoured once it does.
+        // Held before the spawn, so that no signal ends this process and leaves the child.
         #[cfg(unix)]
-        let forward = signal_forward::install();
+        let signals = told::Signals::hold().map_err(|error| format!("could not watch for signals: {error}"))?;
+        #[cfg(unix)]
+        let found = Some(unix_terminal::Found::now());
         let child = tokio::process::Command::new(program)
             .args(args)
             .stdin(Stdio::inherit())
@@ -30,34 +36,72 @@ impl ChildSeat {
             .kill_on_drop(true)
             .spawn()
             .map_err(|error| format!("could not start {program}: {error}"))?;
-        #[cfg(unix)]
-        if let Some(pid) = child.id() {
-            forward.child(pid);
-        }
         Ok(Self {
             child,
             program: program.to_owned(),
             #[cfg(unix)]
-            forward,
+            found,
+            #[cfg(unix)]
+            signals,
             #[cfg(windows)]
             _console: console,
         })
     }
 
-    /// Its exit status once it ends; none when a termination request ended it, whatever status
-    /// it then chose.
+    /// Its exit status once it ends; none when a signal ended it, or told this process to end.
     pub async fn wait(&mut self) -> Result<Option<i32>, String> {
-        let status = self.child.wait().await.map_err(|error| format!("could not wait for {}: {error}", self.program))?;
         #[cfg(unix)]
-        if self.forward.terminated() {
-            return Ok(None);
+        let told = self.signals.told();
+        #[cfg(not(unix))]
+        let told = std::future::pending::<()>();
+        tokio::select! {
+            status = self.child.wait() => match status {
+                Ok(status) => Ok(status.code()),
+                Err(error) => Err(format!("could not wait for {}: {error}", self.program)),
+            },
+            () = told => Ok(None),
         }
-        Ok(status.code())
     }
 
-    /// Ends it and waits for it to go.
-    pub async fn kill(&mut self) {
+    /// Kills it, waits for it to go, and puts the terminal back, as it cannot.
+    pub async fn stop(&mut self) {
+        #[cfg(unix)]
+        let killed = self.runs();
         let _ = self.child.kill().await;
+        #[cfg(unix)]
+        self.put_back(killed);
+    }
+
+    #[cfg(unix)]
+    fn runs(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    #[cfg(unix)]
+    fn put_back(&mut self, killed: bool) {
+        if let Some(found) = self.found.take() {
+            found.put_back(killed);
+        }
+    }
+}
+
+// Windows kills it as `child` is dropped.
+#[cfg(unix)]
+impl Drop for ChildSeat {
+    fn drop(&mut self) {
+        let killed = self.runs();
+        if let Some(pid) = self.child.id().filter(|_| killed) {
+            let _ = self.child.start_kill();
+            // SAFETY: the pid is our child's, not yet waited for, and is left so for `child` to reap.
+            unsafe {
+                let mut gone = std::mem::zeroed();
+                while libc::waitid(libc::P_PID, pid as libc::id_t, &mut gone, libc::WEXITED | libc::WNOWAIT) != 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {}
+            }
+            let _ = self.child.try_wait();
+        }
+        self.put_back(killed);
     }
 }
 
@@ -157,64 +201,216 @@ mod windows_console {
 }
 
 #[cfg(unix)]
-mod signal_forward {
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+mod unix_terminal {
+    use std::os::fd::RawFd;
 
-    static CHILD: AtomicI32 = AtomicI32::new(0);
-    const SIGNALS: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGHUP];
+    /// What a client killed as it drew leaves on: images, synchronised output, mouse, paste and focus
+    /// reports, the keyboard protocol, a scroll region, colours, a hidden cursor, the other screen.
+    const RESET: &[u8] = b"\x1b_Ga=d,d=A,q=2;\x1b\\\x1b[?2026l\x1b[?1l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[r\x1b[0m\x1b[?25h\x1b[?1049l";
 
-    static TERMINATED: AtomicBool = AtomicBool::new(false);
+    /// This process's terminal, as it was found.
+    pub struct Found(Option<libc::termios>);
 
-    extern "C" fn forward(signal: libc::c_int) {
-        TERMINATED.store(true, Ordering::SeqCst);
-        let pid = CHILD.load(Ordering::SeqCst);
-        if pid > 0 {
-            // SAFETY: kill is async-signal-safe; the pid is our live child's.
-            unsafe { libc::kill(pid, signal) };
-        }
-    }
-
-    /// The handler state is process-global, so only one attach child may be
-    /// supervised at a time: a guard holds `SUPERVISING` until it is dropped.
-    pub struct Guard([libc::sighandler_t; 2], #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
-
-    static SUPERVISING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    impl Guard {
-        pub fn terminated(&self) -> bool {
-            TERMINATED.load(Ordering::SeqCst)
+    impl Found {
+        /// Its modes now; none when the input is no terminal, though the output may be one.
+        pub fn now() -> Self {
+            // SAFETY: termios is plain data the call fills.
+            unsafe {
+                let mut modes = std::mem::zeroed();
+                Self((libc::tcgetattr(libc::STDIN_FILENO, &mut modes) == 0).then_some(modes))
+            }
         }
 
-        pub fn child(&self, pid: u32) {
-            CHILD.store(pid as i32, Ordering::SeqCst);
-            // A request that arrived before the child existed is honoured now.
-            if TERMINATED.load(Ordering::SeqCst) {
-                // SAFETY: the pid is our live child's.
-                unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        /// Puts it back, if a client left it changed: one changes its modes before it draws. Without
+        /// modes to go by, one `killed` is taken to have drawn. It waits for nothing, as nobody may be
+        /// reading the terminal.
+        pub fn put_back(self, killed: bool) {
+            let changed = match (&self.0, Self::now().0) {
+                (Some(found), Some(now)) => *found != now,
+                (Some(_), None) => false,
+                (None, _) => killed,
+            };
+            if !changed {
+                return;
+            }
+            // SAFETY: plain calls on our standard descriptors, over live data. Changing a terminal
+            // from its background would stop this process, unless it ignores the signal.
+            unsafe {
+                let background = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                if libc::isatty(libc::STDOUT_FILENO) == 1 && writable(libc::STDOUT_FILENO) {
+                    libc::write(libc::STDOUT_FILENO, RESET.as_ptr().cast(), RESET.len());
+                }
+                if let Some(found) = &self.0 {
+                    // The terminal's answers to the client are nobody's input.
+                    libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, found);
+                }
+                libc::signal(libc::SIGTTOU, background);
             }
         }
     }
 
-    pub fn install() -> Guard {
-        let supervising = SUPERVISING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        CHILD.store(0, Ordering::SeqCst);
-        TERMINATED.store(false, Ordering::SeqCst);
-        let mut previous = [libc::SIG_DFL; 2];
-        for (slot, signal) in previous.iter_mut().zip(SIGNALS) {
-            // SAFETY: installing a handler that only calls async-signal-safe kill.
-            *slot = unsafe { libc::signal(signal, forward as extern "C" fn(libc::c_int) as libc::sighandler_t) };
-        }
-        Guard(previous, supervising)
+    fn writable(fd: RawFd) -> bool {
+        let mut polled = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        // SAFETY: one live pollfd, and no wait.
+        unsafe { libc::poll(&mut polled, 1, 0) == 1 && polled.revents & libc::POLLOUT != 0 }
+    }
+}
+
+/// How this process is told to end while it views a terminal.
+#[cfg(unix)]
+pub mod told {
+    use std::{
+        io,
+        os::fd::{IntoRawFd, RawFd},
+        sync::{
+            atomic::{AtomicI32, Ordering},
+            Mutex, MutexGuard, PoisonError,
+        },
+    };
+
+    use tokio::{io::AsyncReadExt, net::UnixStream};
+
+    const SIGNALS: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT];
+
+    /// The signal received while they are held, and where to say so.
+    static RECEIVED: AtomicI32 = AtomicI32::new(0);
+    static WAKE: AtomicI32 = AtomicI32::new(-1);
+    /// The handlers are the process's, so signals are held once at a time: while a client is open.
+    static HELD: Mutex<()> = Mutex::new(());
+
+    extern "C" fn receive(signal: libc::c_int) {
+        RECEIVED.store(signal, Ordering::SeqCst);
+        // SAFETY: write is async-signal-safe, and the descriptor is open while the handler is set.
+        unsafe { libc::write(WAKE.load(Ordering::SeqCst), [0u8].as_ptr().cast(), 1) };
     }
 
-    impl Drop for Guard {
+    /// The signals that tell this process to end, held back while it has a client to end first. Once
+    /// they are let go, one received meanwhile has its own effect.
+    pub(super) struct Signals {
+        previous: [libc::sighandler_t; SIGNALS.len()],
+        received: UnixStream,
+        _held: MutexGuard<'static, ()>,
+    }
+
+    impl Signals {
+        pub fn hold() -> io::Result<Self> {
+            let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+            let (received, wake) = std::os::unix::net::UnixStream::pair()?;
+            received.set_nonblocking(true)?;
+            wake.set_nonblocking(true)?;
+            let received = UnixStream::from_std(received)?;
+            RECEIVED.store(0, Ordering::SeqCst);
+            WAKE.store(wake.into_raw_fd(), Ordering::SeqCst);
+            // SAFETY: the handler only calls what a handler may.
+            let previous = SIGNALS.map(|signal| unsafe {
+                let previous = libc::signal(signal, receive as extern "C" fn(libc::c_int) as libc::sighandler_t);
+                // One this process was started to ignore, as under `nohup`, stays ignored.
+                if previous == libc::SIG_IGN {
+                    libc::signal(signal, libc::SIG_IGN);
+                }
+                previous
+            });
+            Ok(Self { previous, received, _held: held })
+        }
+
+        /// Resolves once one is received.
+        pub async fn told(&mut self) {
+            let _ = self.received.read(&mut [0]).await;
+        }
+    }
+
+    impl Drop for Signals {
         fn drop(&mut self) {
-            CHILD.store(0, Ordering::SeqCst);
-            for (previous, signal) in self.0.iter().zip(SIGNALS) {
-                // SAFETY: restoring the handlers saved in `self.0`.
+            for (previous, signal) in self.previous.iter().zip(SIGNALS) {
+                // SAFETY: restoring the handlers found.
                 unsafe { libc::signal(signal, *previous) };
             }
+            // SAFETY: the descriptor is ours, and no handler uses it any more.
+            unsafe { libc::close(WAKE.swap(-1, Ordering::SeqCst)) };
+            let received = RECEIVED.load(Ordering::SeqCst);
+            if received != 0 {
+                // SAFETY: a signal to this process.
+                unsafe { libc::raise(received) };
+            }
         }
+    }
+
+    /// Resolves once this process's input closes and that leaves nobody to view for: its terminal went
+    /// away, or its pipe or socket closed, empty, with no client open. What a pipe still holds, or an
+    /// open client reads, is the client's, which ends as it reads to its end. An input with no other
+    /// end, as a file, does not close.
+    pub async fn input_closed() {
+        let (closed, told) = tokio::sync::oneshot::channel();
+        // A thread, since reading the input is the client's alone, and the runtime's own watch
+        // refuses some inputs. It goes with the process.
+        std::thread::spawn(move || {
+            // Asked first: a terminal that went away no longer says it is one.
+            // SAFETY: a plain question of a descriptor.
+            let terminal = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
+            let ends = other_end_closed(libc::STDIN_FILENO) && (terminal || !unread(libc::STDIN_FILENO) && HELD.try_lock().is_ok());
+            if ends {
+                let _ = closed.send(());
+            }
+        });
+        if told.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Waits until `input`'s other end closes; false when that cannot be told of it.
+    #[cfg(not(target_vendor = "apple"))]
+    fn other_end_closed(input: RawFd) -> bool {
+        #[cfg(target_os = "linux")]
+        let events = libc::POLLRDHUP;
+        #[cfg(not(target_os = "linux"))]
+        let events = 0;
+        let mut polled = libc::pollfd { fd: input, events, revents: 0 };
+        // SAFETY: one live pollfd.
+        while unsafe { libc::poll(&mut polled, 1, -1) } < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+        polled.revents & libc::POLLNVAL == 0
+    }
+
+    /// Apple's poll says nothing of a hang-up it was not asked for, and asked, wakes for input too.
+    #[cfg(target_vendor = "apple")]
+    fn other_end_closed(input: RawFd) -> bool {
+        // SAFETY: kevent is plain data; the queue is ours, and each pointer is to one live event.
+        unsafe {
+            let queue = libc::kqueue();
+            let mut event: libc::kevent = std::mem::zeroed();
+            event.ident = input as libc::uintptr_t;
+            event.filter = libc::EVFILT_READ;
+            // Each arrival of input wakes it once, read or not.
+            event.flags = libc::EV_ADD | libc::EV_CLEAR;
+            let mut watched = libc::kevent(queue, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0;
+            while watched {
+                let woken = libc::kevent(queue, std::ptr::null(), 0, &mut event, 1, std::ptr::null());
+                if woken == 1 && event.flags & libc::EV_EOF != 0 {
+                    break;
+                }
+                watched = woken >= 0 || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            }
+            libc::close(queue);
+            watched
+        }
+    }
+
+    fn unread(input: RawFd) -> bool {
+        let mut bytes: libc::c_int = 0;
+        // SAFETY: the call fills one int.
+        unsafe { libc::ioctl(input, libc::FIONREAD, &mut bytes) == 0 && bytes > 0 }
+    }
+}
+
+/// Windows ends a console's processes with it.
+#[cfg(not(unix))]
+pub mod told {
+    pub async fn input_closed() {
+        std::future::pending().await
     }
 }
 
@@ -230,36 +426,5 @@ mod tests {
             assert_eq!(raw & 0x0007, 0);
             assert_eq!(raw & !0x0007, mode & !0x0007);
         }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn termination_sent_to_the_parent_reaches_the_attach_child() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let marker = dir.path().join("terminated");
-        let ready = dir.path().join("ready");
-        let args: Vec<String> = [
-            "-c",
-            "trap 'touch \"$1\"; exit 7' TERM; touch \"$2\"; while :; do sleep 0.05; done",
-            "sh",
-            marker.to_str().expect("marker path"),
-            ready.to_str().expect("ready path"),
-        ]
-        .map(String::from)
-        .into();
-        let waiting_for = ready.clone();
-        // The child is a real subprocess; poll its marker file on a real thread.
-        std::thread::spawn(move || {
-            // Signal only once the child has its trap in place.
-            while !waiting_for.exists() {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            // SAFETY: signalling our own process; the forwarding handler is installed.
-            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
-        });
-        // A termination request ends the attach even though the child chose a status.
-        let mut seat = super::ChildSeat::spawn("sh", &args).expect("the child starts");
-        assert_eq!(seat.wait().await.expect("the child is waited for"), None);
-        assert!(marker.exists(), "the child received the forwarded SIGTERM");
     }
 }
