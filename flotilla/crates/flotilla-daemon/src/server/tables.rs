@@ -6,7 +6,7 @@ mod encode;
 pub(crate) mod filter;
 mod keyed;
 mod live;
-mod login;
+pub(crate) mod login;
 mod place;
 mod position;
 mod query;

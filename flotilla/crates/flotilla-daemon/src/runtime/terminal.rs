@@ -9,6 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
+use flotilla_agent::adapter::restart_notice;
 use flotilla_agent::adapter::AgentAdapter;
 use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_agent::adapter::AgentLaunchRequest;
@@ -47,7 +48,9 @@ use tracing::{debug, info, warn};
 use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch};
 use super::account_access::AccountLaunch;
 use super::agent_exit::{exited_at_every_launch, gave_up};
-use super::crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew};
+use super::crew_launch::{
+    added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
+};
 use super::environments::{backing_gone_now, gone_or_silent};
 use super::last_output::last_output;
 use super::restore::{rebuild_home, Launching};
@@ -539,6 +542,7 @@ impl TerminalControllerRuntime {
                     seat: CardSeat { role: &launch.role, cwd: &launch.cwd, env_ref: &launch.environment },
                     credential_refs: &credential_refs,
                 };
+                let assigned = materialized_brief.content.clone();
                 complete_brief(&self.state, &briefed, &credential_env, &mut materialized_brief.content).await;
                 // Claude Code delivers hooks over HTTP: host-direct while flotillad listens on
                 // loopback TCP, and in a vessel with an environment of its own where its agent
@@ -588,6 +592,8 @@ impl TerminalControllerRuntime {
                     shape: TUI_SHAPE,
                     version: version.as_deref(),
                     home: home.as_deref(),
+                    brief: &assigned,
+                    notice: restart_notice(&materialized_brief.path, added(&assigned, &materialized_brief.content)),
                 };
                 let rebuilt = rebuild_home(&self.state, &launching, self.vessel_agent(launch, vessel.as_deref()).await?).await;
                 let plan = adapter.launch(&AgentLaunchRequest {

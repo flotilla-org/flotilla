@@ -33,6 +33,7 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Read::<PromiseVerdict>(run(), std::marker::PhantomData))?;
     registry.register(Read::<ExplainProject>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Fleet>(run(), std::marker::PhantomData))?;
+    registry.register(Read::<Convoys>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Stalls>(run(), std::marker::PhantomData))?;
     registry.register(Read::<SessionLogs>(run(), std::marker::PhantomData))?;
     registry.register(Read::<SessionLog>(run(), std::marker::PhantomData))
@@ -533,6 +534,19 @@ impl SubjectVerb for Fleet {
         let convoy = self.convoy.as_deref().filter(|convoy| !convoy.is_empty());
         let fleet = host.fleet(project(call)?, convoy).await.map_err(Failure::Refused)?;
         Ok(CommandValue::FleetList(Box::new(fleet)))
+    }
+}
+
+/// Lists every project's convoys, those the `convoys` table lists, with their crews and where they
+/// run. Which project it is called on makes no difference.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "project.convoys", subject = "project", effect = "read", idempotent, crew(any))]
+struct Convoys {}
+
+#[async_trait]
+impl SubjectVerb for Convoys {
+    async fn answer(&self, _call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        host.every_convoy().await.map(|fleet| CommandValue::FleetList(Box::new(fleet))).map_err(Failure::Refused)
     }
 }
 

@@ -145,6 +145,18 @@ async fn a_starting_seat_is_told_its_childs_question_and_then_its_report() {
     let asked = fleet.told("Child ").await.into_iter().filter(|body| body.contains(" asks: ")).collect::<Vec<_>>();
     let [asked] = asked.try_into().unwrap_or_else(|asked| panic!("one question turn: {asked:?}"));
     assert!(asked.starts_with("Child ") && asked.contains("asks: Which file decides X?"), "{asked}");
+    // (#5922) It says how to answer the child, by tool and by command, and what each answer means.
+    let child = asked.lines().find_map(|line| line.strip_prefix("Convoy: ")?.split(' ').next()).expect("the child's address");
+    for how in [
+        "The child waits for your answer.",
+        &format!("call the `convoy_resume` tool with subject `{child}`, role `worker` and your answer as `prompt`"),
+        &format!("run `flotilla verb run convoy.resume --subject {child} --role worker --prompt '<answer>'`"),
+        "Either one answers the child",
+        "`convoy_brief_delivered`",
+        "`convoy_brief_queued`",
+    ] {
+        assert!(asked.contains(how), "{how}: {asked}");
+    }
     let reported = fleet.told("Child ").await.into_iter().filter(|body| body.contains(" landed: report follows")).collect::<Vec<_>>();
     let [reported] = reported.try_into().unwrap_or_else(|reported| panic!("one landing turn: {reported:?}"));
     assert!(reported.contains("found what it was asked to find"), "the child's report is inline: {reported}");

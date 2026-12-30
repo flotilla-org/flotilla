@@ -1,5 +1,6 @@
 //! Read-side query projections over resource state and explicit runtime inputs.
 
+use crate::aggregator::convoy_phase;
 use crate::ports::EnvironmentSummaries;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -1169,6 +1170,40 @@ impl ReadProjections<'_> {
         Ok(fleet)
     }
 
+    /// Every convoy the `convoys` table lists, by the rows the whole fleet's list has of it, and nothing
+    /// else of the fleet: what a crew, which reads that table, is shown. One the list has no row of yet,
+    /// as its views have not caught up or do not know its host, is shown as its records read.
+    pub async fn every_convoy(&self, namespace: &str) -> Result<FleetListResponse, String> {
+        let mut fleet = self.fleet_request(namespace, None, None, None).await?;
+        let listed = convoy_reads::listed(self.lifecycles)?;
+        let mut unshown = BTreeMap::new();
+        for launch in listed.unreadable {
+            unshown.insert(launch.name, (launch.home, launch.project, launch.role, format!("unreadable: {}", launch.reason)));
+        }
+        for convoy in convoy_reads::one_of_each(listed.convoys) {
+            let phase = convoy_phase(convoy.phase);
+            let state = convoy.message().map_or_else(|| phase.to_string(), |message| format!("{phase}: {message}"));
+            let role = convoy.role().to_owned();
+            unshown.insert(convoy.launch.name, (convoy.launch.home, convoy.launch.project, Some(role), state));
+        }
+        let mut shown = BTreeSet::new();
+        fleet.rows.retain(|row| {
+            let tabled = row.convoy_ref.as_ref().filter(|convoy| unshown.contains_key(*convoy));
+            tabled.is_some_and(|convoy| {
+                shown.insert(convoy.clone());
+                true
+            })
+        });
+        unshown.retain(|convoy, _| !shown.contains(convoy));
+        for (name, (home, project, role, state)) in unshown {
+            let role = role.unwrap_or_else(|| name.clone());
+            fleet.rows.push(self.crewless_row(namespace, &home, format!("{role} @ {project}"), name, state).await);
+        }
+        fleet.declaration_attention.clear();
+        fleet.replicas.clear();
+        Ok(fleet)
+    }
+
     /// A row for each launch admitted within [`FAILED_LAUNCH_SHOWN_FOR`] that ended failed and
     /// that no other row shows (#4840): a convoy that failed
     /// at launch retires as soon as nothing holds it, and would otherwise leave the list with no
@@ -1180,28 +1215,29 @@ impl ReadProjections<'_> {
         failed.retain(|record| !shown.contains(&record.name));
         failed.sort_by(|left, right| (&left.project, left.role(), &left.name).cmp(&(&right.project, right.role(), &right.name)));
         for record in failed {
-            let host = if record.home == self.node_id.as_str() {
-                self.host_name.clone()
-            } else {
-                self.host_registry
-                    .host_name_for_node(&NodeId::new(record.home.clone()))
-                    .await
-                    .unwrap_or_else(|| HostName::new(&record.home))
-            };
-            rows.push(
-                FleetListRow::builder()
-                    .convoy(format!("{} @ {}", record.role(), record.project))
-                    .convoy_ref(record.name.clone())
-                    .vessel("-")
-                    .crew("-")
-                    .crew_state(format!("failed: {}", record.failure().unwrap_or_default()))
-                    .host(host)
-                    .namespace(namespace)
-                    .staleness(FleetStaleness::Local)
-                    .build(),
-            );
+            let state = format!("failed: {}", record.failure().unwrap_or_default());
+            let label = format!("{} @ {}", record.role(), record.project);
+            rows.push(self.crewless_row(namespace, &record.home, label, record.name.clone(), state).await);
         }
         Ok(())
+    }
+
+    /// The fleet list's row of convoy `convoy_ref` at `home`, called `label`, that shows no crew of it.
+    async fn crewless_row(&self, namespace: &str, home: &str, label: String, convoy_ref: String, state: String) -> FleetListRow {
+        let host = match home == self.node_id.as_str() {
+            true => self.host_name.clone(),
+            false => self.host_registry.host_name_for_node(&NodeId::new(home)).await.unwrap_or_else(|| HostName::new(home)),
+        };
+        FleetListRow::builder()
+            .convoy(label)
+            .convoy_ref(convoy_ref)
+            .vessel("-")
+            .crew("-")
+            .crew_state(state)
+            .host(host)
+            .namespace(namespace)
+            .staleness(FleetStaleness::Local)
+            .build()
     }
 
     /// These projections over `reads`, a request snapshot's.

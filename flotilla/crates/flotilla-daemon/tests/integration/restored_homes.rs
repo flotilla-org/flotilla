@@ -9,7 +9,7 @@ use flotilla_agent_connector::{StreamKey, ThreadId};
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{agent_choice::FEARNOUGHT_NEED, table::Row};
-use flotilla_resources::{FulfilmentGrant, FulfilmentKind, RepositorySpec};
+use flotilla_resources::{CrewSource, FulfilmentGrant, FulfilmentKind, RepositorySpec, WorkflowTemplate};
 use flotilla_session_log_shipper::Generation;
 use object_store::{memory::InMemory, ObjectStore};
 
@@ -36,15 +36,32 @@ impl Role {
 
     /// The role, its crew's session logs shipped to `store`.
     async fn shipping_to(store: Arc<InMemory>) -> (Self, Launched) {
+        Self::briefed(store, "").await
+    }
+
+    /// [`Self::shipping_to`], its crew's prompt ending in the line `line`.
+    async fn briefed(store: Arc<InMemory>, line: &str) -> (Self, Launched) {
         let fleet = TestDaemon::builder().session_logs_in(store).start().await;
         let mut cloud = catalog::cloud_fulfilment_kind();
         cloud.grants.insert(FulfilmentGrant(FEARNOUGHT_NEED.to_owned()));
         fleet.apply::<FulfilmentKind>(DUMMY_CLOUD_FULFILMENT_KIND, cloud).await;
         let standing = Standing::over(fleet, DUMMY_FEEDER_FULFILMENT_KIND.to_owned()).await;
+        let role = Self(standing);
+        role.prompt(line).await;
+        let Self(standing) = role;
         standing.declare(vec![standing.repository.key()], FEEDER).await;
         standing.active_convoy().await;
         let (name, thread) = standing.identified_launch(&[]).await;
         (Self(standing), Launched { name, thread })
+    }
+
+    /// Ends the crew's prompt in the line `line`, for the convoys and rolls from here on.
+    async fn prompt(&self, line: &str) {
+        let mut workflow = CrewMix::Coder.workflow(2);
+        workflow.exit = None;
+        let CrewSource::Agent { prompt: Some(prompt), .. } = &mut workflow.roles[0].source else { panic!("an agent with a prompt") };
+        prompt.push_str(&format!("\n{line}\n"));
+        self.0.fleet.apply::<WorkflowTemplate>("standing-workflow", workflow).await;
     }
 
     /// Rolls the role, declared anew as `self.0` now has it and on `repositories`: its crew's next
@@ -64,6 +81,80 @@ impl Role {
         self.0.kind = kind.to_owned();
         self.rolled(&[&self.0.repository], earlier).await
     }
+}
+
+/// The heading every crew's brief opens with.
+const BRIEF: &str = "# Flotilla crew brief";
+/// What a restarted crew that holds its brief is told in its place.
+const RESTARTED: &str = "Flotilla restarted your agent program";
+
+/// The prompts the session of `generation` took up.
+fn prompts(generation: &Generation) -> Vec<String> {
+    let lines = generation.bytes.split(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok());
+    let taken = lines.filter(|line| line["type"] == "user");
+    taken.map(|line| line["message"]["content"].as_str().expect("a prompt's text").to_owned()).collect()
+}
+
+/// The first prompt each launch of `last`'s thread took up, none where it took up none, once
+/// `last`'s is shipped.
+async fn first_prompts(role: &Role, last: &Launched) -> Vec<Option<String>> {
+    let begun = |generation: &Generation| generation.launch == last.name && !prompts(generation).is_empty();
+    let log = shipped_log(&role.0.fleet, "dummy", &last.thread, begun).await;
+    log.iter().map(|generation| prompts(generation).into_iter().next()).collect()
+}
+
+// Behaviour (#5923): a crew restarted on the conversation that holds its brief is told that it was
+// restarted, not given the brief as if it were new work, however often it is restarted.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_crew_that_holds_its_brief_is_told_so_and_not_briefed_again() {
+    let (mut role, first) = Role::start().await;
+    let second = role.moved_to(DUMMY_CLOUD_FULFILMENT_KIND, &[&first]).await;
+    let third = role.moved_to(DUMMY_FEEDER_FULFILMENT_KIND, &[&first, &second]).await;
+    assert_eq!((&second.thread, &third.thread), (&first.thread, &first.thread));
+    let told = first_prompts(&role, &third).await;
+    let [Some(briefed), Some(again), Some(and_again)] = told.as_slice() else { panic!("each launch is given a prompt") };
+    assert!(briefed.contains(BRIEF) && !briefed.contains(RESTARTED), "{briefed}");
+    for told in [again, and_again] {
+        assert!(told.contains(RESTARTED) && !told.contains(BRIEF), "{told}");
+    }
+}
+
+// Behaviour (#5923): a restarted crew is told what its launch adds to the brief it holds, as it is now.
+// Here its role gained a repository, which the crew's capabilities name.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_crew_that_holds_its_brief_is_told_what_changed_since() {
+    let (role, first) = Role::start().await;
+    let added = role.0.second_repository().await;
+    let second = role.rolled(&[&role.0.repository, &added], &[&first]).await;
+    let told = first_prompts(&role, &second).await;
+    let [Some(briefed), Some(again)] = told.as_slice() else { panic!("each launch is given a prompt") };
+    assert!(briefed.contains(BRIEF) && !briefed.contains("dummy/second"), "{briefed}");
+    assert!(again.contains(RESTARTED) && !again.contains(BRIEF) && again.contains("dummy/second"), "{again}");
+}
+
+// Behaviour (#5923): a crew whose first prompt never reached its agent is given its brief when it is
+// restarted on that conversation.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_crew_whose_first_prompt_was_lost_is_given_its_brief() {
+    let (mut role, first) = Role::briefed(Arc::new(InMemory::new()), "lost before it was taken up").await;
+    let second = role.moved_to(DUMMY_CLOUD_FULFILMENT_KIND, &[&first]).await;
+    assert_eq!(second.thread, first.thread);
+    let told = first_prompts(&role, &second).await;
+    let [None, Some(again)] = told.as_slice() else { panic!("only the second launch took its prompt up") };
+    assert!(again.contains(BRIEF) && !again.contains(RESTARTED), "{again}");
+}
+
+// Behaviour (#5923): a crew whose brief is no longer the one its conversation holds is given it whole.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_crew_whose_brief_its_conversation_lacks_is_given_it() {
+    let (role, first) = Role::start().await;
+    role.prompt("Work on the second issue too.").await;
+    let added = role.0.second_repository().await;
+    let second = role.rolled(&[&role.0.repository, &added], &[&first]).await;
+    assert_eq!(second.thread, first.thread);
+    let told = first_prompts(&role, &second).await;
+    let [_, Some(again)] = told.as_slice() else { panic!("the second launch is given a prompt") };
+    assert!(again.contains(BRIEF) && again.contains("Work on the second issue too.") && !again.contains(RESTARTED), "{again}");
 }
 
 /// The memory the session of `generation` started with.
@@ -165,6 +256,9 @@ async fn a_crew_whose_threads_stream_is_not_whole_starts_a_new_thread_and_says_w
     store.delete(&start.into()).await.expect("the store loses it");
     let third = role.moved_to(DUMMY_FEEDER_FULFILMENT_KIND, &[&first, &second]).await;
     assert_ne!(third.thread, second.thread, "{} starts a thread of its own", third.name);
+    let told = first_prompts(&role, &third).await;
+    let [Some(briefed)] = told.as_slice() else { panic!("the new thread is given a prompt") };
+    assert!(briefed.contains(BRIEF) && !briefed.contains(RESTARTED), "a new conversation needs its brief: {briefed}");
     let convoy = role.0.active_convoy().await;
     let launch = format!("launch={} ", third.name);
     let conversation = format!("conversation={convoy}@{}/", role.0.fleet.home());

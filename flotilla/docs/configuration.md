@@ -1464,6 +1464,14 @@ version is observed there. Lines written after the last flush of a vessel that
 was lost are not in the stores, and so not in the resumed thread. A home kept in
 named storage or on the host saves the write, and nothing depends on it.
 
+A crew whose resumed thread already has its brief, as the thread's transcript
+records it, is told that it was restarted instead of being given the brief again.
+It is also told its capabilities now, why its last vessel was lost, and which
+promises its role has kept. It is given the whole brief when it starts a new
+thread, when its transcript does not show that it took up this brief, and when
+that cannot be known: OpenCode's transcripts are not read for prompts, and a brief
+over 64 KiB is given as the path of its file.
+
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
 A stream leaves the table once its shipping ends; `flotilla session-log list`

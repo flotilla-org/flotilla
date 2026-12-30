@@ -37,6 +37,8 @@ pub const STALL_ESCALATION: &str = "prompts/stall-escalation.md";
 pub const OWED_DELIVERABLES: &str = "prompts/owed-deliverables.md";
 /// The notice to a crew whose automatic turns are held.
 pub const HOLD_NOTICE: &str = "prompts/hold-notice.md";
+/// The notice to a crew whose program was started again on the conversation that has its brief.
+pub const RESTART_NOTICE: &str = "prompts/restart-notice.md";
 /// The signal to a supervisor that automatic turn delivery is held.
 pub const HOLD_SIGNAL: &str = "prompts/hold-signal.md";
 
@@ -58,6 +60,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     (OWED_DELIVERABLES, include_str!("prompts/owed-deliverables.md")),
     (HOLD_NOTICE, include_str!("prompts/hold-notice.md")),
     (HOLD_SIGNAL, include_str!("prompts/hold-signal.md")),
+    (RESTART_NOTICE, include_str!("prompts/restart-notice.md")),
 ];
 
 static BUILTIN: LazyLock<Environment<'static>> = LazyLock::new(|| {
