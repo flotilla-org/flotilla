@@ -315,6 +315,39 @@ class FollowTests(unittest.TestCase):
         self.ended(follower, events)
         self.assertTrue(self.stand_in.posts.empty())
 
+    def status_of_update(self, **extra):
+        """What the follower posts for its update to generation two, which stays installed."""
+        self.install_from_channel(1, GENERATION_ONE)
+        self.stand_in.channel = channel(2, GENERATION_TWO)
+        follower = self.follow(**extra)
+        self.connected()
+        title, body = self.post()
+        self.assertEqual(title, f"fleet-install {HOST}")
+        self.assertEqual(self.current(), GENERATION_TWO)
+        # It carries on as after any healthy install.
+        _, events = self.connected()
+        self.ended(follower, events)
+        self.assertTrue(self.stand_in.posts.empty())
+        healthy, *rest = body.splitlines()
+        self.assertEqual(healthy, f"{HOST}: HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed")
+        return rest
+
+    def test_status_of_an_update_needing_no_attention_is_one_line(self):
+        self.assertEqual(self.status_of_update(), [])
+
+    def test_status_carries_each_attention_line_of_a_healthy_install(self):
+        charter = ["charter refused: ManifestRoot/manifest-1: fleet.yaml: bad",
+                   "charter not fetched: ManifestRoot/manifest-2: charter source not fetched: no route to host"]
+        self.assertEqual(self.status_of_update(FLEET_CHECK_EXIT="3", FLEET_CHECK_CHARTER="\n".join(charter)),
+                         [f"fleet-install: ATTENTION: generation {GENERATION_TWO} stays installed, but this host needs attention: {line}"
+                          for line in charter])
+
+    def test_status_counts_attention_lines_too_long_to_post(self):
+        charter = "\n".join(f"charter refused: ManifestRoot/manifest-{root}: {'x' * 2000}" for root in (1, 2))
+        self.assertEqual(self.status_of_update(FLEET_CHECK_EXIT="3", FLEET_CHECK_CHARTER=charter),
+                         ["fleet-install: ATTENTION: this host needs attention for 2 reasons, too long to post; "
+                          "run `flotilla fleet check` on it to see them"])
+
     def test_failed_install_reports_unhealthy_and_is_not_retried_until_the_channel_moves(self):
         self.install_from_channel(1, GENERATION_ONE)
         follower = self.follow()
