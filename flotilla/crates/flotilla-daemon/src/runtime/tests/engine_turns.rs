@@ -15,6 +15,7 @@ use flotilla_store::load_metrics::ControllerLoadMetrics;
 
 use super::*;
 mod claude_code_prompts;
+mod codex_prompts;
 
 use crate::runtime::primitives::MessageDelivery;
 use crate::testkits::engine::{admit_convoy, engine};

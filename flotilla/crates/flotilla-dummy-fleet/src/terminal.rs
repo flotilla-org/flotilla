@@ -550,6 +550,10 @@ impl TerminalPool for DummyTerminalPool {
         self.accept(session_name, text, Some(key), queued_at)?;
         Ok(TerminalSubmission::Submitted { keyed: true })
     }
+
+    async fn accepted(&self, session_name: &str, key: &str) -> Result<bool, String> {
+        Ok(self.own(session_name).is_some_and(|session| session.accepted(key).is_some()))
+    }
 }
 
 impl DummyTerminalPool {

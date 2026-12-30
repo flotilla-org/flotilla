@@ -6,6 +6,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+chrono = {workspace = true}
 conversation-events = {workspace = true}
 flotilla-agent-connector = {workspace = true}
 percent-encoding = {workspace = true}

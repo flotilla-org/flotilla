@@ -64,6 +64,11 @@ enum Seen {
 }
 
 impl TypedText {
+    /// Whether a prompt came with its text.
+    pub fn taken_up(&self) -> bool {
+        self.seen() == Seen::TakenUp
+    }
+
     fn seen(&self) -> Seen {
         *self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -92,25 +97,32 @@ pub fn lines(text: &str) -> Vec<String> {
     plain.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
 }
 
-/// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds: whole
-/// lines of it, the longest turn that fits, and of equal ones the first. Codex may have joined them
-/// in any order, and with a person's.
-fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
-    let mut awaited: Vec<_> = typed.iter().filter(|turn| turn.seen() != Seen::TakenUp).collect();
-    awaited.iter().for_each(|turn| turn.see(Seen::Awaited));
+/// Which of `turns`, each its [`lines`] in each framing it may have been typed in, the prompt `text`
+/// holds, by their indexes: whole lines of it, the longest turn that fits, and of equal ones the first.
+/// Codex may have joined them in any order, and with a person's.
+pub fn held_in(text: &str, turns: &[&[Vec<String>]]) -> Vec<usize> {
     let prompt = lines(text);
     let mut rest = prompt.as_slice();
+    let mut held = Vec::new();
     while !rest.is_empty() {
-        let fits = |turn: &std::sync::Arc<TypedText>| {
-            turn.spellings.iter().filter(|lines| !lines.is_empty() && rest.starts_with(lines)).map(Vec::len).max()
-        };
-        let held = (0..awaited.len()).rev().filter_map(|index| Some((index, fits(awaited[index])?))).max_by_key(|(_, lines)| *lines);
-        let read = held.map_or(1, |(index, lines)| {
-            awaited.remove(index).see(Seen::TakenUp);
+        let fits = |turn: usize| turns[turn].iter().filter(|lines| !lines.is_empty() && rest.starts_with(lines)).map(Vec::len).max();
+        let untaken = (0..turns.len()).rev().filter(|turn| !held.contains(turn));
+        let longest = untaken.filter_map(|turn| Some((turn, fits(turn)?))).max_by_key(|(_, lines)| *lines);
+        let read = longest.map_or(1, |(turn, lines)| {
+            held.push(turn);
             lines
         });
         rest = &rest[read..];
     }
+    held
+}
+
+/// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds.
+fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
+    let awaited: Vec<_> = typed.iter().filter(|turn| turn.seen() != Seen::TakenUp).collect();
+    awaited.iter().for_each(|turn| turn.see(Seen::Awaited));
+    let spellings: Vec<_> = awaited.iter().map(|turn| turn.spellings.as_slice()).collect();
+    held_in(text, &spellings).into_iter().for_each(|turn| awaited[turn].see(Seen::TakenUp));
 }
 
 /// What an agent had yet to finish as a turn was submitted to it.

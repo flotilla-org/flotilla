@@ -5,9 +5,10 @@ mod conversation;
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{
     log_set, push_turn, Conversation, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole,
-    MemoryTree, Replacement, SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
+    MemoryTree, PromptFate, PromptRecord, Replacement, SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 
 pub const HARNESS: &str = "codex";
@@ -116,6 +117,11 @@ impl SessionLogs for Codex {
     fn latest(&self) -> &'static dyn SessionLog {
         &Rollouts
     }
+
+    /// A prompt typed behind a turn is in no line until Codex takes it up.
+    fn records_taken_up(&self) -> bool {
+        true
+    }
 }
 
 /// Codex 0.179.0, recorded in `tests/fixtures/codex-0.179.0.json`, and 0.174.0 before it, recorded
@@ -147,32 +153,35 @@ impl SessionLog for Rollouts {
         Some(&conversation::Rollout)
     }
 
-    /// A turn is an `event_msg` line's finished message, the user's or the agent's: an
-    /// `item_completed`, or in a thread kept in the older form a `user_message` or `agent_message`.
-    /// The `response_item` lines repeat them beside the context Codex adds itself, so they are not
-    /// read.
+    /// A turn is a finished message, as [`message`] reads it.
     fn turns(&self, transcript: &[u8]) -> Vec<Turn> {
         let mut turns = Vec::new();
         for line in transcript.split(|byte| *byte == b'\n') {
             let Ok(line) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
-            if line["type"] != "event_msg" {
-                continue;
-            }
-            let payload = &line["payload"];
-            let (kind, separator, text) = match payload["type"].as_str() {
-                Some("item_completed") => (&payload["item"]["type"], "\n", &payload["item"]["content"]),
-                _ => (&payload["type"], "", &payload["message"]),
-            };
-            let (speaker, separator) = match kind.as_str() {
-                Some("UserMessage" | "user_message") => (Speaker::User, separator),
-                Some("AgentMessage" | "agent_message") => (Speaker::Assistant, ""),
-                _ => continue,
-            };
-            let parts = text.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str());
-            let text = text.as_str().map_or_else(|| parts.collect::<Vec<_>>().join(separator), str::to_owned);
+            let Some((speaker, text)) = message(&line) else { continue };
             push_turn(&mut turns, speaker, &text, line["timestamp"].as_str());
         }
         turns
+    }
+
+    /// A prompt is a user's message, written as Codex takes it up: at once by an idle agent, between
+    /// two steps of a turn under way, or after an interrupt, which makes one prompt of all that waited.
+    /// Its text is what the prompt's `UserPromptSubmit` hook is given.
+    fn prompt(&self, line: &[u8]) -> Option<PromptRecord> {
+        let line = serde_json::from_slice(line).ok()?;
+        let (_, text) = message(&line).filter(|(speaker, _)| *speaker == Speaker::User)?;
+        let at = line["timestamp"].as_str().and_then(|at| at.parse().ok());
+        Some(PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: Some(text), at })
+    }
+
+    fn turn_under_way(&self, line: &[u8]) -> Option<(bool, Option<DateTime<Utc>>)> {
+        let line: serde_json::Value = serde_json::from_slice(line).ok()?;
+        let under_way = match line["payload"]["type"].as_str().filter(|_| line["type"] == "event_msg")? {
+            "task_started" => true,
+            "task_complete" | "turn_aborted" => false,
+            _ => return None,
+        };
+        Some((under_way, line["timestamp"].as_str().and_then(|at| at.parse().ok())))
     }
 
     fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
@@ -205,6 +214,27 @@ impl SessionLog for Rollouts {
         const EXCEPT: &[&str] = &[".git", "phase2_workspace_diff.md"];
         &[MemoryTree { root: "memories", except: EXCEPT }, MemoryTree { root: "memories_v2", except: EXCEPT }]
     }
+}
+
+/// The finished message an `event_msg` line has, the user's or the agent's: an `item_completed`, or in
+/// a thread kept in the older form a `user_message` or `agent_message`. The `response_item` lines
+/// repeat them beside the context Codex adds itself, so they are not read.
+fn message(line: &serde_json::Value) -> Option<(Speaker, String)> {
+    if line["type"] != "event_msg" {
+        return None;
+    }
+    let payload = &line["payload"];
+    let (kind, separator, text) = match payload["type"].as_str() {
+        Some("item_completed") => (&payload["item"]["type"], "\n", &payload["item"]["content"]),
+        _ => (&payload["type"], "", &payload["message"]),
+    };
+    let (speaker, separator) = match kind.as_str()? {
+        "UserMessage" | "user_message" => (Speaker::User, separator),
+        "AgentMessage" | "agent_message" => (Speaker::Assistant, ""),
+        _ => return None,
+    };
+    let parts = text.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str());
+    Some((speaker, text.as_str().map_or_else(|| parts.collect::<Vec<_>>().join(separator), str::to_owned)))
 }
 
 /// The rollout a `session_meta` line names as holding the thread's earlier history. Codex calls
