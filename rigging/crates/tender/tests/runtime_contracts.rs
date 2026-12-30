@@ -3,7 +3,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -122,6 +122,23 @@ impl Rig {
         {
             self.server.take();
         }
+        self.authority = MemoryTender::hosted(self.session.pinned_host.clone(), self.clock.clone(), self.store.clone()).unwrap();
+        self.attach();
+    }
+    /// Takes the host's files as they lie to a directory of their own, as a killed process leaves
+    /// them: nothing more is written there until [`Self::reopen`].
+    #[cfg(unix)]
+    fn kill(&mut self) {
+        let left = Builder::new().permissions(Permissions::from_mode(0o700)).tempdir().unwrap();
+        for file in ["authority.json", "authority.clock"] {
+            fs::copy(self.directory.path().join(file), left.path().join(file)).unwrap();
+        }
+        self.directory = left;
+    }
+    /// Opens the killed host again over the files it left.
+    #[cfg(unix)]
+    fn reopen(&mut self) {
+        self.store = Arc::new(FileStore::new(self.directory.path().join("authority.json")).unwrap());
         self.authority = MemoryTender::hosted(self.session.pinned_host.clone(), self.clock.clone(), self.store.clone()).unwrap();
         self.attach();
     }
@@ -356,6 +373,12 @@ impl Store for FailingStore {
     fn save(&self, _: &[u8]) -> io::Result<()> {
         Err(io::Error::other("disk unavailable"))
     }
+    fn mark(&self, _: &ClockReading) -> io::Result<()> {
+        Err(io::Error::other("disk unavailable"))
+    }
+    fn marked(&self) -> io::Result<Option<ClockReading>> {
+        Ok(None)
+    }
 }
 // Missing/corrupt/failed storage never bootstraps a replacement authority.
 #[test]
@@ -452,21 +475,189 @@ async fn changed_epoch_and_backward_clock_expire_on_reload() {
 struct SwitchStore {
     inner: MemoryStore,
     fail: AtomicBool,
+    saves: AtomicUsize,
+}
+impl SwitchStore {
+    fn new() -> Self {
+        Self { inner: MemoryStore::default(), fail: AtomicBool::new(false), saves: AtomicUsize::new(0) }
+    }
+    fn refuses(&self) -> io::Result<()> {
+        if self.fail.load(Ordering::SeqCst) { Err(io::Error::other("disk full")) } else { Ok(()) }
+    }
 }
 impl Store for SwitchStore {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
         self.inner.load()
     }
     fn save(&self, bytes: &[u8]) -> io::Result<()> {
-        if self.fail.load(Ordering::SeqCst) {
-            return Err(io::Error::other("disk full"));
-        }
+        self.refuses()?;
+        self.saves.fetch_add(1, Ordering::SeqCst);
         self.inner.save(bytes)
     }
+    fn mark(&self, clock: &ClockReading) -> io::Result<()> {
+        self.refuses()?;
+        self.inner.mark(clock)
+    }
+    fn marked(&self) -> io::Result<Option<ClockReading>> {
+        self.inner.marked()
+    }
+}
+
+// Reads that find only that time passed save nothing and tell watchers nothing, while the
+// deadline one of them passes is saved and told once. A failed mark refuses work as a save does.
+#[tokio::test]
+async fn time_passing_alone_saves_nothing_and_tells_nobody() {
+    let store = Arc::new(SwitchStore::new());
+    let mut rig = Rig::new(false, false);
+    rig.authority = MemoryTender::hosted(rig.session.pinned_host.clone(), rig.clock.clone(), store.clone()).unwrap();
+    rig.attach();
+    rig.authorize(100);
+    let _published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
+    let mut watch = rig.client.watch(&rig.session).await.unwrap();
+    assert_eq!(watch.recv().await.unwrap()[0].availability, Availability::Available);
+    let saves = store.saves.load(Ordering::SeqCst);
+    for tick in 1..100 {
+        rig.clock.set(tick);
+        rig.client.browse(&rig.session).await.unwrap();
+    }
+    assert_eq!(store.saves.load(Ordering::SeqCst), saves);
+    assert!(watch.try_recv().is_err());
+    for tick in 100..110 {
+        rig.clock.set(tick);
+        rig.client.browse(&rig.session).await.unwrap();
+    }
+    assert_eq!(store.saves.load(Ordering::SeqCst), saves + 1);
+    assert_eq!(watch.try_recv().unwrap()[0].availability, Availability::Withdrawn);
+    assert!(watch.try_recv().is_err());
+    store.fail.store(true, Ordering::SeqCst);
+    rig.clock.set(110);
+    assert!(matches!(rig.client.browse(&rig.session).await, Err(Error::Storage)));
+}
+
+// The clock mark of a host killed at tick 50, having only read since its last save at tick 0, in
+// each state it can be found in. Only a sound mark, at a clock no earlier than it, keeps what was
+// granted: one lost, unreadable, of another boot or behind the record expires it, as does a clock
+// behind the mark. An older build's record has no mark, and its own clock is judged.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_grant_outlives_a_kill_only_under_a_sound_clock_mark() {
+    // What becomes of the mark's file: kept as it was, removed, or with these bytes in it.
+    enum Mark {
+        Kept,
+        Removed,
+        Holds(&'static [u8]),
+    }
+    use Mark::{Holds, Kept, Removed};
+    let sound: &[u8] = b"00000000000000000050 boot-one\n";
+    // What the case is, the mark found, the tick at the reopening, whether an older build saved
+    // the record, and whether the grant holds.
+    let cases = [
+        ("as it was left", Kept, 50, false, true),
+        ("a clock ahead of it", Kept, 99, false, true),
+        ("a clock behind it", Kept, 49, false, false),
+        ("removed", Removed, 50, false, false),
+        ("empty", Holds(b""), 50, false, false),
+        ("cut short", Holds(&sound[..12]), 50, false, false),
+        ("without its end", Holds(&sound[..sound.len() - 1]), 50, false, false),
+        ("not text", Holds(b"\xff\xfe 50\n"), 50, false, false),
+        ("not a number", Holds(b"fifty boot-one\n"), 50, false, false),
+        ("of another boot", Holds(b"00000000000000000050 boot-zero\n"), 50, false, false),
+        ("after a longer one", Holds(b"00000000000000000050 boot-one\none\n"), 50, false, true),
+        ("an older build's record", Removed, 50, true, true),
+        ("an older build's record beside a mark ahead", Kept, 49, true, true),
+    ];
+    for (case, mark, tick, older, holds) in cases {
+        let mut rig = Rig::new(false, true);
+        rig.authorize(100);
+        let published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
+        rig.clock.set(50);
+        rig.authority.browse(&rig.session).await.unwrap();
+        rig.kill();
+        let (saved, clock) = (rig.directory.path().join("authority.json"), rig.directory.path().join("authority.clock"));
+        assert_eq!(fs::read(&clock).unwrap(), sound);
+        match mark {
+            Kept => {}
+            Removed => fs::remove_file(&clock).unwrap(),
+            Holds(bytes) => fs::write(&clock, bytes).unwrap(),
+        }
+        if older {
+            let mut record: Value = from_slice(&fs::read(&saved).unwrap()).unwrap();
+            assert_eq!(record.as_object_mut().unwrap().remove("marks"), Some(true.into()));
+            fs::write(&saved, to_vec(&record).unwrap()).unwrap();
+        }
+        rig.clock.set(tick);
+        rig.reopen();
+        let state = rig.client.browse(&rig.session).await.unwrap()[0].availability;
+        assert_eq!(state, if holds { Availability::Unavailable } else { Availability::Withdrawn }, "{case}");
+        let connected = rig.client.connect(&rig.session, &published.lease.id).await;
+        assert!(matches!(connected, Err(Error::Unavailable | Error::Withdrawn)), "{case}");
+        let again = rig.client.publish(&rig.session, rig.request("service")).await;
+        assert_eq!(again.is_ok(), holds, "{case}");
+        // Held or not, the grant ends at its own time.
+        rig.clock.set(100);
+        assert!(matches!(rig.client.publish(&rig.session, rig.request("other")).await, Err(Error::GrantExpired)), "{case}");
+    }
+}
+
+// A mark put back from before the record was saved is behind it, and says nothing of the ticks
+// sampled since: with it goes every grant.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mark_older_than_the_record_expires_grants() {
+    let mut rig = Rig::new(false, true);
+    rig.clock.set(20);
+    rig.authorize(100);
+    let older = fs::read(rig.directory.path().join("authority.clock")).unwrap();
+    rig.clock.set(50);
+    let _published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
+    rig.kill();
+    let clock = rig.directory.path().join("authority.clock");
+    assert_ne!(fs::read(&clock).unwrap(), older);
+    fs::write(&clock, older).unwrap();
+    rig.reopen();
+    assert_eq!(rig.client.browse(&rig.session).await.unwrap()[0].availability, Availability::Withdrawn);
+    assert!(matches!(rig.client.publish(&rig.session, rig.request("service")).await, Err(Error::GrantExpired)));
+}
+
+// Generated clocks, kills and lost marks: whatever becomes of the mark, a grant until tick 10
+// admits nothing once a tick of 10 was sampled, once the clock went back, or once the mark was lost.
+#[hegel::test]
+fn no_grant_outlives_its_time_through_kills_and_lost_marks(tc: TestCase) {
+    use hegel::generators as gs;
+    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+    // Each step's tick, whether the host is killed before it, and whether its mark goes with it.
+    let steps: Vec<_> = (0..count)
+        .map(|_| (tc.draw(gs::integers::<u64>().min_value(0).max_value(12)), tc.draw(gs::booleans()), tc.draw(gs::booleans())))
+        .collect();
+    runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let mut rig = Rig::new(false, false);
+        rig.authorize(10);
+        let _published = rig.client.publish(&rig.session, rig.request("service")).await.unwrap();
+        let (mut latest, mut ended) = (0, false);
+        for (tick, killed, lost) in steps {
+            ended |= tick >= 10 || tick < latest || (killed && lost);
+            rig.clock.set(tick);
+            if killed {
+                // What the store holds now, and nothing the host would write as it stopped.
+                let left = MemoryStore::default();
+                left.save(&rig.store.load().unwrap().unwrap()).unwrap();
+                if !lost {
+                    left.mark(&rig.store.marked().unwrap().unwrap()).unwrap();
+                }
+                rig.store = Arc::new(left);
+                rig.authority = MemoryTender::hosted(rig.session.pinned_host.clone(), rig.clock.clone(), rig.store.clone()).unwrap();
+                rig.attach();
+                latest = tick;
+            }
+            let state = rig.client.browse(&rig.session).await.unwrap()[0].availability;
+            assert_eq!(state == Availability::Withdrawn, ended, "at {tick}");
+            latest = latest.max(tick);
+        }
+    });
 }
 #[tokio::test]
 async fn storage_failure_closes_streams_and_refuses_new_work() {
-    let store = Arc::new(SwitchStore { inner: MemoryStore::default(), fail: AtomicBool::new(false) });
+    let store = Arc::new(SwitchStore::new());
     let mut rig = Rig::new(false, false);
     rig.authority = MemoryTender::hosted(rig.session.pinned_host.clone(), rig.clock.clone(), store.clone()).unwrap();
     rig.attach();

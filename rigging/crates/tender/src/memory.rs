@@ -125,7 +125,8 @@ impl MemoryTender {
                 if stored.host != host {
                     return Err(std_io::Error::other("Tender store belongs to a different host identity"));
                 }
-                let invalid_clock = stored.clock.epoch != reading.epoch || reading.tick < stored.clock.tick;
+                let invalid_clock =
+                    !stored.clock.reaches(&reading) || (stored.marks && !mark_reaches(store.as_ref(), &stored.clock, &reading));
                 state.grants = stored
                     .grants
                     .into_iter()
@@ -200,12 +201,13 @@ impl MemoryTender {
                     record.expires_at = 0;
                 }
             }
-            if invalid || reading.tick != state.now {
-                state.now = state.now.max(reading.tick);
-                state.expire();
+            let ticked = reading.tick != state.now;
+            state.now = state.now.max(reading.tick);
+            // Most calls only find that time passed: they save nothing and tell nobody.
+            if state.expire() || invalid {
                 state.notify()?;
-            } else {
-                state.expire();
+            } else if ticked {
+                state.mark()?;
             }
         }
         Ok(state)
@@ -469,6 +471,19 @@ fn retire(record: &mut Record, abort: bool, now: u64) {
     }
 }
 
+/// Whether the clock mark of `store` shows that the clock has not gone back between the record
+/// saved at `saved` and `reading`. Every save is marked first, so a sound mark is never behind it:
+/// one lost, unreadable, of another epoch or behind says nothing of the ticks sampled since.
+fn mark_reaches(store: &dyn Store, saved: &ClockReading, reading: &ClockReading) -> bool {
+    let found = match store.marked() {
+        Ok(Some(mark)) if saved.reaches(&mark) && mark.reaches(reading) => return true,
+        Ok(mark) => format!("saved at {saved:?}, marked at {mark:?}, read as {reading:?}"),
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(clock = %found, "Tender cannot tell that its clock did not go back; expiring prior grants");
+    false
+}
+
 struct Hosting {
     clock: Arc<dyn Clock>,
     store: Arc<dyn Store>,
@@ -492,6 +507,10 @@ struct Stored {
     /// At least every record's generation once decoded.
     #[serde(default)]
     generation: u64,
+    /// Whether the build that saved this marks each tick it samples ([`Store::mark`]). One before
+    /// that saved at each instead, and leaves this out: its own clock is the latest it sampled.
+    #[serde(default)]
+    marks: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct StoredRecord {
@@ -605,6 +624,7 @@ impl Stored {
             trusted_group: BTreeSet::new(),
             records: by_identity.into_values().collect(),
             generation: 0,
+            marks: false,
         })
     }
 }
@@ -628,12 +648,15 @@ impl State {
     }
 
     /// Retire expired publications, and forget those withdrawn for longer
-    /// than [`WITHDRAWN_RETENTION`]. Their streams run on to close.
-    fn expire(&mut self) {
+    /// than [`WITHDRAWN_RETENTION`]. Their streams run on to close. Whether
+    /// there were any.
+    fn expire(&mut self) -> bool {
         let now = self.now;
+        let mut changed = false;
         for record in self.records.values_mut() {
-            if record.expires_at <= now {
+            if record.expires_at <= now && record.publication.availability != Availability::Withdrawn {
                 retire(record, false, now);
+                changed = true;
             }
         }
         let forgotten: Vec<_> = self
@@ -644,6 +667,7 @@ impl State {
             })
             .map(|(id, _)| id.clone())
             .collect();
+        changed |= !forgotten.is_empty();
         for id in forgotten {
             // Forgotten entirely: a caller that had bound it reads it as one
             // that never existed, as any other caller does.
@@ -654,9 +678,26 @@ impl State {
             self.lingering.extend(carried);
         }
         self.lingering.retain(|lingering| !lingering.stream.task.is_finished());
+        changed
     }
 
+    /// Keeps the tick sampled as the latest, so a clock that went back is found out at the
+    /// next start though nothing was saved at that tick. It fails closed, as a save does.
+    fn mark(&mut self) -> Result<(), Error> {
+        let Some(runtime) = &self.runtime else { return Ok(()) };
+        let marked = runtime.store.mark(&ClockReading { epoch: runtime.epoch.clone(), tick: self.now });
+        marked.map_err(|error| {
+            tracing::warn!(%error, "Tender clock mark failed; refusing work");
+            self.fail();
+            self.send_snapshots();
+            Error::Storage
+        })
+    }
+
+    /// Saves the authority whole. The tick it is saved at is marked first, so a mark behind the
+    /// record is one that was lost.
     fn persist(&mut self) -> Result<(), Error> {
+        self.mark()?;
         let Some(runtime) = &self.runtime else {
             return Ok(());
         };
@@ -686,6 +727,7 @@ impl State {
                 })
                 .collect(),
             generation: self.generation,
+            marks: true,
         };
         let result = serde_json::to_vec(&stored).map_err(std_io::Error::other).and_then(|bytes| runtime.store.save(&bytes));
         if let Err(error) = result {

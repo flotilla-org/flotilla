@@ -557,11 +557,15 @@ survive process restarts and include suspend time. Reboot changes the epoch and
 expires prior grants. On other platforms inject an equivalent boot-scoped clock,
 or use `ProcessClock` with conservative expiry of all prior grants on restart.
 Epoch mismatch or clock regression fails closed, never rebases deadlines into a
-fresh lifetime. The store remembers the sampled tick high-water mark.
+fresh lifetime. The store remembers the sampled tick high-water mark: with each
+save, and between saves as a mark of its own (`Store::mark`), so a call that finds
+nothing changed but the time saves nothing.
 
 `runtime::Store` has memory and atomic file adapters. File saves sync a private
 temporary file, atomically replace the record, and sync the directory before
-acknowledgment. One host owns each store; an advisory file lock rejects competing
+acknowledgment. The clock mark, in a file beside the record, is written in place
+and not synced: it has to outlive the process, not the boot, whose end changes the
+epoch. One that cannot be read expires prior grants. One host owns each store; an advisory file lock rejects competing
 processes. Storage failure refuses subsequent work and closes live streams;
 operators must restore storage and reopen the authority. Unreadable, malformed,
 unsupported-version, or identity-mismatched state is refused, never overwritten
