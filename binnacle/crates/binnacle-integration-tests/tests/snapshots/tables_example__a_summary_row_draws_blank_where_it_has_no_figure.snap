@@ -2,7 +2,7 @@
 source: crates/binnacle-integration-tests/tests/tables_example.rs
 expression: text
 ---
-Phase       Name   │Started│CPUs                │Load (%)│note      │Host│
+Phase       Name   │Started│CPUs                │Load (%)│Note      │Host│
 ▾ (null)           ║
     2       bravo  ║∅                          2    1.25% ∅          feta
 ▾ Done             ║

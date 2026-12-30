@@ -215,7 +215,10 @@ impl AxisState {
     /// left out, and so are pins whose last known Position the count no
     /// longer reaches, unless a `Locate` about them is due: until it
     /// answers they are drawn as they were.
-    pub(crate) fn drawn_pins(&self, edge: Edge) -> impl Iterator<Item = (Key, Position)> + '_ {
+    pub(crate) fn drawn_pins(
+        &self,
+        edge: Edge,
+    ) -> impl DoubleEndedIterator<Item = (Key, Position)> + '_ {
         let count = self.measure.count();
         (self.pins[edge.index()].iter())
             .filter_map(move |pin| Some((pin.key, pin.at.filter(|&p| p < count || pin.due > 0)?)))
@@ -296,28 +299,33 @@ impl AxisState {
     /// then keeps room for it. Each clips at its inside end, and a Strip
     /// clipped whole keeps its Edge Gap.
     pub(crate) fn pinned_regions(&self) -> [Range<f32>; 2] {
-        let strips = Edge::ALL.map(|edge| self.laid_out(edge));
-        let [leading, trailing] = &strips;
+        // Read every frame, so it steps as `laid_out` does and keeps nothing.
+        let gap = self.measure.gap();
+        let (mut offset, mut lead_items_end) = (self.header, None);
+        for (key, _) in self.drawn_pins(Edge::Leading) {
+            let size = self.measure.size_of(key);
+            lead_items_end = Some(offset + size);
+            offset += size + gap;
+        }
         let far = self.far_end();
+        let mut trail_items_start = None;
+        for (key, _) in self.drawn_pins(Edge::Trailing).rev() {
+            let end = trail_items_start.map_or(far, |start| start - gap);
+            trail_items_start = Some(end - self.measure.size_of(key));
+        }
         let want = [
-            leading.last().map_or(0.0, |it| it.end() - self.header),
-            trailing.first().map_or(0.0, |it| far - it.offset),
+            lead_items_end.map_or(0.0, |end| end - self.header),
+            trail_items_start.map_or(0.0, |start| far - start),
         ];
-        let edge_gap = strips
-            .clone()
-            .map(|s| if s.is_empty() { 0.0 } else { self.edge_gap() });
-        let focused = self
-            .focused
-            .and_then(|key| trailing.iter().find(|it| it.key == Some(key)));
+        let empty = [lead_items_end.is_none(), trail_items_start.is_none()];
+        let edge_gap = empty.map(|empty| if empty { 0.0 } else { self.edge_gap() });
+        let focused =
+            (self.focused).filter(|&key| self.drawn_pins(Edge::Trailing).any(|(k, _)| k == key));
         // The End Gap is kept past a trailing Strip only.
-        let end = if trailing.is_empty() {
-            self.extent
-        } else {
-            far
-        };
+        let end = if empty[1] { self.extent } else { far };
         let room = (end - self.header - self.min_scrolling).max(0.0);
         // The trailing Strip keeps its Edge Gap, so its edge still shows.
-        let kept = focused.map_or(0.0, |it| it.size.min(want[1])) + edge_gap[1];
+        let kept = focused.map_or(0.0, |key| self.measure.size_of(key).min(want[1])) + edge_gap[1];
         let lead = (room - edge_gap[0] - kept).max(0.0);
         // A leading Strip that clips leaves the trailing one only what was
         // kept for its focused item: anything more is rounding.
@@ -327,12 +335,12 @@ impl AxisState {
             (room - (want[0] + edge_gap[0]) - edge_gap[1]).max(0.0)
         };
         // Unclipped, each ends where its items do.
-        let lead_end = match leading.last() {
-            Some(it) if want[0] <= lead => it.end(),
+        let lead_end = match lead_items_end {
+            Some(items_end) if want[0] <= lead => items_end,
             _ => self.header + lead.min(want[0]),
         };
-        let trail_start = match trailing.first() {
-            Some(it) if want[1] <= trail => it.offset,
+        let trail_start = match trail_items_start {
+            Some(items_start) if want[1] <= trail => items_start,
             _ => far - trail.min(want[1]),
         };
         // Sums round, so the regions are kept apart and inside the viewport.

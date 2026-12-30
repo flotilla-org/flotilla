@@ -94,6 +94,7 @@ struct UIShell_TableState
   U64 scrolled;
   // The End Gap given each axis: the reserved gutter across its far end.
   F32 end_gap[Axis2_COUNT];
+  F32 min_scrolling;
   // The fraction a thumb drag last asked for, so a held thumb asks once.
   F64 dragged_to[Axis2_COUNT];
   // Find, from the View's search row: its toggles, and which way the last
@@ -298,16 +299,15 @@ uishell_table_rect(Rng2F32 origin, BinnacleRect r)
 }
 
 // What an empty table says in its body, as on the web: "No rows" once it
-// has no rows or no columns, but nothing while its status line says why
+// has none, but nothing while its status line says why
 // (connecting, loading, retrying, failed). Rows the filter leaves out are
 // said to be.
 internal String8
 uishell_table_empty_message(BinnacleSnapshot *snap, String8 status)
 {
   BinnacleAxisSnapshot *rows = &snap->axes[BINNACLE_ROWS];
-  B32 empty = rows->count == 0 || snap->axes[BINNACLE_COLS].count == 0;
-  if(!empty || status.size != 0) { return str8_zero(); }
-  return rows->count == 0 && rows->has_total && rows->total != 0 ? str8_lit("No rows match the filter") : str8_lit("No rows");
+  if(rows->count != 0 || status.size != 0) { return str8_zero(); }
+  return rows->has_total && rows->total != 0 ? str8_lit("No rows match the filter") : str8_lit("No rows");
 }
 
 // A header's label as the View draws it: a sorted item's with its arrow,
@@ -1609,6 +1609,13 @@ WH_VIEW_UI_FUNCTION_DEF(table)
                                                                   UI_BoxFlag_Clickable|UI_BoxFlag_Scroll|UI_BoxFlag_ScrollPrecise|UI_BoxFlag_Clip);
   UI_Box *box = bars.content_box;
   Vec2F32 grid_dim = dim_2f32(region.content);
+  // However long a pinned caption, half the width scrolls.
+  F32 min_scrolling = floor_f32(grid_dim.x/2);
+  if(min_scrolling != state->min_scrolling)
+  {
+    state->min_scrolling = min_scrolling;
+    binnacle_grid_set_min_scrolling(grid, BINNACLE_COLS, min_scrolling);
+  }
   for EachEnumVal(Axis2, axis)
   {
     F32 gap = region.content.p1.v[axis] - region.viewport.p1.v[axis];

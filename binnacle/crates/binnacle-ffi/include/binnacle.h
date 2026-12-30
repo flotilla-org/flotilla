@@ -2476,8 +2476,8 @@ typedef struct {
 
 /* One column, as the schema describes its field. The caller sets size as
  * for BinnacleCell. key is its Key on the column axis, name the field's
- * name, header what its header shows (the title, else the name). type_name
- * is the field's type as the schema names it ("string", "datetime", or one
+ * name, header what its header shows (the title, else its
+ * name as words). type_name is the field's type as the schema names it ("string", "datetime", or one
  * this library does not know), value_kind the BINNACLE_TYPED_* its cells
  * take. nullable is 1 unless the field is required. role_bits has
  * BINNACLE_ROLE_* bits; roles lists every role by name. categories, if

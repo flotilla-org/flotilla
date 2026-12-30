@@ -164,7 +164,7 @@ fn one_layout_gives_the_same_rows_and_columns_in_every_format() {
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .collect();
-    assert_eq!(titles, ["Load", "Name", "Phase", "CPUs", "note", "Host"]);
+    assert_eq!(titles, ["Load", "Name", "Phase", "CPUs", "Note", "Host"]);
     assert_eq!(names_in(&aligned), NAMES);
     let tsv = printed(&mut crews(), &layout, Format::Tsv);
     let fields: Vec<&str> = tsv.lines().next().unwrap().split('\t').collect();

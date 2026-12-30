@@ -27,7 +27,7 @@ mod subjects;
 mod summary;
 
 pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
-pub use described::{first_layout, row_at, Link};
+pub use described::{row_at, Link};
 pub use feed::{Fed, Feed};
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};

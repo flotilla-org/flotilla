@@ -6,6 +6,7 @@ use binnacle_layout::view::AxisView;
 use binnacle_layout::{EdgePins, IdMap, JsonId, Layout, Pins, Rungs, ViewSpec as LayoutView};
 use serde_json::Value as Json;
 
+use crate::message::FieldType;
 use crate::source::{Column, DescribedSource};
 use crate::wire::Wire;
 
@@ -52,20 +53,44 @@ impl DescribedSource {
         self.schema().is_some_and(|s| !s.primary_key.is_empty())
     }
 
-    /// The Layout every Described Table starts from: the Nested columns
-    /// (`object` and `array` fields) hidden, in schema order, and the
-    /// columns with role `key`, then those with role `state`, pinned
-    /// leading. A hidden column stays in the chooser and still feeds
-    /// filters and find.
+    /// The Layout every Described Table starts from. Its caption columns
+    /// lead, pinned, then its keys, then those with role `state`. Hidden,
+    /// by what the description says of them, are the Nested columns
+    /// (`object` and `array` fields), those of type `address`, the one that
+    /// holds its subject's address, and, where a caption names the row, its
+    /// keys. A table left with nothing but those shows its keys, or else
+    /// every column, so one with columns always shows some. A hidden column
+    /// stays in the chooser and still feeds filters and find.
     pub fn default_layout(&self) -> Layout<JsonId, JsonId> {
-        let name = |c: &Column| JsonId::from(c.name());
-        let has = |c: &Column, role: &str| c.field().has_role(role);
         let columns = self.columns();
-        let hidden = (columns.iter()).filter(|c| c.nested()).map(name).collect();
-        let leading = (columns.iter().filter(|c| has(c, "key")))
-            .chain(columns.iter().filter(|c| !has(c, "key") && has(c, "state")))
-            .map(name)
+        let keys = self.schema().map_or(&[][..], |s| &s.primary_key);
+        let has = |c: &Column, role: &str| c.field().has_role(role);
+        let key = |c: &Column| has(c, "key") || keys.iter().any(|k| k == c.name());
+        let captioned = columns.iter().any(|c| has(c, "caption"));
+        let subject = self.schema().and_then(|s| s.subject.as_ref());
+        let address = |c: &Column| is_address(c) || subject.is_some_and(|s| s.field == c.name());
+        let hides =
+            |c: &Column| !has(c, "caption") && (c.nested() || address(c) || (captioned && key(c)));
+        let hidden: Vec<&Column> = if !columns.iter().all(hides) {
+            columns.iter().filter(|c| hides(c)).collect()
+        } else if columns.iter().any(key) {
+            columns.iter().filter(|c| !key(c)).collect()
+        } else {
+            Vec::new()
+        };
+        let place = |c: &Column| {
+            [has(c, "caption"), key(c), has(c, "state")]
+                .iter()
+                .position(|&is| is)
+        };
+        let mut leading: Vec<(usize, &Column)> = (columns.iter())
+            .filter(|c| !hidden.iter().any(|h| h.key() == c.key()))
+            .filter_map(|c| Some((place(c)?, c)))
             .collect();
+        leading.sort_by_key(|(place, _)| *place);
+        let name = |c: &Column| JsonId::from(c.name());
+        let hidden = hidden.into_iter().map(name).collect();
+        let leading = leading.into_iter().map(|(_, c)| name(c)).collect();
         Layout {
             view: Some(LayoutView {
                 cols: AxisView {
@@ -205,4 +230,8 @@ impl DescribedSource {
             kept.searches = Searched::Shown;
         }
     }
+}
+
+fn is_address(column: &Column) -> bool {
+    matches!(column.field_type(), FieldType::Other(name) if name == "address")
 }

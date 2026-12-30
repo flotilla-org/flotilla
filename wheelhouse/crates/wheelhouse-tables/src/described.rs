@@ -220,9 +220,9 @@ impl Described {
         Some(item_actions(kind, verbs))
     }
 
-    /// How the columns start: [`first_layout`], or its list's.
+    /// How the columns start: binnacle's own Layout for the description, or its list's.
     fn layout(&self) -> Layout<JsonId, JsonId> {
-        let mut layout = first_layout(&self.source);
+        let mut layout = self.source.default_layout();
         if let Some(list) = &self.list {
             let columns = self.source.columns();
             let caption = self.with_role("caption").next().or(columns.first()).map(|column| column.name());
@@ -299,19 +299,6 @@ impl Described {
             }
         }
     }
-}
-
-/// How a described table's columns start: binnacle's generic Layout (Nested
-/// columns hidden, the key then the state columns pinned leading), with the
-/// fields the server gave no title hidden too, as bookkeeping
-/// (`metadata.resourceVersion`). Hidden columns stay in the table, for
-/// filters and find.
-pub fn first_layout(source: &DescribedSource) -> Layout<JsonId, JsonId> {
-    let mut layout = source.presentation(None, None);
-    let untitled = source.columns().iter().filter(|c| c.title().is_none() && !c.nested());
-    let hidden = &mut layout.view.get_or_insert_with(Default::default).cols.hidden;
-    hidden.extend(untitled.map(|c| JsonId::from(c.name())));
-    layout
 }
 
 /// The clause that keeps only the row of the subject at `address`.

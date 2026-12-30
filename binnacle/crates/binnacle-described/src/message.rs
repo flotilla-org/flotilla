@@ -1,6 +1,7 @@
 //! The messages of a described table's rows stream, and their decoding from
 //! newline-delimited JSON or a CBOR sequence.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -13,6 +14,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::about::About;
 use crate::facet::{Facet, Relation};
+use crate::heading::heading;
 use crate::wire::Wire;
 
 /// One row as a message carries it: each field's value by field name. A
@@ -276,9 +278,13 @@ impl Field {
         self.roles.iter().any(|r| r == role)
     }
 
-    /// The header a host shows: the title, else the name.
-    pub fn header(&self) -> &str {
-        self.title.as_deref().unwrap_or(&self.name)
+    /// The header a host shows: the title, else a heading made from the
+    /// name.
+    pub fn header(&self) -> Cow<'_, str> {
+        match &self.title {
+            Some(title) => Cow::Borrowed(title),
+            None => Cow::Owned(heading(&self.name)),
+        }
     }
 
     /// What the field says about its data for charts. A property of the

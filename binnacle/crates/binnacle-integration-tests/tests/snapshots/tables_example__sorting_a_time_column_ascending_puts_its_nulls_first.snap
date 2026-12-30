@@ -2,7 +2,7 @@
 source: crates/binnacle-integration-tests/tests/tables_example.rs
 expression: lines(&buf)
 ---
-      Name   │Phase  │Start…▲│CPUs                │Load (%)│note      │Host│
+      Name   │Phase  │Start…▲│CPUs                │Load (%)│Note      │Host│
 1     bravo   ∅      ║∅                          2    1.25% ∅          feta
 2     charlie Stalled║!soon   !many                ∅        check disk brie
 3     foxtrot Running║ 2d ago                    8 !high    ∅          feta
