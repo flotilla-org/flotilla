@@ -36,8 +36,9 @@ commit there whose jobs ran.
 
 Nine `#[ignore]`d tests measure the engine at its 10,000-convoy ceiling. The Nightly workflow
 (`.github/workflows/coverage.yml`, job `Load benchmarks`) runs each at a reduced load as a
-pass/fail check, so they cannot rot unnoticed; PR CI does not run them. Run one at full load, in
-release, with `--ignored --nocapture`:
+pass/fail check, so they cannot rot unnoticed; PR CI does not run them. `crew_bench` also runs over a
+few convoys as an ordinary test, `crew_load_runs_small`. Run one at full load, in release, with
+`--ignored --nocapture`:
 
 ```bash
 buck2 run -c flotilla.release=true //flotilla:flotilla-engine-store-test-convoy_bench -- --ignored --nocapture
