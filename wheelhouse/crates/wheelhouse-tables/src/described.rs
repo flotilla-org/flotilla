@@ -125,6 +125,7 @@ impl Link {
 
 /// A described table: its source and what feeds it.
 pub struct Described {
+    pub(crate) link: Link,
     pub(crate) source: DescribedSource,
     pub(crate) feed: Feed,
     /// It is laid out as a list.
@@ -148,6 +149,7 @@ impl Described {
             DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone()).random(random);
         let addressee = inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone(), random));
         Described {
+            link: link.clone(),
             source,
             feed: Feed::new(verbs, addressee),
             list: link.list.clone(),
@@ -248,7 +250,8 @@ impl Described {
     }
 
     /// Row `row` as a selection's item: its subject, its caption (its first
-    /// column without one), and its body, else its titled fields.
+    /// column without one), and its body, else the fields its table starts by
+    /// showing and the rows it links to.
     pub fn read_item(&self, row: Key, item: &mut Item) {
         if let Some(address) = self.source.row_subject(row) {
             item.address.push_str(address);
@@ -261,7 +264,9 @@ impl Described {
             item.about = links;
         }
         let columns = self.source.columns();
-        let caption = self.with_role("caption").next().or(columns.first());
+        let says = |column: &&Column| self.source.cell(row, column.key()).is_some_and(|value| *value != Value::Null);
+        // A second caption stands in for a first the row hasn't got.
+        let caption = self.with_role("caption").find(says).or(self.with_role("caption").next()).or(columns.first());
         if let Some(caption) = caption {
             self.cell_into(row, caption.key(), &mut item.title);
         }
@@ -271,10 +276,18 @@ impl Described {
             }
             return;
         }
-        for column in columns.iter().filter(|c| c.title().is_some()) {
+        let hidden = self.source.default_layout().view.map(|view| view.cols.hidden).unwrap_or_default();
+        // What the row hasn't got would push what it links to out of sight.
+        for column in columns.iter().filter(|c| says(c) && !hidden.contains(&JsonId::from(c.name()))) {
             let mut value = String::new();
             self.cell_into(row, column.key(), &mut value);
             field(column.header(), &value, &mut item.text);
+        }
+        let mut linked = String::new();
+        self.linked(row, &mut linked);
+        if !linked.is_empty() {
+            item.text.push_str("\n\n");
+            item.text.push_str(&linked);
         }
     }
 

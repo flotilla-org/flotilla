@@ -1,9 +1,13 @@
 //! What the foreign keys tables declare join: the tables to offer beside
-//! those open.
+//! those open, and the rows a row links to in either direction.
 
-use binnacle_described::{encoded, ListedTable, Listing};
+use std::fmt::Write;
 
-use crate::described::Link;
+use binnacle_core::Key;
+use binnacle_described::{encoded, equal, heading, ForeignKey, ListedTable, Listing, Wire};
+use rigging_verbs::Fields;
+
+use crate::described::{Described, Link};
 use crate::subjects::NAMESPACE;
 
 /// A table a person can choose to open.
@@ -52,6 +56,80 @@ pub(crate) fn offers(listing: &Listing, source: &str, open: &[&str]) -> Vec<Offe
         .collect();
     offers.sort_by_cached_key(|(rank, offer)| (*rank, offer.title.to_lowercase()));
     offers.into_iter().map(|(_, offer)| offer).collect()
+}
+
+/// The clauses that keep the rows whose `theirs` are what `row` has in
+/// `ours`: `None` where one is null or missing, which names no row.
+fn clauses(row: &Fields, ours: &[String], theirs: &[String]) -> Option<Vec<String>> {
+    if ours.is_empty() || ours.len() != theirs.len() {
+        return None;
+    }
+    let values: Option<Vec<Wire>> = ours.iter().map(|field| Some(Wire::from_json(row.get(field)?))).collect();
+    equal(theirs, &values?)
+}
+
+impl Described {
+    /// The rows row `row` links to and those that link to it, as Markdown
+    /// links that open them. None where the server is one no saved link can
+    /// name.
+    pub(crate) fn linked(&self, row: Key, out: &mut String) {
+        let (Some(schema), Some(fields), Some(source)) = (self.source.schema(), self.source.row_fields(row), &self.link.source) else {
+            return;
+        };
+        let tables = tables(&self.link.listing);
+        let name = &self.link.table;
+        let listed = |name: &str| tables.iter().find(|table| table.name == name);
+        let mut push = |label: &str, table: &str, clauses: Vec<String>| {
+            out.push_str(if out.is_empty() { "**Linked**\n" } else { "" });
+            out.push_str("\n- [");
+            crate::selecting::escape(label, out);
+            let _ = write!(out, "](flotilla:{source}/tables/{}?namespace={}", encoded(table), encoded(&self.link.namespace));
+            for clause in clauses {
+                let _ = write!(out, "&where={}", encoded(&clause));
+            }
+            out.push(')');
+        };
+        let resource = |key: &ForeignKey| key.resource.clone().unwrap_or_else(|| name.clone());
+        for key in &schema.foreign_keys {
+            let to = resource(key);
+            // A key may name a table this server doesn't serve.
+            let Some(table) = listed(&to) else { continue };
+            let Some(clauses) = clauses(&fields, &key.fields, &key.reference_fields) else { continue };
+            let mut label = table.heading();
+            if schema.foreign_keys.iter().filter(|other| resource(other) == to).count() > 1 {
+                let _ = write!(label, ", {}", self.headers(&key.fields).to_lowercase());
+            }
+            label.push_str(": ");
+            for (n, field) in key.fields.iter().enumerate() {
+                label.push_str(if n == 0 { "" } else { ", " });
+                if let Some(key) = self.source.column_key(field) {
+                    self.cell_into(row, key, &mut label);
+                }
+            }
+            push(&label, &to, clauses);
+        }
+        for table in &tables {
+            for key in &table.foreign_keys {
+                if key.resource.as_deref().unwrap_or(&table.name) != name {
+                    continue;
+                }
+                let Some(clauses) = clauses(&fields, &key.reference_fields, &key.fields) else { continue };
+                let mut label = table.heading();
+                if table.foreign_keys.iter().filter(|other| other.resource.as_deref().unwrap_or(&table.name) == name).count() > 1 {
+                    let by = key.fields.iter().map(|field| heading(field).to_lowercase()).collect::<Vec<_>>().join(", ");
+                    let _ = write!(label, " by {by}");
+                }
+                push(&label, &table.name, clauses);
+            }
+        }
+    }
+
+    fn headers(&self, fields: &[String]) -> String {
+        let header = |field: &String| {
+            self.source.columns().iter().find(|c| c.name() == field).map_or_else(|| heading(field), |c| c.header().to_owned())
+        };
+        fields.iter().map(header).collect::<Vec<_>>().join(", ")
+    }
 }
 
 #[cfg(test)]

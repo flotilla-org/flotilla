@@ -31,6 +31,7 @@ mod wire;
 
 pub use about::{About, Fill};
 pub use answer::{VerbAnswer, not_done, std_random};
+pub use clause::equal;
 pub use event::{Event, Unserved};
 pub use facet::{Endpoint, Facet, Relation};
 pub use heading::heading;

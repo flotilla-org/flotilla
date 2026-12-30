@@ -131,12 +131,25 @@ are on the
 
 ## Table View
 
-**Open Table** opens a Table View over a canned table (`records`, `huge` or
-`live`), and `--table:<name>` opens one at startup. `--table:<link>` opens a
-binnacle described table by its link
-(`http://host:port/tables/<table>?namespace=<ns>`), live as rows change (#529).
+**Open Table** lists every table the subscribed flotillads serve, each with a
+line on what it holds and the subscription it is from. Those linked to a table
+already open come first. Return opens one here; the button at the end of its row,
+or **Open Table in a New Workspace**, gives it a workspace of its own. Tables open
+live as rows change (#529), with columns named and hidden by what each table's
+description says.
+
+**Follow Selection** on a table shows the chosen row beside it: what it is
+called, its fields, and links to the rows it is joined to in either direction. A
+link opens the other table with just those rows. A Table View's link names its
+subscription (`flotilla:<subscription>/tables/<table>?namespace=<ns>`, the first
+one where it names none), so it is the same table wherever it is saved.
+
+`--table:<link>` opens a table at startup, by that link or by a server's own
+(`http://host:port/tables/<table>?namespace=<ns>`), and `--table:<name>` one of
+the canned tables the tests use (`records`, `huge` or `live`).
 It sorts, selects, finds and scrolls with either scroll bar style (#506, #551,
-#585). CI runs `--table_diagnostics` on all three platforms (#650). Viewing Flotilla's tables is
+#585). CI runs `--table_diagnostics` on all three platforms (#650). Linking two views,
+and saving the arrangement, are part of
 [#577](https://github.com/flotilla-org/wheelhouse/issues/577).
 
 ## Overview

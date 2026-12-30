@@ -142,6 +142,15 @@ def native_checks(build):
         srcs = ["tools/test-ingress.py", "tools/ingress-pipe.py", "tools/workspace_seed.py"],
         env = app_env,
     )
+    # It moves the X pointer and types.
+    _run(
+        "open-table",
+        _on_display(["{python}", "tools/test-open-table.py"]),
+        LINUX,
+        srcs = ["tools/test-open-table.py", "tools/workspace_seed.py", "data/sidebar/daily-driver.kdl",
+                "crates/wheelhouse-tables-http/tests/data/flotilla-tables.json"],
+        env = app_env | {"FAKE_TABLES": "$(location //binnacle:binnacle-testkit-bin-fake-tables)"},
+    )
     _run("table-startup", _on_display(["{python}", "tools/test-table-startup.py"]), UNIX + WINDOWS,
          srcs = ["tools/test-table-startup.py"], env = app_env)
     _run("fresh-sidebar", _on_display(["{python}", "tools/test-fresh-sidebar.py"]), UNIX + WINDOWS,
