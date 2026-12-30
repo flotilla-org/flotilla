@@ -342,6 +342,13 @@ impl EnsureReconciler {
     pub async fn roll_convoy_ensure(&self, admission: &dyn ConvoyEnsureAdmission, namespace: &str, name: &str) -> Result<String, String> {
         self.pass(admission).roll_convoy_ensure(namespace, name).await
     }
+    /// Whether a roll of `name` would admit its declaration now: it is neither refused before that
+    /// nor without anything to apply.
+    pub async fn roll_admits(&self, admission: &dyn ConvoyEnsureAdmission, namespace: &str, name: &str) -> bool {
+        let pass = self.pass(admission);
+        let _reconciliation = pass.ensure_reconciliation.lock().await;
+        matches!(pass.roll_due(namespace, name).await, Ok(Some(_)))
+    }
     pub fn next_due(&self, namespace: &str) -> Option<DateTime<Utc>> {
         self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(namespace)?.values().min().copied()
     }
@@ -628,13 +635,8 @@ impl EnsurePass<'_> {
         Ok(convoys)
     }
 
-    /// Applies a drifted declaration to the role's convoy in place (#4957): admission is prepared
-    /// from the declaration now, written under the convoy's own name, and its crew relaunched under
-    /// it. A declaration admission refuses leaves the convoy and its crew as they were.
-    /// A crew whose launch failed is relaunched whether or not the declaration drifted, waiting out
-    /// no backoff or hold, and its strikes start again from none: the operator decided to.
-    pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
-        let _reconciliation = self.ensure_reconciliation.lock().await;
+    /// What a roll of `name` would apply to its running convoy; none when nothing drifted or failed.
+    async fn roll_due(&self, namespace: &str, name: &str) -> Result<Option<RollDue>, String> {
         self.reads.reached.at_least(&self.written.tokens()).await;
         let ensure = self.reads.ensures.get(namespace, name).await.map_err(|error| error.to_string())?;
         if self.declaration_refused(namespace, &ensure).await?.is_some() {
@@ -657,8 +659,21 @@ impl EnsurePass<'_> {
         let launches = self.admission.crew_launches(&convoy.launch).await?;
         let failed = failed_launches(&convoy.launch, &launches)?;
         if failed.is_empty() && generation_changes(&ensure.spec, &convoy.launch).is_empty() {
-            return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
+            return Ok(None);
         }
+        Ok(Some(RollDue { ensure, convoy, failed }))
+    }
+
+    /// Applies a drifted declaration to the role's convoy in place (#4957): admission is prepared
+    /// from the declaration now, written under the convoy's own name, and its crew relaunched under
+    /// it. A declaration admission refuses leaves the convoy and its crew as they were.
+    /// A crew whose launch failed is relaunched whether or not the declaration drifted, waiting out
+    /// no backoff or hold, and its strikes start again from none: the operator decided to.
+    pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
+        let _reconciliation = self.ensure_reconciliation.lock().await;
+        let Some(RollDue { ensure, convoy, failed }) = self.roll_due(namespace, name).await? else {
+            return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
+        };
         let (ensure, admission) = self.admission.prepare(namespace, &ensure).await?;
         let mut changes = generation_changes(&ensure.spec, &convoy.launch);
         changes.extend(failed.last().map(|end| format!("start again after {}", end.reason.as_deref().unwrap_or(TERMINAL_FAILURE))));
@@ -1253,6 +1268,14 @@ fn ensured_annotations(ensure: &ResourceObject<ConvoyEnsure>) -> Result<BTreeMap
         annotations.insert(PRESENTS_AS_ANNOTATION.to_string(), presents_as.clone());
     }
     Ok(annotations)
+}
+
+/// What a roll applies to its role's running convoy.
+struct RollDue {
+    ensure: ResourceObject<ConvoyEnsure>,
+    convoy: ConvoyRead,
+    /// The convoy's launches that failed, which a roll starts again.
+    failed: Vec<LaunchEnd>,
 }
 
 /// Role `ensure`'s convoy homed here: its [`current_run`] among those.

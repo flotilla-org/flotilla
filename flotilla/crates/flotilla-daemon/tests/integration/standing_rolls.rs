@@ -10,7 +10,7 @@ use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, Stand
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
     ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec,
-    ResourceObject, WorkflowTemplate, CONVOY_LABEL,
+    WorkflowTemplate, CONVOY_LABEL,
 };
 use flotilla_store::PreparedSnapshots;
 
@@ -129,18 +129,12 @@ impl Standing {
         added.key()
     }
 
-    /// A second repository of the forge, once its default branch is read: a roll on one whose
-    /// branch is not known yet is refused.
+    /// A second repository of the forge, just added: a roll onto it waits for its default branch.
     pub(crate) async fn second_repository(&self) -> RepositorySpec {
         let added = RepositorySpec::remote(format!("{}/dummy/second.git", self.forge.https_url.trim_end_matches('/')))
             .and_then(|spec| spec.on_forge(&self.forge))
             .expect("the added repository");
-        let key = added.key().to_string();
-        self.fleet.apply::<Repository>(&key, added.clone()).await;
-        let resolved = |repository: &ResourceObject<Repository>| {
-            repository.metadata.name == key && repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())
-        };
-        self.fleet.wait("the second repository's default branch", resolved).await;
+        self.fleet.apply::<Repository>(&added.key().to_string(), added.clone()).await;
         added
     }
 
@@ -165,8 +159,13 @@ impl Standing {
         (launch, text(&identified, "thread_id").to_owned())
     }
 
+    /// The command that rolls the role.
+    pub(crate) fn rolling(&self) -> CommandAction {
+        CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ENSURE.into() }
+    }
+
     pub(crate) async fn roll(&self) -> String {
-        let rolled = self.fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ENSURE.into() }).await;
+        let rolled = self.fleet.execute(self.rolling()).await;
         let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
         message
     }
