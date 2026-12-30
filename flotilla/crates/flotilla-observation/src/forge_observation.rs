@@ -294,33 +294,33 @@ pub(crate) async fn until(at: Option<DateTime<Utc>>) {
     }
 }
 
-/// How long after an election that could not be judged it is held again, if nothing changes sooner.
-const ELECTION_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// Returns once `source`'s elected observer is another home than `home` (#5497). It elects again when
 /// a record the election reads changes, and when the heartbeat that elected `home` goes stale,
-/// which no record says. While `home` is heard from, each election only moves that time on.
+/// which no record says. While `home` is heard from, each election only moves that time on. An
+/// election that chooses none is held again at the next change. Never, once those changes cannot be
+/// followed: the caller's other wakes remain.
 pub async fn elected_elsewhere(ownership: &SourceOwnership, namespace: &str, source: &IssueSource, home: &str) {
-    loop {
-        // Subscribed before the election, so a change during it is not missed.
-        match ownership.changes().await.map_err(|error| error.to_string()) {
-            Ok(mut changes) => loop {
-                let lapses = match elect(ownership, namespace, source).await {
-                    Ok(Election { owner: Some(owner), .. }) if owner.as_str() != home => return,
-                    Ok(election) => election.until,
-                    Err(error) => {
-                        tracing::debug!(%error, %home, "the forge observer could not be elected; elected again");
-                        Some(flotilla_resources::clock::now() + ELECTION_RETRY)
-                    }
-                };
-                tokio::select! {
-                    () = until(lapses) => {}
-                    change = changes.next() => if change.is_none() { break },
-                }
-            },
-            Err(error) => tracing::warn!(%error, "the records that elect a forge observer could not be followed"),
+    // Subscribed before the election, so a change during it is not missed.
+    let mut changes = match ownership.changes().await {
+        Ok(changes) => changes,
+        Err(error) => {
+            tracing::warn!(%error, "the records that elect a forge observer could not be followed");
+            return std::future::pending().await;
         }
-        tokio::time::sleep(ELECTION_RETRY).await;
+    };
+    loop {
+        let lapses = match elect(ownership, namespace, source).await {
+            Ok(Election { owner: Some(owner), .. }) if owner.as_str() != home => return,
+            Ok(election) => election.until,
+            Err(error) => {
+                tracing::debug!(%error, %home, "no forge observer elected; elected again at the next change");
+                None
+            }
+        };
+        tokio::select! {
+            () = until(lapses) => {}
+            Some(()) = changes.next() => {}
+        }
     }
 }
 
@@ -594,6 +594,23 @@ mod tests {
     /// The forge source's owner as `home` judges it.
     async fn owner_at(home: &EngineReads, source: &IssueSource) -> Option<NodeId> {
         source_owner(&ownership(home, home.home()), NS, source).await.unwrap()
+    }
+
+    /// Writes on `home`'s own Host whether a fault keeps it from observing forges.
+    async fn set_forge_fault(home: &EngineReads, name: &str, fault: bool) {
+        let hosts = home.keyed::<Host>();
+        let host = hosts.get_read(NS, name).await.expect("its host").object;
+        let mut status = host.status.expect("its status");
+        status.conditions = vec![flotilla_resources::HostCondition::builder()
+            .condition_type("Forge")
+            .reason("Refused")
+            .message("the forge refuses this host")
+            .observed_at(flotilla_resources::clock::now())
+            .value(if fault { flotilla_resources::ConditionValue::False } else { flotilla_resources::ConditionValue::True })
+            .blocks_readiness(false)
+            .blocks_forge_observation(true)
+            .build()];
+        hosts.set_status(NS, name, &host.metadata.resource_version, &status).await.expect("the fault written");
     }
 
     /// A forge that answers each call with its current response and counts the calls.
@@ -875,6 +892,26 @@ mod tests {
         assert_eq!(owner_at(&other, &source).await, Some(NodeId::new("other")));
     }
 
+    // Behaviour (#5497): the elected observer goes silent while no other home is ready. The wait
+    // goes on, on no timer, until a home's record says it is ready.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_another_observer_outlasts_an_election_that_chooses_none() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        declare_at(&preferred, &source).await;
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        set_forge_fault(&other, "other", true).await;
+        let ownership = ownership(&other, "other");
+        let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(3600), &mut elsewhere).await.is_err(), "none is ready");
+        assert_eq!(source_owner(&ownership, NS, &source).await.expect_err("none is ready"), NO_READY_FORGE_OBSERVER);
+        set_forge_fault(&other, "other", false).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), elsewhere).await.expect("told by the record");
+    }
+
     // Behaviour (#5497): the elected observer may also stand down by what it writes, long before it
     // would go stale.
     #[tokio::test(start_paused = true)]
@@ -890,21 +927,7 @@ mod tests {
         let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
         let second = std::time::Duration::from_secs(1);
         assert!(tokio::time::timeout(second, &mut elsewhere).await.is_err());
-        let hosts = preferred.keyed::<Host>();
-        let host = hosts.get_read(NS, "preferred").await.expect("its host").object;
-        let mut status = host.status.expect("its status");
-        status.conditions.push(
-            flotilla_resources::HostCondition::builder()
-                .condition_type("Forge")
-                .reason("Refused")
-                .message("the forge refuses this host")
-                .observed_at(flotilla_resources::clock::now())
-                .value(flotilla_resources::ConditionValue::False)
-                .blocks_readiness(false)
-                .blocks_forge_observation(true)
-                .build(),
-        );
-        hosts.set_status(NS, "preferred", &host.metadata.resource_version, &status).await.expect("the fault written");
+        set_forge_fault(&preferred, "preferred", true).await;
         replicate(&preferred, &other);
         tokio::time::timeout(second, elsewhere).await.expect("told by the record");
     }
