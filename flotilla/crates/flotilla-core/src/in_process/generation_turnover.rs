@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use flotilla_discovery::generation_turnover::{AdvanceRequest, GenerationTurnovers, RecordedSession, RecordedSessions};
+use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{lifecycle_reads::TerminalsOnly, HostCondition};
 use flotilla_terminal::generation::{persist, RollReport};
 
@@ -11,8 +12,8 @@ impl InProcessDaemon {
         GenerationTurnovers::new(&self.environment_manager, &self.pool_turnovers)
     }
 
-    /// Whether the records say environment `env_ref` is released: it or the vessel it is held for
-    /// has ended. Its backing is taken down only after that, and its registration goes last.
+    /// Whether the records say environment `env_ref` is released: torn down on purpose, or due to
+    /// be since the vessel it is held for has ended. One lost or failed is not. Its backing is taken down only after that, and its registration goes last.
     fn environment_released(&self, env_ref: &str) -> bool {
         let reads = self.lifecycle_reads();
         let Some(environment) = reads.environments().ok().and_then(|environments| environments.find(env_ref).ok().flatten()) else {
@@ -22,7 +23,11 @@ impl InProcessDaemon {
             let vessel = reads.vessels().ok().and_then(|vessels| vessels.get(name, None).ok().flatten());
             vessel.is_some_and(|vessel| vessel.reading.ended())
         };
-        environment.reading.ended() || environment.vessel.as_deref().is_some_and(vessel_ended)
+        match environment.reading {
+            LifecycleReading::Released => true,
+            LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => false,
+            _ => environment.vessel.as_deref().is_some_and(vessel_ended),
+        }
     }
 
     /// This home's running terminal launches, from the engine's records (#3108).
@@ -343,6 +348,18 @@ mod tests {
             .await
             .expect("report");
         assert!(!report.errors.iter().any(|error| error.contains("runner unavailable")), "{:?}", report.errors);
+    }
+
+    // One whose backing vanished was not released: its sessions are lost, and the report says so.
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_vessel_whose_session_is_still_recorded_is_an_error() {
+        let (daemon, directory, environments) = daemon_and_records_with_unadopted_vessel().await;
+        environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Lost("container"));
+        let report = daemon
+            .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
+            .await
+            .expect("report");
+        assert!(report.errors.iter().any(|error| error.contains("runner unavailable")), "{:?}", report.errors);
     }
 
     // Its registration outlives its release while its backing is taken down.

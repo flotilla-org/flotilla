@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -33,34 +32,21 @@ use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
 
 use crate::action_support::{
     fallback_repo_identity, repository_event_identity, request_manifest_resolution, retry_resource_apply, AddRepoOutcome,
 };
 use crate::executor;
 use crate::step::run_step_plan;
-use flotilla_daemon_api::action_events::ActionEvents;
 use flotilla_discovery::environments::EnvironmentLifecycle;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_provider_runtime::CommandRunner;
-
-/// A post-install under way, independent of the port that started it.
-pub type PostInstall = Pin<Box<dyn Future<Output = Result<PostInstallReport, String>> + Send>>;
-
-/// Host-owned rollout result. Serialization failure remains distinct from an
-/// installation failure: the former is the command's error, with no report.
-pub struct PostInstallReport {
-    pub failed: bool,
-    pub report: Result<serde_json::Value, String>,
-}
 
 /// Host-owned provider discovery, repository administration and intent admission.
 /// Execution collaborators and shared resource/cancellation state are supplied
 /// directly; the port contains only orchestration that remains owned by the host.
 #[async_trait]
 pub trait ExecutorActionPort: Send + Sync {
-    fn post_install_cleat(&self, incoming: PathBuf, generation: String, diagnostics_dir: PathBuf) -> Result<PostInstall, String>;
     fn vcs_resolver(&self) -> Result<Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>, String>;
     async fn resolve_repo_for_command(&self, command: &Command) -> Result<PathBuf, String>;
     /// The runner `repository`'s `gh` reads are made on: the one of the credential that reads it.
@@ -117,7 +103,7 @@ pub struct ExecutorActions<'a> {
     pub environment_lifecycle: Arc<dyn EnvironmentLifecycle>,
     pub runner: &'a Arc<dyn CommandRunner>,
     pub host_name: &'a HostName,
-    pub events: ActionEvents<'a>,
+    pub events: flotilla_daemon_api::action_events::ActionEvents<'a>,
 }
 
 impl ExecutorActions<'_> {
@@ -576,27 +562,6 @@ impl ExecutorActions<'_> {
 }
 
 impl ExecutorActions<'_> {
-    /// Starts the post-install and returns: it takes as long as its slowest vessel, longer than a
-    /// client waits for the answer to one request. Its Finished event carries the report.
-    pub async fn execute_action_fleet_post_install(&self, id: u64, command: &Command) -> Result<u64, String> {
-        let CommandAction::FleetPostInstall { cleat_bin, generation, diagnostics_dir } = &command.action else {
-            return Err("FleetPostInstall action selected the wrong handler".into());
-        };
-        let post_install = self.port.post_install_cleat(cleat_bin.clone(), generation.clone(), diagnostics_dir.clone())?;
-        let identity = self.events.start(id, command.description().to_string());
-        let (node_id, sink) = (self.events.node_id.clone(), Arc::clone(self.events.sink));
-        let run = async move {
-            let report = post_install.await.and_then(|PostInstallReport { failed, report }| Ok((failed, report?)));
-            let result = match report {
-                Ok((failed, report)) => CommandValue::FleetPostInstall { failed, report },
-                Err(message) => CommandValue::Error { message },
-            };
-            ActionEvents { node_id: &node_id, sink: &sink }.finish(id, identity, result);
-        };
-        tokio::spawn(run.in_current_span());
-        Ok(id)
-    }
-
     pub async fn execute_action_fleet_forget_home(&self, id: u64, command: &Command) -> Result<u64, String> {
         let CommandAction::FleetForgetHome { home } = &command.action else {
             return Err("FleetForgetHome action selected the wrong handler".into());

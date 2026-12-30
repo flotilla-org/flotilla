@@ -483,10 +483,9 @@ fn attempted(report: &RollReport) -> Vec<&str> {
     report.attempts.iter().map(|attempt| attempt.environment.as_str()).collect()
 }
 
-// A vessel's command never returns. The others are turned over meanwhile, more of them than are
-// turned over at once, and the vessel's removal ends its turnover: it is gone, not failed.
-#[tokio::test(start_paused = true)]
-async fn a_vessel_removed_while_its_command_is_held_open_is_gone_and_holds_up_no_other() {
+/// Turns over a vessel whose command never returns and more others than are turned over at once,
+/// and removes that vessel once every command has started. The records call it released or not.
+async fn remove_while_held(release: bool) -> RollReport {
     let manager = manager();
     let held = add_vessel(&manager, "vessel-00", None);
     let names: Vec<_> = (1..=2 * TURNOVERS_AT_ONCE).map(|index| format!("vessel-{index:02}")).collect();
@@ -496,22 +495,44 @@ async fn a_vessel_removed_while_its_command_is_held_open_is_gone_and_holds_up_no
         RecordedSessions { running: vec![session("cleat", "vessel-00", "governor-work", Some("governor"))], ..Default::default() };
     let tools = tempfile::tempdir().expect("tools root");
     let turnovers = GenerationTurnovers::new(&manager, &pools);
-    let advance = turnovers.advance(request(&sessions, tools.path()));
+    let removed = std::sync::atomic::AtomicBool::new(false);
+    let released = |id: &EnvironmentId| release && id.as_str() == "vessel-00" && removed.load(std::sync::atomic::Ordering::SeqCst);
+    let advance = turnovers.advance(AdvanceRequest { released: &released, ..request(&sessions, tools.path()) });
     let remove = async {
         held.notified().await;
         for other in &others {
             other.notified().await;
         }
+        removed.store(true, std::sync::atomic::Ordering::SeqCst);
         manager.remove_provisioned_environment(&EnvironmentId::new("vessel-00")).expect("registered vessel");
     };
     let (report, ()) = tokio::time::timeout(std::time::Duration::from_secs(3600), async { tokio::join!(advance, remove) })
         .await
         .expect("the held vessel held up the turnover");
     assert_eq!(attempted(&report), names);
-    // The fixture has no release to publish vessel tools from; that is its only error.
-    assert!(report.errors.iter().all(|error| error.starts_with("publish vessel tools:")), "{:?}", report.errors);
     assert!(report.attempts.iter().all(|attempt| attempt.error.is_none()));
+    report
+}
+
+/// The report's errors but the fixture's own: it has no release to publish vessel tools from.
+fn errors(report: &RollReport) -> Vec<&str> {
+    report.errors.iter().map(String::as_str).filter(|error| !error.starts_with("publish vessel tools:")).collect()
+}
+
+// A vessel released while its command is held open is gone, not failed, and holds up no other.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_released_while_its_command_is_held_open_is_gone_and_holds_up_no_other() {
+    let report = remove_while_held(true).await;
+    assert!(errors(&report).is_empty(), "{:?}", report.errors);
     assert_eq!(report.information, ["governor-work: vessel gone, released during the turnover"]);
+}
+
+// One whose backing vanished holds up no other either, but its sessions are lost: that is a failure.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_lost_while_its_command_is_held_open_is_an_error_and_holds_up_no_other() {
+    let report = remove_while_held(false).await;
+    assert_eq!(errors(&report), ["governor-work: vessel lost during the turnover"]);
+    assert!(report.information.is_empty(), "{:?}", report.information);
 }
 
 // A vessel's command fails as its backing is taken down, before its registration goes. The

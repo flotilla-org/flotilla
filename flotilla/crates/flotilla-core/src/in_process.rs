@@ -5756,13 +5756,33 @@ impl InProcessDaemon {
         }
     }
 
-    /// Runs `work`, a crew operation's, on its own: it may deliver turns across many convoys, ends
-    /// though nothing waits for it, and the daemon stops only after it.
+    /// Runs `work`, a crew operation's or a post-install, on its own: it may reach many convoys or
+    /// vessels, ends though nothing waits for it, and the daemon stops only after it.
     pub fn spawn_crew_work<T: Send + 'static>(
         &self,
         work: impl std::future::Future<Output = T> + Send + 'static,
     ) -> tokio::task::JoinHandle<T> {
         self.crew_commands.spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, work))
+    }
+
+    /// Accepts a post-install: its id answers at once, for it takes as long as its slowest vessel,
+    /// longer than a client waits for one answer. Its `CommandFinished` carries the report.
+    fn accept_post_install(&self, id: u64, command: Command) -> Result<u64, flotilla_protocol::DispatcherError> {
+        let daemon = self.self_weak.upgrade().ok_or("daemon is shutting down")?;
+        self.spawn_crew_work(async move {
+            let identity = daemon.start_context_free_command(id, command.description().to_string());
+            let CommandAction::FleetPostInstall { cleat_bin, generation, diagnostics_dir } = &command.action else {
+                unreachable!("only a post-install is accepted here");
+            };
+            let report = daemon.post_install_cleat(cleat_bin, generation, diagnostics_dir).await;
+            let result = report.and_then(|report| {
+                let failed = report.failed();
+                let report = serde_json::to_value(report).map_err(|error| error.to_string())?;
+                Ok(CommandValue::FleetPostInstall { failed, report })
+            });
+            daemon.finish_context_free_command(id, identity, result.unwrap_or_else(|message| CommandValue::Error { message }));
+        });
+        Ok(id)
     }
 
     /// Accepts a crew command: its id answers at once, and its outcome is its `CommandFinished`.
@@ -5877,7 +5897,7 @@ impl InProcessDaemon {
             CommandAction::PersonInbox { .. } | CommandAction::PersonAcknowledge { .. } | CommandAction::PersonAnswer { .. } => {
                 return boxed_action!(self.execute_action_person(id, &command))
             }
-            CommandAction::FleetPostInstall { .. } => return boxed_action!(executor.execute_action_fleet_post_install(id, &command)),
+            CommandAction::FleetPostInstall { .. } => return self.accept_post_install(id, command),
             CommandAction::FleetForgetHome { .. } => return boxed_action!(executor.execute_action_fleet_forget_home(id, &command)),
             CommandAction::ResourceStatusPatch { .. } => return boxed_action!(executor.execute_action_resource_status_patch(id, &command)),
             CommandAction::ResourceDelete { .. } => return boxed_action!(executor.execute_action_resource_delete(id, &command)),
@@ -6256,21 +6276,6 @@ mod session_inbox;
 
 #[async_trait]
 impl executor_actions::ExecutorActionPort for InProcessDaemon {
-    fn post_install_cleat(
-        &self,
-        incoming: PathBuf,
-        generation: String,
-        diagnostics_dir: PathBuf,
-    ) -> Result<executor_actions::PostInstall, String> {
-        let daemon = self.self_weak.upgrade().ok_or("post-install daemon unavailable")?;
-        Ok(Box::pin(async move {
-            let report = InProcessDaemon::post_install_cleat(&daemon, &incoming, &generation, &diagnostics_dir).await?;
-            Ok(executor_actions::PostInstallReport {
-                failed: report.failed(),
-                report: serde_json::to_value(report).map_err(|error| error.to_string()),
-            })
-        }))
-    }
     fn vcs_resolver(&self) -> Result<Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>, String> {
         Ok(self.self_weak.upgrade().ok_or("VCS resolver daemon unavailable")? as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>)
     }

@@ -622,15 +622,11 @@ impl EnvironmentManager {
         }
     }
 
-    pub fn is_registered(&self, env_id: &EnvironmentId) -> bool {
-        self.managed_environment(env_id, |_| ()).is_some()
-    }
-
     /// Resolves once `env_id` is not registered here, at once where it is not now.
     pub async fn removed(&self, env_id: &EnvironmentId) {
         // Subscribed before the first look, so no removal passes unseen.
         let mut removals = self.removals.subscribe();
-        while self.is_registered(env_id) {
+        while self.managed_environment(env_id, |_| ()).is_some() {
             removals.changed().await.expect("the manager holds the sender");
         }
     }

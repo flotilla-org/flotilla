@@ -20,6 +20,15 @@ use crate::environment_manager::{EnvironmentManager, ManagedEnvironmentKind};
 /// How many environments are turned over at once: each is sent the incoming build from memory.
 const TURNOVERS_AT_ONCE: usize = 8;
 
+/// What became of one environment's turnover.
+enum Outcome {
+    Turned(Turnover),
+    /// Its vessel was released, so nothing is left to hand over.
+    Released,
+    /// It was removed without a release: its backing vanished.
+    Lost,
+}
+
 /// A terminal pool by the name its sessions record, with its turnover if it offers one.
 #[derive(Clone)]
 pub struct PoolTurnover {
@@ -93,14 +102,14 @@ impl<'a> GenerationTurnovers<'a> {
                 endpoints.entry(session.environment.clone()).or_default().push(endpoint.clone());
             }
         }
-        let mut errors: Vec<_> =
+        let errors: Vec<_> =
             sessions.unavailable.iter().filter(|(unavailable, _)| unavailable == pool).map(|(_, message)| message.clone()).collect();
         let mut environments = Vec::new();
         for (id, state) in self.environments.managed_environments() {
             let local = self.local(&state);
-            let (bag, contained) = match state {
-                ManagedEnvironmentKind::Direct(state) => (state.env_bag, false),
-                ManagedEnvironmentKind::Provisioned(state) => (state.env_bag, true),
+            let (bag, runner, contained) = match state {
+                ManagedEnvironmentKind::Direct(state) => (state.env_bag, state.runner, false),
+                ManagedEnvironmentKind::Provisioned(state) => (state.env_bag, state.handle.runner(), true),
             };
             if !local
                 || (!facility.declared(&bag)
@@ -109,10 +118,6 @@ impl<'a> GenerationTurnovers<'a> {
             {
                 continue;
             }
-            let Some(runner) = self.environments.environment_runner(&id) else {
-                errors.push(format!("{pool} runner unavailable for {id}"));
-                continue;
-            };
             environments.push(
                 TurnoverEnvironment::builder()
                     .id(id.to_string())
@@ -146,26 +151,29 @@ impl<'a> GenerationTurnovers<'a> {
             .collect()
     }
 
-    /// Turns one environment over. None once it is released: at its removal whatever its commands
-    /// wait for, and otherwise where the turnover failed because it was being taken down.
+    /// Turns one environment over, until it is removed whatever its commands wait for.
     async fn turn_over(
         &self,
         facility: &dyn GenerationTurnover,
         environment: &TurnoverEnvironment,
         incoming: &IncomingBuild,
         released: &(dyn Fn(&EnvironmentId) -> bool + Send + Sync),
-    ) -> Option<Turnover> {
+    ) -> Outcome {
         let id = EnvironmentId::new(&environment.id);
         if released(&id) {
-            return None;
+            return Outcome::Released;
         }
         let turnover = tokio::select! {
             biased;
-            () = self.environments.removed(&id) => return None,
+            () = self.environments.removed(&id) => return if released(&id) { Outcome::Released } else { Outcome::Lost },
             turnover = facility.advance(std::slice::from_ref(environment), incoming) => turnover,
         };
+        // Its commands can fail as its backing is taken down, before it is removed.
         let failed = !turnover.errors.is_empty() || turnover.attempts.iter().any(|attempt| attempt.error.is_some());
-        (!failed || (self.environments.is_registered(&id) && !released(&id))).then_some(turnover)
+        if failed && released(&id) {
+            return Outcome::Released;
+        }
+        Outcome::Turned(turnover)
     }
 
     /// Hand every local environment's live sessions to the installed generation.
@@ -193,22 +201,31 @@ impl<'a> GenerationTurnovers<'a> {
             .map(|(index, (facility, environment))| {
                 let incoming = &incoming;
                 async move {
-                    let turnover = self.turn_over(facility.as_ref(), &environment, incoming, request.released).await;
+                    let outcome = self.turn_over(facility.as_ref(), &environment, incoming, request.released).await;
                     // The runner goes with this future: it can hold the environment's agent client.
-                    (index, environment.id, environment.vessels, turnover)
+                    (index, environment.id, environment.vessels, outcome)
                 }
             })
             .collect();
         let mut turned: Vec<_> = futures::stream::iter(turnovers).buffer_unordered(TURNOVERS_AT_ONCE).collect().await;
         turned.sort_by_key(|(index, ..)| *index);
         let mut gone = BTreeSet::new();
-        for (_, id, vessels, turnover) in turned {
-            let Some(turnover) = turnover else {
-                let label = if vessels.is_empty() { id.clone() } else { vessels.join(", ") };
-                if gone.insert(id) {
-                    report.information.push(format!("{label}: vessel gone, released during the turnover"));
+        for (_, id, vessels, outcome) in turned {
+            let label = if vessels.is_empty() { id.clone() } else { vessels.join(", ") };
+            let turnover = match outcome {
+                Outcome::Turned(turnover) => turnover,
+                Outcome::Released => {
+                    if gone.insert(id) {
+                        report.information.push(format!("{label}: vessel gone, released during the turnover"));
+                    }
+                    continue;
                 }
-                continue;
+                Outcome::Lost => {
+                    if gone.insert(id) {
+                        report.errors.push(format!("{label}: vessel lost during the turnover"));
+                    }
+                    continue;
+                }
             };
             report.attempts.extend(turnover.attempts);
             settled.extend(turnover.settled);
