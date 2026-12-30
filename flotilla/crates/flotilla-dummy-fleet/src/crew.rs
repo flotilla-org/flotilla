@@ -5,13 +5,14 @@
 //!
 //! A brief selects its script with a line `dummy-script: <script> [key=value]…`:
 //!
-//! - `coder [review=<role>] [repo=<owner/name>] [await-turns=<n>] [kept-<kind>=<reference>]…`
+//! - `coder [review=<role>] [review-once=kept] [repo=<owner/name>] [await-turns=<n>] [kept-<kind>=<reference>]…`
 //!   promises a change request, opens one on the dummy forge (or on the
 //!   configured shared forge) and submits it, optionally asks a peer to review
-//!   it and waits for the reply, waits idle for `n` more turns (such as the
-//!   turn its checks settling delivers), then completes. A kind its role has kept, which
-//!   the adapter reads from the brief's [`KEPT_PROMISES_HEADING`] list, it
-//!   skips: a kept `pr` with its review, a kept `decision-ledger` submission.
+//!   it (at once, or with `review-once=kept` once its `pr` promise is kept,
+//!   however long that takes) and waits for the reply, waits idle for `n` more
+//!   turns (such as the turn its checks settling delivers), then completes. A
+//!   kind its role has kept, which the adapter reads from the brief's
+//!   [`KEPT_PROMISES_HEADING`] list, it skips: a kept `pr` with its review, a kept `decision-ledger` submission.
 //! - `responder reply=<role>` answers every turn with a handoff to `reply`,
 //!   and completes after answering a turn marked [`LAST_TURN_MARKER`].
 //! - `governor aide=<role> [turns=<n>]` is a long runner: it hands its aide
@@ -37,6 +38,7 @@ use flotilla_protocol::{
     query::CrewCommandContext,
     CommandAction,
 };
+use flotilla_resources::promises::{Promise, PromiseKind, PromiseState};
 use tokio::sync::mpsc;
 
 use crate::{
@@ -54,12 +56,18 @@ const DEFAULT_REPOSITORY: &str = "dummy/fleet";
 const PROMISE_KIND: &str = "pr";
 /// Attempts at a refused command before the crew stalls with the error.
 const COMMAND_ATTEMPTS: usize = 3;
+/// How often a crew waiting for its promise to be kept looks.
+const KEPT_POLL: Duration = Duration::from_secs(1);
 /// Longest wait between completion attempts while a promise is unsettled.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CrewScript {
     Coder {
         reviewer: Option<String>,
+        /// Whether it hands over to its reviewer only once its `pr` promise is kept. Otherwise it
+        /// does as soon as it has submitted, before or after the daemon observes the merge.
+        /// Not for one with `unsubmitted_on`, which submits only after its review.
+        review_once_kept: bool,
         repository: String,
         /// Turns from flotilla's turn rules it waits for, idle, after its review: shepherding its
         /// change request.
@@ -124,7 +132,7 @@ impl CrewScript {
 
     /// A coder whose role has kept nothing.
     pub fn coder(reviewer: Option<String>, repository: String) -> Self {
-        Self::Coder { reviewer, repository, awaited_turns: 0, unsubmitted_on: None, kept: BTreeMap::new() }
+        Self::Coder { reviewer, review_once_kept: false, repository, awaited_turns: 0, unsubmitted_on: None, kept: BTreeMap::new() }
     }
 
     pub fn parse(line: &str, default_turns: u32) -> Result<Self, String> {
@@ -139,6 +147,11 @@ impl CrewScript {
         let script = match name {
             "coder" => Self::Coder {
                 reviewer: take(&mut parameters, "review"),
+                review_once_kept: match take(&mut parameters, "review-once").as_deref() {
+                    Some("kept") => true,
+                    Some(other) => return Err(format!("coder review-once `{other}` is not `kept`")),
+                    None => false,
+                },
                 repository: take(&mut parameters, "repo").unwrap_or_else(|| DEFAULT_REPOSITORY.into()),
                 awaited_turns: match take(&mut parameters, "await-turns") {
                     Some(turns) => turns.parse().map_err(|_| format!("coder await-turns `{turns}` is not a number"))?,
@@ -181,10 +194,13 @@ impl CrewScript {
 
     pub fn render(&self) -> String {
         match self {
-            Self::Coder { reviewer, repository, awaited_turns, unsubmitted_on, kept } => {
+            Self::Coder { reviewer, review_once_kept, repository, awaited_turns, unsubmitted_on, kept } => {
                 let mut line = "coder".to_string();
                 if let Some(reviewer) = reviewer {
                     line.push_str(&format!(" review={reviewer}"));
+                }
+                if *review_once_kept {
+                    line.push_str(" review-once=kept");
                 }
                 line.push_str(&format!(" repo={repository}"));
                 if *awaited_turns > 0 {
@@ -487,8 +503,8 @@ impl Crew {
         let ending = match self.begin().await {
             Some(ending) => Some(ending),
             None => match script {
-                CrewScript::Coder { reviewer, repository, awaited_turns, unsubmitted_on, kept } => {
-                    self.code(reviewer, &repository, awaited_turns, unsubmitted_on.as_deref(), &kept).await
+                CrewScript::Coder { reviewer, review_once_kept, repository, awaited_turns, unsubmitted_on, kept } => {
+                    self.code(reviewer, review_once_kept, &repository, awaited_turns, unsubmitted_on.as_deref(), &kept).await
                 }
                 CrewScript::Responder { reply_to } => self.respond(&reply_to).await,
                 CrewScript::Governor { aide, turns } => self.govern(&aide, turns).await,
@@ -587,6 +603,7 @@ impl Crew {
     async fn code(
         &mut self,
         reviewer: Option<String>,
+        review_once_kept: bool,
         repository: &str,
         awaited_turns: u32,
         unsubmitted_on: Option<&str>,
@@ -626,6 +643,9 @@ impl Crew {
             self.persist(submit.clone()).await?;
         }
         if let Some(reviewer) = reviewer {
+            if review_once_kept {
+                self.change_request_kept().await;
+            }
             self.hand_off(&reviewer, &format!("Please review {url} {LAST_TURN_MARKER}")).await?;
             self.next_turn().await?;
         }
@@ -641,6 +661,24 @@ impl Crew {
             self.persist(submit).await?;
         }
         self.settle_promises().await
+    }
+
+    /// Wait within the turn until the crew's `pr` promise is kept, as `flotilla convoy explain`
+    /// shows it. It asks again every [`KEPT_POLL`]: a crew's commands are each one request and its
+    /// answer, and no turn says a promise was kept, so an agent could only ask again too.
+    async fn change_request_kept(&self) {
+        let identity = &self.identity;
+        let kept =
+            |promise: Promise| promise.role == identity.role && promise.kind == PromiseKind::Pr && promise.state == PromiseState::Kept;
+        let explain = CommandAction::QueryExplainConvoy { namespace: Some(identity.namespace.clone()), name: identity.convoy.clone() };
+        loop {
+            if let Ok(CommandValue::ConvoyExplanation(explanation)) = self.fleet.execute(&self.link(), explain.clone()).await {
+                if explanation.promises.into_iter().filter_map(|promise| serde_json::from_value(promise).ok()).any(kept) {
+                    return;
+                }
+            }
+            tokio::time::sleep(KEPT_POLL).await;
+        }
     }
 
     /// Put the task's report and submit it; the daemon keeps the promise. With questions to ask,
@@ -1241,6 +1279,15 @@ mod tests {
             CrewScript::coder(Some("reviewer".into()), "acme/app".into()),
             CrewScript::Coder {
                 reviewer: Some("reviewer".into()),
+                review_once_kept: true,
+                repository: "acme/app".into(),
+                awaited_turns: 0,
+                unsubmitted_on: None,
+                kept: BTreeMap::new(),
+            },
+            CrewScript::Coder {
+                reviewer: Some("reviewer".into()),
+                review_once_kept: false,
                 repository: "acme/app".into(),
                 awaited_turns: 1,
                 unsubmitted_on: Some("work/branch".into()),
