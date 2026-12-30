@@ -639,7 +639,7 @@ fn end_of(cause: AbandonCause, reason: String) -> ConvoyEnd {
 /// How a launch in `state` ended, where it has and still holds it: a retired one does not.
 pub(crate) fn end_held(state: &ConvoyState) -> Option<ConvoyEnd> {
     match state {
-        ConvoyState::Open { .. } | ConvoyState::Retired => None,
+        ConvoyState::Open { .. } | ConvoyState::Retired { .. } => None,
         ConvoyState::Delivered { disposition, .. } => Some(ConvoyEnd::Delivered { disposition: disposition.to_string() }),
         ConvoyState::Abandoned { cause, reason, .. } => Some(end_of(*cause, reason.to_string())),
     }
@@ -653,7 +653,7 @@ const END_EDGES: [ConvoyEdgeKind; 2] = [ConvoyEdgeKind::Deliver, ConvoyEdgeKind:
 /// build cannot decode carries whichever it has: the home reading the snapshot may decode it.
 pub(crate) fn carried_ends(snapshot: &Snapshot) -> Result<Vec<Code>, StoreError> {
     Ok(match snapshot.decode::<Resource<Convoy>>() {
-        Ok(convoy) if !matches!(convoy.state(), ConvoyState::Retired) => Vec::new(),
+        Ok(convoy) if !matches!(convoy.state(), ConvoyState::Retired { .. }) => Vec::new(),
         _ => END_EDGES.iter().map(|edge| edge.code()).collect(),
     })
 }
@@ -737,13 +737,15 @@ fn entry(
     let Found { home, version, value: convoy, created_at, .. } = launch;
     let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name().to_owned(), home: home.to_string() };
     let ended = match convoy.state() {
-        ConvoyState::Retired if retired == Retired::Skip => return Ok(None),
+        ConvoyState::Retired { .. } if retired == Retired::Skip => return Ok(None),
         // Retired is ended. A replica restored from a snapshot taken after the end may not hold
         // the entry saying how: it reads as ended, how not held here.
-        ConvoyState::Retired => Some(views.history(&identity, end_entry)?.map_or(Ending::NotHeld, |(end, at)| Ending::Held(end, time(at)))),
+        ConvoyState::Retired { .. } => {
+            Some(views.history(&identity, end_entry)?.map_or(Ending::NotHeld, |(end, at)| Ending::Held(end, time(at))))
+        }
         state => end_held(state).map(|end| Ending::Held(end, time(convoy.since()))),
     };
-    let is_retired = matches!(convoy.state(), ConvoyState::Retired);
+    let is_retired = matches!(convoy.state(), ConvoyState::Retired { .. });
     let home = &*home;
     let spec = convoy.spec();
     let admitted_at = created_at.to_datetime();
