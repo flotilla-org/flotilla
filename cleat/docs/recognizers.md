@@ -45,7 +45,9 @@ ends on the composer's top rule. The 2.1.354 recording at 200×50 covers the
 same crew scenarios plus working and the question dialog, which 2.1.354 draws
 without the rule before its footer. Two 200×50 recordings, of 2.1.337 and 2.1.354,
 cover messages waiting in Claude Code's own queue: the box is empty (`composer`
-is `""`) and the `queue` role is present.
+is `""`) and the `queue` role is present. Two more 2.1.354 recordings cover the
+terminal's cursor shown (`CLAUDE_CODE_NATIVE_CURSOR=1`) and hidden. With it hidden
+no box has a `composer` role, empty or not, so every guarded send is refused.
 Select it explicitly with `--recognizer claude-code`.
 
 `codex` is verified against the recorded 0.160.0 and 0.162.1 harnesses;
