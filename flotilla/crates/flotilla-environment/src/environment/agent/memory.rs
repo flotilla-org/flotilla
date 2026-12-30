@@ -39,6 +39,8 @@ pub(crate) struct Agent {
     /// The host's directory for its container's [`RUN`].
     run: Option<PathBuf>,
     stopped: AtomicBool,
+    /// The `HOME` its image gives the vessel's user; this process's own where unset.
+    home: Mutex<Option<PathBuf>>,
 }
 
 impl MemoryAgent {
@@ -50,6 +52,11 @@ impl MemoryAgent {
         let mut agent = Agent::default();
         agent.run = Some(run);
         Arc::new(Self(Arc::new(agent)))
+    }
+    /// Processes that run as a user, and are given no `HOME`, get `home`, as drydock's agent
+    /// gives a user its passwd entry's, or `/` where it has none.
+    pub(crate) fn image_gives_home(&self, home: impl Into<PathBuf>) {
+        *self.0.home.lock().expect("home") = Some(home.into());
     }
     /// The agent stops answering, as a dead one does.
     pub(crate) fn stop(&self) {
@@ -89,6 +96,9 @@ impl Agent {
         self.users.lock().expect("users").push(exec.user);
         let mut command = tokio::process::Command::new(&exec.program);
         command.args(&exec.args).current_dir(exec.cwd.as_deref().unwrap_or(Path::new("/")));
+        if let Some(home) = self.home.lock().expect("home").as_ref().filter(|_| exec.user.is_some()) {
+            command.env("HOME", home);
+        }
         command.envs(&self.configuration.lock().expect("configuration").0.environment);
         // Drydock's agent sets these pipeline defaults over its configuration.
         command.envs([
