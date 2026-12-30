@@ -173,6 +173,11 @@ impl Shape {
         shape
     }
 
+    /// Whether it is a kind's log, read from the logs and not from the records held.
+    pub(super) fn is_log(&self) -> bool {
+        super::is_log(&self.table.name)
+    }
+
     pub(super) fn place(&self, column: &str) -> Option<usize> {
         self.places.get(column).copied()
     }

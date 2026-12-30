@@ -63,17 +63,20 @@ pub struct Args {
 
 flotilla_presentation::baked!();
 
-/// The table a view file's kind presents: the kind's resource plural, as `views/convoy.*.json`
-/// presents `convoys`.
-fn view_table(kind: &str) -> String {
-    format!("{kind}s")
+/// Whether a view file's `kind` presents `table`: the kind's resource plural, as `views/convoy.*.json`
+/// presents `convoys`, and every kind's log for `views/log.*.json`.
+fn presents(kind: &str, table: &str) -> bool {
+    match kind {
+        "log" => table.ends_with(".log"),
+        kind => table.strip_suffix('s') == Some(kind),
+    }
 }
 
 /// The table's built-in views, by name: the view files under `views/`, baked at build time.
 fn views(table: &str) -> Result<Vec<(&'static str, Layout<JsonId, JsonId>)>> {
     VIEWS
         .iter()
-        .filter(|(kind, _, _)| view_table(kind) == table)
+        .filter(|(kind, _, _)| presents(kind, table))
         .map(|(kind, name, bytes)| {
             flotilla_presentation::view(bytes)
                 .map(|layout| (*name, layout))
@@ -332,7 +335,7 @@ fn listing_source(listing: &Json) -> Result<DescribedSource> {
     for kind in kinds {
         let kind_name = kind["kind"].as_str().map_or(Wire::Null, |kind| Wire::Text(kind.to_owned()));
         for table in kind["tables"].as_array().into_iter().flatten().filter_map(Json::as_str) {
-            let views: Vec<&str> = VIEWS.iter().filter(|(kind, _, _)| view_table(kind) == table).map(|(_, name, _)| *name).collect();
+            let views: Vec<&str> = VIEWS.iter().filter(|(kind, _, _)| presents(kind, table)).map(|(_, name, _)| *name).collect();
             let views = if views.is_empty() { Wire::Null } else { Wire::Text(views.join(",")) };
             rows.entry(table.to_owned()).or_insert_with(|| {
                 Row::from([("table".into(), Wire::Text(table.to_owned())), ("kind".into(), kind_name.clone()), ("views".into(), views)])

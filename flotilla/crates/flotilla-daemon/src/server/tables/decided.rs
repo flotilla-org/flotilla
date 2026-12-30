@@ -161,13 +161,14 @@ pub(super) fn home(namespace: &str, local: &str) -> String {
     }
 }
 
-/// Wakes once the views have taken a write of a kind the table of `plan` reads, or, with none, of
-/// any kind. Blocking.
-pub(super) fn subscribe(service: &Service, plan: Option<&Plan>) -> Result<Subscription, String> {
+/// Wakes once the views have taken a write of a kind the table of `shape` reads: its plan's, its
+/// log's, or any for [`UNREADABLE`]. Blocking.
+pub(super) fn subscribe(service: &Service, shape: &Shape) -> Result<Subscription, String> {
     let views = views(service)?;
-    Ok(match plan {
-        Some(plan) => views.subscribe(plan.kinds()),
-        None => views.subscribe(views.kinds().iter().map(|set| set.code)),
+    Ok(match (&shape.plan, owner(views.kinds(), &shape.table.name)) {
+        (Some(plan), _) => views.subscribe(plan.kinds()),
+        (None, Some(set)) => views.subscribe([set.code]),
+        (None, None) => views.subscribe(views.kinds().iter().map(|set| set.code)),
     })
 }
 

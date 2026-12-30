@@ -1,13 +1,13 @@
 //! The per-home log (#3392 G8): every write's event, and `apply` of another home's events.
 
-use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named};
-use flotilla_schema_sqlite::{Applied, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
+use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named, Value};
+use flotilla_schema_sqlite::{Applied, LogOrder, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
 
 use flotilla_state_machines::machines::message::MessageSpec;
 
 use crate::fixtures::{
-    addr, carry, carry_changes, message as messages, origin, registry, restarted, store,
+    addr, agent_session, carry, carry_changes, message as messages, origin, registry, restarted, store,
     synthetic::{workflow, InputValue},
     AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service, TerminalSession, Ticket,
     Vessel, LOCAL,
@@ -668,4 +668,34 @@ fn a_replayed_entry_is_a_duplicate_before_it_is_a_gap() {
     let stale_first = Event { prev_seq: 7, ..changes[0].clone() };
     assert!(matches!(carry(&mut source, &mut write, &stale_first).expect("duplicate"), Applied::Duplicate(_)));
     write.commit().expect("commit");
+}
+
+// Behaviour (#5845): a page of a kind's newest entries reads those entries alone, however long the
+// log is: neither older ones nor another kind's, whose bodies here do not decode, are read.
+#[test]
+fn a_page_of_a_kinds_log_reads_no_more_than_its_entries() {
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("engine.sqlite");
+    let mut store = Store::open(&path, LOCAL, registry()).expect("open");
+    let mut add = |name: &str, session: bool| {
+        let mut write = store.write().expect("write");
+        match session {
+            true => drop(write.insert(name, &agent_session::sample(), &origin()).expect("insert")),
+            false => drop(write.insert(name, &messages::sample(), &origin()).expect("insert")),
+        }
+        write.commit().expect("commit");
+    };
+    add("session", true);
+    (0..30).for_each(|at| add(&format!("m{at:02}"), false));
+    let damaged =
+        rusqlite::Connection::open(&path).expect("SQLite").execute("UPDATE entry SET body = x'00' WHERE name < 'm26'", []).expect("damage");
+    assert_eq!(damaged, 26);
+
+    let read = |table: &str, order, limit| store.log_read(table, order, None, None, limit);
+    let page = read("message.log", LogOrder::Newest, 3).expect("the newest page");
+    let names: Vec<&Value> = page.rows.iter().map(|row| &row[2]).collect();
+    assert_eq!(names, ["m29", "m28", "m27"].map(|name| Value::Text(name.into())).iter().collect::<Vec<_>>());
+    assert!(page.next.is_some(), "more follow");
+    assert_eq!(read("agent_session.log", LogOrder::Newest, 100).expect("the session's log").rows.len(), 1);
+    assert!(read("message.log", LogOrder::Newest, 100).is_err(), "the older entries do not read");
 }

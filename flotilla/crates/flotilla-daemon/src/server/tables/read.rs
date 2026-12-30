@@ -7,9 +7,9 @@ use super::{
     row::{keeps, sort_value, Cells, Contribution, Field, Named, Place, Shape, SortValue},
     DerivedSet, Failure, Query, Summary, Tally, Weigh,
 };
+use flotilla_engine_store::store::TableRead;
 use flotilla_protocol::table::{Message, Row};
 use flotilla_resources::unreadable::UnreadableRecord;
-use flotilla_schema::Value as Stored;
 use flotilla_verbs::SubjectTable;
 use rigging_alloc::held::HeapBytes;
 use serde_json::Value;
@@ -25,7 +25,8 @@ pub(super) enum Rows {
     Derived(Arc<DerivedSet>, usize),
     /// Resource documents, and the subject each is.
     Documents(Vec<Value>, Option<SubjectTable>),
-    Logged(Vec<Vec<Stored>>),
+    /// One page of a kind's log, in the order it is served.
+    Logged(Box<TableRead>),
     Unreadable(Vec<UnreadableRecord>),
 }
 
@@ -78,7 +79,7 @@ impl Reading {
             Rows::Computed(rows) => rows.len(),
             Rows::Derived(set, table) => set.rows[*table].len(),
             Rows::Documents(documents, _) => documents.len(),
-            Rows::Logged(rows) => rows.len(),
+            Rows::Logged(read) => read.rows.len(),
             Rows::Unreadable(records) => records.len(),
         };
         let mut more = true;
@@ -103,7 +104,7 @@ impl Reading {
             Rows::Computed(rows) => each(&Named { row: &rows[at], shape }),
             Rows::Derived(set, table) => each(&Named { row: &set.rows[*table][at], shape }),
             Rows::Documents(documents, subject) => each(&Document { document: &documents[at], subject: subject.as_ref(), shape }),
-            Rows::Logged(rows) => each(&Logged { row: &rows[at], shape }),
+            Rows::Logged(read) => each(&Logged { row: &read.rows[at], shape }),
             Rows::Unreadable(records) => each(&Unread { record: &records[at], shape }),
         }
     }
@@ -224,6 +225,10 @@ impl Found {
     /// The page `query` asks for of `reading`, after the sort values `after`, and the counts of its
     /// summary. `each` is handed every row the query makes something of, when it is asked for.
     pub(super) fn of(reading: &Reading, query: &Query, after: Option<Vec<SortValue>>, mut each: Option<Told<'_>>) -> Result<Self, String> {
+        if let Rows::Logged(read) = &reading.rows {
+            let places = (0..read.rows.len()).map(|record| Place { record: record as i64, row: 0 }).collect();
+            return Ok(Self { page: Page::Found(places), more: read.next.is_some(), tally: None });
+        }
         let in_order = reading.in_order() && query.in_key_order();
         let mut tally = query.summarised().then(|| Tally::new(query));
         let mut sorted = Sorted::new(query);
@@ -411,11 +416,14 @@ impl Paging {
             }
         }
         let mut cursor = None;
-        if let (false, true, Some(place)) = (full, *more && !query.shape.table.name.ends_with(".log"), last) {
-            reading.at(query, place, &mut |row| {
+        match (&reading.rows, last) {
+            _ if full || !*more => {}
+            (Rows::Logged(read), _) => cursor = read.next.as_ref().map(|next| query.log_cursor(next)).transpose()?,
+            (_, Some(place)) => reading.at(query, place, &mut |row| {
                 cursor = Some(query.cursor(row)?);
                 Ok(())
-            })?;
+            })?,
+            (_, None) => {}
         }
         Ok((batch.message(carrier, reading.sequence, *partial, cursor.as_deref())?, !full))
     }
