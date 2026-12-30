@@ -3560,9 +3560,13 @@ typedef struct {
   uint32_t has_url;
   // Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
   uint32_t dismissible;
-  // How the crew it presents ended, in the words its row says it with
-  // (Landed, Abandoned, Finished); empty for any other node.
+  // How the crew it presents ended, or that it failed, in the words its
+  // row says it with (Landed, Abandoned, Failed, Finished); empty for any
+  // other node.
   WheelhouseText outcome;
+  // Why the crew it presents failed, on one line; empty where its fleet
+  // didn't say, and for any other node.
+  WheelhouseText why;
   // What its close control offers (WHEELHOUSE_CLOSE_*).
   uint32_t close;
   uint32_t collapsed;

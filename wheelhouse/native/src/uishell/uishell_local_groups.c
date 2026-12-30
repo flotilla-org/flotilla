@@ -274,6 +274,8 @@ uishell_sidebar_name_field(UIShell_SidebarState *state, String8 key, U32 *outcom
   }
   state->rename_focus = 0;
   ui_take_text_field_focus();
+  // Keys that type run no command: Space is also bound to accept.
+  rd_state->text_edit_mode = 1;
   if(!apply && !cancel)
   {
     ui_consume_text_edit_events(field_key, state->rename_text, sizeof(state->rename_text), &state->rename_size,
