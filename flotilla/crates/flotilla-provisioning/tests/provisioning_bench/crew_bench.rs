@@ -1,4 +1,5 @@
-//! Crew kinds load benchmark (#3629 layer 6): ignored by default.
+//! Crew kinds load benchmark (#3629 layer 6): ignored by default, and run over a few convoys by
+//! `crew_load_runs_small` wherever tests run.
 //!
 //! ```text
 //! cargo test -p flotilla-provisioning --release --locked --test provisioning_bench crew_bench:: -- --ignored --nocapture
@@ -7,7 +8,8 @@
 //! `CREW_BENCH_CONVOYS` sets the load (default 10,000), so a run can be staged upward under a
 //! memory limit. The run ends by reporting the process's peak resident memory.
 //!
-//! Two stores in files of their own, each commit flushed: the local home and a remote one.
+//! Two stores in files of their own, each commit flushed: the local home and a remote one, both
+//! opened with the kinds a daemon opens its store with.
 //! 10,000 convoys' worth of crew kinds, nine in ten homed remotely and replicated into the local
 //! store through its change stream, one in ten local. Each convoy has one vessel, leased through
 //! the placement composition on one of 100 hosts and realised, and two terminal sessions in it (an
@@ -25,7 +27,7 @@
 use std::{collections::BTreeMap, env, fs, sync::Arc, time::Instant};
 
 use flotilla_engine_store::store::{Store, StoreHandle};
-use flotilla_engine_store::{register_crew, views::Views, StoreLog};
+use flotilla_engine_store::{views::Views, StoreLog};
 use flotilla_provisioning::{
     engine::{
         terminals::EngineTerminals,
@@ -42,7 +44,7 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords, TerminalRenewal, PROCESS_EXITED},
     vessel_records::{VesselLaunchRequest, VesselRecords, VesselStep},
 };
-use flotilla_schema::{KindRegistry, Ref as StoredRef, Timestamp};
+use flotilla_schema::{Ref as StoredRef, Timestamp};
 use flotilla_state_machines::{
     machines::{
         convoy::{ConvoyId, Priority, VesselClass},
@@ -58,13 +60,6 @@ const HOSTS: u32 = 100;
 
 fn convoys() -> usize {
     env::var("CREW_BENCH_CONVOYS").ok().map_or(10_000, |n| n.parse().expect("CREW_BENCH_CONVOYS is a count"))
-}
-
-fn registry() -> KindRegistry {
-    let mut registry = stored::registry().expect("provisioning");
-    registry.register::<flotilla_state_machines::Resource<TerminalSession>>().expect("session");
-    register_crew(&mut registry).expect("crew");
-    registry
 }
 
 fn cores() -> Dimension {
@@ -196,10 +191,22 @@ fn peak_resident_kib() -> Option<u64> {
 #[tokio::test]
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
 async fn crew_load() {
-    let convoys = convoys();
+    load(convoys());
+}
+
+// Behaviour: the benchmark's every step runs, at a load small enough for each test run, so a change
+// that breaks it fails here and not in the night's run.
+#[tokio::test]
+async fn crew_load_runs_small() {
+    load(2 * LOCAL_ONE_IN);
+}
+
+/// Runs the whole benchmark over `convoys` convoys.
+fn load(convoys: usize) {
     let dir = tempfile::tempdir().expect("directory");
     let open = |home: &str| {
-        let store = Store::open(&dir.path().join(format!("{home}.sqlite")), home, registry()).expect("store");
+        let store =
+            Store::open(&dir.path().join(format!("{home}.sqlite")), home, stored::decided_registry().expect("kinds")).expect("store");
         Arc::new(StoreHandle::new(store))
     };
     let (remote, local) = (open("remote"), open("local"));

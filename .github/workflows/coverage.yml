@@ -78,8 +78,10 @@ jobs:
           mapfile -t packages < <(cargo metadata --no-deps --locked --format-version 1 \
             | jq -r --arg flotilla "$GITHUB_WORKSPACE/flotilla/" '.packages[] | select(.manifest_path | startswith($flotilla)) | "-p\(.name)"')
           # Line coverage only; branch coverage is intentionally disabled.
-          cargo llvm-cov "${packages[@]}" --html --locked --remap-path-prefix
-          cargo llvm-cov "${packages[@]}" --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
+          # A process killed as it exits leaves a half-written profile (#5851): the merge warns of it and
+          # goes on, and fails only when no profile is usable.
+          cargo llvm-cov "${packages[@]}" --html --locked --remap-path-prefix --failure-mode all
+          cargo llvm-cov "${packages[@]}" --failure-mode all --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
       - name: Add badge JSON
         run: |
           PERCENT=$(jq -r '.data[0].totals.lines.percent | floor' target/llvm-cov/html/coverage.json)
