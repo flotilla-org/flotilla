@@ -1,5 +1,61 @@
 # Claude Code recognizer fixtures
 
+## The terminal's cursor shown and hidden, Claude Code 2.1.354 (flotilla-org/flotilla#5914)
+
+Recorded 2026-12-30 on Linux with **Claude Code 2.1.354** and cleat 0.1.0
+(`f63e032d5f94`, Ghostty VT), at 200×50.
+
+| Cast | `CLAUDE_CODE_NATIVE_CURSOR` | Expectations |
+| --- | --- | --- |
+| `crew-cursor-hidden-2.1.354-200x50.cast` | unset | `crew-cursor-hidden-2.1.354-200x50.toml` |
+| `crew-cursor-shown-2.1.354-200x50.cast` | `1` | `crew-cursor-shown-2.1.354-200x50.toml` |
+
+[The variable](https://code.claude.com/docs/en/env-vars) shows "the terminal's own cursor at the
+input caret instead of a drawn block". Without it, and without Claude Code's remote settings, the
+cursor is hidden once at the start (`?25l`) and never shown again. The caret is then one inverse
+cell: an empty box is `❯`, a no-break space and one inverse blank.
+
+The launch follows the [crew-settings reproduction below](#reproduction) with `--model opus`, a
+`work/` that is a git repository with one commit, and these differences:
+
+- No real login and no remote settings: `CLAUDE_CODE_OAUTH_TOKEN` was a made-up word, and
+  `HTTPS_PROXY` and `HTTP_PROXY` named a closed local port, with `NO_PROXY=127.0.0.1`.
+- `ANTHROPIC_BASE_URL` named a small local server that answers `/v1/messages` with a scripted
+  stream: a Bash call for the sleep prompt, an AskUserQuestion call for the question prompt, the
+  word asked for, else `Done.`.
+- `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, as crews have it.
+- `CLEAT_RECOGNIZERS_DIR` named a trial rule set that read the hidden cursor's drawn block as an
+  empty box. It was not kept: the bundled rules refuse the sends the hidden session admitted.
+
+One script drove both sessions.
+
+| Marker | Screen at marker |
+| --- | --- |
+| `empty` | Banner and empty composer. |
+| `draft` | `❯ Describe the throwaway file.`, the caret after it. |
+| `draft-caret-home` | The same draft, the caret on its first letter (`C-a`). A guarded send was refused here in both sessions. |
+| `cleared` | The draft cleared with `C-e C-u`. |
+| `draft-space` | Three typed spaces. |
+| `draft-newline-caret-up` | An empty line under an empty line, the caret on the first. |
+| `cleared-newline` | The empty composer again. |
+| `working` | A guarded send was admitted; its Bash sleep runs. |
+| `sent-while-working` | A second guarded send was admitted. Claude Code moved the sleep to the background. |
+| `drained` | Both were answered. |
+| `delivered` | `Reply with the word Beta.`, sent with the guard to the idle crew, was answered. |
+| `unfocused` | The terminal reported focus lost (`ESC [ O`). With the cursor hidden no block is drawn. |
+| `focused` | Focus reported again (`ESC [ I`). |
+| `question` | AskUserQuestion: Blue, Green and `3. Type something else`. |
+
+With the cursor hidden no box has a `composer` role, so every guarded send is refused and a draft
+is left alone. Flotilla sets the variable for its crews, so theirs is shown.
+
+One draft cannot be told from an empty box in either session: spaces with the caret moved back
+before them. Claude Code erases the line after the caret, so the cells are the same.
+
+Privacy: every input, OSC title and OSC 7501 payload was read; only throwaway text was typed.
+Searches of both casts for the made-up login, the host name, the scratch path, `/home`, `@` and
+`sk-ant` find nothing. Nothing in the casts was edited. They end at the `question` marker.
+
 ## Messages waiting in Claude Code's own queue (flotilla-org/flotilla#5167)
 
 Recorded 2026-12-22 on Linux with **Claude Code 2.1.337 and 2.1.354** and cleat 0.1.0
