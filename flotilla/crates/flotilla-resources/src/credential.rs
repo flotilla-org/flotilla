@@ -135,6 +135,9 @@ pub enum CredentialConsumer {
     Claude,
     #[store(code = "co")]
     ClaudeOauth { account_email: Text },
+    /// A key for a service that runs agents' models: the service, and the account the key belongs to.
+    #[store(code = "as")]
+    AgentServiceKey { service: Text, account: Text },
     #[store(code = "cx")]
     Codex,
     #[store(code = "dr")]
@@ -173,6 +176,7 @@ impl CredentialConsumer {
             Self::GitHttpToken { .. } => "git-http-token",
             Self::Claude => "claude",
             Self::ClaudeOauth { .. } => "claude-oauth",
+            Self::AgentServiceKey { .. } => "agent-service-key",
             Self::Codex => "codex",
             Self::DockerRegistry { .. } => "docker-registry",
             Self::ReviewBundleStore { .. } => "review-bundle-store",
@@ -203,6 +207,8 @@ impl CredentialConsumer {
             | Self::Forgejo { .. }
             | Self::GitHttpToken { .. }
             | Self::DockerRegistry { .. }
+            // Its service decides which harness runs on it, which the account's binding knows.
+            | Self::AgentServiceKey { .. }
             | Self::ReviewBundleStore { .. } => None,
         }
     }
@@ -906,6 +912,16 @@ mod tests {
         assert_eq!(encoded, r#"{"adapter":"claude-oauth","account_email":"ops@example.com"}"#);
         assert_eq!(consumer.adapter_name(), "claude-oauth");
         assert_eq!(consumer.delivery_slot(), CredentialConsumer::Claude.delivery_slot());
+    }
+
+    // Behaviour (#5758): one kind holds any agent service's key, the service being its data.
+    #[test]
+    fn an_agent_service_key_declares_its_service_and_account() {
+        let consumer = CredentialConsumer::AgentServiceKey { service: "some-service".into(), account: "ops@example.com".into() };
+        let encoded = serde_json::to_string(&consumer).expect("serialize consumer");
+        assert_eq!(encoded, r#"{"adapter":"agent-service-key","service":"some-service","account":"ops@example.com"}"#);
+        assert_eq!(serde_json::from_str::<CredentialConsumer>(&encoded).expect("decodes"), consumer);
+        assert_eq!((consumer.adapter_name(), consumer.harness_adapter()), ("agent-service-key", None));
     }
 
     // Behaviour (#3910 owner ruling 2, ADR 0047): a declaration written before the authorization

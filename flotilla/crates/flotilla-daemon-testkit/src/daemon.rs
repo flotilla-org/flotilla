@@ -56,7 +56,7 @@ use tender_types::api::{Instance, PublicationEntry};
 use super::{
     disk::{Disk, Ending, Held},
     dummy_crew::DummyCrewInstalled,
-    fearnought::{claude_feeder, OnPath, PathProbe, ProbeAnswer},
+    fearnought::{claude_feeder, opencode_feeder, OnPath, PathProbe, ProbeAnswer},
     process::Process,
     tender::TestTender,
 };
@@ -135,6 +135,7 @@ struct Composition {
     fearnought_server: Option<std::path::PathBuf>,
     test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
     claude_code: Option<watch::Receiver<ProbeAnswer>>,
+    opencode: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
     session_logs: Option<Arc<dyn object_store::ObjectStore>>,
@@ -238,6 +239,9 @@ impl TestDaemon {
         /// Probe the host's PATH for Claude Code, whose roles can be placed there once it is found;
         /// nothing runs it.
         claude_code: Option<watch::Receiver<ProbeAnswer>>,
+        /// With `fearnought`, put OpenCode on the host's PATH, its feeder a stand-in.
+        #[builder(default)]
+        opencode: bool,
         /// Run the account's Tender beside the daemon, which publishes its endpoints there.
         #[builder(default)]
         tender: bool,
@@ -285,6 +289,7 @@ impl TestDaemon {
             fearnought_server,
             test_feeder_probe,
             claude_code,
+            opencode,
             tender: match tender_of {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
                 None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
@@ -402,12 +407,16 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         let late = composition.test_feeder_probe.clone();
         let claude_feeder = composition.claude_code.as_ref().map(|_| claude_feeder(dir.path()));
+        let opencode_feeder = composition.opencode.then(|| opencode_feeder(dir.path()));
         let server = composition.fearnought_server.clone();
-        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder, server }));
+        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder, opencode_feeder, server }));
         detectors.extend(late.map(|answer| Box::new(PathProbe::test_feeder(answer)) as _));
     }
     if let Some(answer) = composition.claude_code.clone() {
         Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::claude(answer)));
+    }
+    if composition.opencode {
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::opencode()));
     }
     let mut env = vec![
         ("FLOTILLA_PROBE_MODELS", String::new()),

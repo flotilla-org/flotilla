@@ -359,7 +359,8 @@ written in the shape older builds read.
 The draw checks accounts before the model:
 
 1. finds the accounts usable for this start: for each harness that declares
-   account access (Claude Code's `claude:subscription`), the credentials a
+   account access (Claude Code's `claude:subscription`, OpenCode's
+   `opencode:go`), the credentials a
    `CredentialGrant` grants the project and role, less any at a usage limit its
    harness reported that has not reset (on this host's records, or published by
    any host's metrics), and less any under the reserve (see [Account pace and
@@ -741,6 +742,18 @@ reboot clears and the next launch fills again (#4012):
   binding, chosen at admission from the `claude-oauth` credentials its grants
   authorize: the login user's own Claude login is not used, and a launch
   without a binding is refused with that reason.
+- OpenCode runs in its requester's bound home likewise, under `opencode`, with
+  the bound account's key in a file of the requester's material directory, which
+  its feeder reads. The key is an `agent-service-key` credential for the service
+  `opencode-go`:
+
+  ```yaml
+  consumer: { adapter: agent-service-key, service: opencode-go, account: someone@example.com }
+  ```
+
+  A launch without a binding is refused: no OpenCode login or key already on the
+  host is used. A cloud sandbox takes no OpenCode crew. Every host needs a build
+  that knows `agent-service-key` before one is declared.
 - Codex uses `<base>/agent-homes/<environment>/codex`, or a delivered Codex key's
   home. Workspace trust is seeded in that home's `config.toml`, and the host's
   existing Codex login (`auth.json`) is linked into it.

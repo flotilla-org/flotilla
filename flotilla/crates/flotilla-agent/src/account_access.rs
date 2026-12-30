@@ -27,6 +27,8 @@ use crate::adapter::Harness;
 pub const CLAUDE_SUBSCRIPTION: &str = "claude:subscription";
 /// The OpenCode Go plan's access, by its key (#5758).
 pub const OPENCODE_GO: &str = "opencode:go";
+/// The service an OpenCode Go key's declaration names.
+pub const OPENCODE_GO_SERVICE: &str = "opencode-go";
 
 /// The account access each harness the daemon registered declares (#3879 "Requirement, not a
 /// switch"), by item id: the agent adapter that runs it. A harness absent here (Codex in this
@@ -295,10 +297,13 @@ impl AccountProvisioner for OpenCodeKey {
         OPENCODE_GO
     }
 
-    /// No declared credential does yet: none of the kinds a declaration may be is an OpenCode Go
-    /// key, so an OpenCode crew is refused for want of one.
-    fn supplies(&self, _: &CredentialConsumer) -> Option<SuppliedAccess> {
-        None
+    fn supplies(&self, consumer: &CredentialConsumer) -> Option<SuppliedAccess> {
+        match consumer {
+            CredentialConsumer::AgentServiceKey { service, account } if service.as_str() == OPENCODE_GO_SERVICE => {
+                Some(SuppliedAccess { account: Some(account.to_string()) })
+            }
+            _ => None,
+        }
     }
 
     fn home_name(&self) -> &'static str {
@@ -374,6 +379,15 @@ mod tests {
         let kinds = [EnvironmentKind::Docker, EnvironmentKind::SshHost, EnvironmentKind::HostDirect, EnvironmentKind::CloudSandbox];
         let plans = kinds.map(|kind| ClaudeDirect.plan(kind).expect("a plan"));
         assert!(plans.iter().all(|plan| *plan == plans[0]), "{plans:?}");
+    }
+
+    // Behaviour (#5758): an agent service's key supplies the access of its own service alone.
+    #[test]
+    fn a_service_key_supplies_only_its_services_access() {
+        let key = |service: &str| CredentialConsumer::AgentServiceKey { service: service.into(), account: "ops@example.com".into() };
+        assert_eq!(OpenCodeKey.supplies(&key(OPENCODE_GO_SERVICE)), Some(SuppliedAccess { account: Some("ops@example.com".into()) }));
+        assert_eq!(ClaudeDirect.supplies(&key(OPENCODE_GO_SERVICE)), None);
+        assert!(!AccountProvisioners::seeded().supplies_any(&key("another-service")));
     }
 
     // Behaviour (#5758): OpenCode declares its own access, whose key lands 0600 in the crew's
