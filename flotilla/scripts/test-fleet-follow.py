@@ -305,7 +305,7 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(self.read(), 200)
         title, body = self.post()
         self.assertEqual(title, f"fleet-install {HOST}")
-        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", body)
+        self.assertEqual(body.splitlines(), [f"{HOST}: HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed"])
         self.assertEqual(self.current(), GENERATION_TWO)
         # The same process, now the new generation's installer, subscribes from the message it
         # acted on and reads the channel again: unchanged.
@@ -331,9 +331,6 @@ class FollowTests(unittest.TestCase):
         healthy, *rest = body.splitlines()
         self.assertEqual(healthy, f"{HOST}: HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed")
         return rest
-
-    def test_status_of_an_update_needing_no_attention_is_one_line(self):
-        self.assertEqual(self.status_of_update(), [])
 
     def test_status_carries_each_attention_line_of_a_healthy_install(self):
         charter = ["charter refused: ManifestRoot/manifest-1: fleet.yaml: bad",
