@@ -276,7 +276,10 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         "true"
     );
     *forge.0.lock().await = ObservedChangeRequestState::Merged;
-    owner_observer.refresh_once(&subject).await.expect("a claim-time read");
+    // A consumer that needs it fresh has it read now.
+    let fresh = uuid::Uuid::new_v4();
+    owner_observer.demand(fresh, subject.clone(), Some(flotilla_resources::clock::now())).await.expect("a fresh read");
+    owner_observer.release(fresh).await;
     // The producer's convoy reconciler observes the merged record and keeps the promise on the
     // engine, one edge a pass.
     let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(

@@ -1113,6 +1113,7 @@ every 15 minutes, and the daemon warns once.
 
 `flotilla_forge_calls_total` in `/metrics` counts the calls made to forges by the
 job that made them (`caller`): `pr_event_read` and `issue_event_read` for events,
+`pr_submission_read` for the pull requests crews submit against their promises,
 `pr_observer_bound_batch` and `issue_observer_read` for the regular checks and
 `branch probes` for the branch lookups.
 

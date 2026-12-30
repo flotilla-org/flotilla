@@ -204,23 +204,6 @@ impl IssueRefresher {
         self.inner.observation_errors.lock().await.get(subject).cloned()
     }
 
-    /// Refresh a claim-time observation even before Landing has armed its
-    /// standing leaf subscriptions.
-    pub async fn refresh_once(&self, subject: &IssueKey) -> Result<(), String> {
-        let name = subject.record_name();
-        if !self.owns_record(subject, false).await? {
-            return Ok(());
-        }
-        let status = match self.inner.source.observe(subject).await {
-            Ok(status) => status,
-            Err(error) => {
-                self.inner.engine.failed(KIND, &name).await;
-                return Err(error);
-            }
-        };
-        self.publish(subject, &name, status, true, false).await
-    }
-
     /// Ends every refresh, as the daemon's process ends: its loops write the store, and none may
     /// outlive the daemon whose store it is.
     pub async fn stop(&self) {
@@ -392,7 +375,7 @@ impl IssueRefresher {
         let record_name = subject.record_name();
         let state = self.inner.cadence.state;
         while let Some(due) = self.next_read(&subject).await {
-            match self.owns_record(&subject, true).await {
+            match self.owns_record(&subject).await {
                 Ok(false) => {
                     self.schedule_next(&subject, Ok(()), state).await;
                     continue;
@@ -415,7 +398,7 @@ impl IssueRefresher {
                         self.judge_announced(&subject, held.and_then(|held| held.status).as_ref(), &status).await;
                     }
                     let heartbeat = demanded || due.changed().is_some();
-                    let published = self.publish(&subject, &record_name, status.clone(), heartbeat, true).await;
+                    let published = self.publish(&subject, &record_name, status.clone(), heartbeat).await;
                     let delay = self.cadence_after(&subject, &status).await;
                     if let Err(error) = published {
                         tracing::warn!(issue = %subject.address(), %error, "publish issue observation failed");
@@ -436,7 +419,7 @@ impl IssueRefresher {
         }
     }
 
-    async fn owns_record(&self, subject: &IssueKey, allow_takeover: bool) -> Result<bool, String> {
+    async fn owns_record(&self, subject: &IssueKey) -> Result<bool, String> {
         let (service, scope) = subject.stored_service_scope();
         let source = flotilla_protocol::IssueSource { service, scope };
         if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, &subject.namespace, &source).await? {
@@ -462,9 +445,6 @@ impl IssueRefresher {
         };
         if record.object.spec.observing_authority == self.inner.authority {
             return Ok(matches!(record.provenance, ResourceProvenance::Local));
-        }
-        if !allow_takeover {
-            return Ok(false);
         }
         let observed_at =
             record.object.status.as_ref().map_or(record.object.metadata.creation_timestamp, |status| status.state.observed_at);
@@ -496,15 +476,8 @@ impl IssueRefresher {
         }
     }
 
-    async fn publish(
-        &self,
-        subject: &IssueKey,
-        name: &str,
-        status: IssueStatus,
-        heartbeat: bool,
-        allow_takeover: bool,
-    ) -> Result<(), String> {
-        if !self.owns_record(subject, allow_takeover).await? {
+    async fn publish(&self, subject: &IssueKey, name: &str, status: IssueStatus, heartbeat: bool) -> Result<(), String> {
+        if !self.owns_record(subject).await? {
             return Ok(());
         }
         let records = &self.inner.reads.issues;
@@ -660,7 +633,7 @@ mod tests {
     }
 
     // Behaviour (age as a judgement): under the engine, the observer records a failed read on its
-    // record, from its refresh loop and from a claim-time refresh alike.
+    // record.
     #[tokio::test(start_paused = true)]
     async fn under_the_engine_a_failed_read_is_recorded() {
         let engine = EngineReads::open("authority");
@@ -668,17 +641,16 @@ mod tests {
         let failures = Arc::new(RecordedFailures::default());
         refresher.engine().install(failures.clone()).expect("engine");
         let subject = subject();
-        assert!(refresher.refresh_once(&subject).await.is_err());
-        assert_eq!(failures.0.lock().expect("failures").as_slice(), [("Issue".to_owned(), subject.record_name())]);
         let demand = uuid::Uuid::new_v4();
         refresher.demand(demand, subject.clone(), Some(flotilla_resources::clock::now())).await.expect("demand");
         tokio::time::timeout(Duration::from_secs(1), async {
-            while failures.0.lock().expect("failures").len() < 2 {
+            while failures.0.lock().expect("failures").is_empty() {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("the refresh loop's failed read is recorded");
+        .expect("the failed read is recorded");
+        assert_eq!(failures.0.lock().expect("failures").as_slice(), [("Issue".to_owned(), subject.record_name())]);
         refresher.release(demand).await;
     }
 

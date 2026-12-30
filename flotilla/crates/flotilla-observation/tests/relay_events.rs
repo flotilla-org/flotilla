@@ -1,9 +1,12 @@
-//! What the observers do with a relay's events, through their public interface: the real GitHub
+//! What the observers do with a relay's events and crews' submissions, through their public interface: the real GitHub
 //! provider over a stand-in for the `gh` process, on stepped time.
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{Arc, Mutex, Once},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Once,
+    },
     time::Duration,
 };
 
@@ -31,10 +34,13 @@ use flotilla_observation::{
 use flotilla_protocol::{IssueSource, RepositoryKey};
 use flotilla_provider_runtime::{forge_calls, ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_resources::{
+    convoy::engine::Actor,
+    promises::{PromiseKind, PromiseOperation, PromiseSource, Submission},
     ChangeRequest, ChangeRequestStatus, ConvoyRepositorySpec, ConvoySpec, InputMeta, Issue, ObservedChangeRequestState, ObservedChecks,
     ObservedIssueState, ObservedReviewDecision, Repository, RepositorySpec,
 };
 use serde_json::{json, Value};
+use tokio_util::task::AbortOnDropHandle;
 
 const NS: &str = "ops";
 const REPOSITORY: &str = "org/repo";
@@ -64,6 +70,8 @@ struct GitHub {
     issues: Mutex<BTreeMap<u64, IssueHeld>>,
     /// How long GitHub takes to answer.
     latency: Mutex<Duration>,
+    /// GitHub can't be reached.
+    away: AtomicBool,
     calls: Mutex<Vec<String>>,
 }
 
@@ -135,6 +143,9 @@ impl CommandRunner for GitHub {
     }
 
     async fn run_output(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+        if self.away.load(Ordering::SeqCst) {
+            return Err("could not resolve host: api.github.com".into());
+        }
         // GitHub answers with what it held when it was asked.
         let body = if args[1] == "graphql" {
             self.calls.lock().expect("calls").push(args[4].to_owned());
@@ -280,6 +291,41 @@ impl Observing {
         }
     }
 
+    /// Starts a convoy and follows what convoys want from here on.
+    async fn convoy(&self) -> (String, AbortOnDropHandle<()>) {
+        self.observer.install_lifecycle_reads(Arc::clone(self.home.convoys.reads())).expect("the convoys");
+        let repository = ConvoyRepositorySpec {
+            url: format!("https://github.com/{REPOSITORY}"),
+            repo_ref: RepositoryKey("repo".into()),
+            source_ref: "main".into(),
+            target_ref: "main".into(),
+            workspace_slug: "repo".into(),
+            subpaths: Vec::new(),
+        };
+        let convoy = ConvoySpec::builder().workflow_ref("dev".into()).project_ref("p".into()).role("work".into());
+        let convoy = convoy.r#ref("feature/work".into()).repositories(vec![repository]).build();
+        let launch = self.home.admit("work", convoy, single_agent("coder")).await;
+        let watching = self.observer.clone();
+        let watch = tokio::spawn(async move { watching.watch_convoy_demands(NS).await });
+        // The convoys are listed before any submission.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        (launch, AbortOnDropHandle::new(watch))
+    }
+
+    /// The crew of `launch` submits pull request `number`, as `flotilla crew submit` records it.
+    async fn submit(&self, launch: &str, number: u64) {
+        let submission = Submission {
+            reference: format!("https://github.com/{REPOSITORY}/pull/{number}"),
+            metadata: BTreeMap::new(),
+            submitted_at: Some(flotilla_resources::clock::now()),
+            verdict: None,
+        };
+        let submit =
+            PromiseOperation::Submit { id: format!("pr-{number}"), kind: PromiseKind::Pr, source: PromiseSource::Crew, submission };
+        let convoy = self.home.convoy(launch).launch;
+        self.home.convoys.path().promise(&convoy, "work", "coder", &submit, Actor::Crew).await.expect("submitted");
+    }
+
     /// What this host holds of pull request `number`.
     async fn held(&self, number: u64) -> ChangeRequestStatus {
         let name = flotilla_resources::address::record_name(&address(number)).expect("a record name");
@@ -416,19 +462,7 @@ async fn a_new_pull_request_on_a_convoys_branch_is_looked_up_at_its_event() {
     let host = Observing::start(&github).await;
     let lookups = Arc::new(Lookups::default());
     host.observer.install_branch_probe(lookups.clone()).expect("the lookup");
-    host.observer.install_lifecycle_reads(Arc::clone(host.home.convoys.reads())).expect("the convoys");
-    let repository = ConvoyRepositorySpec {
-        url: format!("https://github.com/{REPOSITORY}"),
-        repo_ref: RepositoryKey("repo".into()),
-        source_ref: "main".into(),
-        target_ref: "main".into(),
-        workspace_slug: "repo".into(),
-        subpaths: Vec::new(),
-    };
-    let convoy = ConvoySpec::builder().workflow_ref("dev".into()).project_ref("p".into()).role("work".into()).r#ref("feature/work".into());
-    host.home.admit("work", convoy.repositories(vec![repository]).build(), single_agent("coder")).await;
-    let watching = host.observer.clone();
-    let watch = tokio::spawn(async move { watching.watch_convoy_demands(NS).await });
+    let (_, _watch) = host.convoy().await;
     tokio::time::sleep(Duration::from_secs(60)).await;
     let made = || std::mem::take(&mut *lookups.0.lock().expect("lookups"));
     let branch = ("forge:github/repo:org%2Frepo".to_owned(), "feature/work".to_owned());
@@ -444,7 +478,6 @@ async fn a_new_pull_request_on_a_convoys_branch_is_looked_up_at_its_event() {
     host.events.missed().await;
     tokio::time::sleep(ANSWERED).await;
     assert_eq!(made(), [branch], "and after a gap, which may have held the event");
-    watch.abort();
 }
 
 /// How long one change of pull request 1 that no event says takes to be noticed.
@@ -579,6 +612,52 @@ async fn an_issues_event_is_answered_with_what_was_read_after_it() {
     assert_eq!(github.take_calls().len(), 1, "the regular check already due, and then the slow one");
 }
 
+// Behaviour: submissions of a followed pull request close together are answered by one read of it
+// alone, begun after the last; submitting one that nobody follows reads nothing.
+#[tokio::test(start_paused = true)]
+async fn submissions_close_together_share_one_read_made_after_them() {
+    let github = GitHub::with_pulls([1, 2, 3]);
+    let host = Observing::start(&github).await;
+    let (launch, _watch) = host.convoy().await;
+    host.follow([1, 2]).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    github.take_calls();
+
+    for _ in 0..3 {
+        host.submit(&launch, 1).await;
+    }
+    host.submit(&launch, 3).await;
+    github.change(1, |pull| pull.check = "FAILURE");
+    host.submit(&launch, 1).await;
+    tokio::time::sleep(ANSWERED).await;
+    let calls = github.take_calls();
+    let [query] = calls.as_slice() else { panic!("one read: {calls:?}") };
+    assert!(query.contains("pullRequest(number:1)") && !query.contains("pullRequest(number:2)"), "{query}");
+    assert_eq!(host.held(1).await.checks.value, Some(ObservedChecks::Fail));
+
+    // The same reference again, and then nothing: a convoy's other changes ask for no read.
+    host.submit(&launch, 1).await;
+    tokio::time::sleep(ANSWERED).await;
+    assert_eq!(github.take_calls().len(), 1);
+}
+
+// Behaviour: a submission is taken while GitHub can't be reached, and is answered once it can.
+#[tokio::test(start_paused = true)]
+async fn a_submission_made_while_github_is_away_is_read_once_it_is_back() {
+    let github = GitHub::with_pulls([1]);
+    let host = Observing::start(&github).await;
+    let (launch, _watch) = host.convoy().await;
+    host.follow([1]).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    github.away.store(true, Ordering::SeqCst);
+    host.submit(&launch, 1).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    github.change(1, |pull| pull.check = "FAILURE");
+    github.away.store(false, Ordering::SeqCst);
+    let late = host.until(1, |held| held.checks.value == Some(ObservedChecks::Fail)).await;
+    assert!(late <= ANSWERED, "{late:?}");
+}
+
 // Behaviour: every call to a forge is counted under the job that made it.
 #[tokio::test(start_paused = true)]
 async fn calls_are_counted_by_the_job_that_makes_them() {
@@ -592,6 +671,9 @@ async fn calls_are_counted_by_the_job_that_makes_them() {
     host.event(1, ChangedPart::Checks).await;
     host.events.arrived(&ForgeEvent { subject: issue, changed: ChangedPart::Anything, head_branch: None }).await;
     tokio::time::sleep(ANSWERED).await;
+    let (launch, _watch) = host.convoy().await;
+    host.submit(&launch, 1).await;
+    tokio::time::sleep(ANSWERED).await;
     let calls = forge_calls().into_iter().map(|(by, calls)| (by.caller.to_string(), by.budget, calls)).collect::<Vec<_>>();
     let expected = [
         ("issue_event_read", "REST", 1),
@@ -599,6 +681,7 @@ async fn calls_are_counted_by_the_job_that_makes_them() {
         ("pr_event_read", "GraphQL", 1),
         ("pr_observer_bound_batch", "GraphQL", 1),
         ("pr_observer_bound_batch", "REST", 3),
+        ("pr_submission_read", "GraphQL", 1),
     ];
     assert_eq!(calls, expected.map(|(caller, budget, calls)| (caller.to_owned(), budget.to_owned(), calls)));
 }

@@ -5,6 +5,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_change_request::observation::ChangeRequestObservationSource;
+use flotilla_change_request::ChangedPart;
 use flotilla_config::ConfigStore;
 use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_discovery_api::EnvironmentBag;
@@ -254,7 +255,11 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
 
     runner.rate_limit_two.store(true, std::sync::atomic::Ordering::SeqCst);
     let limited = &subjects[3];
-    let error = daemon.change_request_observation_source.observe_for_completion(limited).await.expect_err("fresh read is rate limited");
+    let error = daemon
+        .change_request_observation_source
+        .observe_change(limited, ChangedPart::Anything)
+        .await
+        .expect_err("fresh read is rate limited");
     assert!(
         error.to_string().contains("budget=GraphQL, identity=host gh login, kind=primary, retry_source=x-ratelimit-reset, retry_at="),
         "{error}"
@@ -266,9 +271,9 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
     // Nothing holds the other repository back on the identity's behalf (#4478): it asks GitHub,
     // which answers for itself.
     let before = runner.calls.lock().expect("calls").len();
-    daemon.change_request_observation_source.observe_for_completion(first).await.expect("the other repository is read");
+    daemon.change_request_observation_source.observe_change(first, ChangedPart::Anything).await.expect("the other repository is read");
     assert_eq!(runner.calls.lock().expect("calls").len(), before + 1, "GitHub is asked");
-    tokio::time::timeout(Duration::from_secs(1), daemon.change_request_observation_source.observe_for_completion(limited))
+    tokio::time::timeout(Duration::from_secs(1), daemon.change_request_observation_source.observe_change(limited, ChangedPart::Anything))
         .await
         .expect("cached second repository must not block")
         .expect_err("second repository remains rate limited");

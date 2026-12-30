@@ -330,7 +330,7 @@ impl CommandRunner for BatchedObservationRunner {
                     serde_json::json!({
                         "state": if self.merged.load(Ordering::SeqCst) { "MERGED" } else { "OPEN" }, "isDraft": false, "headRefOid": "abc", "reviewDecision": null,
                         "mergeable": if self.conflicting.load(std::sync::atomic::Ordering::SeqCst) { "CONFLICTING" } else { "MERGEABLE" },
-                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": []}}}}]},
+                        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [], "pageInfo": {"hasNextPage": false, "endCursor": null}}}}}]},
                         "comments": {"nodes": [], "pageInfo": {
                             "hasPreviousPage": self.mixed_history_errors.load(std::sync::atomic::Ordering::SeqCst),
                             "startCursor": "older",

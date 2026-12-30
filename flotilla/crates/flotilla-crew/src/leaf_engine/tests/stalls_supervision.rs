@@ -1046,7 +1046,14 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
         flotilla_resources::address::stored_change_request_address("github.com", "team/one", 1, &[]).expect("address"),
     )
     .expect("key");
-    refresher.refresh_once(&subject).await.expect_err("limited observation records its diagnostic");
+    refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("followed");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while refresher.observation_error(&subject).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("limited observation records its diagnostic");
     let (event_tx, _) = broadcast::channel(4);
     let table = engine_table(&home, broadcast_test_sink(event_tx), refresher);
     let launch = launch_at(&home, "cooldown", ledger_owed(), ConvoyPhase::Landing).await;

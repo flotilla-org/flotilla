@@ -1,5 +1,5 @@
 //! What the observers do with the events a forge sends: the one place they come in, and the
-//! schedule that turns them into reads.
+//! schedule that turns them, and a crew's submissions, into reads.
 //!
 //! An event says that something changed and what kind of thing, never what it is now: that is
 //! always read from the forge after the event arrived. Events come in through [`ForgeEvents`], and
@@ -106,11 +106,28 @@ impl Announcing {
     }
 }
 
-/// Events about a subject that no read has answered.
+/// What asked for a read before the regular one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    Event,
+    /// A crew submitted the subject against a promise.
+    Submission,
+}
+
+/// Events about a subject, or submissions of it, that no read has answered.
 #[derive(Debug, Clone, Copy)]
 struct Unanswered {
+    asker: Asker,
     changed: ChangedPart,
     since: Instant,
+}
+
+impl Unanswered {
+    /// Both, to be answered by one read.
+    fn and(self, later: Self) -> Self {
+        let asker = if later.asker == Asker::Event { Asker::Event } else { self.asker };
+        Self { asker, changed: self.changed.and(later.changed), since: self.since }
+    }
 }
 
 /// A read to make now, taken from a [`Schedule`].
@@ -126,6 +143,11 @@ impl Due {
     pub(crate) fn changed(&self) -> Option<ChangedPart> {
         // A subject whose regular read is due too is read once, whole.
         self.event.map(|event| if self.regular { ChangedPart::Anything } else { event.changed })
+    }
+
+    /// Whether the read is made for a submission alone: an event would have had it made anyway.
+    pub(crate) fn submitted(&self) -> bool {
+        self.event.is_some_and(|event| event.asker == Asker::Submission)
     }
 
     /// The instant the read must begin after, where an earlier answer will not do.
@@ -156,13 +178,20 @@ impl Schedule {
     }
 
     pub(crate) fn event(&mut self, changed: ChangedPart) {
-        let unanswered = Unanswered { changed, since: Instant::now() };
-        self.unanswered =
-            Some(self.unanswered.map_or(unanswered, |earlier| Unanswered { changed: earlier.changed.and(changed), ..earlier }));
+        self.ask(Unanswered { asker: Asker::Event, changed, since: Instant::now() });
+    }
+
+    /// The subject was submitted: it is read whole, as after an event.
+    pub(crate) fn submission(&mut self) {
+        self.ask(Unanswered { asker: Asker::Submission, changed: ChangedPart::Anything, since: Instant::now() });
+    }
+
+    fn ask(&mut self, asked: Unanswered) {
+        self.unanswered = Some(self.unanswered.map_or(asked, |earlier| earlier.and(asked)));
         self.wake.notify_one();
     }
 
-    /// Whether an event has arrived that no read taken so far answers.
+    /// Whether an event has arrived, or a submission was made, that no read taken so far answers.
     pub(crate) fn awaiting(&self) -> bool {
         self.unanswered.is_some()
     }
@@ -218,8 +247,7 @@ impl Schedule {
     /// The read taken failed: what it was to answer is still to be, `delay` from now.
     pub(crate) fn failed(&mut self, due: &Due, delay: Duration) {
         if let Some(event) = due.event {
-            let changed = self.unanswered.map_or(event.changed, |later| event.changed.and(later.changed));
-            self.unanswered = Some(Unanswered { changed, ..event });
+            self.unanswered = Some(self.unanswered.map_or(event, |later| event.and(later)));
             self.events_from = Instant::now() + delay;
         }
         if due.regular {
