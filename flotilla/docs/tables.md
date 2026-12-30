@@ -69,9 +69,9 @@ Parameters apply to the rows route. Each is validated against the table's descri
 - `watch` (bare, or `true`): keep the stream open and send changes.
 - `query`: on a named query's tables only, the query to read, as the JSON of its framed-protocol query id (`{"convoys":{"scope":{"namespace":"flotilla","name":"demo"}}}`). It must be of the table's family. Absent, a table reads its family's fleet-wide query; `issue_row` tables need one, and answer `invalid_request` without it.
 
-A `.log` table is a kind's history, which can be long, so a page of it is read without the rest:
+A `.log` table is a kind's history, which can be long, so it is read a page at a time:
 
-- It has two orders: `home, sequence`, a read's when it names no `sort`, and `sort=-at`, a watch's when it names none, which goes back from the newest entry: each home's entries from its last, the homes' merged by `at`. Any other `sort`, and an `offset`, is `unsupported_log_paging`.
+- It has two orders: `home, sequence`, a read's when it names no `sort`, and `sort=-at`, a watch's when it names none, which goes back from the newest entry: each home's entries from its last, the homes' merged by `at`. From the newest, only the kind's own entries are read; `home, sequence` passes over other kinds' entries to find them. Any other `sort`, and an `offset`, is `unsupported_log_paging`.
 - `cursor` continues a page in either order. A `where` is checked entry by entry, so one that few entries match reads on until the page is full.
 - `count` and `values` are accepted and not answered: counting a log would read all of it.
 - A watch sends each entry written since as an `upsert`. The entries of a record that has been archived are not read, and a watch sends a `delete` for each as the record is archived. A home first followed during the watch brings a `resync`, with the rows again.

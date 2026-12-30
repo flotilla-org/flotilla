@@ -457,6 +457,29 @@ fn a_logs_pages_hold_every_homes_entries_once() {
         }
         let (whole, _) = entries(&read(&source, &newest(100)).await);
         assert_eq!(whole[1..6], ["here long Edit", "here long Edit", "here long Edit", "here long Edit", "there t5 Create"], "{whole:?}");
+        // An archived record's entries are on no page once its name is used again, whichever side of
+        // its expunge the page starts.
+        for (time, name, group) in [(510, "again", Some("a")), (511, "between", Some("a")), (520, "again", None), (530, "again", None)] {
+            at(&homes, false, time, name, group);
+        }
+        (0..3).for_each(|item| at(&homes, false, 540 + item, &format!("after{item}"), Some("a")));
+        at(&homes, false, 550, "again", Some("b"));
+        for order in ["-at", "home,sequence"] {
+            for limit in [1, 2, 3, 4, 5, 100] {
+                let (mut again, mut cursor) = (0, None);
+                loop {
+                    let mut params = vec![("sort".to_owned(), order.to_owned()), ("limit".to_owned(), limit.to_string())];
+                    params.extend(cursor.map(|cursor| ("cursor".to_owned(), cursor)));
+                    let (page, next) = entries(&read(&source, &params).await);
+                    again += page.iter().filter(|entry| entry.contains(" again ")).count();
+                    cursor = next;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(again, 1, "{order}, {limit} a page");
+            }
+        }
         // Another read's cursor gets the first page, and is told so.
         let (_, cursor) = entries(&read(&source, &newest(2)).await);
         let other = [("cursor".to_owned(), cursor.expect("more"))];

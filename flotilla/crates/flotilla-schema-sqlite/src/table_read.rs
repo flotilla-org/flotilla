@@ -13,7 +13,7 @@ use std::{
 
 use flotilla_schema::{
     engine::{Entry, EntryLog, History, Logged, PageLimit, What},
-    Cause, Code, Event, Filterable, KindRegistry, Table, TableSet, Timestamp, Value,
+    Cause, Code, Effect, Event, Filterable, KindRegistry, Table, TableSet, Timestamp, Value,
 };
 use rigging_condition::{Checked, Condition, Lookup, Path, Row, Timestamp as Instant, Type, Value as Cell};
 
@@ -105,6 +105,12 @@ impl<'k> Names<'k> {
     }
 }
 
+/// Where the name was last expunged in `home`'s log: 0 for never, or for longer ago than is kept.
+fn last_expunged(view: &View<'_>, kind: &str, home: &str, name: &str) -> Result<u64, StoreError> {
+    let last = History::of(home, kind, name, 1).only(What::Expunge).newest_first();
+    Ok(view.core.log.history(last)?.first().map_or(0, Logged::position))
+}
+
 /// Which events in one home's log are of archived records, or their expunges: those entries stay
 /// until the kept snapshots are past the expunge, and are read no more. The record's name may be in
 /// use again.
@@ -128,8 +134,7 @@ impl<'v> Archived<'v> {
         if let Some(expunged) = self.expunged.get(&event.name) {
             return Ok(event.home_seq < *expunged);
         }
-        let last = History::of(self.home, self.kind, &event.name, 1).only(What::Expunge).newest_first();
-        let expunged = self.view.core.log.history(last)?.first().map_or(0, Logged::position);
+        let expunged = last_expunged(self.view, self.kind, self.home, &event.name)?;
         self.expunged.insert(event.name.clone(), expunged);
         Ok(event.home_seq < expunged)
     }
@@ -165,9 +170,13 @@ fn events(
 /// One record's entries, being read back from its last.
 struct Thread<'v> {
     name: &'v str,
-    read: VecDeque<Logged>,
+    /// Its next events, without what each changed.
+    read: VecDeque<Event>,
     /// Whether its first entry has been read.
     whole: bool,
+    /// Whether it has entries after the read's start, which may say that what comes before them is of
+    /// an archived record that had the name.
+    later: bool,
 }
 
 /// The events of one kind in one home's log, from the last back. Each record's last position is held
@@ -188,7 +197,7 @@ impl<'v> Back<'v> {
         let records = view.state.last_entries(home, set.code);
         let (next, threads) = records
             .enumerate()
-            .map(|(at, (name, last))| ((last.min(from), at), Thread { name, read: VecDeque::new(), whole: false }))
+            .map(|(at, (name, last))| ((last.min(from), at), Thread { name, read: VecDeque::new(), whole: false, later: last > from }))
             .unzip();
         Self { view, kind: set.code.as_str(), home, next, threads }
     }
@@ -196,24 +205,32 @@ impl<'v> Back<'v> {
     /// The next event, and when it was written.
     fn next(&mut self) -> Result<Option<(Timestamp, Event)>, StoreError> {
         while let Some((at, thread)) = self.next.pop() {
-            let Thread { name, read, whole } = &mut self.threads[thread];
+            let Thread { name, read, whole, later } = &mut self.threads[thread];
+            if std::mem::take(later) && last_expunged(self.view, self.kind, self.home, name)? > at {
+                continue;
+            }
             if read.is_empty() {
                 let page = History::of(self.home, self.kind, name, RECORD_PAGE).newest_first().from(at);
-                *read = self.view.core.log.history(page)?.into();
-                *whole = read.len() < RECORD_PAGE as usize;
+                let page = self.view.core.log.history(page)?;
+                *whole = page.len() < RECORD_PAGE as usize;
+                let events = page.into_iter().filter_map(|logged| match logged.entry {
+                    Entry::Event(event) => Some(Event { arguments: None, effect: Effect::default(), ..event }),
+                    _ => None,
+                });
+                *read = events.collect();
             }
-            let Some(position) = read.front().map(Logged::position) else { continue };
+            let Some(position) = read.front().map(|event| event.home_seq) else { continue };
             if position < at {
                 self.next.push((position, thread));
                 continue;
             }
-            let Some(Logged { entry: Entry::Event(event), .. }) = read.pop_front() else { continue };
+            let event = read.pop_front().expect("the record's next event");
             // What comes before it is of an archived record that had the name.
             if event.cause == Cause::Expunge {
                 *read = VecDeque::new();
                 continue;
             }
-            match read.front().map(Logged::position) {
+            match read.front().map(|event| event.home_seq) {
                 Some(before) => self.next.push((before, thread)),
                 None => {
                     *read = VecDeque::new();
