@@ -306,11 +306,12 @@ async fn a_message_to_a_crew_whose_hooks_are_never_heard_is_typed_once_and_told_
 }
 
 /// A Codex coder on a turn of ten minutes, with message `waiting` typed behind it, whose daemon is then
-/// restarted gracefully. It has no rollout, so its prompt hooks alone say what it takes up. With its
-/// convoy, and its launch.
+/// restarted gracefully. It has no rollout, so its prompt hooks alone say what it takes up. Its change
+/// request stays open: the crew finishes its work in the turn that takes `waiting` up, and a convoy that
+/// landed then would withdraw a message still behind that turn (#5878). With its convoy, and its launch.
 async fn restarted_with_a_turn_waiting() -> (TestDaemon, String, String) {
     let agent = "stall_rate = 1.0\nturn_delay_ms = 600_000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
-    let fleet = TestDaemon::builder().agent(agent).resync(RESYNC).start().await;
+    let fleet = TestDaemon::builder().agent(agent).change_request("merge_after_ms = 86400000").resync(RESYNC).start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let session = fleet.wait_row("the crew at work", "agent_session", "", |row| crate::text(row, "activity") == "Working").await;
     let launch = crate::text(&session, "resource.name").to_owned();
