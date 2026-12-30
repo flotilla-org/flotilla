@@ -150,14 +150,19 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
                     inserted.insert((index, key));
                 }
                 Change::Put { .. } => {
-                    // A collection row of state data, or a spec collection's row nested in a row the
-                    // edge appends.
+                    // A collection row of state data, a spec collection's row nested in a row the
+                    // edge appends, or a row of a spec collection the edge replaces.
                     let nested = set.tables[index].role == TableRole::Child && !old[index].contains_key(&key);
+                    let replaced = set.tables[index].role == TableRole::Child && deleted.remove(&(index, key.clone()));
                     assert!(
-                        set.tables[index].role == TableRole::State || nested,
-                        "{name}: an edge puts rows of state data or appended rows"
+                        set.tables[index].role == TableRole::State || nested || replaced,
+                        "{name}: an edge puts rows of state data, appended rows or replaced ones"
                     );
                     assert_eq!(new[index].get(&key), Some(&values), "{name} {key:?} holds the logged values");
+                    if replaced {
+                        updated.insert((index, key));
+                        continue;
+                    }
                     match old[index].get(&key) {
                         Some(before) => {
                             assert_ne!(before, &values, "{name} {key:?} changed");
@@ -169,8 +174,13 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
                     }
                 }
                 Change::Remove { .. } => {
-                    assert_eq!(set.tables[index].role, TableRole::State, "{name}: an edge removes rows of state data only");
-                    assert!(old[index].contains_key(&key) && !new[index].contains_key(&key), "{name} {key:?} went");
+                    // A replaced spec collection drops every row before it puts the new ones.
+                    let replaced = set.tables[index].role == TableRole::Child;
+                    assert!(
+                        set.tables[index].role == TableRole::State || replaced,
+                        "{name}: an edge removes rows of state data or replaced ones"
+                    );
+                    assert!(old[index].contains_key(&key) && (replaced || !new[index].contains_key(&key)), "{name} {key:?} went");
                     deleted.insert((index, key));
                 }
                 Change::Set { field, .. } | Change::State { field, .. } => {
@@ -179,6 +189,9 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
                     set_rows.entry((index, key)).or_default().push(range);
                 }
             }
+        }
+        for (index, key) in &deleted {
+            assert!(!new[*index].contains_key(key), "{} {key:?} was removed and not put back", set.tables[*index].name);
         }
         for (index, (old, new)) in old.iter().zip(&new).enumerate() {
             for key in old.keys().filter(|key| !new.contains_key(*key)) {
@@ -211,7 +224,8 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
 // Behaviour (#3320 ruling 1, #3373 ruling 2, #3392 G8): an edge write touches exactly its declared
 // rows, as its one log entry names them: every row it appends (declared appends and the rows nested
 // in them) is new, holds the logged values and, in a records or history table, the edge's version;
-// every row of state data it puts or removes is one that differs; every other row that changed is
+// every row of state data it puts or removes is one that differs; a spec collection it replaces is
+// dropped whole and put again; every other row that changed is
 // one a logged `Set` or `State` names, and only within those columns, which hold the logged values;
 // no other row appears or disappears. SQLite counts one row write per change (the root's state as
 // one statement), plus the home sequence, identity sequence and log rows. The engine kinds' edges
