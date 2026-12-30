@@ -702,8 +702,9 @@ instance, a copy of the host's under a new name, `fleet-canary-<8 hex digits>`. 
 is read from the host's `~/.config/drydock/drydock.toml`: the `docker_engine`
 instance whose endpoint is a Unix socket of this machine. Its `settings` (the
 engine's socket and the slice among them), `egress`, `semantics` and `overcommit`
-are taken as they are. An instance with a `storage_host` mounts the host's
-worktree, so the canary's has one too. `ownership` is never taken: the canary's
+are taken as they are. An instance whose `storage_host` is its host's id mounts the
+host's worktree, so where the host's instance has one, the canary's names the id of
+the canary's own `flotillad`. `ownership` is never taken: the canary's
 instance must see only its own containers. With no such instance the canary
 refuses, since this host runs no crews in Docker; with several, name the one to
 use with `FLEET_CANARY_PROVIDER=<instance>`. `FLEET_CANARY_DRYDOCK_CONFIG=<file>`
@@ -721,7 +722,7 @@ it runs, so a local image ID is refused, and with no image the canary says so be
 it starts anything. An image in the registry of `lab-forgejo-registry-pull` is
 pulled with that credential, which the canary's daemon declares and grants for
 image pulls on this host alone; one from another registry is pulled without a
-credential.
+credential, and the token file need not exist.
 
 **Isolation.** Both daemons have private configuration, state, HOME, sockets and
 `CLEAT_RUNTIME_DIR` under a short `/tmp/fleet-canary.*` path. The probe is not part
@@ -736,7 +737,10 @@ host already has.
 serves it on a loopback port while the canary runs. A vessel that cannot mount the
 host's worktree, as on a rootless engine, clones it through drydock, at the lab
 service name flotilla exposes in a vessel (`lab_reach`, pointed at that port). The
-canary prints which the crew got: `on a worktree` or `on a clone`.
+canary prints which the crew got: `on a worktree`, or `on a clone` and why. A clone
+fails the canary where the crew was to have the worktree: the host's instance has a
+`storage_host`, and its engine mounts this machine's files without mapping users to
+others.
 
 **The crew.** The `fleet-canary` adapter is available only when
 `FLOTILLA_FLEET_CANARY=1` is discovered. It uses normal agent provisioning and skill
@@ -766,7 +770,8 @@ pidfds (Linux 5.3+ and Python 3.9+) to avoid PID reuse; stale or inaccessible PI
 files never authorize signalling another process.
 
 SIGTERM, SIGINT and SIGHUP stop the canary: it cleans up, removes its scratch
-directory and exits with 128 and the signal's number. That is no result, so the
+directory and exits with 128 and the signal's number, even where something could not
+be removed: it says what, and keeps the scratch directory. That is no result, so the
 follower does not record it and probes the generation again. Something can stay only
 after a SIGKILL or a crash of the machine, or when the engine was still creating a
 container as everything stopped. List every canary's containers, and once no
@@ -821,8 +826,8 @@ covers the probe's lifecycle scenarios through injected process and socket seams
 also runs the whole canary with the programs Buck builds
 (`scripts/test-fleet-canary-real.py`): drydock's `local` module makes the vessel, a
 directory in place of a container, and a stand-in answers for the Docker engine. It
-passes once, fails on a vessel agent that does not start, and is stopped with a crew
-running. It chooses the crew image from the tables of a daemon running a dummy fleet
+passes with an image of the lab's registry and with another's, fails on a vessel agent
+that does not start, and is stopped with a crew running. It chooses the crew image from the tables of a daemon running a dummy fleet
 (`scripts/test-fleet-canary-tables.py`). The suite is each part in `scripts/fleet-install-tests/` as a test
 of its own (`//flotilla:fleet-install-linux` and so on), side by side, and a new
 part without being listed. `scripts/fleet-install-tests/linux.sh` runs one part

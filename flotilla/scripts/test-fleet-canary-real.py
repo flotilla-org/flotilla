@@ -30,6 +30,7 @@ spec.loader.exec_module(canary)
 PROGRAMS = ('flotilla', 'flotillad', 'flotilla-table', 'flotilla-vessel', 'drydockd', 'drydock-host', 'drydock-agent', 'cleat')
 SKILLS = 'https://github.com/rjwittams/rjw-skills.git'
 IMAGE = 'forgejo.lab.flotilla.work/lab/crew@sha256:' + 'a' * 64
+ELSEWHERE = 'docker.io/library/crew@sha256:' + 'a' * 64
 # Where a vessel that is a directory of this machine keeps what one in a container keeps inside it.
 CONTAINED = Path('/tmp/flotilla-config')
 
@@ -145,7 +146,7 @@ def environment(release, root, isolated=canary.isolated_environment):
 def provider(root, release, engine):
     """The host's crew provider, making vessels of directories below `root`."""
     return canary.CrewProvider('crews', {'module': 'local', 'settings': {
-        'root': str(root / 'vessels'), 'agent': str(release / 'bin/drydock-agent')}}, engine.server_address)
+        'root': str(root / 'vessels'), 'agent': str(release / 'bin/drydock-agent')}, 'storage_host': 'this-host'}, engine.server_address)
 
 
 def processes_of(root):
@@ -196,16 +197,16 @@ def named(probe):
     return re.findall(r'(?<=local-)[0-9a-f]{12}|convoy-[0-9a-f]{32}', logs)
 
 
-def run(root, release, engine, *, made, expect=None):
+def run(root, release, engine, *, made, expect=None, image=IMAGE):
     """One canary from its preparation to its cleanup; the failure it named, if it failed."""
     probe = Path(tempfile.mkdtemp(prefix='probe.', dir=root))
     (probe / 'config').mkdir()
-    # Containers and CI runners need not expose a stable machine identity, nor 20 GiB free.
-    (probe / 'config/daemon.toml').write_text('machine_id = "canary-real-test"\n[admission]\nfree_space_floor_gib = 1\n')
+    # Containers and CI runners need not have 20 GiB free.
+    (probe / 'config/daemon.toml').write_text('[admission]\nfree_space_floor_gib = 1\n')
     failure = None
     with (probe / 'commands.log').open('w') as log:
         commands = canary.Commands(environment(release, probe), log)
-        gate = LocalCanary(release, probe, commands, timeout=60, image=IMAGE, provider=provider(root, release, engine))
+        gate = LocalCanary(release, probe, commands, timeout=60, image=image, provider=provider(root, release, engine))
         # A container only Docker knows of, and one of the fleet's beside it.
         engine.held.update({'left-behind': f'{canary.OWNER_LABEL}={gate.instance}', 'fleet-crew': f'{canary.OWNER_LABEL}=b3-docker'})
         if expect is None:
@@ -233,6 +234,12 @@ def passes(root, release, engine, made):
     report = json.loads((probe / 'crew-report.json').read_text())
     # The vessel's discovery offers the canary's adapter only from its environment.
     assert report['environment']['FLOTILLA_FLEET_CANARY'] == '1', report
+
+
+# An image in another registry, on a host that has no token for the lab's.
+def passes_without_the_labs_registry(root, release, engine, made):
+    with patch.dict(os.environ, {'HOME': str(root / 'no-credentials')}):
+        run(root, release, engine, made=made, image=ELSEWHERE)
 
 
 # A candidate whose agent does not start in a vessel: the canary says so, and leaves nothing.
@@ -303,7 +310,7 @@ def main():
         engine = Engine(root / 'engine.sock')
         try:
             with patch.dict(os.environ, {'HOME': str(home)}):
-                for scenario in (passes, names_an_agent_that_does_not_start, leaves_nothing_when_interrupted):
+                for scenario in (passes, passes_without_the_labs_registry, names_an_agent_that_does_not_start, leaves_nothing_when_interrupted):
                     started = time.monotonic()
                     scenario(root, release, engine, made)
                     print(f'{scenario.__name__}: {time.monotonic() - started:.1f}s', flush=True)
