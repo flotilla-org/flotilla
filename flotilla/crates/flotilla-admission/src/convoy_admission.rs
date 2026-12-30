@@ -43,6 +43,7 @@ use flotilla_resources::clone_records;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
+use flotilla_resources::default_branch_lookups::DefaultBranchLookups;
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::unreadable;
 use flotilla_resources::{
@@ -73,7 +74,7 @@ use tracing::{debug, info, warn};
 use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
 use crate::preview::{Machine, MachineClashes, PreviewLog};
-use crate::project_ops;
+use crate::project_ops::{self, RepositoriesNotReady};
 use crate::support::{
     authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
     host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name,
@@ -155,6 +156,9 @@ pub struct ConvoyAdmission {
     home: NodeId,
     /// The checkouts this host's refresh discovered.
     discovered_checkouts: DiscoveredCheckouts,
+    /// What this home's lookups of default branches came to where they read none.
+    #[builder(default)]
+    default_branch_lookups: DefaultBranchLookups,
     lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     /// The account kinds' records.
     accounts: Arc<dyn flotilla_resources::account_access::AccountRecords>,
@@ -244,6 +248,7 @@ impl AdmissionReadContext<'_> {
 /// External observations and actions available during planning. No admission
 /// owner, mutation store, identity guard or pending-start registry is exposed.
 struct AdmissionRuntime<'a> {
+    default_branch_lookups: &'a DefaultBranchLookups,
     lifecycle_reads: &'a Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     config: &'a ConfigStore,
     discovery: &'a DiscoveryRuntime,
@@ -317,6 +322,7 @@ impl ConvoyAdmission {
             notes: Default::default(),
             preview: None,
             runtime: AdmissionRuntime {
+                default_branch_lookups: &self.default_branch_lookups,
                 lifecycle_reads: &self.lifecycle_reads,
                 config: &self.config,
                 discovery: &self.discovery,
@@ -352,6 +358,58 @@ impl ConvoyAdmission {
 
     async fn provisioning_namespace(&self) -> String {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
+    }
+
+    /// The repositories a convoy of project `project_ref` is admitted with, as they stand now.
+    pub async fn snapshot_project_repositories(
+        &self,
+        namespace: &str,
+        project_ref: &str,
+        selected: Option<&[RepositoryKey]>,
+    ) -> Result<Vec<ConvoyRepositorySpec>, RepositoriesNotReady> {
+        project_ops::snapshot_named_project_repositories(
+            &*self.kinds.projects,
+            &*self.kinds.repositories,
+            &*self.kinds.forges,
+            &self.default_branch_lookups,
+            namespace,
+            project_ref,
+            selected,
+        )
+        .await
+    }
+
+    /// Whether all that keeps project `project_ref` from admitting a convoy is default branches
+    /// this home is still looking up.
+    pub async fn awaits_default_branches(&self, namespace: &str, project_ref: &str, selected: Option<&[RepositoryKey]>) -> bool {
+        self.snapshot_project_repositories(namespace, project_ref, selected)
+            .await
+            .is_err_and(|refusal| refusal.lacks == project_ops::Lack::Lookups)
+    }
+
+    /// Waits while [`Self::awaits_default_branches`]: woken by the repositories' records, which the
+    /// branches are written on, and by the lookups that fail. No deadline ends it, as each lookup
+    /// ends in one or the other.
+    pub async fn default_branches_looked_up(&self, namespace: &str, project_ref: &str, selected: Option<&[RepositoryKey]>) {
+        use futures::StreamExt;
+
+        if !self.awaits_default_branches(namespace, project_ref, selected).await {
+            return;
+        }
+        // Followed before the look that decides to wait, so nothing is missed between them.
+        let mut failures = self.default_branch_lookups.changes();
+        let Ok(mut records) = self.kinds.repositories.record_changes(namespace).await else { return };
+        while self.awaits_default_branches(namespace, project_ref, selected).await {
+            tracing::debug!(%project_ref, "a convoy waits for its repositories' default branches to be looked up");
+            // An expired watch missed changes, which the next look reads.
+            let followed = tokio::select! {
+                change = records.next() => change.is_some(),
+                failure = failures.next() => failure.is_some(),
+            };
+            if !followed {
+                return;
+            }
+        }
     }
 }
 
@@ -3744,6 +3802,7 @@ impl AdmissionReadContext<'_> {
         let snapshot = project_ops::snapshot_project_repositories_from_project(
             &*self.kinds.repositories,
             &*self.kinds.forges,
+            self.runtime.default_branch_lookups,
             namespace,
             &project,
             repositories,
@@ -3753,7 +3812,7 @@ impl AdmissionReadContext<'_> {
             Ok(snapshot) => snapshot,
             // What the repositories lack is read from their forges: a credential that cannot read
             // them is why.
-            Err(error) => {
+            Err(RepositoriesNotReady { message: error, .. }) => {
                 let named = project.spec.repositories.iter().map(|repository| repository.repo.to_string()).collect();
                 return Err(match self.require_forge_credentials(namespace, &project, named).await {
                     Ok(()) => error,

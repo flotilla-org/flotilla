@@ -17,6 +17,7 @@ mod crew_either_way;
 mod crew_skills;
 mod daemon_crashes;
 mod decision_documents;
+mod default_branches;
 mod drydockd;
 mod dummy_accounts;
 mod dummy_fleet;

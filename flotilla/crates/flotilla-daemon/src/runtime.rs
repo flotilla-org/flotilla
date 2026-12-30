@@ -1608,7 +1608,13 @@ fn spawn_repository_controller(
             }
             let service = daemon.decided_store();
             let home = service.home().to_owned();
-            let policy = RepositoryPolicy::new(observer, daemon.repository_observations(), daemon.lifecycle_reads(), home.clone());
+            let policy = RepositoryPolicy::new(
+                observer,
+                daemon.repository_observations(),
+                daemon.default_branch_lookups(),
+                daemon.lifecycle_reads(),
+                home.clone(),
+            );
             let wakes = within(&reads, || {
                 repository_wakes(
                     daemon.discovered_checkouts(),
