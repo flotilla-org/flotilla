@@ -82,8 +82,8 @@ async fn a_message_still_waiting_as_the_next_daemon_starts_is_typed_once() {
     assert_eq!(crew.typed().await.len(), 1);
 }
 
-// Two typed as turns of their own both wait, with one that no daemon has typed yet. The new daemon
-// cannot tell which is which until the turn ends: then the two are received, and the third is typed.
+// Two typed as turns of their own both wait, with one that no daemon has typed yet: the pool says which
+// is which, so the third is typed at once with what comes next.
 #[tokio::test(start_paused = true)]
 async fn messages_still_waiting_as_the_next_daemon_starts_are_each_typed_once() {
     for down in [Duration::from_secs(1), 2 * HOLD] {
@@ -96,19 +96,61 @@ async fn messages_still_waiting_as_the_next_daemon_starts_are_each_typed_once() 
         crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
         tokio::time::sleep(down).await;
         crew.start_daemon().await;
-        crew.crew.send("new", "principal:operator", MessageRelation::Supervisor, "New.").await;
         tokio::time::sleep(SEEN_TYPED).await;
         let typed = crew.typed().await;
         assert_eq!(typed.len(), 3, "{typed:?}");
-        assert!(typed[2].contains("New.") && !typed[2].contains("ntyped."), "only what is known to be new is typed: {typed:?}");
+        assert!(typed[2].contains("Untyped.") && !typed[2].contains("Waiting"), "{typed:?}");
         crew.play_through("AgentMessage").await;
         assert_eq!(received(&crew, ["first", "second", "untyped"]).await, [true, true, false]);
         crew.play_through("task_complete").await;
-        tokio::time::sleep(SEEN_TYPED).await;
-        let typed = crew.typed().await;
-        assert_eq!(typed.len(), 4, "{typed:?}");
-        assert!(typed[3].contains("Untyped.") && !typed[3].contains("Waiting"), "{typed:?}");
+        assert_eq!(crew.typed().await.len(), 3);
     }
+}
+
+// Codex writes that an interrupted turn is over, and a moment later that the next one began with what
+// waited. The daemon starts, and reads the rollout, between the two.
+#[tokio::test(start_paused = true)]
+async fn messages_that_wait_between_two_turns_as_the_next_daemon_starts_are_each_typed_once() {
+    for down in [Duration::from_secs(1), 2 * HOLD] {
+        let mut crew = codex("joined_by_an_interrupt").await;
+        crew.play_through("PreToolUse").await;
+        crew.send("first", "Waiting message 3.").await;
+        tokio::time::sleep(SEEN_TYPED).await;
+        crew.send("second", "Waiting message 4.").await;
+        crew.kill_daemon().await;
+        crew.play_through("turn_aborted").await;
+        tokio::time::sleep(down).await;
+        crew.start_daemon().await;
+        tokio::time::sleep(HOLD / 2).await;
+        assert_eq!(received(&crew, ["first", "second"]).await, [false, false], "down for {down:?}");
+        assert_eq!(crew.typed().await.len(), 2, "down for {down:?}: neither is typed again");
+        crew.play_through("AgentMessage").await;
+        assert_eq!(received(&crew, ["first", "second"]).await, [true, true], "down for {down:?}");
+        tokio::time::sleep(2 * HOLD).await;
+        assert_eq!(crew.typed().await.len(), 2, "down for {down:?}");
+    }
+}
+
+// The same, where two of them were typed as one turn.
+#[tokio::test(start_paused = true)]
+async fn messages_typed_together_that_wait_between_two_turns_are_typed_once() {
+    let mut crew = codex("joined_by_an_interrupt").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("alone", "Alone.").await;
+    for name in ["one", "other"] {
+        crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+    }
+    tokio::time::sleep(SEEN_TYPED).await;
+    let typed = crew.typed().await;
+    assert!(typed.len() == 2 && typed[1].contains("one") && typed[1].contains("other"), "{typed:?}");
+    crew.kill_daemon().await;
+    crew.play_through("turn_aborted").await;
+    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+    crew.start_daemon().await;
+    tokio::time::sleep(HOLD / 2).await;
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert_eq!(typed[2].matches("[end]").count(), 1, "only the new one: {typed:?}");
 }
 
 // One was typed and waits, and one of the same text was sent while no daemon ran: the prompt is the
@@ -121,11 +163,10 @@ async fn a_message_not_typed_yet_is_not_received_by_an_equal_ones_prompt() {
     crew.kill_daemon().await;
     crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Waiting message 1.").await;
     crew.start_daemon().await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    assert_eq!(crew.typed().await.len(), 2, "the pool knows the first alone");
     crew.play_through("UserMessage").await;
     assert_eq!(received(&crew, ["typed", "untyped"]).await, [true, false]);
-    crew.play_through("task_complete").await;
-    tokio::time::sleep(SEEN_TYPED).await;
-    assert_eq!(crew.typed().await.len(), 2, "the second is typed once the turn is over");
 }
 
 // Codex was killed in the middle of a turn, whose end it never wrote; its next launch resumed the

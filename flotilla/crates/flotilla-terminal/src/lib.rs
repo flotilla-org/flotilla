@@ -187,6 +187,12 @@ pub trait TerminalPool: Send + Sync {
         Ok(TerminalSubmission::Submitted { keyed: false })
     }
 
+    /// When the pool accepted `key` in this session, in Unix milliseconds, if it did: asked without
+    /// writing anything. A pool that records no keys accepted none.
+    async fn accepted(&self, _session_name: &str, _key: &str) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
     /// One explicitly authorized operator attempt, bypassing the controller fence.
     /// Callers persist authorization and intent first; an error may have written input.
     async fn operator_deliver(&self, _session_name: &str, _text: &str) -> Result<(), String> {

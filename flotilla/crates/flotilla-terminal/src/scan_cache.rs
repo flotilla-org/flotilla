@@ -119,6 +119,10 @@ impl TerminalPool for SharedTerminalPool {
         self.inner.guarded_deliver(session_name, text, key).await
     }
 
+    async fn accepted(&self, session_name: &str, key: &str) -> Result<Option<u64>, String> {
+        self.inner.accepted(session_name, key).await
+    }
+
     async fn operator_deliver(&self, session_name: &str, text: &str) -> Result<(), String> {
         self.inner.operator_deliver(session_name, text).await
     }

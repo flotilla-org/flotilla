@@ -183,6 +183,10 @@ impl TerminalPool for Pool {
         self.1.run(self.0.guarded_deliver(session, text, key)).await
     }
 
+    async fn accepted(&self, session: &str, key: &str) -> Result<Option<u64>, String> {
+        self.1.run(self.0.accepted(session, key)).await
+    }
+
     async fn operator_deliver(&self, session: &str, text: &str) -> Result<(), String> {
         self.1.run(self.0.operator_deliver(session, text)).await
     }

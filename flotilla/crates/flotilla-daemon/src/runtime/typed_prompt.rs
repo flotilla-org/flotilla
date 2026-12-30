@@ -290,32 +290,20 @@ pub(super) async fn typings(
     })
 }
 
-/// What the transcript of a launch still running says of messages it may have been typed, where it has
-/// only the prompts taken up.
-#[derive(Default)]
-pub(super) struct SoFar {
-    /// These, by their indexes, were taken up.
-    pub(super) taken: BTreeSet<usize>,
-    /// A turn is under way: any of the rest may wait behind it.
-    pub(super) busy: bool,
-}
-
-/// What launch `launch`'s transcript says so far of `messages`, each its text and when it was sent:
-/// nothing where it has none, or tells all of its prompts. An error while it cannot be read.
+/// Which of `messages`, each its text and when it was sent, launch `launch`, still running, took up,
+/// where its transcript has only the prompts taken up. An error while that cannot be read.
 pub(super) async fn taken_up_so_far(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
     messages: &[(String, DateTime<Utc>)],
-) -> Result<SoFar, String> {
-    let mut so_far = SoFar::default();
-    let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|_| !messages.is_empty()) else { return Ok(so_far) };
-    if transcript.whole {
-        return Ok(so_far);
+) -> Result<BTreeSet<usize>, String> {
+    let mut taken = BTreeSet::new();
+    if let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|_| !messages.is_empty()) {
+        if !transcript.whole {
+            transcript.catch_up(&mut Reading::default(), &mut |record| transcript.credit(&record, messages, &mut taken)).await?;
+        }
     }
-    let mut reading = Reading::default();
-    transcript.catch_up(&mut reading, &mut |record| transcript.credit(&record, messages, &mut so_far.taken)).await?;
-    so_far.busy = transcript.busy(&reading);
-    Ok(so_far)
+    Ok(taken)
 }
 
 /// Which of `messages`, each its text and when it was sent, ended launch `launch` took up, as its
@@ -605,20 +593,6 @@ impl TypedPrompt {
                 debug!(%error, "whether a turn typed before was taken up could not be read");
                 false
             }
-        }
-    }
-
-    /// The turn may have been typed since it was sent `at` a time before: reads what the transcript says
-    /// of it. Of equal turns that may have been, each take-up counts for the first.
-    pub(super) async fn sent_before(&self, at: DateTime<Utc>) {
-        let mut reading = self.reading.lock().await;
-        *reading = PromptReading::default();
-        reading.judged.prompt.taken_at = Some(Some(at));
-        for earlier in self.earlier.iter().filter_map(Weak::upgrade) {
-            reading.judged.earlier.push(earlier.reading.lock().await.judged.prompt.clone());
-        }
-        if let Err(error) = self.catch_up(&mut reading).await {
-            debug!(%error, "whether a message sent before was taken up could not be read");
         }
     }
 
