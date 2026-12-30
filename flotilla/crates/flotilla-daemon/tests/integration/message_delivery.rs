@@ -399,3 +399,58 @@ async fn a_message_dropped_before_a_graceful_stop_is_not_typed_again_in_its_laun
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(!received(&fleet, "dropped").await, "its launch never took it up");
 }
+
+/// Sends the coder of convoy `name` message `message`, whose text is its name, in place of `replaced`.
+async fn say(fleet: &TestDaemon, name: &str, message: &str, replaced: Option<&str>) {
+    let mut command = crate::moved_crews::message_to(name, message, &format!("<{message}>"));
+    let CommandAction::ResourceApply { document, .. } = &mut command else { unreachable!("a message is applied") };
+    if let Some(replaced) = replaced {
+        document["spec"]["supersedes"] = replaced.into();
+    }
+    let applied = fleet.execute(command).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "{message} is admitted: {applied:?}");
+}
+
+// Behaviour (#5921): messages sent together are typed as one turn, and flotillad is killed before it
+// confirms it. One of them is replaced before or after that. The next daemon knows the turn for what it was
+// typed as: the crew is given each message once, and the one that replaces as a turn of its own.
+#[tokio::test(start_paused = true)]
+async fn a_turn_typed_before_a_restart_is_known_though_one_of_its_messages_was_replaced() {
+    for (turn_length, replaced, apart) in [(600_000, "two", 0), (600_000, "four", 0), (600_000, "two", 40), (1_500, "three", 40)] {
+        let case = format!("turns of {turn_length} ms, messages {apart} ms apart, {replaced} replaced");
+        let agent = format!("stall_rate = 1.0\nturn_delay_ms = {turn_length}\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0");
+        let fleet = TestDaemon::builder()
+            .agent(&agent)
+            .terminal("answer_delay_ms = 200")
+            .change_request("merge_after_ms = 86400000")
+            .session_log_store(true)
+            .resync(RESYNC)
+            .start()
+            .await;
+        let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        let session = fleet.wait_row("the crew at work", "agent_session", "", |row| crate::text(row, "activity") == "Working").await;
+        let thread = crate::text(&session, "thread_id").to_owned();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        for message in ["one", "two", "three", "four"] {
+            say(&fleet, &name, message, None).await;
+            tokio::time::sleep(Duration::from_millis(apart)).await;
+        }
+        while fleet.counts().turns_received < 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        say(&fleet, &name, "five", Some(replaced)).await;
+        let fleet = fleet.crash().await.start().await;
+        tokio::time::sleep(Duration::from_secs(2 * 60 * 60)).await;
+
+        let log = fleet.session_log("claude-code", &thread).await.expect("the crew's transcript");
+        let log: String = log.iter().map(|generation| String::from_utf8_lossy(&generation.bytes).into_owned()).collect();
+        let lines = log.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+        let prompts: Vec<_> = lines.filter_map(|line| line["message"]["content"].as_str().map(str::to_owned)).collect();
+        let given = |message: &str| prompts.iter().filter(|prompt| prompt.contains(&format!("<{message}>"))).count();
+        for message in ["one", "two", "three", "four", "five"] {
+            assert_eq!(given(message), 1, "{case}: {message} in {prompts:#?}");
+            assert_eq!(received(&fleet, message).await, message != replaced, "{case}: {message}");
+        }
+        assert_eq!(fleet.counts().turns_received, 3, "{case}: {prompts:#?}");
+    }
+}
