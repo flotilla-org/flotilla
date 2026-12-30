@@ -1116,8 +1116,8 @@ fn controller_fence_states_survive_live_transfer() {
         client.open_channel(1, "fence", cleat_protocol::packet::ChannelRole::Controller).unwrap();
         let render = client.read_render(1).unwrap();
         client.ack(1, render.update.render_generation).unwrap();
-        if state != State::Clear {
-            let event = if cause == Some(ControllerFenceCause::Oversized) {
+        let event = || {
+            if cause == Some(ControllerFenceCause::Oversized) {
                 Event::RawBytes(vec![b'x'; 64 * 1024 + 1])
             } else if state == State::Unverifiable {
                 Event::Key(TerminalKeyEvent {
@@ -1131,12 +1131,26 @@ fn controller_fence_states_survive_live_transfer() {
                 })
             } else {
                 Event::RawBytes(b"private-transfer-input".to_vec())
-            };
-            client.input(1, event).unwrap();
-            wait_until("fence state", Duration::from_secs(5), || service.inspect("fence").unwrap().controller_fence.state == state);
+            }
+        };
+        let mut before = service.inspect("fence").unwrap();
+        // Settling lasts a tenth of a second, so a busy machine can look too late: then send again.
+        // The state is kept from the look that saw it, never asked for a second time.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while before.controller_fence.state != state {
+            let sent_after = before.controller_input_generation;
+            client.input(1, event()).unwrap();
+            loop {
+                assert!(Instant::now() < deadline, "timed out waiting for {state:?}, last saw {:?}", before.controller_fence);
+                before = service.inspect("fence").unwrap();
+                let fence = before.controller_fence.state;
+                if fence == state || (state == State::Settling && fence == State::Clear && before.controller_input_generation != sent_after)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
-        let before = service.inspect("fence").unwrap();
-        assert_eq!(before.controller_fence.state, state);
         if state == State::Unverifiable {
             assert_eq!(before.controller_fence.cause, cause);
         }
