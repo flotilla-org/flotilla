@@ -2137,6 +2137,7 @@ fn codex_crew_facts() -> flotilla_resources::terminal_records::TerminalLaunchFac
 }
 
 mod ssh_host_forward;
+mod stopping;
 mod tender_callers;
 
 // #3270: the transport's environment constrains every request, independently of
@@ -2211,14 +2212,12 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     let mut forged = claims.clone();
     forged.insert("FLOTILLA_CONVOY".into(), "other".into());
     let (forged_client, forged_server) = message_session_pair();
-    let (_forged_shutdown, forged_rx) = watch::channel(false);
     let forged_task = tokio::spawn(super::environment_connection::serve(
         forged_server,
         daemon.clone(),
         empty_remote_command_router(&daemon),
         EnvironmentId::new("placed-environment"),
         Some(forged),
-        forged_rx,
     ));
     complete_hello_speaking(&forged_client, Interface::Vessel).await;
     forged_client.write(Message::Request { id: 44, request: Request::GetStatus }).await.unwrap();
@@ -2230,16 +2229,9 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
 
     let router = empty_remote_command_router(&daemon);
     router.install_blob_store(Arc::new(crate::blobs::TieredBlobStore::new(_tmp.path(), Vec::new()))).unwrap();
-    let (_shutdown, shutdown_rx) = watch::channel(false);
     let (client, server) = message_session_pair();
-    let task = tokio::spawn(super::environment_connection::serve(
-        server,
-        daemon,
-        router,
-        EnvironmentId::new("placed-environment"),
-        Some(claims),
-        shutdown_rx,
-    ));
+    let task =
+        tokio::spawn(super::environment_connection::serve(server, daemon, router, EnvironmentId::new("placed-environment"), Some(claims)));
     complete_hello_speaking(&client, Interface::Vessel).await;
     for (index, request) in [
         Request::Shutdown,

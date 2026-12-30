@@ -205,6 +205,29 @@ async fn non_crew_requests_refused(fixture: &Fixture, socket: &Path) -> Result<(
     Ok(())
 }
 
+/// A hook of the crew [`OWN`]'s agent, naming an attachable that is not its own.
+fn own_hook() -> Request {
+    let event = AgentHookEvent::builder()
+        .attachable_id(AttachableId::new("forged"))
+        .harness(AgentHarness::ClaudeCode)
+        .event_type(AgentEventType::Active)
+        .terminal(AgentHookTerminalRef { namespace: "flotilla".into(), session_name: OWN.session.into() })
+        .build();
+    Request::AgentHook { event }
+}
+
+// A command hook that has reached the daemon as it stops, and has only said Hello so far, is
+// answered, and the server ends after it.
+#[tokio::test]
+async fn a_command_hook_is_answered_though_the_daemon_stops() {
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN]).await;
+    let session = fixture.connect(&fixture.guest, &[]).await;
+    fixture.shutdown.send(true).expect("shutdown");
+    assert!(matches!(ok_response(request(&session, 1, own_hook()).await, 1), Response::AgentHook));
+    drop(session);
+    fixture.server_task.await.expect("server task").expect("server stops");
+}
+
 // #3618 acceptance: one crew on an SSH host. Its hook, crew command and
 // artifact put reach the controller and are attributed to it; requests that
 // are not crew-scoped are refused.
@@ -215,13 +238,7 @@ async fn single_crew_acts_through_the_forward() {
     // No claims at all: the single placed crew is the caller, even though the
     // kernel peer of the vessel socket is the controller's own agent client.
     let session = fixture.connect(&fixture.guest, &[]).await;
-    let hook = AgentHookEvent::builder()
-        .attachable_id(AttachableId::new("forged"))
-        .harness(AgentHarness::ClaudeCode)
-        .event_type(AgentEventType::Active)
-        .terminal(AgentHookTerminalRef { namespace: "flotilla".into(), session_name: OWN.session.into() })
-        .build();
-    assert!(matches!(ok_response(request(&session, 1, Request::AgentHook { event: hook }).await, 1), Response::AgentHook));
+    assert!(matches!(ok_response(request(&session, 1, own_hook()).await, 1), Response::AgentHook));
     promise(&fixture, &[], OWN.convoy, "own-promise").await.expect("the crew promises");
     assert!(promised(&fixture.daemon, OWN.convoy, "own-promise").await);
 
