@@ -250,7 +250,7 @@ impl GitForgeDefaultBranchResolver {
 impl ForgeDefaultBranchResolver for GitForgeDefaultBranchResolver {
     #[tracing::instrument(name = "repository_default_branch_git", skip_all)]
     async fn default_branch(&self, forge: &ForgeIdentity) -> Result<Option<String>, String> {
-        let url = format!("{}/{}", forge.service_url.trim_end_matches('/'), forge.repository);
+        let url = forge.url();
         let now = tokio::time::Instant::now();
         {
             let mut resolved = self.resolved.lock().expect("default branch cache lock");
