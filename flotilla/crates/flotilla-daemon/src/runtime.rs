@@ -1659,6 +1659,7 @@ fn spawn_convoy_controller(
                 &namespace_string,
             )
             .with_attentions(daemon.attentions())
+            .with_lease_terms(surface.keyed(), Arc::clone(&daemon.discovery_runtime().capabilities))
             .with_forges(daemon.forge_records())
             .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())

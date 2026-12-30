@@ -294,6 +294,23 @@ async fn landing_with_nothing_owed_stalls_with_evidence() {
     assert_eq!(stall.evidence, NO_EXIT_STALL_EVIDENCE);
 }
 
+// Behaviour (#5506): a dead end the judge finds about no seat leaves the controller's capacity wait
+// there: a crew may be stuck while another vessel of its convoy waits for a host.
+#[tokio::test(start_paused = true)]
+async fn a_dead_end_leaves_the_capacity_wait_that_names_no_seat() {
+    let (_, home) = engine_backend().await;
+    let wake = supervision_wake(&home);
+    let mut workflow = ledger_owed();
+    workflow.exit = None;
+    let launch = launch_at(&home, "dead-end", workflow, ConvoyPhase::Landing).await;
+    let wait = pending_stall(Some(flotilla_resources::StallCause::Capacity));
+    home.note(&launch, |notes| notes.stalls.set(wait.clone()));
+    let objects = keyed(&home, &launch);
+    wake.sync_rows("flotilla", &objects).await.unwrap();
+    wake.judge_stalls_at("flotilla", &objects, flotilla_resources::clock::now()).await.unwrap();
+    assert_eq!(home.view(&launch).stalled(), Some(&wait));
+}
+
 // #4278: a deliverer submits its PR, the forge merges it, and its promises
 // settle before Landing, so the crew is Done by promises and Landing records
 // no claims. With an exit declared, some row names who owes settlement

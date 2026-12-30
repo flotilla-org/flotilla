@@ -365,11 +365,13 @@ impl EngineHosts {
         LogPosition { homes, unlogged: Some(self.unlogged.read()) }
     }
 
-    /// Tells [`HostRecords::changes`] of each write of the Host kinds as the views take it. It
-    /// ends with the port.
+    /// Tells [`HostRecords::changes`] of each write of the Host kinds as the views take it, and of
+    /// each host of a home heard from again after it had gone silent. It ends with the port.
     pub fn follow(self: &Arc<Self>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = EngineWatch::start(Arc::clone(&self.service), [HOST, OBSERVATION]).map_err(|error| error.to_string())?;
+        let mut watch = EngineWatch::start_hearing(Arc::clone(&self.service), [HOST, OBSERVATION]).map_err(|error| error.to_string())?;
         let hosts = Arc::downgrade(self);
+        let mut heard = BTreeMap::new();
+        self.heard_again(&mut heard);
         Ok(tokio::spawn(reads::attributed(reads::caller("host follower"), async move {
             loop {
                 watch.woken().await;
@@ -379,8 +381,29 @@ impl EngineHosts {
                     // No follower is no reason to keep them: one may subscribe later.
                     drop(hosts.host_changes.send(change));
                 }
+                for change in hosts.heard_again(&mut heard) {
+                    drop(hosts.host_changes.send(change));
+                }
             }
         })))
+    }
+
+    /// The hosts of each other home that had gone silent and is now heard from. `heard` holds when
+    /// each home was heard as this last looked, and is brought up to now.
+    fn heard_again(&self, heard: &mut BTreeMap<String, Option<DateTime<Utc>>>) -> Vec<RecordChange> {
+        let Ok(read) = self.reads.viewed() else { return Vec::new() };
+        let now = self.now();
+        let fresh = |heard: Option<DateTime<Utc>>| HostStatus { heartbeat_at: heard, ..HostStatus::default() }.heartbeat_is_fresh(now);
+        let mut again = Vec::new();
+        for home in read.homes().filter(|home| *home != self.home) {
+            let at = self.heard(home);
+            let before = heard.insert(home.to_owned(), at).flatten();
+            if fresh(at) && !fresh(before) {
+                let named = names_at::<HostRecord>(&read, home).into_iter();
+                again.extend(named.map(|name| RecordChange::Changed { name, home: home.to_owned() }));
+            }
+        }
+        again
     }
 
     fn now(&self) -> DateTime<Utc> {
@@ -627,6 +650,9 @@ impl HostRecords for EngineHosts {
         Ok(resolve(&records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)).map(|host| HostFacts {
             connection: host.spec.connection,
             max_vessels: host.spec.max_vessels,
+            units: host.spec.units,
+            here: host.home == self.home,
+            home: host.home,
             status: host.status,
             name: host.name,
         }))
