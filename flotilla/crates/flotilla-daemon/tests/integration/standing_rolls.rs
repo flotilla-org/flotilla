@@ -9,9 +9,10 @@ use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
-    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec, ResourceObject,
-    WorkflowTemplate,
+    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec,
+    ResourceObject, WorkflowTemplate, CONVOY_LABEL,
 };
+use flotilla_store::PreparedSnapshots;
 
 use crate::{
     host_direct_kind,
@@ -238,6 +239,17 @@ impl Standing {
         self.one_open_convoy(convoy).await;
     }
 
+    /// The prepared snapshots held that are `convoy`'s own.
+    async fn snapshots_of(&self, convoy: &str) -> PreparedSnapshots {
+        let own = |labels: &std::collections::BTreeMap<String, String>| labels.get(CONVOY_LABEL).is_some_and(|owner| owner == convoy);
+        let workflows = self.fleet.list::<WorkflowTemplate>().await.into_iter().map(|held| held.metadata);
+        let placements = self.fleet.list::<FulfilmentKind>().await.into_iter().map(|held| held.metadata);
+        PreparedSnapshots {
+            workflows: workflows.filter(|held| own(&held.labels)).map(|held| held.name).collect(),
+            placements: placements.filter(|held| own(&held.labels)).map(|held| held.name).collect(),
+        }
+    }
+
     /// Asserts the role is still the one convoy `convoy`, open.
     async fn one_open_convoy(&self, convoy: &str) {
         let convoys = self.convoys().await;
@@ -292,6 +304,40 @@ async fn a_roll_of_a_finished_crew_launches_it_again_in_its_convoy() {
     };
     standing.fleet.wait_row("the crew launched again", "agent_session", "", relaunched).await;
     standing.one_open_convoy(&convoy).await;
+}
+
+// Behaviour: a roll releases the snapshots it replaces and keeps those the convoy now runs by, which
+// the convoy's end releases.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_keeps_only_the_snapshots_it_runs_by() {
+    let fleet = TestDaemon::builder().tender(true).start().await;
+    let standing = Standing::over(fleet, catalog::DUMMY_FULFILMENT_KIND.to_owned()).await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
+    let convoy = standing.active_convoy().await;
+    let runs_by = || {
+        let convoy = standing.fleet.convoy(&convoy).expect("the convoy");
+        PreparedSnapshots::of(convoy.launch.admission.as_ref().expect("admitted"))
+    };
+    let first = runs_by();
+    assert_eq!(standing.snapshots_of(&convoy).await, first);
+    assert!(!first.workflows.is_empty() && !first.placements.is_empty(), "{first:?}");
+
+    // Its crew's harness choice is frozen in its workflow snapshot.
+    standing.declare(vec![standing.repository.key()], "coding=dummy:tui").await;
+    standing.roll().await;
+    let second = runs_by();
+    assert_ne!(second.workflows, first.workflows, "the roll froze another workflow");
+    assert_eq!(standing.snapshots_of(&convoy).await, second);
+
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "done".into() };
+    let abandoned = standing.fleet.execute(abandon).await;
+    assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
+    for name in &second.workflows {
+        standing.fleet.wait_gone::<WorkflowTemplate>(name).await;
+    }
+    for name in &second.placements {
+        standing.fleet.wait_gone::<FulfilmentKind>(name).await;
+    }
 }
 
 // Behaviour: a crew with no repository starts on a host that never held a checkout.

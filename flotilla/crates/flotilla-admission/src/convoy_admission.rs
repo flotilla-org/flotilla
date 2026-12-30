@@ -63,7 +63,8 @@ use flotilla_resources::{
 use flotilla_resources::{HoldAct, InputMeta, RepositorySpec};
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
-    resolve_project_issue_sources, PlacementImageSourceStoreExt, RequestSnapshot, StoreQuery, ViewSnapshot,
+    resolve_project_issue_sources, PlacementImageSourceStoreExt, PreparedSnapshotGarbageCollector, PreparedSnapshots, RequestSnapshot,
+    StoreQuery, ViewSnapshot,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
@@ -1002,6 +1003,44 @@ impl ConvoyAdmission {
         self.snapshot_name("placement", convoy, spec)
     }
 
+    /// The names of the snapshots convoy `name` admitted so is written with.
+    fn snapshots_of(
+        &self,
+        name: &str,
+        workflow: &WorkflowTemplateSpec,
+        placement: Option<&FulfilmentKindSpec>,
+        vessel_placements: Option<&BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>>,
+    ) -> Result<PreparedSnapshots, String> {
+        let placements = placement.into_iter().chain(vessel_placements.into_iter().flat_map(BTreeMap::values).map(|(kind, _)| kind));
+        Ok(PreparedSnapshots {
+            workflows: BTreeSet::from([self.snapshot_name("workflow", name, workflow)?]),
+            placements: placements.map(|kind| self.placement_snapshot_name(name, kind)).collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// The snapshots this home's convoy `name` runs by; none where it holds no such convoy.
+    fn held_snapshots(&self, name: &str) -> Result<PreparedSnapshots, String> {
+        let convoy = self.kinds.crews.convoys()?.get(name, None)?;
+        Ok(convoy.and_then(|convoy| convoy.admission.as_ref().map(|admission| PreparedSnapshots::of(admission))).unwrap_or_default())
+    }
+
+    /// Releases those of `snapshots`, `convoy`'s own, that it does not run by now. One it could not
+    /// release is left behind, and said.
+    async fn release_unheld(&self, namespace: &str, convoy: &str, snapshots: PreparedSnapshots, replaced: PreparedSnapshots) {
+        let collector = PreparedSnapshotGarbageCollector::new(
+            Arc::clone(&self.kinds.workflow_templates) as Arc<dyn KindKeyed<WorkflowTemplate>>,
+            Arc::clone(&self.kinds.fulfilment_kinds) as Arc<dyn KindKeyed<FulfilmentKind>>,
+            namespace,
+        );
+        let released = match self.held_snapshots(convoy) {
+            Ok(held) => collector.release(convoy, &snapshots.with(replaced, &held)).await.map(drop).map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = released {
+            warn!(%convoy, %error, "could not release the prepared snapshots a convoy does not run by");
+        }
+    }
+
     async fn write_placement_snapshot(&self, namespace: &str, convoy: &str, spec: &FulfilmentKindSpec) -> Result<String, String> {
         let name = self.placement_snapshot_name(convoy, spec)?;
         ensure_prepared_placement_snapshot(&*self.kinds.fulfilment_kinds, namespace, &name, convoy, spec).await?;
@@ -1026,7 +1065,8 @@ impl ConvoyAdmission {
     /// the crew launches it started. Either way the account `bindings` admission chose commit in
     /// that same write (#5052): the home's binding pass, woken by the launch, never finds its
     /// requesters unbound and draws over them. The snapshots of a launch never admitted are
-    /// released; a refused relaunch leaves its convoy's as they were.
+    /// released, as are those a relaunch replaces, or a refused one wrote: its convoy's teardown
+    /// knows only those it runs by.
     async fn write_launch(
         &self,
         namespace: &str,
@@ -1064,6 +1104,11 @@ impl ConvoyAdmission {
         let mut convoy =
             ConvoyRecord::admitting(name, &self.home.to_string(), ConvoySpec { generation, ..spec.clone() }, document, self.clock.now())?;
         let brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
+        let written = self.snapshots_of(name, workflow, placement, vessel_placements)?;
+        let replaced = match commit {
+            LaunchCommit::Admit => PreparedSnapshots::default(),
+            LaunchCommit::Relaunch { .. } => self.held_snapshots(name)?,
+        };
         let result = async {
             let workflow_name = self.snapshot_name("workflow", name, workflow)?;
             ensure_prepared_workflow_snapshot(&*self.kinds.workflow_templates, namespace, &workflow_name, name, workflow).await?;
@@ -1096,18 +1141,8 @@ impl ConvoyAdmission {
             result
         }
         .await;
-        // The snapshots written for a launch never admitted are its to release: no convoy's
-        // teardown will. A relaunched convoy's teardown releases its own.
-        if let (Err(error), LaunchCommit::Admit) = (&result, commit) {
-            let collector = flotilla_store::PreparedSnapshotGarbageCollector::new(
-                Arc::clone(&self.kinds.crews),
-                Arc::clone(&self.kinds.workflow_templates),
-                Arc::clone(&self.kinds.fulfilment_kinds),
-                namespace,
-            );
-            if let Err(release) = collector.collect(name).await {
-                warn!(convoy = %name, %error, %release, "could not release a refused launch's prepared snapshots");
-            }
+        if result.is_err() || matches!(commit, LaunchCommit::Relaunch { .. }) {
+            self.release_unheld(namespace, name, written, replaced).await;
         }
         result
     }

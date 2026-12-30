@@ -2,13 +2,10 @@ use std::collections::BTreeMap;
 
 use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
 use flotilla_resources::{
-    convoy_records::ConvoyRecord, AdmissionDocument, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta,
-    ResourceError, WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, CONVOY_LABEL, PLACEMENT_SNAPSHOT_KIND,
-    PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_KIND,
+    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ResourceError, WorkflowTemplate, WorkflowTemplateSpec,
+    CONVOY_LABEL, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_KIND,
 };
-use flotilla_store::PreparedSnapshotGarbageCollector;
-
-use crate::convoy_reads::{Reads, HERE};
+use flotilla_store::{PreparedSnapshotGarbageCollector, PreparedSnapshotGcResult, PreparedSnapshots};
 
 fn placement() -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder().host_ref("remote".into()).pool("remote".into()).realisation(FulfilmentRealisation::HostDirect).build()
@@ -29,60 +26,19 @@ fn workflow() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder().vessels(Vec::new()).build()
 }
 
-/// `home`'s launch of `name`, admitted with the workflow and placement snapshots named.
-fn convoy(name: &str, workflow_snapshot: &str, placement_snapshot: &str, home: &str) -> ConvoyRecord {
-    let spec = ConvoySpec::builder().workflow_ref("logical-workflow".into()).project_ref("flotilla".into()).build();
-    let frozen = WorkflowSnapshot {
-        cascade: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        stall_nudges: Default::default(),
-        supervision: None,
-        vessels: Vec::new(),
-    };
-    let admission = AdmissionDocument {
-        workflow_template: Some(workflow_snapshot.into()),
-        placement_snapshot: Some(placement_snapshot.into()),
-        ..AdmissionDocument::of(name, &spec, frozen)
-    };
-    ConvoyRecord::admitting(name, home, spec, admission, flotilla_resources::clock::now()).expect("a launch name")
+fn collector(engine: &EngineReads) -> PreparedSnapshotGarbageCollector {
+    PreparedSnapshotGarbageCollector::new(engine.keyed(), engine.keyed(), NS)
 }
 
-fn collector(engine: &EngineReads, convoys: Vec<ConvoyRecord>) -> PreparedSnapshotGarbageCollector {
-    PreparedSnapshotGarbageCollector::new(Reads::new(convoys, Vec::new(), Vec::new()), engine.listed(), engine.listed(), NS)
+fn named(workflow: &str, placement: &str) -> PreparedSnapshots {
+    PreparedSnapshots { workflows: [workflow.to_owned()].into(), placements: [placement.to_owned()].into() }
 }
 
-// Another home's convoy keeps the snapshots it runs on, though this home's convoy of that name is
-// being released; once it is gone they are released.
+// Behaviour: a convoy's release deletes the snapshots named that are its own, by their label: never
+// another convoy's, nor one no convoy's label owns. One already
+// gone is passed over, and nothing else of either kind is read.
 #[tokio::test(start_paused = true)]
-async fn replicated_convoy_keeps_an_authored_snapshot_alive() {
-    let engine = EngineReads::open("author");
-    let (workflow_name, placement_name) = ("workflow-snapshot-012345abcdef", "placement-snapshot-012345abcdef");
-    engine
-        .keyed::<WorkflowTemplate>()
-        .create(NS, &owned_meta(workflow_name, WORKFLOW_SNAPSHOT_KIND, "remote-convoy#1"), workflow())
-        .await
-        .expect("author workflow snapshot");
-    engine
-        .keyed::<FulfilmentKind>()
-        .create(NS, &owned_meta(placement_name, PLACEMENT_SNAPSHOT_KIND, "remote-convoy#1"), placement())
-        .await
-        .expect("author placement snapshot");
-    let both = [HERE, "remote"].map(|home| convoy("remote-convoy#1", workflow_name, placement_name, home)).to_vec();
-    let retained = collector(&engine, both).collect("remote-convoy#1").await.expect("collect while the local convoy is released");
-    assert_eq!((retained.workflows_deleted, retained.placements_deleted), (0, 0));
-
-    let local_only = vec![convoy("remote-convoy#1", workflow_name, placement_name, HERE)];
-    let collected = collector(&engine, local_only).collect("remote-convoy#1").await.expect("collect after the remote release");
-    assert_eq!((collected.workflows_deleted, collected.placements_deleted), (1, 1));
-}
-
-// Admission writes a convoy's workflow and placement snapshots before it admits the convoy, each
-// its own though another convoy has the same workflow: another convoy's release meanwhile leaves
-// them to their own convoy. A snapshot no convoy's label owns, as the previous generation wrote
-// workflow snapshots, is never released.
-#[tokio::test(start_paused = true)]
-async fn a_snapshot_written_before_its_convoy_is_released_only_by_that_convoy() {
+async fn a_release_deletes_only_its_convoys_own_snapshots_and_reads_no_other() {
     let engine = EngineReads::open("author");
     let (ending_workflow, admitting_workflow, unowned) =
         ("workflow-snapshot-012345abcdef", "workflow-snapshot-fedcba543210", "workflow-snapshot-aaaaaaaaaaaa");
@@ -96,16 +52,20 @@ async fn a_snapshot_written_before_its_convoy_is_released_only_by_that_convoy() 
     for (name, convoy) in [(ending_placement, "ending#1"), (admitting_placement, "admitting#1")] {
         placements.create(NS, &owned_meta(name, PLACEMENT_SNAPSHOT_KIND, convoy), placement()).await.expect("a convoy's placement");
     }
-    let held = vec![convoy("ending#1", ending_workflow, ending_placement, HERE)];
-    let collector = collector(&engine, held);
+    let collector = collector(&engine);
 
-    let released = collector.collect("ending#1").await.expect("the ending convoy's teardown");
-    assert_eq!((released.workflows_deleted, released.placements_deleted), (1, 1));
+    let not_its_own = collector.release("ending#1", &named(admitting_workflow, admitting_placement)).await.expect("another's");
+    assert_eq!(not_its_own, PreparedSnapshotGcResult::default());
+    collector.release("ending#1", &named(unowned, "gone")).await.expect("an unowned one, and one already gone");
     workflows.get(NS, admitting_workflow).await.expect("the admitting convoy keeps its workflow");
     placements.get(NS, admitting_placement).await.expect("the admitting convoy keeps its placement");
-
-    let released = collector.collect("admitting#1").await.expect("the admitting convoy's release");
-    assert_eq!((released.workflows_deleted, released.placements_deleted), (1, 1));
-    assert!(matches!(workflows.get(NS, admitting_workflow).await, Err(ResourceError::NotFound { .. })));
     workflows.get(NS, unowned).await.expect("an unowned snapshot is left to the operator");
+
+    let own = named(ending_workflow, ending_placement);
+    let (released, counts) = flotilla_schema::reads::measure(collector.release("ending#1", &own)).await;
+    assert_eq!(released.expect("the ending convoy's teardown"), PreparedSnapshotGcResult { workflows_deleted: 1, placements_deleted: 1 });
+    let whole: Vec<_> = counts.iter().filter(|(_, kind)| kind.whole_kind > 0).collect();
+    assert!(whole.is_empty(), "no kind is read whole: {whole:?}");
+    assert!(matches!(workflows.get(NS, ending_workflow).await, Err(ResourceError::NotFound { .. })));
+    assert_eq!(collector.release("ending#1", &own).await.expect("again"), PreparedSnapshotGcResult::default());
 }
