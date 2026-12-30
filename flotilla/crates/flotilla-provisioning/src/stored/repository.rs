@@ -13,7 +13,7 @@
 //! they join the daemon's decided store with Repository's writers and readers (3a-ii).
 
 use flotilla_resources::{DefaultBranchObservation, RepositorySpec};
-use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
+use flotilla_schema::{Described, Frozen, KindRegistry, RegistryError, Stored, Text};
 
 /// The operational entry that declared a verification command: the old store's
 /// `verification-command-provenance` annotation, typed. Its serde shape is the annotation's JSON.
@@ -51,6 +51,15 @@ pub struct RepositoryRecord {
 }
 
 impl RepositoryRecord {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Repositories", holds: "The repositories known here, with their default branches." },
+        Described::Link { table: "project", fields: &[("verification_project", "resource.name")] },
+        Described::Link { table: "repository", fields: &[("superseded_by", "resource.name")] },
+    ];
+}
+
+impl RepositoryRecord {
     /// A record of `spec` with no ops data or observations.
     pub fn new(spec: RepositorySpec) -> Result<Self, String> {
         Ok(Self {
@@ -70,7 +79,9 @@ impl RepositoryRecord {
 
 /// Registers Repository into `registry` under its code, `ry`: a plain kind.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
-    registry.register::<RepositoryRecord>()
+    registry.register::<RepositoryRecord>()?;
+    registry.describe_kind::<RepositoryRecord>(RepositoryRecord::DESCRIBED);
+    Ok(())
 }
 
 /// Repository alone, for its DDL snapshot.

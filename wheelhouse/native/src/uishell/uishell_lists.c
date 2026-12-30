@@ -178,6 +178,82 @@ uishell_list_add_folder(UIShell_List *list, String8 folder, String8 needle, U32 
 }
 
 ////////////////////////////////
+//~ Tables
+
+// Moves whenever a subscription lists other tables, or says something else
+// of why it lists none.
+internal U64
+uishell_list_tables_gen(void)
+{
+  U64 result = 0;
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
+  {
+    U64 listings = wheelhouse_tables_provider_listings(s->tables);
+    result = u64_hash_from_seed_str8(result, str8_struct(&listings));
+    result = u64_hash_from_seed_str8(result, s->id);
+    if(listings == 0) { result = u64_hash_from_seed_str8(result, s->status); }
+  }
+  return result;
+}
+
+// The links of the tables the selected workspace shows.
+internal String8List
+uishell_list_open_tables(Arena *arena)
+{
+  String8List links = {0};
+  Temp scratch = scratch_begin(&arena, 1);
+  UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(uishell_regs()->window));
+  CFG_Node *workspace = split.inventory.selected ? cfg_node_from_id(split.inventory.selected->id) : &cfg_nil_node;
+  if(workspace != &cfg_nil_node)
+  {
+    RD_Arrangement *a = rd_arrangement_live(uishell_store_owner(workspace));
+    for(RD_ArrangementPanel *p = a->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(a->root, p))
+    {
+      for(RD_ArrangementTab *t = p->first_tab; t; t = t->next)
+      {
+        CFG_Node *view = rd_cfg_from_view(t->view);
+        if(str8_match(view->string, str8_lit("table"), 0)) { str8_list_push(arena, &links, push_str8_copy(arena, rd_expr_from_cfg(view))); }
+      }
+    }
+  }
+  scratch_end(scratch);
+  return links;
+}
+
+// Each subscription's tables, under its name. A link names the first
+// subscription by none, so it opens on any device that follows the fleet.
+internal void
+uishell_list_add_tables(UIShell_List *list)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8List links = uishell_list_open_tables(scratch.arena);
+  WheelhouseText *open = push_array(scratch.arena, WheelhouseText, links.node_count);
+  U64 count = 0, owner = 1;
+  for EachNode(n, String8Node, links.first) { open[count++] = rd_setting_text(n->string); }
+  if(uishell_subscriptions.first == 0)
+  {
+    WheelhouseListItem item = uishell_list_item(0, str8_lit("tables"), str8_lit("No fleet to read tables from"), str8_lit("Connect to Your Fleet adds one."));
+    wheelhouse_list_item(list->core, WHEELHOUSE_LIST_NOTICE, &item);
+  }
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next, owner += 1)
+  {
+    String8 source = s == uishell_subscriptions.first ? str8_zero() : s->id;
+    if(wheelhouse_tables_provider_offer(s->tables, rd_setting_text(source), owner, open, count, list->core)) { continue; }
+    WheelhouseListItem item = uishell_list_item(owner, s->id, push_str8f(scratch.arena, "%S hasn't said which tables it has", uishell_subscription_name(s)), s->status);
+    wheelhouse_list_item(list->core, WHEELHOUSE_LIST_NOTICE, &item);
+  }
+  scratch_end(scratch);
+}
+
+internal String8
+uishell_list_subscription_name(U64 owner)
+{
+  UIShell_Subscription *s = uishell_subscriptions.first;
+  for(U64 i = 1; s && i < owner; i += 1) { s = s->next; }
+  return s ? uishell_subscription_name(s) : str8_zero();
+}
+
+////////////////////////////////
 //~ Sources
 
 // `sources` names what is listed, in order: "query:commands, query:themes".
@@ -225,6 +301,7 @@ uishell_list_add_source(UIShell_List *list, String8 source, String8 query)
   else if(str8_match(source, str8_lit("user_settings"), 0) || str8_match(source, str8_lit("project_settings"), 0))
   { uishell_list_add_settings(list, cfg_node_child_from_string(cfg_node_root(), str8_chop(source, str8_lit("_settings").size))); }
   else if(str8_match(source, str8_lit("recent_projects"), 0)) { uishell_list_add_projects(list); }
+  else if(str8_match(source, str8_lit("tables"), 0)) { uishell_list_add_tables(list); }
   else if(str8_match(source, str8_lit("files"), 0))
   {
     String8 folder = uishell_list_folder_from_path(query);
@@ -265,6 +342,7 @@ uishell_list_fill(UIShell_List *list, String8 sources, String8 query)
   list->cfg_gen = cfg_tree_gen();
   list->you_gen = wheelhouse_you_generation(rd_state->settings);
   list->code_defaults_gen = rd_state->tweak_gen;
+  list->tables_gen = uishell_list_tables_gen();
   list->stale = 0;
   wheelhouse_list_begin(list->core, rd_setting_text(query));
   String8List names = uishell_list_split_sources(scratch.arena, sources);
@@ -302,7 +380,7 @@ uishell_list_from_view(CFG_Node *view)
   String8 query = cfg_node_child_from_string(cfg_node_child_from_string(view, str8_lit("query")), str8_lit("input"))->first->string;
   if(list->stale || list->cfg_gen != cfg_tree_gen() || list->you_gen != wheelhouse_you_generation(rd_state->settings) ||
      list->code_defaults_gen != rd_state->tweak_gen || !str8_match(list->sources, sources, 0) || !str8_match(list->query, query, 0) ||
-     list->folders_modified != uishell_list_folders_modified(list))
+     list->folders_modified != uishell_list_folders_modified(list) || list->tables_gen != uishell_list_tables_gen())
   {
     uishell_list_fill(list, sources, query);
   }
@@ -490,6 +568,7 @@ uishell_list_choose(UIShell_List *list, WheelhouseListRow *row)
     }break;
     case WHEELHOUSE_LIST_THEME:
     case WHEELHOUSE_LIST_VIEW:
+    case WHEELHOUSE_LIST_TABLE:
     if(asked)
     {
       UIShell_RegsScope(.string = id) { uishell_cmd("complete_query"); }
@@ -516,6 +595,7 @@ uishell_list_item_key(Arena *arena, WheelhouseListRow *row)
     case WHEELHOUSE_LIST_NOTICE:  { return push_str8f(arena, "notice/%S", id); }
     case WHEELHOUSE_LIST_THEME:   { return push_str8f(arena, "theme/%S", id); }
     case WHEELHOUSE_LIST_VIEW:    { return push_str8f(arena, "view/%S", id); }
+    case WHEELHOUSE_LIST_TABLE:   { return push_str8f(arena, "table/%S", id); }
     case WHEELHOUSE_LIST_FOLDER:
     case WHEELHOUSE_LIST_FILE:    { return push_str8f(arena, "file/%S", id); }
   }
@@ -549,6 +629,12 @@ uishell_list_row_parts(Arena *arena, WheelhouseListRow *row, String8 query)
       parts.bindings = id;
     }break;
     case WHEELHOUSE_LIST_THEME: { parts.icon = RD_IconKind_Palette; }break;
+    case WHEELHOUSE_LIST_TABLE:
+    {
+      parts.icon = RD_IconKind_Grid;
+      parts.detail = uishell_list_subscription_name(row->owner);
+      parts.opens_apart = str8_match(rd_view_query_cmd(), str8_lit("open_table"), 0);
+    }break;
     case WHEELHOUSE_LIST_NOTICE: { parts.icon = RD_IconKind_WarningBig; parts.bad = 1; }break;
     case WHEELHOUSE_LIST_PROJECT: { parts.icon = rd_icon_kind_from_code_name(str8_lit("recent_project")); }break;
     case WHEELHOUSE_LIST_FOLDER:
@@ -663,7 +749,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
   }
 
   //- The rows. What one does is kept for after them, as it may change them.
-  typedef enum RowAct { RowAct_None, RowAct_Press, RowAct_Choose, RowAct_Open, RowAct_Run, RowAct_Move, RowAct_Revert, RowAct_Here, RowAct_WriteDefault } RowAct;
+  typedef enum RowAct { RowAct_None, RowAct_Press, RowAct_Choose, RowAct_Open, RowAct_Run, RowAct_Move, RowAct_Revert, RowAct_Here, RowAct_WriteDefault, RowAct_OpenApart } RowAct;
   RowAct act = RowAct_None;
   WheelhouseListRow act_row = {0};
   U64 act_index = 0;
@@ -702,6 +788,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
       if(sig.moves)       { row_act = RowAct_Move; }
       if(sig.reverts)     { row_act = RowAct_Revert; }
       if(sig.here)        { row_act = RowAct_Here; }
+      if(sig.opens_apart) { row_act = RowAct_OpenApart; }
       if(sig.writes_code_default) { row_act = RowAct_WriteDefault; }
       if(row_act != RowAct_None) { act = row_act; act_row = row; act_index = i; act_along = sig.along; }
     }
@@ -733,6 +820,11 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
       {
         wheelhouse_list_set_open(list->core, act_row.key, !act_row.open);
         list->stale = 1;
+      }break;
+      case RowAct_OpenApart:
+      {
+        uishell_cmd("open_table_workspace", .string = id);
+        uishell_cmd("cancel_query");
       }break;
       case RowAct_Run:
       {

@@ -854,7 +854,7 @@ fn a_column_reads_as_its_field_describes() {
         assert_eq!(binnacle_described_column(src, column("note"), &mut info), 1);
         assert_eq!(
             (info.has_title, read_text(info.header)),
-            (0, "note".to_owned())
+            (0, "Note".to_owned())
         );
         let mut status = BinnacleDescribedStatus::default();
         assert_eq!(binnacle_described_source_status(src, &mut status), 1);

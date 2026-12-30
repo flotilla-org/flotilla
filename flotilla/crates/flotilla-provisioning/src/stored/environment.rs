@@ -16,7 +16,10 @@ impl LifecycleKind for EnvironmentKind {
     const NAME: &'static str = "Environment";
     type Request = EnvironmentRequest;
     // The sandbox an agent works in badges it.
-    const DESCRIBED: &'static [Described] = &[Described::Role { column: "provider", role: "badge" }];
+    const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Environments", holds: "The sandboxes, containers and hosts that agents work in, and their state." },
+        Described::Role { column: "provider", role: "badge" },
+    ];
 }
 
 /// The Environment machine: the shared lifecycle over its request.

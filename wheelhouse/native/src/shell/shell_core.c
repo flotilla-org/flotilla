@@ -12641,7 +12641,7 @@ rd_init(CmdLine *cmdln)
     }
     if(cmd_line_has_flag(cmdln, str8_lit("table")))
     {
-      uishell_cmd("open_table", .expr = cmd_line_string(cmdln, str8_lit("table")));
+      uishell_cmd("open_table", .string = cmd_line_string(cmdln, str8_lit("table")));
     }
     rd_state->palette_at_launch = cmd_line_has_flag(cmdln, str8_lit("palette"));
     if(initial_open_file_path.size != 0)

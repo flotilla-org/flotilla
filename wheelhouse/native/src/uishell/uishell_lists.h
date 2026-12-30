@@ -34,6 +34,7 @@ struct UIShell_List
   String8List folders;
   U64 folders_modified;
   U64 you_gen;
+  U64 tables_gen;
   B32 stale;
 
   Arena *edit_arena;
@@ -41,6 +42,11 @@ struct UIShell_List
   U64 edit_count;
   String8Array edit_themes;
 };
+
+// Of the workspaces whose tables are listed and opened (uishell_workspace_store.c,
+// uishell_workspace_lifecycle.c).
+internal RD_PanelOwner uishell_store_owner(CFG_Node *owner);
+internal CFG_Node *uishell_new_workspace_in(CFG_Node *window, String8 name, String8 group, String8 project);
 
 // A setting row's live value, and what its button says and runs, which the app
 // supplies: none of it is saved.

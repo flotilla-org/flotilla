@@ -19,7 +19,7 @@ use flotilla_resources::account_access::{
     AccessName, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, ProvisionPlan, Selection, UsageLimitEntry,
 };
 use flotilla_schema::{
-    Address, Edge, EdgeError, KindRegistry, Records, RecordsFull, RecordsOf, Ref, RegistryError, Stored, Text, Timestamp,
+    Address, Described, Edge, EdgeError, KindRegistry, Records, RecordsFull, RecordsOf, Ref, RegistryError, Stored, Text, Timestamp,
 };
 use flotilla_state_machines::{
     edges, states, Admission, EdgeDef, Ended, Machine, MachineDef, RecordWrite, Resource, StoredWrite, WrongState,
@@ -207,6 +207,15 @@ pub struct AccountBinding;
 
 impl Machine for AccountBinding {
     const NAME: &'static str = "AccountBinding";
+    const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Account assignments",
+            holds: "Which account each crew member was given for a service it needs, and why that one.",
+        },
+        Described::Link { table: "credential_spec", fields: &[("credential", "resource.name")] },
+    ];
+    const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] =
+        &[("grants", &[Described::Link { table: "credential_grant", fields: &[("key", "resource.name")] }])];
     type Request = BindingSpec;
     type Spec = BindingSpec;
     type State = BindingState;
@@ -359,11 +368,20 @@ pub struct ProvisionSpec {
     pub delivered: Option<Delivered>,
 }
 
+impl ProvisionSpec {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Accounts in place", holds: "Each account put to use in an environment, and what it may do there." },
+        Described::Link { table: "environment", fields: &[("place", "resource.name")] },
+    ];
+}
+
 /// Registers the account kinds into `registry` under the codes the owner reviewed: AccountBinding
 /// `ab`, a machine, and AccountProvision `ap`, a plain kind.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<Resource<AccountBinding>>()?;
     registry.register::<ProvisionSpec>()?;
+    registry.describe_kind::<ProvisionSpec>(ProvisionSpec::DESCRIBED);
     Ok(())
 }
 

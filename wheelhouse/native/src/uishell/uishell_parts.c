@@ -1806,6 +1806,12 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
         }
       }
 
+      if(row->opens_apart) UI_FocusHot(UI_FocusKind_Off)
+      {
+        result.opens_apart = uishell_list_row_button(RD_IconKind_Window, str8_lit("open_apart"), str8_lit("Open in a New Workspace"));
+        ui_spacer(ui_em(1.f, 1.f));
+      }
+
       if(row->bindings.size != 0) UI_TagF("weak") RD_Font(RD_FontSlot_Main) UI_PermissionFlags(UI_PermissionFlag_Clicks)
         UI_PrefWidth(ui_children_sum(1)) UI_Column UI_Padding(ui_px(height*0.2f, 1.f)) UI_HeightFill
         UI_PrefWidth(ui_children_sum(1)) UI_Row UI_Padding(ui_em(1.f, 1.f))

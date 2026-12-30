@@ -1,5 +1,6 @@
 //! Carrier-neutral table reads. Sources lower conditions; paging and live reconciliation
 //! have one implementation shared by every carrier and both storage adapters.
+mod catalogue;
 mod decided;
 mod encode;
 pub(crate) mod filter;
@@ -817,6 +818,11 @@ pub(crate) enum TableSource {
     },
     Query(query::Source),
 }
+/// What [`TableSource::list`] lists: each kind with its tables, and each table's own entry.
+struct Listed {
+    kinds: Vec<Value>,
+    tables: Vec<Row>,
+}
 pub(crate) struct Description {
     pub shape: Arc<Shape>,
     pub schema: Value,
@@ -841,7 +847,12 @@ fn resource_tables(catalog: &Catalog) -> impl Iterator<Item = &'static flotilla_
 }
 
 impl TableSource {
+    /// Every table served, by kind and one by one.
     pub(crate) async fn list(catalog: &Catalog) -> Result<Value, Failure> {
+        let Listed { kinds, tables } = Self::listed(catalog).await?;
+        Ok(json!({"kinds":kinds,"tables":tables}))
+    }
+    async fn listed(catalog: &Catalog) -> Result<Listed, Failure> {
         let mut kinds: Vec<_> =
             resource_tables(catalog).map(|kind| json!({"kind":kind.kind,"root":kind.plural,"tables":[kind.plural]})).collect();
         kinds.extend(catalog.derived.iter().map(|derived| {
@@ -865,6 +876,7 @@ impl TableSource {
         if let Some(service) = &catalog.service {
             kinds.extend(decided::list(service).await?);
         }
+        kinds.push(json!({"kind":catalogue::description().kind,"root":catalogue::TABLES,"tables":[catalogue::TABLES]}));
         // One entry per kind: a kind read both as its resource table and as its engine tables
         // lists them all, rooted at the resource table its subject registration names.
         let mut merged: Vec<Value> = Vec::with_capacity(kinds.len());
@@ -894,9 +906,14 @@ impl TableSource {
                 kind["subjects"] = json!(subjects);
             }
         }
-        Ok(json!({"kinds":kinds}))
+        let tables = catalogue::entries(catalog, &kinds).await?;
+        Ok(Listed { kinds, tables })
     }
     pub(crate) fn open(name: String, catalog: &Catalog) -> Result<Self, Failure> {
+        if name == catalogue::TABLES {
+            let table = Arc::new(catalogue::Tables::new(catalog.clone()));
+            return Ok(Self::Memory { table, name, incarnation: catalog.incarnation.clone() });
+        }
         let subject = catalog.subjects.of_table(&name);
         if let Some(kind) = resource_tables(catalog).find(|kind| kind.plural == name) {
             let service = catalog.service.clone().expect("a served resource table's store");
@@ -1018,6 +1035,12 @@ impl TableSource {
                 if let Some(subject) = subject {
                     table.columns.push(address_column(ADDRESS, "Address"));
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
+                }
+                // A record nothing else names is called by its own name. A subject keeps to what its
+                // table says, since a surface takes the first caption given it by any table.
+                let captioned = table.described.iter().any(|mark| matches!(mark, Described::Role { role: "caption", .. }));
+                if *name == set.tables[0].name && table.subject.is_none() && !captioned {
+                    table.described.push(Described::Role { column: "resource.name", role: "caption" });
                 }
                 mark_scalar_columns(&mut table);
                 let plan = decided::plan(service, &table, *subject)?;

@@ -4,7 +4,8 @@
 use super::*;
 use crate::tables::{handle, WheelhouseTable};
 use std::ffi::c_void;
-use wheelhouse_tables::{Answer, Link, Metrics, Standing, StateRead, Subject, Ticket};
+use wheelhouse_core::lists::Item;
+use wheelhouse_tables::{Answer, Link, Metrics, Offer, Standing, StateRead, Subject, Ticket};
 use wheelhouse_tables_http::{route, ServedProvider, ServedTable};
 
 /// Nothing stands in the way; the tables may still be coming.
@@ -200,9 +201,76 @@ pub unsafe extern "C" fn wheelhouse_table_link_is_subscribed(link: Text) -> u32 
     unsafe { link.borrow() }.is_ok_and(Link::names_subscribed) as u32
 }
 
+/// Which subscription a link that names no server names: its ID, empty for
+/// the first, borrowed from `link`.
+///
+/// # Safety
+/// `link` is valid text for the call, and for as long as the answer is read.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_link_source(link: Text) -> Text {
+    // SAFETY: the caller's contract.
+    Text::borrowed(unsafe { link.borrow() }.ok().and_then(Link::source).unwrap_or_default())
+}
+
+/// Adds the tables the provider's server lists to `list` as
+/// WHEELHOUSE_LIST_TABLE rows of `owner`: those linked to one of the `count`
+/// links `open` first (wheelhouse-tables' `Provider::offers`). `source` is
+/// what links name the provider by. Returns 0 until it has read its listing.
+///
+/// # Safety
+/// `provider` is NULL or a live handle, `list` a live one, and the texts are
+/// valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_offer(
+    provider: *const WheelhouseTablesProvider,
+    source: Text,
+    owner: u64,
+    open: *const Text,
+    count: usize,
+    list: *mut WheelhouseList,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Ok(source), Some(list), Ok(open)) =
+        (unsafe { (provider.as_ref(), source.borrow(), list.as_mut(), slice(open, count)) })
+    else {
+        return 0;
+    };
+    // SAFETY: the caller's contract.
+    let open: Vec<&str> = open.iter().filter_map(|link| unsafe { link.borrow() }.ok()).collect();
+    for Offer { link, title, about } in provider.provider.offers(source, &open) {
+        list.0.table(Item { owner, id: &link, label: &title, about: &about });
+    }
+    provider.provider.listing().is_some() as u32
+}
+
+/// Moves whenever what wheelhouse_tables_provider_offer adds may be other
+/// tables. 0 for NULL, and until the listing has come.
+///
+/// # Safety
+/// `provider` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_listings(provider: *const WheelhouseTablesProvider) -> u64 {
+    // SAFETY: the caller's contract.
+    unsafe { provider.as_ref() }.map_or(0, |p| p.provider.listings())
+}
+
+/// The title of the table `link` names, borrowed until the next poll: empty
+/// where its server gives none.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `link` is valid text for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_title(provider: *const WheelhouseTablesProvider, link: Text) -> Text {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Ok(link)) = (unsafe { (provider.as_ref(), link.borrow()) }) else {
+        return Text::borrowed("");
+    };
+    Text::borrowed(provider.provider.title(link).unwrap_or_default())
+}
+
 /// As wheelhouse_table_open, for a link that names no server: the table is
 /// read where the provider reads. NULL until its flotillad has said who is
-/// reading, which wakes the host, and for any other link.
+/// reading and what it lists, which wakes the host, and for any other link.
 ///
 /// # Safety
 /// `provider` is NULL or a live handle; `link` is valid text for the call.

@@ -50,6 +50,7 @@ read_only global UIShell_CmdInfo uishell_nil_cmd_info = {0};
 #define UISHELL_Q_FILE       {UIShell_QueryFlag_AllowFiles|UIShell_QueryFlag_Floating|UIShell_QueryFlag_Required, UIShell_RegSlot_FilePath, str8_lit_comp("query:files"), {0}}
 #define UISHELL_Q_FILE_OPT   {UIShell_QueryFlag_AllowFiles|UIShell_QueryFlag_Floating, UIShell_RegSlot_Null, {0}, {0}}
 #define UISHELL_Q_RECENT     {UIShell_QueryFlag_Floating|UIShell_QueryFlag_Required, UIShell_RegSlot_Cfg, str8_lit_comp("query:recent_projects"), {0}}
+#define UISHELL_Q_TABLE      {UIShell_QueryFlag_BigRows|UIShell_QueryFlag_Floating|UIShell_QueryFlag_Required, UIShell_RegSlot_String, str8_lit_comp("query:tables"), {0}}
 #define UISHELL_Q_STRING     {UIShell_QueryFlag_CodeInput|UIShell_QueryFlag_KeepOldInput|UIShell_QueryFlag_SelectOldInput|UIShell_QueryFlag_Required, UIShell_RegSlot_String, {0}, {0}}
 #define UISHELL_Q_CURSOR     {UIShell_QueryFlag_CodeInput|UIShell_QueryFlag_Required, UIShell_RegSlot_Cursor, {0}, {0}}
 #define UISHELL_Q_ADDR       {UIShell_QueryFlag_CodeInput|UIShell_QueryFlag_Required, UIShell_RegSlot_Vaddr, {0}, {0}}
@@ -112,7 +113,8 @@ read_only global UIShell_CmdInfo uishell_app_viewer_cmd_info_table[] =
   UISHELL_CMD_IN("view", "terminal_adopt", "Adopt Terminal", Machine, "Moves this live terminal into Wheelhouse without replacing its view.", "terminal,adopt,hosting", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD("terminal_fixture", "Terminal Fixture", Machine, "Opens a deterministic terminal glyph fixture tab.", "tab,terminal,glyph,fixture", UISHELL_CMD_FLAG_TAB, UISHELL_Q_NONE),
   UISHELL_CMD("scroll_region_fixture", "Scroll Region Fixture", Grid, "Opens a two-axis scroll region fixture.", "tab,scroll,fixture", UISHELL_CMD_FLAG_TAB, UISHELL_Q_NONE),
-  UISHELL_CMD("open_table", "Open Table", Grid, "Opens a table tab over one of the canned tables.", "tab,table,grid,binnacle", UISHELL_CMD_FLAG_TAB, UISHELL_Q_NONE),
+  UISHELL_CMD("open_table", "Open Table", Grid, "Shows one of the tables your fleet serves, in a tab here.", "tab,table,grid,rows,data", UISHELL_CMD_FLAG_TAB, UISHELL_Q_TABLE),
+  UISHELL_CMD("open_table_workspace", "Open Table in a New Workspace", Grid, "Shows one of the tables your fleet serves, in a workspace of its own.", "workspace,table,grid,rows,data", UISHELL_CMD_FLAG_UI, UISHELL_Q_TABLE),
   UISHELL_CMD("binary", "Binary", Grid, "Opens a Binary tab.", "tab,file,hex", UISHELL_CMD_FLAG_TAB, UISHELL_Q_NONE),
 };
 

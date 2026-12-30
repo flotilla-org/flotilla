@@ -75,20 +75,20 @@ fn a_scope_needs_a_namespace() {
 }
 
 #[test]
-fn headers_use_the_title_else_the_name() {
+fn headers_use_the_title_else_the_name_as_words() {
     let source = replay("crews.ndjson");
     let headers: Vec<&str> = source.columns().iter().map(|c| c.header()).collect();
     assert_eq!(
         headers,
         [
-            "Name", "Phase", "Started", "CPUs", "Load", "note", "Host", "Spec"
+            "Name", "Phase", "Started", "CPUs", "Load", "Note", "Host", "Spec"
         ]
     );
     let hosts = replay("rows-hosts.ndjson");
     let version = hosts.column_key("metadata.resourceVersion").unwrap();
     assert_eq!(
         hosts.column(version).unwrap().header(),
-        "metadata.resourceVersion"
+        "Metadata resource version"
     );
 }
 

@@ -35,7 +35,10 @@ fn listing(tc: &TestCase) -> Listing {
             }),
         })
         .collect();
-    Listing { kinds }
+    Listing {
+        kinds,
+        ..Listing::default()
+    }
 }
 
 #[hegel::test(test_cases = 300)]

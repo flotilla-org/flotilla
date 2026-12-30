@@ -226,7 +226,7 @@ pub(crate) fn field(name: &str, value: &str, out: &mut String) {
 }
 
 /// `text` as Markdown that reads as it is.
-fn escape(text: &str, out: &mut String) {
+pub(crate) fn escape(text: &str, out: &mut String) {
     for c in text.chars() {
         if c.is_ascii_punctuation() {
             out.push('\\');

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use binnacle_described::decoded;
+use binnacle_described::{decoded, heading};
 use binnacle_described_http::Endpoint;
 use wheelhouse_tables::Link;
 
@@ -34,9 +34,9 @@ impl ServedLink {
     }
 }
 
-/// What a tab over the table `name` names says: a described table's table
-/// name (`convoys`), not its link; a canned table's own name.
+/// What a tab over the table `name` names says: a described table's name as
+/// words (`Agent sessions`), not its link; a canned table's own name.
 pub fn title(name: &str) -> String {
     let served = || ServedLink::parse(name).map(|served| served.link.table);
-    Link::subscribed_table(name).or_else(served).unwrap_or_else(|| name.to_owned())
+    Link::subscribed_table(name).or_else(served).map(|table| heading(&table)).unwrap_or_else(|| name.to_owned())
 }

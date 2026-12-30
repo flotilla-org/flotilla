@@ -54,9 +54,13 @@ fn printed(source: &mut DescribedSource, table: &str, args: &[&str]) -> String {
     String::from_utf8(out).expect("utf-8")
 }
 
-/// The first cell of each line after the header.
+/// The convoy each line after the header names.
 fn names(text: &str) -> Vec<&str> {
-    text.lines().skip(1).map(|line| line.split(['\t', ' ']).next().unwrap_or_default()).collect()
+    text.lines().skip(1).filter_map(convoy).collect()
+}
+
+fn convoy(line: &str) -> Option<&str> {
+    line.split_whitespace().find(|cell| cell.starts_with("convoy-"))
 }
 
 /// A budget no test run reaches: each drain stops when its events run out, never on the clock.
@@ -68,11 +72,12 @@ const NEWEST_FIRST: [&str; 6] = ["convoy-5f6a#16", "convoy-4e5b#13", "convoy-3d4
 fn convoys_print_with_the_view_files_columns_and_sort() {
     let text = printed(&mut convoys("convoys"), "convoys", &["--format", "aligned"]);
     let header: Vec<&str> = text.lines().next().unwrap().split_whitespace().collect();
-    assert_eq!(header, ["Name", "Phase", "Namespace", "Created", "Project", "Title", "Role", "Message", "Host"], "{text}");
+    assert_eq!(header, ["Title", "Role", "Phase", "Name", "Namespace", "Created", "Project", "Message", "Host"], "{text}");
     assert_eq!(names(&text), NEWEST_FIRST, "{text}");
-    let failed = text.lines().find(|line| line.starts_with("convoy-3d4c")).unwrap();
-    assert_eq!(failed.split_whitespace().collect::<Vec<_>>()[1..3], ["Failed", "flotilla"], "{text}");
-    assert!(text.lines().find(|line| line.starts_with("convoy-5f6a")).unwrap().contains(" - "), "no phase yet: {text}");
+    let line = |name: &str| text.lines().find(|line| convoy(line).is_some_and(|n| n.starts_with(name))).unwrap();
+    let failed: Vec<&str> = line("convoy-3d4c").split_whitespace().collect();
+    assert_eq!(failed[..5], ["-", "roll-r912", "Failed", "convoy-3d4c#10", "flotilla"], "{text}");
+    assert!(line("convoy-5f6a").starts_with("-      -                   - "), "no title, role or phase yet: {text}");
     assert!(text.lines().all(|line| line == line.trim_end()), "no trailing spaces: {text}");
 
     let tsv = printed(&mut convoys("convoys"), "convoys", &["--format", "tsv"]);
@@ -131,6 +136,16 @@ fn a_table_with_no_view_file_prints_binnacles_default_view() {
     let mut served = NEWEST_FIRST;
     served.sort();
     assert_eq!(names(&text), served, "{text}");
+
+    // A script that reads a whole table finds its rows by their keys, whatever a reader is shown.
+    for format in ["tsv", "json", "jsonl"] {
+        let text = printed(&mut convoys("vessels"), "vessels", &["--format", format]);
+        assert!(["metadata.name", "metadata.namespace", "address"].iter().all(|key| text.contains(key)), "{format}: {text}");
+    }
+    let text = printed(&mut convoys("vessels"), "vessels", &["--format", "aligned"]);
+    let header: Vec<&str> = text.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(header[..3], ["Title", "Role", "Phase"], "{text}");
+    assert!(!header.contains(&"Name") && !header.contains(&"Address"), "{text}");
 }
 
 #[test]
@@ -143,7 +158,7 @@ fn the_listing_prints_each_table_with_its_kind_and_views() {
     assert_eq!(lines[0], "table\tkind\tviews");
     assert!(lines.contains(&"convoys\tConvoy\tdefault"), "{text}");
     assert!(lines.iter().any(|line| line.starts_with("vessels\tVessel\t")), "{text}");
-    let mut tables = names(&text);
+    let mut tables: Vec<&str> = text.lines().skip(1).filter_map(|line| line.split('\t').next()).collect();
     tables.dedup();
     assert_eq!(tables.len(), lines.len() - 1, "each table once");
     assert!(tables.windows(2).all(|pair| pair[0] < pair[1]), "by name: {tables:?}");
@@ -233,23 +248,20 @@ fn inline_enter_chooses_the_focused_row_and_q_leaves_choosing_nothing() {
 
 /// The convoys in the order the rows left behind show them.
 fn shown(screen: &str) -> Vec<&str> {
-    screen
-        .lines()
-        .filter_map(|line| line.trim_start_matches('"').split_whitespace().next())
-        .filter(|name| name.starts_with("convoy-"))
-        .collect()
+    screen.lines().filter_map(convoy).collect()
 }
 
 #[test]
 fn inline_sorts_by_the_focused_column() {
     let (_, _, screen) = inline(vec![key(KeyCode::Char('q'))]);
     assert_eq!(shown(&screen), NEWEST_FIRST, "the view file's sort: {screen}");
-    // Focus starts on Name: `s` sorts by it ascending, then descending.
-    let (_, _, screen) = inline(vec![key(KeyCode::Char('s')), key(KeyCode::Char('q'))]);
+    // Focus starts on the first column: from Name, `s` sorts by it ascending, then descending.
+    let on_name = |then: &[KeyCode]| [KeyCode::Right; 3].iter().chain(then).map(|code| key(*code)).collect::<Vec<_>>();
+    let (_, _, screen) = inline(on_name(&[KeyCode::Char('s'), KeyCode::Char('q')]));
     let mut ascending = NEWEST_FIRST;
     ascending.sort();
     assert_eq!(shown(&screen), ascending, "{screen}");
-    let (_, chosen, screen) = inline(vec![key(KeyCode::Char('s')), key(KeyCode::Char('s')), key(KeyCode::Enter)]);
+    let (_, chosen, screen) = inline(on_name(&[KeyCode::Char('s'), KeyCode::Char('s'), KeyCode::Enter]));
     ascending.reverse();
     assert_eq!(shown(&screen), ascending, "{screen}");
     assert_eq!(chosen, ["convoy-5f6a#16"], "focus stays on its row through the sort");

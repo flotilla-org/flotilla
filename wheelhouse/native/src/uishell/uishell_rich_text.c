@@ -3854,6 +3854,7 @@ enum
   UIShell_RtLink_Heading,
   UIShell_RtLink_External,
   UIShell_RtLink_File,
+  UIShell_RtLink_Table,
 };
 
 internal UIShell_RtLinkKind
@@ -3901,7 +3902,8 @@ uishell_rt_resolve_link(Arena *arena, UIShell_RichTextState *s, String8 target, 
     {
       if(str8_match(str8_prefix(target, external[i].size), external[i], StringMatchFlag_CaseInsensitive)) { return UIShell_RtLink_External; }
     }
-    return UIShell_RtLink_None;
+    // A table is only read, and only from the fleets this app follows.
+    return wheelhouse_table_link_is_subscribed((WheelhouseText){target.str, target.size}) ? UIShell_RtLink_Table : UIShell_RtLink_None;
   }
   // A path, percent-encoded as markdown links are, without its query or
   // fragment.
@@ -3937,6 +3939,7 @@ uishell_rt_follow_link(UIShell_RichTextState *s, String8 target)
       uishell_rt_error(&error);
     } break;
     case UIShell_RtLink_External: { wm_open_in_browser(resolved); } break;
+    case UIShell_RtLink_Table: { uishell_cmd("open_table", .string = push_str8_copy(rd_frame_arena(), resolved)); } break;
     // A new View, which resolves through the Handlers as any opened file;
     // a missing one opens nothing, and the bar says so.
     case UIShell_RtLink_File:

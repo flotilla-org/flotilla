@@ -3,7 +3,7 @@ source: crates/binnacle-described/tests/grid.rs
 expression: picture(&mut s)
 ---
 rows 6 (of Some(6)), columns 8, synced true, partial false, count None, mismatches 3
-Name | Phase | Started | CPUs | Load | note | Host | Spec
+Name | Phase | Started | CPUs | Load | Note | Host | Spec
 alpha | Running | 2026-10-29 10:00 | 4 | 0.5% |  | feta | {"image":"rust"}
 bravo | ∅ | ∅ | 2 | 1.25% | ∅ | feta | {}
 charlie | Stalled | soon | many | ∅ | check disk | brie | {}
