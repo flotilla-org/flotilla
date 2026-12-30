@@ -661,6 +661,9 @@ mod tests {
     // undelivered (no harness starts), and the retry links without moving anything.
     // #4088: a kept tree is linked again, so this vessel's agent holds the use, and a
     // cache that no longer holds the recorded entry is pushed into and linked again.
+    // #5897: a home whose record names the same selection as an earlier flotillad did,
+    // without the archive's form, is sent the archive again, though the cache still holds
+    // the entry that record names.
     #[tokio::test]
     async fn skills_are_pushed_by_digest_and_linked_and_a_legacy_directory_is_moved_aside_once() {
         let cache = tempfile::tempdir().expect("cache");
@@ -693,7 +696,14 @@ mod tests {
         run(tree.digest()).await.expect("delivered again");
         assert_eq!(agent.calls(), [push.clone(), link.clone()], "a cleared cache is pushed into again");
         run(format!("{}-reselected", tree.digest())).await.expect("redelivered");
-        assert_eq!(agent.calls(), [push, link], "a later delivery finds a link, not a directory");
+        assert_eq!(agent.calls(), [push.clone(), link.clone()], "a later delivery finds a link, not a directory");
+
+        // The identity of an empty selection before #5897.
+        let earlier = "68fbb3133f4a97865183d1b3c0bfbce3a93aaf5af0a405ef32947ae82888ba39";
+        run(earlier.to_string()).await.expect("as an earlier flotillad delivered it");
+        agent.calls();
+        run(tree.digest()).await.expect("delivered in the archive's present form");
+        assert_eq!(agent.calls(), [push, link], "the earlier entry is not kept");
     }
 
     // Behaviour (#3663): a refusal on positive evidence reaches the executor as permanent.

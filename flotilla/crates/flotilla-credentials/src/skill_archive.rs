@@ -7,6 +7,19 @@ use std::{collections::BTreeMap, io::Write, ops::Bound, path::Path};
 use flate2::{write::GzEncoder, Compression, GzBuilder};
 use sha2::{Digest, Sha256};
 
+/// Which form of archive [`SkillArchive::build`] makes. It is part of a tree's
+/// identity ([`crate::SkillTree::digest`]): a home records that identity and is not
+/// sent a tree it already names, so a change to how the same files are archived
+/// reaches homes that hold them only when this changes too. 2: readable by every
+/// user (#5897); before it, by the owner alone.
+pub(crate) const ARCHIVE_FORM: u32 = 2;
+
+/// Directories and executables, and other files. The agent keeps an archive's modes
+/// less their write bits, and owns what it unpacks: in a container it is root and the
+/// crew is not, so a crew reads its skills by the bits for others.
+const SEARCHABLE: u32 = 0o755;
+const READABLE: u32 = 0o644;
+
 /// One regular file of a tree, by its `/`-separated path within the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveFile {
@@ -24,7 +37,7 @@ pub struct SkillArchive {
 
 impl SkillArchive {
     /// Entries in component order, each file after its parent directories; only
-    /// directories and regular files, modes 0700 or 0600, owner 0, mtime 0 and no
+    /// directories and regular files, modes 0755 or 0644, owner 0, mtime 0 and no
     /// owner names, in a gzip stream with no name or time. The bytes, and so the
     /// digest, depend only on the paths, modes and contents, never on input order,
     /// for a given `flate2` build: another compressor version or backend may compress
@@ -60,13 +73,13 @@ impl SkillArchive {
                         return Err(format!("archive path {name:?} is both a file and a directory"));
                     }
                     header.set_entry_type(tar::EntryType::Regular);
-                    header.set_mode(if file.executable { 0o700 } else { 0o600 });
+                    header.set_mode(if file.executable { SEARCHABLE } else { READABLE });
                     header.set_size(file.contents.len() as u64);
                     tar.append_data(&mut header, Path::new(&name), file.contents.as_slice()).map_err(failed)?;
                 }
                 None => {
                     header.set_entry_type(tar::EntryType::Directory);
-                    header.set_mode(0o700);
+                    header.set_mode(SEARCHABLE);
                     header.set_size(0);
                     tar.append_data(&mut header, Path::new(&name), std::io::empty()).map_err(failed)?;
                 }
@@ -126,8 +139,12 @@ mod tests {
         let archive = SkillArchive::build(files.clone()).expect("archive");
         let entries = unpacked(&archive);
         for file in &files {
-            let mode = if file.executable { 0o700 } else { 0o600 };
+            let mode = if file.executable { 0o755 } else { 0o644 };
             assert!(entries.contains(&(file.path.clone(), mode, file.contents.clone())), "{} unpacks as built", file.path);
+        }
+        // #5897: every directory is one any user can enter.
+        for (path, mode, _) in entries.iter().filter(|(path, ..)| !files.iter().any(|file| file.path == *path)) {
+            assert_eq!(*mode, 0o755, "directory {path}");
         }
         let mut shuffled = files.clone();
         let rotation = tc.draw(gs::integers::<usize>().max_value(count - 1));
