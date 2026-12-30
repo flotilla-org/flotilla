@@ -28,7 +28,7 @@ use flotilla_resources::{
 use flotilla_store::{load_metrics::carry, off_frame};
 
 use super::children::To;
-use super::schedule::{Pass, SessionKey, StallSchedule, Waits, RETRY_AFTER};
+use super::schedule::{Charter, Pass, SessionKey, StallSchedule, Waits, RETRY_AFTER};
 use super::sources::freshest_change_request_refs;
 use super::supervision::Escalated;
 use super::wake::ReconcilerWake;
@@ -550,22 +550,37 @@ pub(super) fn is_active_change_request_probe(
 }
 
 /// One judging tick's request snapshot of the watched kinds.
-struct StallInputs {
+pub(super) struct StallInputs {
     projects: Arc<flotilla_resources::ReadResourceList<flotilla_resources::Project>>,
     available_convoys: flotilla_resources::held_convoys::SharedConvoys,
-    sessions: Arc<Vec<CrewSession>>,
+    /// The sessions of the convoys this pass judges and of those supervising them; no other
+    /// convoy's are read.
+    pub(super) sessions: Vec<CrewSession>,
     /// The vessels of the convoys this pass judges; no other convoy's are read.
     vessels: Vec<VesselRead>,
     observation_list: Arc<flotilla_resources::ReadResourceList<flotilla_resources::ChangeRequest>>,
     forges: Vec<flotilla_resources::ForgeSpec>,
     messages: Vec<flotilla_messaging::SeatMessage>,
+    cascade: flotilla_store::CascadeCatalog,
+    reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+    /// What a stall's ladder is routed by, read for the first stall the pass finds.
+    routes: tokio::sync::OnceCell<StallRoutes>,
+}
+
+struct StallRoutes {
     receivers: flotilla_messaging::MessageReceiverSnapshot,
     declarations: flotilla_store::CascadeDeclarations,
 }
 
 impl StallInputs {
-    fn routes(&self) -> super::supervision::SupervisionRoutes<'_> {
-        super::supervision::SupervisionRoutes { declarations: &self.declarations, receivers: &self.receivers }
+    async fn routes(&self, namespace: &str) -> Result<super::supervision::SupervisionRoutes<'_>, String> {
+        let read = || async {
+            let receivers = flotilla_messaging::MessageReceiverSnapshot::resolving(self.available_convoys.clone(), Arc::clone(&self.reads));
+            let declarations = flotilla_store::CascadeDeclarations::load(&self.cascade, namespace).await;
+            declarations.map(|declarations| StallRoutes { receivers, declarations }).map_err(|error| error.to_string())
+        };
+        let StallRoutes { receivers, declarations } = self.routes.get_or_try_init(read).await?;
+        Ok(super::supervision::SupervisionRoutes { declarations, receivers })
     }
 }
 
@@ -867,9 +882,9 @@ impl ReconcilerWake {
             schedule.namespace_waits(Waits { due: Some(now + RETRY_AFTER), ..Waits::default() });
             return Ok(());
         }
-        let inputs = off_frame(|| self.read_stall_inputs(namespace, convoys, &pass, schedule)).await?;
+        let rows = self.subscriptions.rows_of(namespace, &pass.judged).await;
+        let inputs = off_frame(|| self.read_stall_inputs(namespace, convoys, &pass, &rows, schedule)).await?;
         let available_convoys = &inputs.available_convoys;
-        let rows = self.subscriptions.rows().await;
         self.subscriptions.inner.supervisor_context.lock().await.retain(|(ns, name, _), _| ns != namespace || convoys.contains_key(name));
         let current =
             available_convoys.iter().filter(|convoy| convoy.here).map(|convoy| (convoy.name(), convoy)).collect::<HashMap<_, _>>();
@@ -1011,11 +1026,12 @@ impl ReconcilerWake {
 
     /// One pass's request snapshot of the watched kinds, after reconciling charter notifications
     /// against it when the pass is to.
-    async fn read_stall_inputs(
+    pub(super) async fn read_stall_inputs(
         &self,
         namespace: &str,
         convoys: &HashMap<String, Arc<ConvoyRead>>,
         pass: &Pass,
+        rows: &[LeafSubscriptionRow],
         schedule: &mut StallSchedule,
     ) -> Result<StallInputs, String> {
         let cell = self.views(namespace).await?;
@@ -1023,9 +1039,14 @@ impl ReconcilerWake {
         let mut snapshot = flotilla_store::ViewSnapshot::new(Some(self.subscriptions.inner.reads.home.clone()));
         let projects = views.projects.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         let available_convoys = self.subscriptions.listed_convoys()?;
-        let sessions = Arc::new(crew_sessions::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?);
+        let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
+        let supervisors = rows.iter().filter_map(|row| match &row.maker {
+            LeafMaker::Supervisor { convoy, .. } => Some(convoy),
+            _ => None,
+        });
+        let sessions = crew_sessions::listed_of(reads.as_ref(), pass.judged.iter().chain(supervisors).collect::<HashSet<_>>())?;
         let read = available_convoys.iter().map(AsRef::as_ref);
-        let vessels = vessel_reads::listed_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &pass.judged, read)?;
+        let vessels = vessel_reads::listed_of(reads.as_ref(), &pass.judged, read)?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
         let forges =
             views.forges.definitions().await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
@@ -1038,23 +1059,27 @@ impl ReconcilerWake {
             designations: snapshot.keyed::<flotilla_resources::FleetDesignation>(),
             crew_defaults: snapshot.listed::<flotilla_resources::CrewDefaults>(),
         };
-        let receivers =
-            flotilla_messaging::MessageReceiverSnapshot::from_shared_observations(available_convoys.clone(), Arc::clone(&sessions));
-        // Charter notifications follow the projects, the receivers and the designation.
-        if pass.charter {
+        // Charter notifications follow the projects, the crews and the designation.
+        let told = match &pass.charter {
+            Charter::Nobody => None,
+            Charter::Of(names) => Some(crew_sessions::listed_of(reads.as_ref(), names)?),
+            Charter::Everyone => Some(crew_sessions::listed(reads.as_ref())?),
+        };
+        if let Some(told) = told {
             let notices = self.subscriptions.message_primitives().charter_notices(namespace);
-            flotilla_messaging::reconcile_charter_notifications_with_receivers(
+            flotilla_messaging::reconcile_charter_notifications(
                 notices.as_ref(),
                 self.subscriptions.inner.charter_brief_renderer.as_ref(),
                 &cascade.sources(),
-                &receivers,
+                &available_convoys,
+                &told,
                 &projects,
             )
             .await
             .map_err(|error| error.to_string())?;
         }
-        let declarations = flotilla_store::CascadeDeclarations::load(&cascade, namespace).await.map_err(|error| error.to_string())?;
-        Ok(StallInputs { projects, available_convoys, sessions, vessels, observation_list, forges, messages, receivers, declarations })
+        let routes = tokio::sync::OnceCell::new();
+        Ok(StallInputs { projects, available_convoys, sessions, vessels, observation_list, forges, messages, cascade, reads, routes })
     }
 
     /// Judges one locally authored convoy and writes its stall status.
@@ -1089,8 +1114,8 @@ impl ReconcilerWake {
                 next.set(held.clone());
                 continue;
             }
-            let policy =
-                super::supervision::supervision_policy(tick.inputs.routes(), convoy, &projects.items, held.and_then(|held| held.seat()))?;
+            let routes = tick.inputs.routes(tick.namespace).await?;
+            let policy = super::supervision::supervision_policy(routes, convoy, &projects.items, held.and_then(|held| held.seat()))?;
             let condition = self.next_stall_condition(tick, convoy, &selected_sessions, &mut obligations, cause, held, &policy).await?;
             next.set(condition);
         }
@@ -2194,7 +2219,8 @@ impl ReconcilerWake {
         context: String,
     ) -> Result<(), String> {
         self.subscriptions.inner.supervisor_context.lock().await.remove(&context_key);
-        let ladder = Ladder { policy, receivers: &tick.inputs.receivers, convoys: &tick.inputs.available_convoys, now: tick.now };
+        let receivers = tick.inputs.routes(tick.namespace).await?.receivers;
+        let ladder = Ladder { policy, receivers, convoys: &tick.inputs.available_convoys, now: tick.now };
         let climbed = self.subscriptions.climb(tick.namespace, convoy, condition, prior, ladder, start).await?;
         if let Some(again) = climbed.again {
             tick.due(again);
