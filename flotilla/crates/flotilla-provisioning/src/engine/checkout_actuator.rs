@@ -389,26 +389,27 @@ fn supersedes(
 
 /// The checkouts of `repository`'s `branch` that have not ended, at every home.
 pub(super) fn on_branch(read: &impl EngineRead, repository: &str, branch: &str) -> Result<Vec<Identity>, Unread> {
-    live_of(read, repository, |held| held == branch)?.into_iter().map(|(checkout, state)| state.map(|_| checkout)).collect()
+    live_of(read, repository, |held| held == branch)?.into_iter().map(|held| held.state.map(|_| held.checkout)).collect()
+}
+
+/// A checkout that has not ended, or whose `state` does not read, so that it may not have.
+pub(super) struct Live {
+    pub(super) checkout: Identity,
+    state: Result<LifecycleLabel, Unread>,
 }
 
 /// The checkouts of `repository` that have not ended and whose branch `wanted` takes, at every home,
-/// each with its state, from the index of the live ones: no ended checkout is looked at. One of a
-/// state this build does not declare is in no such index: it is here with why its state does not
-/// read, as it may not have ended.
-pub(super) fn live_of(
-    read: &impl EngineRead,
-    repository: &str,
-    wanted: impl Fn(&str) -> bool,
-) -> Result<Vec<(Identity, Result<LifecycleLabel, Unread>)>, Unread> {
+/// from the index of the live ones: no ended checkout is looked at. One of a state this build does
+/// not declare is in no such index, and is added to them.
+pub(super) fn live_of(read: &impl EngineRead, repository: &str, wanted: impl Fn(&str) -> bool) -> Result<Vec<Live>, Unread> {
     let mut checkouts = Vec::new();
     for held in read.walk(CheckoutRequest::live())?.chain(read.undeclared()?) {
         let held = held?;
         if held.get(CheckoutRequest::REPOSITORY)? == repository && wanted(held.get(CheckoutRequest::BRANCH)?) {
-            checkouts.push((held.identity(), held.get(CheckoutRequest::STATE)));
+            checkouts.push(Live { checkout: held.identity(), state: held.get(CheckoutRequest::STATE) });
         }
     }
-    checkouts.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    checkouts.sort_unstable_by(|left, right| left.checkout.cmp(&right.checkout));
     Ok(checkouts)
 }
 

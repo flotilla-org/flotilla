@@ -494,7 +494,7 @@ impl CheckoutRecords for EngineCheckouts {
         self.reads
             .read(|read| {
                 let mut launches = CheckoutsFound { found: Vec::new(), unreadable: Vec::new() };
-                for (launch, _) in checkout_actuator::live_of(&read.in_place(), &key, wanted)? {
+                for checkout_actuator::Live { checkout: launch, .. } in checkout_actuator::live_of(&read.in_place(), &key, wanted)? {
                     if let Some(view) = keyed(read, &launch.name, &launch.home).transpose() {
                         self.add(read, &mut launches, view, Self::launch)?;
                     }
