@@ -22,7 +22,6 @@ use flotilla_resources::{engine_records::KindRecords as _, Clock, MessageRelatio
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite_testkit::steps::{count_steps, steps_of};
 use flotilla_state_machines::{machines::message::Deliver, Transport};
-use flotilla_store::kind_ports::KindListed as _;
 use flotilla_store::load_metrics::{measure, measure_now, ReadCounts};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt as _;
