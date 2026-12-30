@@ -9855,6 +9855,10 @@ rd_window_frame(void)
             }
           }
 
+          // With no window controls of ours, the last button would touch the
+          // window's rounded corner.
+          if(!draw_custom_title_bar_controls) { ui_spacer(ui_em(0.75f, 1.f)); }
+
           // rjf: close dropdown
           UI_Key close_ctx_menu_key = ui_key_from_stringf(ui_key_zero(), "###close_ctx_menu");
           UI_CtxMenu(close_ctx_menu_key) UI_TagF("implicit")
