@@ -382,6 +382,7 @@ fn stated_resources_are_observed_and_unstated_ones_stay_absent(tc: hegel::TestCa
         cpu_shares: tc.draw(gs::optional(gs::integers::<u64>())),
         out_of_memory: tc.draw(gs::optional(gs::booleans())),
         exit_code: tc.draw(gs::optional(gs::integers::<i64>())),
+        oomd_kill: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (observed, unreported) = runtime.block_on(async {
@@ -407,6 +408,28 @@ fn stated_resources_are_observed_and_unstated_ones_stay_absent(tc: hegel::TestCa
     assert_eq!(observed.memory_observed_at.is_some(), stated.memory_bytes.is_some());
     assert_eq!(observed.configured_limits.and_then(|limits| limits.cpu_shares), stated.cpu_shares.map(|shares| shares as usize));
     assert_eq!((observed.out_of_memory, observed.exit_code, observed.termination), (stated.out_of_memory, stated.exit_code, None));
+}
+
+// #5669: a vessel systemd-oomd killed ended for that, with the journal's words and the time its
+// engine states, whatever the engine itself makes of the exit.
+#[tokio::test]
+async fn a_kill_by_systemd_oomd_is_how_the_vessel_ended() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let handle = provider.provision(EnvironmentId::new("killed"), &prepared, Default::default()).await.unwrap();
+    let mut backing = fixture.api.inspect("memory", handle.backing_id()).await.unwrap();
+    let said = "Killed /crews.slice/docker-c0.scope due to memory pressure for /crews.slice being 60.51% > 50.00%";
+    backing.state = wire::Observation::Stopped { cause: None };
+    backing.timestamp = Some("2026-12-22T10:00:00Z".into());
+    backing.resources = Some(wire::Resources { exit_code: Some(137), oomd_kill: Some(said.into()), ..Default::default() });
+    fixture.api.environments.lock().unwrap().insert(backing.id.clone(), backing);
+    let observed = handle.observe().await;
+    assert_eq!(observed.state, ObservationState::Stopped { cause: None });
+    let runtime = observed.runtime.expect("a runtime observation");
+    assert_eq!(runtime.ending().as_deref(), Some("killed: out of memory (systemd-oomd on its host); exit code 137; signal 9"));
+    let termination = runtime.termination.expect("its termination");
+    assert_eq!((termination.finished_at.as_str(), termination.evidence.as_deref()), ("2026-12-22T10:00:00Z", Some(said)));
 }
 
 // Every terminal provider cause maps to Gone; a lifetime cap must never look

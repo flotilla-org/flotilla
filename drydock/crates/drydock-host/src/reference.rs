@@ -277,6 +277,7 @@ impl Provider for Reference {
             events: self.settings.feed.then_some(self),
             streams: (!self.settings.carries.is_empty()).then_some(self),
             mounts: self.capabilities().attaches_running().then_some(self),
+            journal: None,
         }
     }
     fn capabilities(&self) -> Capabilities {

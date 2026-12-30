@@ -31,7 +31,7 @@ async fn host(dir: &Path) -> PathBuf {
     let socket = dir.join("host.sock");
     let mut registry = drydock_host::reference::registry();
     registry.extend(drydock_host::local::registry());
-    registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule));
+    registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule::default()));
     let host = drydock_host::Host::new(registry);
     let served = socket.clone();
     tokio::spawn(async move { host.serve_unix(served, std::future::pending()).await.unwrap() });

@@ -315,6 +315,10 @@ impl ProviderApi for Host {
         let provider = self.instance(p).await?;
         Ok(port(provider.operations().feed)?.open(&self.credentials).await?)
     }
+    async fn oomd_kill(&self, p: &str, ended: &EndedUnit) -> ApiResult<Option<String>> {
+        let provider = self.instance(p).await?;
+        Ok(port(provider.operations().journal)?.oomd_kill(ended, &self.credentials).await?)
+    }
     fn with_credential(&self, credential: Secret) -> Arc<dyn ProviderApi> {
         Arc::new(Self { credentials: Credentials::new(Some(credential)), ..self.clone() })
     }

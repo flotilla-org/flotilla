@@ -117,6 +117,8 @@ pub trait Machine: Send + Sync + 'static {
     fn states_capacity(&self) -> bool {
         false
     }
+    /// What the machine's journal says of `ended`, as [`journal::oomd_kill`](super::journal::oomd_kill) reads it.
+    async fn oomd_kill(&self, ended: &EndedUnit) -> Result<Option<String>>;
 }
 
 /// What a machine has for its vessels.
@@ -278,7 +280,7 @@ impl<M: Machine> Vessels<M> {
 impl<M: Machine> Provider for Vessels<M> {
     fn operations(&self) -> Operations<'_> {
         let quota = self.machine.states_capacity().then_some(self as &dyn QuotaOperation);
-        Operations { suspend_resume: Some(self), quota, streams: Some(self), ..Default::default() }
+        Operations { suspend_resume: Some(self), quota, streams: Some(self), journal: Some(self), ..Default::default() }
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities { carries: vec![CarriedKind::Unix], ..self.machine.capabilities() }
@@ -373,6 +375,13 @@ impl<M: Machine> Streams for Vessels<M> {
     async fn open(&self, endpoint: &Carried, _: &Credentials) -> Result<ByteStream> {
         let Carried::Unix(path) = endpoint;
         self.machine.open(Path::new(path)).await
+    }
+}
+
+#[async_trait]
+impl<M: Machine> Journal for Vessels<M> {
+    async fn oomd_kill(&self, ended: &EndedUnit, _: &Credentials) -> Result<Option<String>> {
+        self.machine.oomd_kill(ended).await
     }
 }
 

@@ -225,6 +225,35 @@ pub struct ReadProjections<'a> {
 }
 
 impl ReadProjections<'_> {
+    /// Each of `launches`, `convoy`'s own vessel launches, that was lost: why, as its environment
+    /// recorded it, and when its work's next launch was requested.
+    fn vessel_losses(
+        &self,
+        convoy: &ConvoyRead,
+        launches: &[flotilla_resources::vessel_records::VesselRecord],
+    ) -> Result<Vec<flotilla_protocol::ExplainedVesselLoss>, String> {
+        use flotilla_protocol::LifecycleReading;
+        let environments = self.lifecycles.environments()?;
+        let mut own = launches.iter().filter(|launch| launch.convoy_home == convoy.launch.home).collect::<Vec<_>>();
+        own.sort_by_key(|launch| (launch.requested_at, launch.launch_number()));
+        let mut losses = Vec::new();
+        for (at, launch) in own.iter().enumerate() {
+            let LifecycleReading::Lost { reason } = &launch.reading else { continue };
+            let recorded = environments.held(&launch.name)?.into_iter().find_map(|environment| match environment.reading {
+                LifecycleReading::Lost { reason } if environment.home == launch.home => reason,
+                _ => None,
+            });
+            losses.push(flotilla_protocol::ExplainedVesselLoss {
+                vessel: launch.work().to_owned(),
+                launch: launch.name.clone(),
+                lost_at: launch.since,
+                reason: recorded.or_else(|| reason.clone()),
+                relaunched_at: own[at + 1..].iter().find(|next| next.launch_of == launch.launch_of).map(|next| next.requested_at),
+            });
+        }
+        Ok(losses)
+    }
+
     /// Why each vessel `convoy` waits for holds back, by vessel: its work runs on one now, it has
     /// no live launch, and its placed host, as read here, would hold the lease. `launches` are the
     /// convoy's own.
@@ -1794,6 +1823,7 @@ impl ReadProjections<'_> {
                 })
                 .collect(),
             launches,
+            vessel_losses: self.vessel_losses(&convoy, &launch_vessels)?,
             messages,
             environment_observations: self.environment_observations(&convoy),
             skills: convoy

@@ -59,7 +59,7 @@ async fn configured(settings: serde_json::Value) -> Result<Arc<dyn Provider>, Pr
         credential: None,
         ..Default::default()
     };
-    LocalModule.configure("local", &configuration, Arc::new(NoHttp)).await
+    LocalModule::default().configure("local", &configuration, Arc::new(NoHttp)).await
 }
 fn credentials() -> Credentials {
     Credentials::default()
@@ -153,7 +153,7 @@ async fn capabilities_are_honest_about_having_no_isolation() {
     // Its machine is this one, so it opens streams to sockets here for its children.
     assert_eq!(c.carries, [CarriedKind::Unix]);
     let ports = Ports::from(p.operations());
-    assert_eq!(ports, Ports { suspend_resume: true, streams: true, ..Ports::default() });
+    assert_eq!(ports, Ports { suspend_resume: true, streams: true, journal: true, ..Ports::default() });
     assert_eq!(p.readiness(&credentials()), Readiness::Ready);
 }
 

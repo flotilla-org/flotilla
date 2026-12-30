@@ -1103,9 +1103,9 @@ impl ProviderApi for Daemon {
     }
     async fn inspect(&self, p: &str, id: &str) -> Result<Environment, Error> {
         if self.credential.is_some() {
-            return environment(self.runtime(p)?.inspect(p, id).await);
+            return Ok(self.killed(p, environment(self.runtime(p)?.inspect(p, id).await)?).await);
         }
-        environment(self.cache(p).await?.inspect(p, id).await)
+        Ok(self.killed(p, environment(self.cache(p).await?.inspect(p, id).await)?).await)
     }
     async fn destroy(&self, p: &str, id: &str) -> Result<(), Error> {
         environment(self.invalidating(p, self.runtime(p)?.destroy(p, id).await).await)?;

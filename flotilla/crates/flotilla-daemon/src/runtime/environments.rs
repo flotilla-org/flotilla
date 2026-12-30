@@ -450,8 +450,6 @@ async fn judge_cloud_environment(
     if let Some(runtime) = observed.as_ref().and_then(|observed| observed.runtime.as_ref()) {
         record_environment_observation(state, &id, runtime).await?;
     }
-    // How it ended, by what its provider last stated: the backing's own evidence goes with it.
-    let ending = || known_ending(state, &id);
     match handle.zip(observed.map(|observed| observed.state)) {
         // Suspended while its crew waits: a delivery resumes it.
         Some((handle, observed)) if is_suspended(state, handle.as_ref(), environment.power.as_ref(), &observed).await? => Ok(()),
@@ -463,14 +461,14 @@ async fn judge_cloud_environment(
                         Ok(_) => state.agent_answers(&id),
                         Err(reason) => {
                             state.agent_silent(&id, &reason);
-                            warn!(environment = %environment.name, %reason, "cloud sandbox agent does not answer; will retry");
+                            warn!(environment = %environment.name, %reason, "environment's agent does not answer; will retry");
                         }
                     }
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {
                         state.agent_silent(&id, &error);
-                        warn!(environment = %environment.name, %error, "cloud sandbox adoption failed; will retry");
+                        warn!(environment = %environment.name, %error, "environment adoption failed; will retry");
                         return Err(error);
                     }
                 }
@@ -483,41 +481,54 @@ async fn judge_cloud_environment(
                     flotilla_environment::environment::ProviderReadiness::Ready => handle.health_message(),
                 };
                 if !ready {
-                    warn!(environment = %environment.name, detail = message.as_deref().unwrap_or_default(), "cloud sandbox is unhealthy");
+                    warn!(environment = %environment.name, detail = message.as_deref().unwrap_or_default(), "environment is unhealthy");
                 }
                 Ok(())
             }
-            ObservationState::Gone { cause } => {
-                let message = format!("cloud sandbox gone: {}{}", stated(cause.as_ref()), ending());
-                mark_lost_environment(state, &id, &message).await
-            }
-            ObservationState::Stopped { cause } => {
-                let message = format!("cloud sandbox stopped and resume is unavailable: {}{}", stated(cause.as_ref()), ending());
-                mark_lost_environment(state, &id, &message).await
+            ended @ (ObservationState::Gone { .. } | ObservationState::Stopped { .. }) => {
+                mark_lost_environment(state, &id, &how_it_ended(state, &id, &ended)).await
             }
             ObservationState::Unknown { reason } => {
-                let message = format!("cloud sandbox observation unknown: {reason:?}");
-                warn!(environment = %environment.name, %message, "cloud sandbox liveness unknown; will retry");
+                let message = format!("environment {id} observation unknown: {reason:?}");
+                warn!(environment = %environment.name, %message, "environment liveness unknown; will retry");
                 Err(message)
             }
         },
-        None => {
-            mark_lost_environment(state, &id, &format!("cloud sandbox missing from authoritative provider inventory{}", ending())).await
-        }
+        None => mark_lost_environment(state, &id, &missing(state, &id)).await,
     }
 }
 
-/// A provider's `cause` for an ending, or that it stated none.
-fn stated(cause: Option<&impl std::fmt::Debug>) -> String {
-    cause.map_or_else(|| "its provider stated no cause".to_owned(), |cause| format!("{cause:?}"))
-}
-
-/// What this home has observed of how environment `env_id` ended, to follow a loss's reason; empty
-/// when nothing is known.
-fn known_ending(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> String {
+/// What this home last observed of environment `env_id`'s runtime: once its backing goes, all that
+/// is left of how it ended.
+fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flotilla_protocol::EnvironmentRuntimeObservation {
     let reads = state.daemon.lifecycle_reads();
     let held = reads.environments().ok().and_then(|environments| environments.observations().get(env_id.as_str()));
-    held.and_then(|held| held.ending()).map(|ending| format!("; {ending}")).unwrap_or_default()
+    held.unwrap_or_default()
+}
+
+/// How environment `env_id`, now `ended`, came to: its termination where one was observed, which
+/// names the cause, or else the cause its provider states and what is known beside it.
+fn how_it_ended(
+    state: &ControllerRuntimeState,
+    env_id: &EnvironmentId,
+    ended: &flotilla_environment::environment::ObservationState,
+) -> String {
+    use flotilla_environment::environment::ObservationState;
+    let (ended, cause) = match ended {
+        ObservationState::Gone { cause } => ("is gone", cause.as_ref().map(|cause| format!("{cause:?}"))),
+        ObservationState::Stopped { cause } => ("stopped", cause.as_ref().map(|cause| format!("{cause:?}"))),
+        ObservationState::Running | ObservationState::Unknown { .. } => ("stopped", None),
+    };
+    let observed = last_observed(state, env_id);
+    let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "its provider stated no cause".to_owned()));
+    let why = cause.into_iter().chain(observed.ending()).collect::<Vec<_>>().join("; ");
+    format!("environment {env_id} {ended}: {why}")
+}
+
+/// That environment `env_id`'s provider no longer holds it, with what is known of how it ended.
+fn missing(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> String {
+    let ending = last_observed(state, env_id).ending().map(|ending| format!("; {ending}")).unwrap_or_default();
+    format!("environment {env_id} is gone from its provider's inventory{ending}")
 }
 
 /// Records `observation` of environment `env_id` in this home's memory and, when it changed,
@@ -563,7 +574,7 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         }
     };
     let reason = match handle {
-        None => format!("environment {env_ref} is gone from its provider's inventory"),
+        None => missing(state, &id),
         Some(handle) => {
             let before = recorded_power(state, env_ref).await.ok()?;
             let observed = handle.observe().await;
@@ -575,13 +586,11 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
                     warn!(environment = %id, %error, "cannot record the environment's runtime observation");
                 }
             }
-            match (observed.runtime.as_ref().and_then(|runtime| runtime.termination.as_ref()), &observed.state) {
-                (Some(termination), _) => format!("environment {env_ref} {termination}"),
-                (None, stopped @ (ObservationState::Stopped { .. } | ObservationState::Gone { .. })) => {
-                    format!("environment {env_ref} is not running (observation: {stopped:?}){}", known_ending(state, &id))
-                }
-                (None, ObservationState::Running | ObservationState::Unknown { .. }) => return None,
+            let terminated = observed.runtime.as_ref().is_some_and(|runtime| runtime.termination.is_some());
+            if !terminated && matches!(observed.state, ObservationState::Running | ObservationState::Unknown { .. }) {
+                return None;
             }
+            how_it_ended(state, &id, &observed.state)
         }
     };
     if let Err(error) = mark_lost_environment(state, &id, &reason).await {

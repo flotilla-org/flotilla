@@ -278,6 +278,15 @@ impl ProviderApi for Runtime {
             })
             .await?)
     }
+    async fn oomd_kill(&self, p: &str, ended: &EndedUnit) -> ApiResult<Option<String>> {
+        let instance = self.instance(p).await?;
+        let ended = ended.clone();
+        Ok(instance
+            .call(Gate::Journal, self.credential.clone(), |p, c| async move {
+                operation_port(p.operations().journal)?.oomd_kill(&ended, &c).await
+            })
+            .await?)
+    }
     async fn push_access(&self, p: &str) -> ApiResult<PushAccess> {
         let instance = self.instance(p).await?;
         Ok(instance
