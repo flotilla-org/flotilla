@@ -593,11 +593,7 @@ impl VesselAgent for Arc<AgentRunner> {
         self.config_base().await
     }
     async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
-        match self.client().await?.stat(path).await {
-            Ok(entry) => Ok(Some(entry.kind)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(failed(format_args!("stat {}", path.display()))(error)),
-        }
+        Ok(self.entry(path).await?.map(|entry| entry.kind))
     }
     async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         // The agent applies exactly `mode`, keeps an existing directory's contents
