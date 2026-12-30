@@ -76,9 +76,7 @@ use super::{
     session_logs::{LogEnd, Shipments},
     state::ControllerRuntimeState,
     terminal::{submit, submit_and_confirm, EngineTurn, PendingTerminalDelivery, TerminalControllerRuntime},
-    typed_prompt::{
-        taken_up, taken_up_so_far, typings, unconfirmable, unfollowed, unrecorded, Standing, TypedPrompt, Typings, WAITING_TAKEN_UP_WITHIN,
-    },
+    typed_prompt::{taken_up, taken_up_so_far, typings, unconfirmable, unfollowed, unrecorded, Standing, TypedPrompt, Typings},
 };
 
 /// The wait before retrying a failed pass, or reopening a failed watch.
@@ -1302,12 +1300,10 @@ impl MessageDelivery {
                 shown.follow();
                 let waits = shown.busy() || self.ending(&turn.consumer.id).unwrap_or(true);
                 if turn.before && waits != turn.waiting {
-                    // Codex starts its next turn with what waited a moment after it ends one.
                     match waits {
                         true => self.held.hold_open(turn.names()),
-                        false => {
-                            self.held.hold(turn.names(), tokio::time::Instant::now() + WAITING_TAKEN_UP_WITHIN.to_std().expect("positive"))
-                        }
+                        // The turn is over without it: it is due.
+                        false => self.held.hold(turn.names(), tokio::time::Instant::now()),
                     }
                     turn.waiting = waits;
                 }

@@ -31,9 +31,6 @@ use super::state::ControllerRuntimeState;
 
 const READ_BYTES: usize = 1 << 20;
 
-/// How long after a turn ends its agent may yet begin the next with what waited behind it.
-pub(super) const WAITING_TAKEN_UP_WITHIN: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
-
 /// Where a typed prompt stands, as its launch's transcript says so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Standing {
@@ -299,7 +296,7 @@ pub(super) async fn typings(
 pub(super) struct SoFar {
     /// These, by their indexes, were taken up.
     pub(super) taken: BTreeSet<usize>,
-    /// A turn is under way, or has just ended: any of the rest may wait behind it.
+    /// A turn is under way: any of the rest may wait behind it.
     pub(super) busy: bool,
 }
 
@@ -317,9 +314,7 @@ pub(super) async fn taken_up_so_far(
     }
     let mut reading = Reading::default();
     transcript.catch_up(&mut reading, &mut |record| transcript.credit(&record, messages, &mut so_far.taken)).await?;
-    let now = state.daemon.clock().now();
-    let just_ended = reading.turn.and_then(|(_, at)| at).is_some_and(|at| (now - at).abs() < WAITING_TAKEN_UP_WITHIN);
-    so_far.busy = transcript.busy(&reading) || just_ended;
+    so_far.busy = transcript.busy(&reading);
     Ok(so_far)
 }
 
