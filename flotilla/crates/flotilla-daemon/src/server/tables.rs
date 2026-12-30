@@ -1112,7 +1112,7 @@ impl TableSource {
                     let read = service.with_reader(|store| store.log_read(&name, order, from.as_ref(), filter.as_ref(), limit));
                     let read = read.map_err(|error| error.to_string())?;
                     let sequence = read.positions.values().sum();
-                    Ok((Rows::Logged(read), sequence))
+                    Ok((Rows::Logged(Box::new(read)), sequence))
                 });
                 let (rows, sequence) = read.await??;
                 Reading { rows, sequence, incarnation: "durable".into() }

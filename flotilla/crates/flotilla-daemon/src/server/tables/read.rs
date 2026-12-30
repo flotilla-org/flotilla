@@ -26,7 +26,7 @@ pub(super) enum Rows {
     /// Resource documents, and the subject each is.
     Documents(Vec<Value>, Option<SubjectTable>),
     /// One page of a kind's log, in the order it is served.
-    Logged(TableRead),
+    Logged(Box<TableRead>),
     Unreadable(Vec<UnreadableRecord>),
 }
 
