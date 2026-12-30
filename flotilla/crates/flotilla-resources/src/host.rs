@@ -426,6 +426,12 @@ impl HostStatus {
             .is_some_and(|heartbeat_at| now.signed_duration_since(heartbeat_at) <= chrono::Duration::seconds(HEARTBEAT_READY_TTL_SECS))
     }
 
+    /// When the last heartbeat stops being fresh unless another comes; none without one.
+    pub fn heartbeat_stale_at(&self) -> Option<DateTime<Utc>> {
+        // Fresh through the TTL itself, so stale just past it.
+        Some(self.heartbeat_at? + chrono::Duration::seconds(HEARTBEAT_READY_TTL_SECS) + chrono::Duration::milliseconds(1))
+    }
+
     pub fn apply_heartbeat_readiness(&mut self, now: DateTime<Utc>) {
         self.ready = self.ready && !self.readiness_blocked() && self.heartbeat_is_fresh(now);
     }

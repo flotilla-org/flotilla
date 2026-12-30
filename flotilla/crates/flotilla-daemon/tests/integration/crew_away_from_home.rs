@@ -45,9 +45,19 @@ pub(crate) async fn away() -> Away {
 
 /// [`away`], both hosts shipping session logs to `store`.
 pub(crate) async fn away_shipping_to(store: Option<Arc<dyn object_store::ObjectStore>>) -> Away {
+    away_with("", store).await
+}
+
+/// [`away_shipping_to`], `here` set up with `settings` too.
+pub(crate) async fn away_with(settings: &str, store: Option<Arc<dyn object_store::ObjectStore>>) -> Away {
     let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).maybe_session_logs_in(store.clone()).start().await;
     tokio::time::advance(Duration::from_secs(1)).await;
-    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).maybe_session_logs_in(store).start().await;
+    let here = TestDaemon::builder()
+        .settings(&format!("host_name = \"here\"\n{settings}"))
+        .tender(true)
+        .maybe_session_logs_in(store)
+        .start()
+        .await;
     TestDaemon::trust(&here, &there).await;
     here.at_least(&there.written()).await;
     there.at_least(&here.written()).await;
