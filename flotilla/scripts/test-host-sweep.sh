@@ -7,7 +7,8 @@ trap 'rm -rf -- "${test_root:?}"' EXIT
 home=$test_root/home
 log=$home/.local/state/flotilla/host-sweep.log
 fail() { echo "$*" >&2; cat "$log" >&2 || true; exit 1; }
-sweep() { env -u XDG_STATE_HOME -u FLOTILLA_SWEEP_LOG HOME="$home" "$@" "${sweep:-$repo_root/scripts/host-sweep.sh}"; }
+sweep() { env -u XDG_STATE_HOME -u FLOTILLA_SWEEP_LOG -u FLOTILLA_BUILD_CACHE_RETENTION_DAYS \
+  -u FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS HOME="$home" "$@" "${sweep:-$repo_root/scripts/host-sweep.sh}"; }
 
 # cache DIR AGE: a build cache whose every file is old or new.
 cache() {
@@ -35,17 +36,26 @@ touch -t 200001010000 "$archive/convoy/expired"
 sweep FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS=99999 FLOTILLA_BUILD_CACHE_RETENTION_DAYS=99999
 [[ -d $archive/convoy/expired && -d $home/dev/idle/buck-out ]] || fail "a longer retention was ignored"
 if sweep FLOTILLA_BUILD_CACHE_RETENTION_DAYS=soon 2>/dev/null; then fail "a malformed retention was accepted"; fi
+if sweep FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS=soon 2>/dev/null; then fail "a malformed archive retention was accepted"; fi
 
 sweep
-for gone in "$home/dev/idle/buck-out" "$home/dev/cargo/target" "$repos/flotilla/buck-out" "$archive/convoy/expired"; do
+for gone in "$home/dev/idle/buck-out" "$home/dev/cargo/target" "$repos/flotilla/buck-out"; do
   [[ ! -e $gone ]] || fail "kept $gone"
 done
 for kept in "$home/dev/idle" "$home/dev/busy/buck-out/v2/log/build" "$repos/flotilla/convoy-1/main/buck-out" \
   "$test_root/elsewhere/convoy-2/buck-out" "$home/dev/untagged/target" "$home/dev/linked/buck-out" \
-  "$archive/convoy/recent" "$home/.local/share/flotilla/agent-homes/live"; do
+  "$archive/convoy/expired" "$archive/convoy/recent" "$home/.local/share/flotilla/agent-homes/live"; do
   [[ -e $kept ]] || fail "removed $kept"
 done
 grep -Fq "removed $home/dev/idle/buck-out: " "$log" || fail "the log does not name what was removed"
+grep -Fq "; session archives kept (" "$log" || fail "the log does not say the archives were kept"
+
+sweep FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS=
+[[ -d $archive/convoy/expired ]] || fail "an empty retention removed a session archive"
+sweep FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS=30
+[[ ! -e $archive/convoy/expired ]] || fail "kept a session archive past the retention set"
+[[ -d $archive/convoy/recent ]] || fail "removed a recent session archive"
+grep -Fq "; removing session archives older than 30 days" "$log" || fail "the log does not say archives were removed"
 
 mkdir "$home/.local/state/flotilla/host-sweep.lock"
 cache "$home/dev/idle/buck-out" old
