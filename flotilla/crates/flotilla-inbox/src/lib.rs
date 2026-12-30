@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use flotilla_schema::{reads::carry, Address, Timestamp};
 use flotilla_state_machines::{machines::message::*, Home, MemoryLog, Ref, Resource, Source, Transport, Version, WriteError};
 use futures::{stream, Stream};
+use rigging_alloc::held::{self, HeapBytes, Holds, Parts};
 use tokio::sync::Notify;
 
 mod resident;
@@ -355,7 +356,7 @@ impl GateInputs {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 struct InboxState {
     binding: InboxBinding,
     open: usize,
@@ -394,11 +395,32 @@ struct PendingRead {
     after: u64,
 }
 
+/// What the inbox holds in memory, for `flotilla memory`: exact, where the budgets' charges are
+/// bounds.
+struct Residents<L: InboxLog>(Arc<Mutex<State<L>>>);
+
+impl<L: InboxLog> Holds for Residents<L> {
+    fn held(&self, parts: &mut Parts) {
+        let state = self.0.lock().expect("inbox writer");
+        let State { resident, bindings, rebound, receipts, consumers, inboxes, sizes, lru, touched, .. } = &*state;
+        let of_messages = resident.heap_bytes() + receipts.heap_bytes() + sizes.heap_bytes() + lru.heap_bytes() + touched.heap_bytes();
+        parts.add("messages open in the inbox", of_messages, resident.len());
+        // A consumer's port says what it holds itself.
+        let of_consumers = held::nodes::<Receiver, Box<dyn ConsumerPort>>(consumers.len()) + held::contents(consumers.keys());
+        parts.add(
+            "inboxes and their order",
+            bindings.heap_bytes() + rebound.heap_bytes() + inboxes.heap_bytes() + of_consumers,
+            inboxes.len(),
+        );
+    }
+}
+
 /// Single home writer. The mutex covers the engine decision and its committed
 /// log write. Watchers sleep on a poke and pull deltas; they hold no writer lock.
 /// [Workload and choices](../../../docs/implementation-choices/inbox-contract.md) describe the bounds and expiry.
 pub struct EngineInbox<L: InboxLog> {
     state: Arc<Mutex<State<L>>>,
+    residents: Arc<Residents<L>>,
     reader: Arc<tokio::sync::Mutex<Box<dyn WatchReader>>>,
     changed: Arc<Notify>,
     worker: Arc<tokio::sync::Mutex<()>>,
@@ -412,6 +434,7 @@ impl<L: InboxLog> Clone for EngineInbox<L> {
     fn clone(&self) -> Self {
         Self {
             state: self.state.clone(),
+            residents: self.residents.clone(),
             reader: self.reader.clone(),
             changed: self.changed.clone(),
             worker: self.worker.clone(),
@@ -468,8 +491,12 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             tick: 0,
             observation_version: sequence,
         };
+        let state = Arc::new(Mutex::new(state));
+        let residents = Arc::new(Residents(Arc::clone(&state)));
+        held::register(&residents);
         let backend = Self {
-            state: Arc::new(Mutex::new(state)),
+            state,
+            residents,
             reader,
             changed: Arc::new(Notify::new()),
             worker: Arc::new(tokio::sync::Mutex::new(())),

@@ -5265,6 +5265,7 @@ dependencies = [
  "flotilla-schema",
  "hegeltest 0.49.2",
  "libc",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "smallvec",

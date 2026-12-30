@@ -49,24 +49,28 @@ impl Settings {
         };
         // A host names its fleet (#4980).
         daemon_config.fleet()?;
-        // Hardcoded directives are appended after RUST_LOG and take precedence,
-        // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
-        let filter_builder =
-            tracing_subscriber::EnvFilter::builder().with_default_directive(tracing_subscriber::filter::LevelFilter::DEBUG.into());
-        let filter = match daemon_config.logging.filter.as_deref() {
-            Some(directives) => filter_builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
-            None => filter_builder.from_env_lossy(),
-        };
-        // An operation's span is never logged; it is what its allocations are counted by.
-        let operations = format!("{}=info", flotilla_tracing::allocations::OPERATION_TARGET);
-        let filter = ["h2=info", "hyper=info", "reqwest=info", "rustls=info", operations.as_str()]
-            .into_iter()
-            .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive")));
+        let filter = log_filter(daemon_config.logging.filter.as_deref())?;
         let host_name =
             daemon_config.host_name.clone().map(flotilla_protocol::HostName::new).unwrap_or_else(flotilla_protocol::HostName::local);
         let trace_provider = trace_provider(daemon_config.tracing.as_ref(), host_name.as_str())?;
         Ok(Self { daemon_config, http_listen, filter, trace_provider })
     }
+}
+
+/// What is logged: `directives`, or `RUST_LOG`'s without them.
+pub(crate) fn log_filter(directives: Option<&str>) -> Result<tracing_subscriber::EnvFilter, String> {
+    // Hardcoded directives are appended after RUST_LOG and take precedence,
+    // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
+    let builder = tracing_subscriber::EnvFilter::builder().with_default_directive(tracing_subscriber::filter::LevelFilter::DEBUG.into());
+    let filter = match directives {
+        Some(directives) => builder.parse(directives).map_err(|error| format!("invalid daemon logging filter: {error}"))?,
+        None => builder.from_env_lossy(),
+    };
+    // An operation's span is never logged; it is what its allocations are counted by.
+    let operations = format!("{}=info", flotilla_tracing::allocations::OPERATION_TARGET);
+    Ok(["h2=info", "hyper=info", "reqwest=info", "rustls=info", operations.as_str()]
+        .into_iter()
+        .fold(filter, |f, d| f.add_directive(d.parse().expect("valid directive"))))
 }
 
 /// The rest of what a start refuses on in this host's configuration, read before the store is
@@ -245,7 +249,7 @@ fn stable_socket_discovery_path() -> PathBuf {
     home_policy.config_dir.into_path_buf().join(DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH)
 }
 
-fn init_daemon_tracing(subscriber: impl Subscriber + Send + Sync) -> Result<(), String> {
+pub(crate) fn init_daemon_tracing(subscriber: impl Subscriber + Send + Sync) -> Result<(), String> {
     subscriber.try_init().map_err(|error| format!("initialize daemon logging: {error}"))
 }
 

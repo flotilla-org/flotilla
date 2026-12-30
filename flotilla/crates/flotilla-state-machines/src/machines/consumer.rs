@@ -14,12 +14,13 @@
 //! the receipts about it whatever kind wrote them ([`Consumer`]).
 
 use flotilla_schema::{Stored, Text};
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{EdgeKind, Machine, Transport};
 
 /// What kind of consumer took a message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum ConsumerKind {
     /// An agent conversation (`AgentSession`).
     #[store(code = "as")]
@@ -37,7 +38,7 @@ pub enum ConsumerKind {
 /// the id as interned resource-name text (`rn`) and the host as interned
 /// home text (`hm`). Compared only for equality: the ordering exists so
 /// receivers can key maps and sets.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct Receiver {
     pub kind: ConsumerKind,
     #[store(intern = "rn")]

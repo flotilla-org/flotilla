@@ -17,6 +17,7 @@ use flotilla_schema::{
     read::{InPlace, StoredText, TextOf},
     AsCell, Cell, Column, Columns, DecodeError, Decoder, Element, EncodeError, Encoder, Intern, KeyColumn, Layout, Timestamp,
 };
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{Machine, Resource};
@@ -175,7 +176,7 @@ impl<K: Kind> Element for Ref<K> {
 
 /// A value's version at its home: it rises on every write. A record row's
 /// `version` is the owner's `Version.0`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct Version(pub u64);
 

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 /// A state column under `#[store(state)]`: column `<field>` holds the label's code and
 /// `<field>_since` the time the label was entered, then come the value's data columns and tables.
 /// The writer sets `since`; an edge (`Edge::transition`) moves it only when the label changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 pub struct State<E> {
     pub value: E,
     pub since: Timestamp,

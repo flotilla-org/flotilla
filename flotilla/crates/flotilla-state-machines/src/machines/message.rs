@@ -47,6 +47,7 @@ use std::{
 };
 
 use flotilla_schema::{Address, Cause, Cbor, CodeEnum, Event, EventError, Frozen, KindCode, KindSpec, Stored, Text, Timestamp};
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 pub use crate::machines::consumer::Receiver;
@@ -63,7 +64,7 @@ use crate::{
 };
 
 /// What would settle the message. `Nothing` settles on delivery.
-#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Stored, HeapBytes)]
 pub enum Expectation {
     #[store(code = "no")]
     Nothing,
@@ -75,7 +76,7 @@ pub enum Expectation {
 
 /// How the sender stands to the consumer: delivery filters and the turn's
 /// frame read it. It is not derived from the sender's role (#3424 ruling 7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum Relation {
     #[store(code = "su")]
     Supervisor,
@@ -92,7 +93,7 @@ pub enum Relation {
 /// What the message says: a frozen document, stored once by content hash in
 /// `objects` and kept until the message is expunged (#3424 rulings 4 and 5).
 /// Variants are named by short codes, so renaming one changes no stored body.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub enum MessageBody {
     /// Prose for the consumer to read.
     #[serde(rename = "tx")]
@@ -103,7 +104,7 @@ pub enum MessageBody {
 }
 
 /// The typed request bodies. Admission's convoy request is the first.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub enum RequestBody {
     /// A convoy request to the admission role (ADR 0064 "Admission and capacity"),
     /// boxed for its size: the stored body is the request itself.
@@ -130,7 +131,7 @@ pub enum RequestBody {
 /// so a reader of a replicated message tolerates a second subject rather than
 /// choosing one ([`MessageSpec::subject`] reads none then), and an empty
 /// revision decodes as written.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct MessageReference {
     pub address: Address,
     /// Opaque and non-empty: compared, never interpreted.
@@ -156,7 +157,7 @@ pub fn sent(message: &MessageRef) -> Ref<Sent> {
 /// messages by when they settled (answers since a time), for open messages by deadline (the expiry sweep's read), and by the
 /// message each replies to or supersedes, which also keeps an expunge's foreign-key checks off a
 /// table scan.
-#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Stored, HeapBytes)]
 #[store(
     kind = "Message",
     code = "ms",
@@ -264,7 +265,7 @@ pub struct Settle {
 /// Why a message dropped, with what the reason's gate reads. Stored as a data
 /// enum under the Dropped label; its references are addresses, each datum
 /// one interned column shared by name across the reasons.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum DropReason {
     /// No receipt was confirmed within policy; never proof that no turn happened.
     #[store(code = "un")]
@@ -307,6 +308,7 @@ states! {
     /// the receipt's time, shared the same way: set once by Deliver and kept
     /// beside the receiver when the message settles or drops, so a later
     /// state's `since` never stands in for it.
+    #[derive(HeapBytes)]
     pub enum MessageState => MessageLabel {
         Pending = "pe",
         Awaiting { #[store(flatten)] receiver: Receiver, delivered_at: Timestamp } = "aw",
@@ -467,7 +469,7 @@ impl Source<Receipts> for ReceiptLog {
 
 /// The consumers bound to an inbox: a set, since a shared inbox has several
 /// (#3424 ruling 3; ADR 0059 §3 as amended).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, HeapBytes)]
 pub enum InboxBinding {
     /// At least one consumer. A binding whose last consumer leaves is
     /// `Unbound` from then, never `Bound` with none.

@@ -20,6 +20,7 @@ use std::{
 };
 
 use flotilla_schema::{EdgeEvent, State, Timestamp};
+use rigging_alloc::held::HeapBytes;
 
 use crate::{
     Admission, DefError, Edge, EdgeEventOf, EdgeKind, EdgePayload, Fault, Handle, InputRead, Judged, Label, Log, LogError, Machine,
@@ -35,6 +36,16 @@ pub struct Resource<M: Machine> {
     pub(crate) spec: M::Spec,
     pub(crate) state: StoredState<M>,
     pub(crate) version: Version,
+}
+
+impl<M: Machine> HeapBytes for Resource<M>
+where
+    M::Spec: HeapBytes,
+    M::State: HeapBytes,
+{
+    fn heap_bytes(&self) -> usize {
+        self.name.heap_bytes() + self.spec.heap_bytes() + self.state.heap_bytes()
+    }
 }
 
 impl<M: Machine> Resource<M> {
