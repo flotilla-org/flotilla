@@ -12,7 +12,7 @@
 //! `f64`. An integer past 2^53 is exact, except from a statement that writes (`RETURNING`), which is
 //! refused with [`Error::Limit`] and can return `CAST(column AS TEXT)`.
 
-use std::{cell::Cell, collections::BTreeSet, ops::ControlFlow};
+use std::{cell::Cell, collections::BTreeSet, io, ops::ControlFlow};
 
 use js_sys::{Array, ArrayBuffer, Number, Promise, Reflect, Uint8Array};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ use wasm_bindgen_futures::JsFuture;
 use worker::State;
 
 use crate::{
-    Database, Error, Read, Row, Store, ToValue, Value, ValueRef, Write,
+    BytesAt, Database, Error, Read, Row, Store, ToValue, Value, ValueRef, Write,
     rewrite::{DIGEST_AT, DIGEST_LENGTH, STANDS_IN, cast_integers, exactly, needs_stand_in, stand_in, stands_in_for},
     store::{Columns, Each, Found, Owner, Transaction},
 };
@@ -384,6 +384,18 @@ impl Transaction for Open<'_> {
         self.run(sql, Vec::new())?;
         self.changed()
     }
+
+    fn bytes(&self, at: BytesAt<'_>) -> Result<Box<dyn io::Read + '_>, Error> {
+        Err(whole_only(at))
+    }
+
+    fn fill(&self, at: BytesAt<'_>, _from: &mut dyn io::Read) -> Result<(), Error> {
+        Err(whole_only(at))
+    }
+}
+
+fn whole_only(at: BytesAt<'_>) -> Error {
+    Error::Limit(format!("a Durable Object reads and writes a value whole: {}.{}", at.table, at.column))
 }
 
 struct Values(Vec<Value>);

@@ -95,6 +95,24 @@ fn a_reader_holds_checkpoints_back_only_while_it_reads() {
 }
 
 #[test]
+fn a_bulk_commit_is_checkpointed_beside_the_writer_and_a_hold_waits_for_it() {
+    let (_directory, path) = place();
+    let wal = WalPolicy { checkpoint_pages: 1, ..WalPolicy::default() };
+    let (store, _) = open(&path, SharedOptions { wal, ..SharedOptions::default() });
+    for n in 0..20 {
+        let before = store.checkpoints().reading().complete;
+        send(&store, n).recv().expect("answer").expect("written");
+        let _held = store.hold();
+        let after = store.checkpoints().reading();
+        assert!(after.complete == before + 1 && after.uncheckpointed == 0, "{after:?}");
+    }
+    store.close().expect("close");
+    let conn = rusqlite::Connection::open(&path).expect("the file");
+    let kept: i64 = conn.query_row("SELECT count(*) FROM number", [], |row| row.get(0)).expect("count");
+    assert_eq!(kept, 20);
+}
+
+#[test]
 fn a_store_is_inspected_while_it_is_written_and_nothing_is_made_where_there_is_none() {
     let (_directory, path) = place();
     assert!(Readers::inspect(&path, &NUMBERS, Options::default()).is_err());

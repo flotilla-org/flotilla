@@ -1,4 +1,4 @@
-use std::{any::type_name, ops::ControlFlow, ops::Deref};
+use std::{any::type_name, io, ops::ControlFlow, ops::Deref};
 
 use crate::{Error, FromValue, ToValue, ValueRef};
 
@@ -101,6 +101,16 @@ pub(crate) trait Transaction {
     fn execute(&self, sql: &str, params: &[&dyn ToValue]) -> Result<u64, Error>;
     fn rows(&self, sql: &str, params: &[&dyn ToValue], each: Each<'_>) -> Result<(), Error>;
     fn script(&self, sql: &str) -> Result<(), Error>;
+    fn bytes(&self, at: BytesAt<'_>) -> Result<Box<dyn io::Read + '_>, Error>;
+    fn fill(&self, at: BytesAt<'_>, from: &mut dyn io::Read) -> Result<(), Error>;
+}
+
+/// One row's bytes in one column, by the table's `rowid`.
+#[derive(Debug, Clone, Copy)]
+pub struct BytesAt<'a> {
+    pub table: &'a str,
+    pub column: &'a str,
+    pub row: i64,
 }
 
 /// Reads of one transaction. A statement's parameters are `?1`, `?2` and so on.
@@ -157,6 +167,12 @@ impl Read<'_> {
         }
     }
 
+    /// The bytes at `at`, read as they are asked for: for a value too large to hold. A Durable
+    /// Object lends none so.
+    pub fn bytes(&self, at: BytesAt<'_>) -> Result<impl io::Read, Error> {
+        self.0.bytes(at)
+    }
+
     /// The store's tables, by name.
     pub fn tables(&self) -> Result<Vec<String>, Error> {
         // `_cf_` is Cloudflare's own, and `sqlite_` SQLite's.
@@ -187,6 +203,13 @@ impl Write<'_> {
     /// One with `RETURNING` is a [`query`](Read::query).
     pub fn execute(&self, sql: &str, params: &[&dyn ToValue]) -> Result<u64, Error> {
         self.0.0.execute(sql, params)
+    }
+
+    /// Writes what `from` gives over the bytes at `at`, a piece at a time: for a value too large to
+    /// hold, put there as `zeroblob(length)`. `from` must give exactly that length. A Durable Object
+    /// takes none so.
+    pub fn fill(&self, at: BytesAt<'_>, from: &mut dyn io::Read) -> Result<(), Error> {
+        self.0.0.fill(at, from)
     }
 
     /// Runs any number of statements without parameters, such as those that make tables.

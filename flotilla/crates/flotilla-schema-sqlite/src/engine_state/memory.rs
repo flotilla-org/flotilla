@@ -16,13 +16,13 @@ use std::{
 };
 
 use flotilla_schema::{
-    engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
+    engine::{snapshot::PartSink, DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
     Cause, Cell, ChangeHeader, ChangeItem, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, RecordName as Named, Value,
 };
 use rigging_alloc::held::{grown, Claim, Figure, HeapBytes, Holds, Parts};
 
 use super::{
-    codec::{Codec, Held, RecordExtras},
+    codec::{part_refused, Codec, Held, RecordExtras},
     flat::{CodeColumns, Flat, Reason},
     names::Names,
     seek::first_from,
@@ -858,21 +858,56 @@ impl MemoryState {
         }
     }
 
-    /// `log`'s state as snapshot parts: see [`EngineState::snapshot`].
+    /// Takes from `unused` every document `log`'s state names.
+    pub(crate) fn keep_documents(&self, log: &str, unused: &mut BTreeSet<Hash>) {
+        let kinds = self.logs.get(log).into_iter().flat_map(|log| log.kinds.values());
+        let mut named = BTreeSet::new();
+        for placed in kinds.flat_map(|kind| kind.records.values()) {
+            placed.flat.documents(&mut named);
+            placed.extras.iter().for_each(|extras| extras.documents(&mut named));
+            while let Some(hash) = named.pop_first() {
+                unused.remove(&hash);
+            }
+        }
+    }
+
+    /// `log`'s state as snapshot parts in memory: see [`EngineState::snapshot`].
     pub(crate) fn parts(&self, log: &str) -> Result<Vec<SnapshotPart>, StateError> {
-        let Some(state) = self.logs.get(log) else { return Ok(Vec::new()) };
         let mut parts = Vec::new();
-        for (kind, kind_state) in &state.kinds {
-            if kind_state.records.is_empty() && kind_state.deleted.is_empty() {
+        self.write_parts(log, &mut parts)?;
+        Ok(parts)
+    }
+
+    /// Writes `log`'s state: see [`EngineState::write_snapshot`].
+    pub(crate) fn write_parts(&self, log: &str, to: &mut dyn PartSink) -> Result<(), StateError> {
+        let Some(state) = self.logs.get(log) else { return Ok(()) };
+        let mut unknown = state.unknown.iter().peekable();
+        let mut keep_unknown = |before: Option<&str>, to: &mut dyn PartSink| {
+            while let Some((kind, body)) = unknown.next_if(|(kind, _)| before.is_none_or(|before| kind.as_str() < before)) {
+                to.begin(kind).and_then(|()| to.write(body)).map_err(|error| part_refused(log, kind, error.into()))?;
+            }
+            Ok(())
+        };
+        for (kind, held) in &state.kinds {
+            if held.records.is_empty() && held.deleted.is_empty() {
                 continue;
             }
-            let records = kind_state.records.iter().map(|(name, placed)| placed.open(*kind, name));
-            let deleted = kind_state.deleted.iter().map(|(name, gone)| (&**name, gone.position));
-            parts.push(self.schema.codec.write(*kind, records, deleted)?);
+            keep_unknown(Some(kind.as_str()), to)?;
+            let open = |(name, placed): (&Arc<str>, &Arc<Placed>)| placed.open(*kind, name);
+            let undeclared = held.records.iter().filter(|(_, placed)| placed.extras.is_some()).map(|record| {
+                let Held { record, extras, .. } = open(record);
+                extras.retained(&record.rows)
+            });
+            let deleted = held.deleted.iter().map(|(name, gone)| (&**name, gone.position));
+            // As a start keeps it: packed.
+            let keep = |read: Held| {
+                let name = read.record.name.clone();
+                self.schema.pack(read).open(*kind, &name)
+            };
+            let written = self.schema.codec.write(*kind, undeclared, held.records.iter().map(open), deleted, keep, to);
+            written.map_err(|error| part_refused(log, kind.as_str(), error))?;
         }
-        parts.extend(state.unknown.iter().map(|(kind, body)| SnapshotPart { kind: kind.clone(), body: body.to_vec() }));
-        parts.sort_by(|left, right| left.kind.cmp(&right.kind));
-        Ok(parts)
+        keep_unknown(None, to)
     }
 
     /// Replaces `log`'s state with `parts`: see [`EngineState::restore`]. A record held before and
@@ -999,8 +1034,8 @@ impl EngineState for MemoryState {
         Ok(deleted.map(|(name, gone)| (name.to_string(), gone.position)).collect())
     }
 
-    fn snapshot(&mut self, log: &str) -> Result<Vec<SnapshotPart>, StateError> {
-        self.parts(log)
+    fn write_snapshot(&mut self, log: &str, to: &mut dyn PartSink) -> Result<(), StateError> {
+        self.write_parts(log, to)
     }
 
     fn restore(&mut self, log: &str, position: u64, parts: &[SnapshotPart], _documents: &dyn DocumentSource) -> Result<(), StateError> {

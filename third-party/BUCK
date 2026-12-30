@@ -25887,6 +25887,7 @@ third_party.rust_library(
     },
     features = [
         "backup",
+        "blob",
         "bundled",
         "functions",
         "hooks",

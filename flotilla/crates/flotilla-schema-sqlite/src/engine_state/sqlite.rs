@@ -12,14 +12,14 @@ use std::{
 };
 
 use flotilla_schema::{
-    engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
+    engine::{snapshot::PartSink, DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
     read::{EngineRead, HeldRecord, RowCells},
     ChangeHeader, CreatedAt, EqCells, Hash, Identity, KindCode, KindRegistry, ReadError, RecordName, Rows,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
-    codec::{row_documents, Codec, Extras, Held},
+    codec::{part_refused, row_documents, Codec, Extras, Held},
     flat::{CodeColumns, Flat},
 };
 use crate::{
@@ -390,23 +390,26 @@ impl EngineState for SqliteState {
         Ok(self.kind_state(log, kind)?.1.into_iter().collect())
     }
 
-    fn snapshot(&mut self, log: &str) -> Result<Vec<SnapshotPart>, StateError> {
+    fn write_snapshot(&mut self, log: &str, to: &mut dyn PartSink) -> Result<(), StateError> {
         let extras = {
             let read = self.store.read().map_err(storage)?;
             read_state(read.transaction(), log)?.map(|(_, extras)| extras).unwrap_or_default()
         };
-        let mut parts = Vec::new();
-        let kinds: Vec<KindCode> = self.codec.kinds().collect();
-        for kind in kinds {
+        let known: Vec<KindCode> = self.codec.kinds().collect();
+        let mut kinds: BTreeMap<&str, Option<KindCode>> = known.iter().map(|kind| (kind.as_str(), Some(*kind))).collect();
+        kinds.extend(extras.parts.keys().map(|kind| (kind.as_str(), None)));
+        for (code, kind) in kinds {
+            let Some(kind) = kind else {
+                to.begin(code).and_then(|()| to.write(&extras.parts[code].0)).map_err(storage)?;
+                continue;
+            };
             let (records, deleted) = self.kind_state(log, kind)?;
             if records.is_empty() && deleted.is_empty() {
                 continue;
             }
-            parts.push(self.codec.write(kind, records, deleted.iter().map(|(name, position)| (name.as_str(), *position)))?);
+            self.codec.write_held(kind, records, &deleted, to).map_err(|error| part_refused(log, kind.as_str(), error))?;
         }
-        parts.extend(extras.unknown_parts());
-        parts.sort_by(|left, right| left.kind.cmp(&right.kind));
-        Ok(parts)
+        Ok(())
     }
 
     fn restore(&mut self, log: &str, position: u64, parts: &[SnapshotPart], documents: &dyn DocumentSource) -> Result<(), StateError> {

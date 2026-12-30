@@ -3,10 +3,13 @@
 use std::{
     collections::BTreeMap,
     fmt,
+    fs::File,
+    io::{self, BufWriter, Read, Seek, Write},
     sync::{Arc, Weak},
 };
 
 use crate::{
+    engine::snapshot::{no_part, PartDigest, PartSink},
     event::{Cause, ChangeHeader, Event},
     time::Timestamp,
     value::{Hash, Identity, KindCode},
@@ -217,6 +220,60 @@ pub struct SnapshotPart {
     pub body: Vec<u8>,
 }
 
+/// A snapshot's parts on their way to a log, kept in a file and not in memory.
+pub struct SnapshotDraft {
+    file: BufWriter<File>,
+    ended: Vec<DraftPart>,
+    /// The part being written: its kind, its bytes so far and their digest.
+    open: Option<(String, u64, PartDigest)>,
+}
+
+/// A part of a [`SnapshotDraft`], where its body follows the one before it in the draft's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftPart {
+    pub kind: String,
+    pub bytes: u64,
+    pub digest: Hash,
+}
+
+impl SnapshotDraft {
+    /// A draft in `file`, which is empty and goes when it is closed.
+    pub fn new(file: File) -> SnapshotDraft {
+        SnapshotDraft { file: BufWriter::with_capacity(64 * 1024, file), ended: Vec::new(), open: None }
+    }
+
+    /// The file at its start, and the parts in it.
+    pub fn end(mut self) -> io::Result<(File, Vec<DraftPart>)> {
+        self.end_part();
+        self.file.flush()?;
+        let mut file = self.file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        file.rewind()?;
+        Ok((file, self.ended))
+    }
+
+    fn end_part(&mut self) {
+        self.ended.extend(self.open.take().map(|(kind, bytes, digest)| DraftPart { kind, bytes, digest: digest.end() }));
+    }
+}
+
+impl PartSink for SnapshotDraft {
+    fn begin(&mut self, kind: &str) -> io::Result<()> {
+        self.end_part();
+        self.open = Some((kind.to_owned(), 0, PartDigest::default()));
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let (_, written, digest) = self.open.as_mut().ok_or_else(no_part)?;
+        *written += bytes.len() as u64;
+        digest.add(bytes);
+        self.file.write_all(bytes)
+    }
+}
+
+/// Reads one part of a saved snapshot: its kind, and its body as it is asked for.
+pub type ReadPart<'r> = dyn FnMut(&str, &mut dyn Read) -> Result<(), String> + 'r;
+
 /// A snapshot as its log lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotInfo {
@@ -243,8 +300,6 @@ pub enum SnapshotRefusal {
     Missing { part: u32, parts: u32 },
     #[error("part {part} ({kind}) does not match its digest")]
     Damaged { part: u32, kind: String },
-    #[error("read back, it differs from what was saved: {0}")]
-    Differs(String),
     #[error("it cannot be read: {0}")]
     Unreadable(String),
 }
@@ -451,15 +506,32 @@ pub trait EntryLog: Send + Sync {
     /// The documents named by `hashes` that the log holds.
     fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, LogError>;
 
-    /// Saves a snapshot of `log`'s state as of `position`, its last entry applied, in `parts`.
-    /// Nothing older is dropped: see [`EntryLog::retain_snapshots`].
-    fn save_snapshot(&self, log: &str, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>) -> Result<SnapshotInfo, LogError>;
+    /// An empty draft for [`EntryLog::save_snapshot`], beside the log.
+    fn draft_snapshot(&self) -> Result<SnapshotDraft, LogError>;
+
+    /// Saves a snapshot of `log`'s state as of `position`, its last entry applied, all of it or
+    /// none. Nothing older is dropped: see [`EntryLog::retain_snapshots`].
+    fn save_snapshot(&self, log: &str, position: u64, saved_at: Timestamp, parts: SnapshotDraft) -> Result<SnapshotInfo, LogError>;
 
     /// `log`'s snapshots, newest first.
     fn snapshots(&self, log: &str) -> Result<Vec<SnapshotInfo>, LogError>;
 
-    /// The snapshot of `log` at `position`, refused when a part is missing or damaged.
-    fn load_snapshot(&self, log: &str, position: u64) -> Result<SavedSnapshot, LogError>;
+    /// Gives `each` every part of the snapshot of `log` at `position`, in order, holding none of
+    /// them whole. Refused when a part is missing, `each` refuses it, or it is damaged: that is known
+    /// only at its end, so what `each` read counts only once this returns.
+    fn read_snapshot(&self, log: &str, position: u64, each: &mut ReadPart<'_>) -> Result<SnapshotInfo, LogError>;
+
+    /// The snapshot of `log` at `position` whole, refused when a part is missing or damaged.
+    fn load_snapshot(&self, log: &str, position: u64) -> Result<SavedSnapshot, LogError> {
+        let mut parts = Vec::new();
+        let info = self.read_snapshot(log, position, &mut |kind, from| {
+            let mut body = Vec::new();
+            from.read_to_end(&mut body).map_err(|error| error.to_string())?;
+            parts.push(SnapshotPart { kind: kind.to_owned(), body });
+            Ok(())
+        })?;
+        Ok(SavedSnapshot { info, parts })
+    }
 
     /// Drops all but the newest `keep` snapshots of `log`.
     fn retain_snapshots(&self, log: &str, keep: usize) -> Result<(), LogError>;
@@ -532,14 +604,17 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, LogError> {
         (**self).documents(hashes)
     }
-    fn save_snapshot(&self, log: &str, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>) -> Result<SnapshotInfo, LogError> {
+    fn draft_snapshot(&self) -> Result<SnapshotDraft, LogError> {
+        (**self).draft_snapshot()
+    }
+    fn save_snapshot(&self, log: &str, position: u64, saved_at: Timestamp, parts: SnapshotDraft) -> Result<SnapshotInfo, LogError> {
         (**self).save_snapshot(log, position, saved_at, parts)
     }
     fn snapshots(&self, log: &str) -> Result<Vec<SnapshotInfo>, LogError> {
         (**self).snapshots(log)
     }
-    fn load_snapshot(&self, log: &str, position: u64) -> Result<SavedSnapshot, LogError> {
-        (**self).load_snapshot(log, position)
+    fn read_snapshot(&self, log: &str, position: u64, each: &mut ReadPart<'_>) -> Result<SnapshotInfo, LogError> {
+        (**self).read_snapshot(log, position, each)
     }
     fn retain_snapshots(&self, log: &str, keep: usize) -> Result<(), LogError> {
         (**self).retain_snapshots(log, keep)

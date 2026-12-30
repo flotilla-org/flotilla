@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flotilla_schema::{
-    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, History, Started, What},
+    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, History, LogError, Started, What},
     KindRegistry, Timestamp,
 };
 use flotilla_schema_sqlite::{MemoryState, SqliteLog, Store};
@@ -12,7 +12,7 @@ use flotilla_state_machines::machines::message::{MessageBody, MessageSpec};
 use hegel::{generators as gs, TestCase};
 
 use crate::{
-    engine_log::{batches, TempLog},
+    engine_log::{batches, draft_of, TempLog},
     engine_state::{
         apply_all, backends, changes_of, earlier_kinds, entries_of, held, later_kinds, later_log, sqlite_state, written, written_whole,
         HeldKind,
@@ -23,19 +23,13 @@ use crate::{
 pub(crate) type Engine = Durable<Arc<SqliteLog>, Box<dyn EngineState>>;
 
 pub(crate) fn open(log: Arc<SqliteLog>, state: Box<dyn EngineState>, snapshot_every: u64) -> (Engine, Vec<Started>) {
-    try_open(log, state, registry, snapshot_every).expect("open")
+    try_open(log, state, snapshot_every).expect("open")
 }
 
-/// [`open`], with a build that knows `kinds`, and its refusal returned.
-fn try_open(
-    log: Arc<SqliteLog>,
-    state: Box<dyn EngineState>,
-    kinds: fn() -> KindRegistry,
-    snapshot_every: u64,
-) -> Result<(Engine, Vec<Started>), DurableError> {
+/// [`open`], its refusal returned.
+fn try_open(log: Arc<SqliteLog>, state: Box<dyn EngineState>, snapshot_every: u64) -> Result<(Engine, Vec<Started>), DurableError> {
     let options = DurableOptions { snapshot_every, ..DurableOptions::default() };
-    let scratch: Box<dyn Fn() -> Box<dyn EngineState> + Send + Sync> = Box::new(move || Box::new(MemoryState::new(&kinds())));
-    Durable::open(log, state, options, scratch, Box::new(|| Timestamp(42)))
+    Durable::open(log, state, options, Box::new(|| Timestamp(42)))
 }
 
 /// The state applying every one of `entries` gives, as `held` reads it, and its snapshot.
@@ -127,6 +121,36 @@ fn a_start_falls_back_to_the_snapshot_before_a_damaged_one(tc: TestCase) {
     let (engine, started) = open(Arc::new(temp.open()), Box::new(MemoryState::new(&registry())), u64::MAX);
     assert_eq!((started[0].snapshot, started[0].refused.len()), (None, 2), "{started:?}");
     assert_eq!(held(&mut *engine.into_state(), LOCAL), expected);
+}
+
+// Behaviour: a snapshot whose stored bytes are not the ones it was drafted from is refused before
+// anything older goes: the snapshots before it, and every entry, are still there to start from.
+#[test]
+fn a_snapshot_stored_wrongly_leaves_the_ones_before_it() {
+    let mut source = store();
+    for n in 0..9 {
+        let mut write = source.write().expect("write");
+        write.insert(&format!("m{n}"), &message::sample(), &origin()).expect("insert");
+        write.commit().expect("commit");
+    }
+    let entries = entries_of(&mut source, LOCAL);
+    let temp = TempLog::new();
+    let taken = two_snapshots(&temp, &entries[..12]);
+    assert_eq!(taken.len(), 2);
+    let raw = temp.raw();
+    let spoil = "CREATE TRIGGER spoil AFTER INSERT ON snapshot_part BEGIN
+        UPDATE snapshot_part SET digest = zeroblob(32) WHERE rowid = new.rowid; END";
+    raw.execute_batch(spoil).expect("a store that spoils what it is given");
+    let (engine, _) = open(Arc::new(temp.open()), Box::new(MemoryState::new(&registry())), u64::MAX);
+    engine.commit(rest(&entries, 12)).expect("commit");
+    let refused = engine.snapshot(LOCAL);
+    assert!(matches!(&refused, Err(DurableError::Log(LogError::Snapshot { .. }))), "{refused:?}");
+    let kept: Vec<u64> = engine.log().snapshots(LOCAL).expect("snapshots").iter().map(|info| info.position).collect();
+    assert!(taken.iter().all(|position| kept.contains(position)), "{taken:?} are among {kept:?}");
+    drop(engine);
+    let (engine, started) = open(Arc::new(temp.open()), Box::new(MemoryState::new(&registry())), u64::MAX);
+    assert_eq!(started[0].snapshot, Some(taken[1]), "{started:?}");
+    assert_eq!(held(&mut *engine.into_state(), LOCAL), full_replay(&entries).0);
 }
 
 /// `entries` moved to log `name`.
@@ -290,7 +314,7 @@ fn seed(temp: &TempLog, log: &SqliteLog, entries: &[Entry]) -> u64 {
         }
     }
     let cut = entries.last().map_or(0, Entry::position);
-    log.save_snapshot(LOCAL, cut, Timestamp(1), full_replay(entries).1).expect("seed");
+    log.save_snapshot(LOCAL, cut, Timestamp(1), draft_of(log, &full_replay(entries).1)).expect("seed");
     cut
 }
 
@@ -453,7 +477,7 @@ fn a_log_that_cannot_be_replayed_from_its_beginning_refuses_to_start() {
     }
     drop(engine);
     temp.raw().execute(damage, [LOCAL]).expect("damage");
-    let refused = refused_log(try_open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), registry, u64::MAX));
+    let refused = refused_log(try_open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), u64::MAX));
     assert_eq!(refused.as_deref(), Some(LOCAL));
 
     // Held from its first entry, entries removed, every kept snapshot damaged.
@@ -469,7 +493,7 @@ fn a_log_that_cannot_be_replayed_from_its_beginning_refuses_to_start() {
     drop(engine);
     assert!(log.info(LOCAL).expect("info").expect("a log").floor > 0, "the sweep removed m1's entries");
     temp.raw().execute(damage, [LOCAL]).expect("damage");
-    let refused = refused_log(try_open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), registry, u64::MAX));
+    let refused = refused_log(try_open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), u64::MAX));
     assert_eq!(refused.as_deref(), Some(LOCAL));
 }
 
@@ -483,18 +507,18 @@ fn a_build_meeting_an_unknown_kind_takes_no_snapshot_of_that_log() {
     for (backend, state) in backends(&earlier_kinds) {
         let temp = TempLog::new();
         let log = Arc::new(temp.open());
-        let (engine, _) = try_open(Arc::clone(&log), state, earlier_kinds, 1).expect("open");
+        let (engine, _) = try_open(Arc::clone(&log), state, 1).expect("open");
         engine.commit(rest(&entries, 0)).expect("commit");
         assert_eq!(engine.snapshots_due(), Vec::<String>::new(), "{backend}");
         assert_eq!(engine.snapshot(LOCAL).expect("snapshot"), None, "{backend}");
         drop(engine);
         let state = backends(&earlier_kinds).remove(if backend == "memory" { 0 } else { 1 }).1;
-        let (engine, started) = try_open(Arc::clone(&log), state, earlier_kinds, 1).expect("open");
+        let (engine, started) = try_open(Arc::clone(&log), state, 1).expect("open");
         assert_eq!(started[0].unknown.iter().map(String::as_str).collect::<Vec<_>>(), ["k2"], "{backend}: {started:?}");
         assert_eq!(engine.snapshot(LOCAL).expect("snapshot"), None, "{backend}: restarted");
         drop(engine);
         assert!(log.snapshots(LOCAL).expect("snapshots").is_empty(), "{backend}");
-        let (engine, started) = try_open(Arc::clone(&log), Box::new(MemoryState::new(&later_kinds())), later_kinds, 1).expect("open");
+        let (engine, started) = try_open(Arc::clone(&log), Box::new(MemoryState::new(&later_kinds())), 1).expect("open");
         assert!(started[0].unknown.is_empty(), "{backend}: {started:?}");
         assert_eq!(engine.snapshots_due(), vec![LOCAL.to_owned()], "{backend}");
         assert!(engine.snapshot(LOCAL).expect("snapshot").is_some(), "{backend}: a build that knows the kind");
