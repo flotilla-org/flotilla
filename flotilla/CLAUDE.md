@@ -198,7 +198,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-replay-testkit` | GitHub replay channel over `rigging-replay-testkit` scheduling, masks and test helpers |
 | `flotilla-commands` | Resource-oriented command preparation and execution |
 | `flotilla-transport` | Framed message sessions over Unix sockets or in-memory channels for daemon client connections |
-| `flotillad` | The daemon's binary, and `flotillad validate`: a candidate's check of a host's stored records and of authored documents before a roll; and `flotillad store show` and `store log`, which print a host's stored records and their history without a daemon, and `store rehearse-move`, the first start's move of an earlier store over a copy (#5081) |
+| `flotillad` | The daemon's binary, and `flotillad validate`: a candidate's check of a host's stored records and of authored documents before a roll; and `flotillad store show` and `store log`, which print a host's stored records and their history without a daemon, and `store rehearse-move`, the first start's move of an earlier store over a copy (#5081); and `flotillad --load-only`, a daemon over a copy of a state directory that serves reads and starts, reaches and writes nothing |
 | `flotilla` (root) | The CLI's `src/main.rs` entry point: client code only, with no daemon, core, engine, store or SQLite crate in its normal and build dependencies |
 
 ### Key Modules

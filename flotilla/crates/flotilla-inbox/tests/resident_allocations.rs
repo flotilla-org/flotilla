@@ -9,6 +9,7 @@ use flotilla_inbox::{sqlite::StoreLog, InboxBackend, Rules};
 use flotilla_inbox_testkit::{consumer, inbox, spec, Evidence, SessionPort, Supervisors};
 use flotilla_state_machines::machines::message::{Message, MessageBody, MessageSpec};
 use futures::TryStreamExt;
+use rigging_alloc::held::HeapBytes;
 
 #[global_allocator]
 static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
@@ -195,6 +196,10 @@ fn calibrate() {
         let actual = (live() - base) as usize / N;
         eprintln!("calibrate resident body={body_len} received={received} allocated={actual} charge={}", charged / N);
         assert!(charged / N >= actual, "charge covers Home + metadata + LRU and distinct bodies");
+        // What `flotilla memory` says of the same. Its nodes are of a map filled in no order, and
+        // these, filled in order, are emptier: most of what a message without a body takes.
+        let said = (values.heap_bytes() + sizes.heap_bytes() + lru.heap_bytes() + receipts.heap_bytes()) / N;
+        assert!(said.abs_diff(actual) * 5 < actual, "body={body_len} received={received}: said {said}, allocated {actual}");
         black_box((&values, &sizes, &lru, &receipts));
         drop((values, sizes, lru, receipts));
     }

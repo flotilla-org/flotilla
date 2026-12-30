@@ -184,7 +184,8 @@ mod tests {
             (&["std::thread::spawn"], [4, 4000, 1, 30]),
             (&["flotilla_a::gone"], [7, 70, 0, 0]),
         ]);
-        let stack = |bytes, blocks, functions: &[&str]| Stack { bytes, blocks, functions: functions.iter().map(|f| f.to_string()).collect() };
+        let stack =
+            |bytes, blocks, functions: &[&str]| Stack { bytes, blocks, functions: functions.iter().map(|f| f.to_string()).collect() };
         let ours = ["flotilla_a::load", "flotillad::main"];
         let held = stacks(&profile, Which::Held);
         assert_eq!(held, [stack(150, 3, &ours), stack(30, 1, &[])]);

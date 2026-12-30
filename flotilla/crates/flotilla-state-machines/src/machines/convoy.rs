@@ -58,6 +58,7 @@ use flotilla_schema::{
     Address, Arg, Cell, ColumnOf, Described, Edge as StoredEdge, EdgeError, Freezable, Frozen, IndexQuery, KindSpec, Part, Position,
     Records, RecordsFull, RecordsOf, Rule, State, Stored, Text, Timestamp,
 };
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use super::agent_session::StartedBy;
@@ -72,7 +73,7 @@ use crate::{
 pub type ConvoyId = flotilla_schema::Ref<Resource<Convoy>>;
 
 /// A promise's key within one convoy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct PromiseId(pub u32);
 
 /// A vessel class as placement counts it: interned text in its own domain, as a
@@ -90,17 +91,17 @@ impl VesselClass {
 
 /// A convoy's priority; its vessels' placement requests carry it. Higher
 /// places first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct Priority(pub u32);
 
 /// A duty's key within one convoy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct DutyId(pub u32);
 
 /// A seat by name within its convoy: its role, and its discriminator, the
 /// fan-out key, which is empty when the role has one seat (#3574 decision 3).
 /// Its address names role and seat, never the vessel.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct SeatName {
     #[store(intern = "rl")]
     pub role: Text,
@@ -121,7 +122,7 @@ impl SeatName {
 /// `supervised_by` is resolved when the seat is created (a template override,
 /// then the parent seat, then the convoy's supervisor role) and changes only
 /// by an edge (#3587 seat-relations ruling). Authority checks read this field.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct Seat {
     #[store(intern = "rl")]
     pub role: Text,
@@ -145,7 +146,7 @@ impl Seat {
 
 /// Where a promise came from, recorded when it is created; retraction and
 /// verdict authority follow it (#3587 spec ruling 5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum PromiseSource {
     #[store(code = "tp")]
     Template,
@@ -216,7 +217,7 @@ pub struct Promise {
 
 /// How long a duty lasts. A lifetime duty holds `Deliver` until it is retired;
 /// a duty while some promises are open has no edges and ends with them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum DutyScope {
     #[store(code = "lt")]
     Lifetime,
@@ -231,7 +232,7 @@ pub enum DutyScope {
 /// time or keeping a heartbeat. The machine never reads them; a breach is a
 /// message to the supervisor. An inline document, so terms gain shapes
 /// without a schema change.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct Terms {
     /// Answer each message within this many microseconds.
     pub reply_within: Option<u64>,
@@ -242,7 +243,7 @@ pub struct Terms {
 }
 
 /// A continuing commitment beside the promises: never kept (#3574 decision 9).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct Duty {
     #[store(flatten)]
     pub owner: SeatName,
@@ -256,14 +257,14 @@ pub struct Duty {
 /// ruling). Each kind composes the code-owned condition vocabulary into its
 /// durable, ready and kept rules; [`crate::kinds::Catalog::freeze`] builds it
 /// from the stock and charter definitions.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct PromiseKinds {
     pub kinds: BTreeMap<String, PromiseKind>,
 }
 
 /// One promise kind's three rules, each a list of condition templates whose
 /// variable is the submission.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct PromiseKind {
     pub durable: Vec<Template>,
     pub ready: Vec<Template>,
@@ -299,7 +300,7 @@ pub struct SubjectLink {
 }
 
 /// A branch the convoy works on in one of its repositories, fixed at admission.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 // The convoys holding a branch: admission's branch guard reads them by key.
 #[store(index(name = "by_branch", eq(repository, branch)))]
 pub struct HeldBranch {
@@ -313,7 +314,7 @@ pub struct HeldBranch {
 
 /// Where one of a convoy's features came from (#4783). A name both sources give is the
 /// dispatcher's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored, HeapBytes)]
 pub enum FeatureSource {
     /// One of the issue's labels at dispatch.
     #[store(code = "lb")]
@@ -341,7 +342,7 @@ pub enum AbandonCause {
 /// wants (#5633). The machine stores them and never reads them: `flotilla_resources` owns their
 /// encodings (`AdmissionDocument` and `StandingConfiguration`), and every writer and reader goes
 /// through those. Serde sees a byte string.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, HeapBytes)]
 pub struct AdmissionBytes(Vec<u8>);
 
 impl AdmissionBytes {
@@ -609,7 +610,7 @@ impl ConvoySpec {
 
 /// A promise as admission takes it: what is promised, where it came from and
 /// the seat that owns it. It starts Pending with no submissions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct AdmittedPromise {
     pub label: String,
     pub kind: String,
@@ -621,7 +622,7 @@ pub struct AdmittedPromise {
 /// The spec's `ConvoyRequest`: what a caller asks to admit. It is also the
 /// typed body of a convoy request message to admission; serde sees its maps
 /// as lists of pairs, since a frozen document's map keys are text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct ConvoyRequest {
     /// The name the convoy is a launch of; its log numbers the launch.
     pub launch_of: String,

@@ -7,6 +7,7 @@ use std::{
     marker::PhantomData,
 };
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -27,6 +28,12 @@ pub struct Ref<K> {
     pub home: Text,
     #[serde(skip)]
     kind: PhantomData<fn() -> K>,
+}
+
+impl<K> HeapBytes for Ref<K> {
+    fn heap_bytes(&self) -> usize {
+        self.name.heap_bytes() + self.home.heap_bytes()
+    }
 }
 
 impl<K> Ref<K> {

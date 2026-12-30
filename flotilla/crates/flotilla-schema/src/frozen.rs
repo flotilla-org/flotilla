@@ -2,6 +2,7 @@
 
 use std::{cmp::Ordering, fmt, hash, ops::Deref, sync::Arc};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{codec::DecodeError, value::Hash};
@@ -17,6 +18,12 @@ pub struct Frozen<T> {
     hash: Hash,
     value: Arc<T>,
     bytes: Arc<[u8]>,
+}
+
+impl<T: HeapBytes> HeapBytes for Frozen<T> {
+    fn heap_bytes(&self) -> usize {
+        self.value.heap_bytes() + self.bytes.heap_bytes()
+    }
 }
 
 /// A type usable as `Frozen<T>`'s content.

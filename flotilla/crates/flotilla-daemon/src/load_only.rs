@@ -69,7 +69,8 @@ pub async fn run(load: LoadOnly, ready: impl FnOnce(&Path, &str)) -> Result<(), 
     crate::cli::init_daemon_tracing(subscriber)?;
 
     let published = scratch.path().join("socket-path");
-    let server = DaemonServer::loading(&load.state_dir, NodeId::new(&home), config, refusing(), socket.clone(), published, load.timeout).await?;
+    let server =
+        DaemonServer::loading(&load.state_dir, NodeId::new(&home), config, refusing(), socket.clone(), published, load.timeout).await?;
     let followers = open_engine_reads(&server.daemon()).await?;
     let mut started = server.startup_ready();
     let serving = async {

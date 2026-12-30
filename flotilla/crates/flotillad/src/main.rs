@@ -32,6 +32,7 @@ mod unix {
     use flotilla_daemon::load_only::{self, LoadOnly};
     use flotilla_daemon::store_inspection::{rehearse_move, RecordName, StoreInspection};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
+    use rigging_alloc::held;
     use rigging_sqlite::file;
 
     use crate::validate::{self, ValidateArgs};
@@ -196,7 +197,9 @@ mod unix {
         if let Some(every) = cli.record_allocations {
             flotilla_tracing::pprof::start(every, chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
         }
-        daemon_runtime()?.block_on(async_main(cli))
+        // Its threads, timer and I/O driver; not its tasks.
+        let (runtime, _held) = held::made("async runtime", daemon_runtime);
+        runtime?.block_on(async_main(cli))
     }
 
     /// Reports a refusal as `flotilla` reports its errors, whole and over several lines: a roll's
