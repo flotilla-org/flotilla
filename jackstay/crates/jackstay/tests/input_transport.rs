@@ -116,6 +116,91 @@ fn maximum_text_survives_json_escaping_and_invalid_input_does_not_close_session(
     ));
 }
 
+fn motion(x: f64) -> Event {
+    Event::Motion(Position { revision: 1, x, y: 1.0 })
+}
+// The executor is behind when the owner leaves: nothing it was sent is cancelled,
+// and cleanup starts only after every outcome.
+#[test]
+fn finish_closes_after_every_sent_event_has_an_outcome() {
+    let target = Target::new(Config::default()).unwrap();
+    let (a, b) = pair();
+    let _server = Server::start(target.clone(), a).unwrap();
+    let client = Client::connect(b, Mode::Cooperative).unwrap();
+    client.send(Event::Text("typed".into())).unwrap();
+    for x in 1..=5 {
+        client.send(motion(f64::from(x))).unwrap();
+    }
+    client.send(Event::Text("last".into())).unwrap();
+    assert_eq!(client.unsettled(), 7);
+    client.finish();
+    assert_eq!(client.send(Event::Text("late".into())), Err(Error::Closed));
+    assert_eq!(client.reset(), Err(Error::Closed));
+    let work = wait(|| target.next());
+    assert_eq!(work.operation, Operation::Event(Event::Text("typed".into())));
+    // Superseded motions settle without completing.
+    wait(|| (client.unsettled() == 3).then_some(()));
+    target.complete(work.id, Outcome::Executed).unwrap();
+    let work = wait(|| target.next());
+    assert_eq!(work.operation, Operation::Event(motion(5.0)));
+    target.complete(work.id, Outcome::Unsupported).unwrap();
+    let work = wait(|| target.next());
+    assert_eq!(work.operation, Operation::Event(Event::Text("last".into())));
+    target.complete(work.id, Outcome::Executed).unwrap();
+    let work = wait(|| target.next());
+    assert!(matches!(work.operation, Operation::Cleanup { .. }));
+    assert_eq!(client.unsettled(), 0);
+    target.complete(work.id, Outcome::Executed).unwrap();
+    let closed = wait(|| client.poll().filter(|status| matches!(status, Status::Closed { .. })));
+    assert_eq!(
+        closed,
+        Status::Closed {
+            reason: Reason::Disconnect,
+            clean: true
+        }
+    );
+}
+// Input cancelled by a reset stays cancelled, and finishing does not wait for it.
+#[test]
+fn finish_does_not_wait_for_input_a_reset_cancelled() {
+    let target = Target::new(Config::default()).unwrap();
+    let (a, b) = pair();
+    let _server = Server::start(target.clone(), a).unwrap();
+    let client = Client::connect(b, Mode::Cooperative).unwrap();
+    client.send(Event::Text("running".into())).unwrap();
+    let running = wait(|| target.next());
+    client.send(Event::Text("cancelled".into())).unwrap();
+    client.reset().unwrap();
+    assert_eq!(client.unsettled(), 0);
+    target.complete(running.id, Outcome::Executed).unwrap();
+    let work = wait(|| target.next());
+    assert!(matches!(work.operation, Operation::Cleanup { .. }));
+    target.complete(work.id, Outcome::Executed).unwrap();
+    wait(|| client.poll().filter(|status| matches!(status, Status::Reset { .. })));
+    // The cancelled events' late results must not settle this one.
+    client.send(Event::Text("fresh".into())).unwrap();
+    assert_eq!(client.unsettled(), 1);
+    client.finish();
+    let work = wait(|| target.next());
+    assert_eq!(work.operation, Operation::Event(Event::Text("fresh".into())));
+    target.complete(work.id, Outcome::Executed).unwrap();
+    assert!(matches!(wait(|| target.next()).operation, Operation::Cleanup { .. }));
+}
+// A lost source leaves the count of what it never answered.
+#[test]
+fn events_a_lost_source_never_answered_stay_unsettled() {
+    let target = Target::new(Config::default()).unwrap();
+    let (a, b) = pair();
+    let server = Server::start(target.clone(), a).unwrap();
+    let client = Client::connect(b, Mode::Cooperative).unwrap();
+    client.send(Event::Text("lost".into())).unwrap();
+    let _held = wait(|| target.next());
+    client.finish();
+    drop(server);
+    assert!(matches!(wait(|| client.poll()), Status::Closed { clean: false, .. }));
+    assert_eq!(client.unsettled(), 1);
+}
+
 // Worker ticks must not expand a slow-polling presenter's consecutive motion
 // results into an overflowing client queue. Real local transport and heartbeats
 // span many ticks while the executor remains paused.
