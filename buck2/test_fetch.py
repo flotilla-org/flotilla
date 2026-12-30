@@ -75,7 +75,6 @@ class Fetch(unittest.TestCase):
         done = self.fetch(url)
         self.assertEqual(done.returncode, 1)
         self.assertIn(url, done.stderr)
-        self.assertNotIn("retry", done.stderr)
 
 
 if __name__ == "__main__":

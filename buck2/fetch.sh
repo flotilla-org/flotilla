@@ -2,6 +2,9 @@
 # Sourced by the scripts that download a pinned file with curl: fetch-tools.sh,
 # cache.sh and flotilla/ci/fleet-candidates/setup-linux-toolchain.sh.
 
+# macOS has shasum, and sha256sum only in its newer releases.
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
 # fetch_checked URL SHA256 FILE: download URL to FILE and check its digest.
 # Status 1, naming URL, when either fails.
 #
@@ -18,8 +21,7 @@ fetch_checked() {
     echo "fetch: cannot download $url" >&2
     return 1
   fi
-  # macOS has shasum, and sha256sum only in its newer releases.
-  if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum <"$file")"; else got="$(shasum -a 256 <"$file")"; fi
+  got="$(sha256 <"$file")"
   if [[ "${got%% *}" != "$digest" ]]; then
     echo "fetch: $url has SHA-256 ${got%% *}, not the pinned $digest" >&2
     return 1
