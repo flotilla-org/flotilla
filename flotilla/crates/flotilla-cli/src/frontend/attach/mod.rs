@@ -11,7 +11,7 @@ mod view;
 
 use std::{future::Future, io::Write, time::Duration};
 
-use color_eyre::{eyre::eyre, Result};
+use color_eyre::{eyre::eyre, Report, Result};
 use flotilla_protocol::{commands::AttachMode, output::OutputFormat, AttachBinding};
 use rigging_process::{EnvVars, ProcessEnvVars};
 use serde::Serialize;
@@ -59,7 +59,6 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
 pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow: bool, wait: bool) -> Result<()> {
     // What is piped to a session just created is for it, however long it takes to start.
     let unread_kept = if wait && !follow { Duration::MAX } else { UNREAD_KEPT };
-    let reach = while_input_is_open(unread_kept, answering(cli)).await?;
     let attach = Attach { reference: reference.to_owned(), mode, follow, wait };
     let mut waiting = None;
     let mut note = |note: Note<'_>| match note {
@@ -81,7 +80,11 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
         Note::Lost(why) => eprintln!("flotilla: {why}; reaching it again"),
     };
     // Boxed, so no other command's stack holds the viewer's state: Windows' main thread has 1 MiB.
-    match while_input_is_open(unread_kept, Box::pin(view(&attach, &reach, &[&Cleat::default()], &mut note))).await {
+    let viewing = Box::pin(async {
+        let reach = answering(cli).await?;
+        Ok::<_, Report>(view(&attach, &reach, &[&Cleat::default()], &mut note).await)
+    });
+    match while_input_is_open(unread_kept, viewing).await? {
         Ok(Ended::Exited(status)) => std::process::exit(status.unwrap_or(1)),
         Ok(Ended::Facet(why)) | Err(why) => {
             eprintln!("flotilla: {why}");

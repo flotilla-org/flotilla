@@ -23,8 +23,8 @@ use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::CrewMix;
 use flotilla_resources::{FulfilmentKind, FulfilmentRealisation};
 
-/// How long an attach told to end may take, a client that will not end included.
-const PROMPT: Duration = Duration::from_secs(6);
+/// How long an attach told to end may take, whatever its client does.
+const PROMPT: Duration = Duration::from_secs(4);
 /// How long anything else here may take, on a machine at work.
 const SOON: Duration = Duration::from_secs(60);
 
@@ -374,39 +374,32 @@ async fn an_attach_that_is_connected_ends_when_told_to_with_its_client() {
     .await;
 }
 
-// Behaviour: when its session ends, an attach has its client put the terminal back, and puts it back
-// itself where the client does not.
+// Behaviour: when its session ends, an attach puts back the terminal its client held.
 #[tokio::test(start_paused = true)]
 async fn an_attach_whose_session_ends_leaves_the_terminal_as_it_found_it() {
-    let tidy = format!(
-        "saved=$(stty -g)\ntrap 'stty $saved; touch \"$HOME/tidied\"; exit 0' TERM\nstty raw -echo\n{OPENED}\nwhile :; do sleep 0.05; done"
-    );
-    for (script, tidies) in [(tidy, true), (deaf(), false)] {
-        let crewed = Crewed::start().await;
-        let home = home(&script);
-        let socket = home.path().join("d.sock");
-        let _served = Served::at(socket.clone(), &crewed.daemon);
-        let mut attaching = Attaching::start(home.path(), &socket, &crewed.tender(), Input::Terminal, &[&crewed.convoy]);
-        let terminal = attaching.terminal.as_ref().expect("its terminal");
-        let found = terminal.modes();
-        let client = attaching.client().await;
-        assert!(crewed.daemon.lose_crew(&crewed.convoy, "coder"), "the crew runs");
-        // The daemon's time passes until the terminal's end is seen.
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = attaching.child.try_wait().expect("its status") {
-                break status;
-            }
-            assert!(started.elapsed() < SOON, "the attach ends with its session: {}", attaching.said());
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            pause().await;
-        };
-        assert!(status.code() == Some(1) && attaching.said().contains("ended: "), "{status:?}: {}", attaching.said());
-        assert!(!runs(client), "its client is left");
-        assert_eq!(home.path().join("tidied").exists(), tidies, "its client was asked to end");
-        let terminal = attaching.terminal.as_ref().expect("its terminal");
-        assert!(found == terminal.modes(), "the terminal's modes are not as found");
-    }
+    let crewed = Crewed::start().await;
+    let home = home(&deaf());
+    let socket = home.path().join("d.sock");
+    let _served = Served::at(socket.clone(), &crewed.daemon);
+    let mut attaching = Attaching::start(home.path(), &socket, &crewed.tender(), Input::Terminal, &[&crewed.convoy]);
+    let terminal = attaching.terminal.as_ref().expect("its terminal");
+    let found = terminal.modes();
+    let client = attaching.client().await;
+    assert!(crewed.daemon.lose_crew(&crewed.convoy, "coder"), "the crew runs");
+    // The daemon's time passes until the terminal's end is seen.
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = attaching.child.try_wait().expect("its status") {
+            break status;
+        }
+        assert!(started.elapsed() < SOON, "the attach ends with its session: {}", attaching.said());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        pause().await;
+    };
+    assert!(status.code() == Some(1) && attaching.said().contains("ended: "), "{status:?}: {}", attaching.said());
+    assert!(!runs(client), "its client is left");
+    let terminal = attaching.terminal.as_ref().expect("its terminal");
+    assert!(found == terminal.modes(), "the terminal's modes are not as found");
 }
 
 // Behaviour: what was piped in before the pipe closed still reaches the client.

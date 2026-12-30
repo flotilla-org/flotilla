@@ -2,14 +2,7 @@
 //! what it views ends, or when this process is told to end. However it ends, the terminal is left as
 //! it was found.
 
-use std::{
-    process::Stdio,
-    time::{Duration, Instant},
-};
-
-/// How long a client asked to end may take before it is killed. One that waits for its daemon, or
-/// for a terminal nobody reads, does not end when asked.
-const GRACE: Duration = Duration::from_secs(2);
+use std::process::Stdio;
 
 /// A running viewer client. Dropping it ends it, puts the terminal back, and then, if a signal told
 /// this process to end meanwhile, ends this process by that signal.
@@ -70,37 +63,45 @@ impl ChildSeat {
         }
     }
 
-    /// Ends it and waits for it to go: asked first, so that it puts back what it did to the terminal,
-    /// then killed. It blocks, as [`Drop`] needs it to, and this process has nothing else to do.
-    pub fn end(&mut self) {
+    /// Kills it, waits for it to go, and puts the terminal back, as it cannot.
+    pub async fn stop(&mut self) {
         #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            // SAFETY: the pid is our child's, which is not yet waited for.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-            self.gone_within(GRACE);
-        }
+        let killed = self.runs();
+        let _ = self.child.kill().await;
         #[cfg(unix)]
-        let killed = self.child.id().is_some();
-        let _ = self.child.start_kill();
-        self.gone_within(GRACE);
-        #[cfg(unix)]
+        self.put_back(killed);
+    }
+
+    #[cfg(unix)]
+    fn runs(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    #[cfg(unix)]
+    fn put_back(&mut self, killed: bool) {
         if let Some(found) = self.found.take() {
             found.put_back(killed);
         }
     }
-
-    /// Waits for it to go, at most `limit`.
-    fn gone_within(&mut self, limit: Duration) {
-        let asked = Instant::now();
-        while matches!(self.child.try_wait(), Ok(None)) && asked.elapsed() < limit {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
 }
 
+// Windows kills it as `child` is dropped.
+#[cfg(unix)]
 impl Drop for ChildSeat {
     fn drop(&mut self) {
-        self.end();
+        let killed = self.runs();
+        if let Some(pid) = self.child.id().filter(|_| killed) {
+            let _ = self.child.start_kill();
+            // SAFETY: the pid is our child's, not yet waited for, and is left so for `child` to reap.
+            unsafe {
+                let mut gone = std::mem::zeroed();
+                while libc::waitid(libc::P_PID, pid as libc::id_t, &mut gone, libc::WEXITED | libc::WNOWAIT) != 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {}
+            }
+            let _ = self.child.try_wait();
+        }
+        self.put_back(killed);
     }
 }
 
@@ -358,26 +359,8 @@ pub mod told {
 
     /// Waits until `input`'s other end closes; false when that cannot be told of it.
     fn hung_up(input: RawFd, unread_kept: Duration) -> bool {
-        // Linux wakes for a hang-up whenever it comes. Elsewhere asking for one may also wake for
-        // input, so it is looked for now and then.
-        #[cfg(target_os = "linux")]
-        let (events, wait, between) = (libc::POLLRDHUP, -1, Duration::ZERO);
-        #[cfg(not(target_os = "linux"))]
-        let (events, wait, between) = (libc::POLLHUP, 0, Duration::from_millis(250));
-        loop {
-            let mut polled = libc::pollfd { fd: input, events, revents: 0 };
-            // SAFETY: one live pollfd.
-            let ready = unsafe { libc::poll(&mut polled, 1, wait) };
-            if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                return false;
-            }
-            if ready > 0 && polled.revents & libc::POLLNVAL != 0 {
-                return false;
-            }
-            if ready > 0 {
-                break;
-            }
-            std::thread::sleep(between);
+        if !other_end_closed(input) {
+            return false;
         }
         // SAFETY: a plain question of a descriptor.
         if unsafe { libc::isatty(input) } == 0 {
@@ -388,6 +371,46 @@ pub mod told {
             std::thread::sleep(READ_OUT);
         }
         true
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    fn other_end_closed(input: RawFd) -> bool {
+        #[cfg(target_os = "linux")]
+        let events = libc::POLLRDHUP;
+        #[cfg(not(target_os = "linux"))]
+        let events = 0;
+        let mut polled = libc::pollfd { fd: input, events, revents: 0 };
+        // SAFETY: one live pollfd.
+        while unsafe { libc::poll(&mut polled, 1, -1) } < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+        polled.revents & libc::POLLNVAL == 0
+    }
+
+    /// Apple's poll says nothing of a hang-up it was not asked for, and asked, wakes for input too.
+    #[cfg(target_vendor = "apple")]
+    fn other_end_closed(input: RawFd) -> bool {
+        // SAFETY: kevent is plain data; the queue is ours, and each pointer is to one live event.
+        unsafe {
+            let queue = libc::kqueue();
+            let mut event: libc::kevent = std::mem::zeroed();
+            event.ident = input as libc::uintptr_t;
+            event.filter = libc::EVFILT_READ;
+            // Each arrival of input wakes it once, read or not.
+            event.flags = libc::EV_ADD | libc::EV_CLEAR;
+            let mut watched = libc::kevent(queue, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0;
+            while watched {
+                let woken = libc::kevent(queue, std::ptr::null(), 0, &mut event, 1, std::ptr::null());
+                if woken == 1 && event.flags & libc::EV_EOF != 0 {
+                    break;
+                }
+                watched = woken >= 0 || io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+            }
+            libc::close(queue);
+            watched
+        }
     }
 
     fn unread(input: RawFd) -> bool {

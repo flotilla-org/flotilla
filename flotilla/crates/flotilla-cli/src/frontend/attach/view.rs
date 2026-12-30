@@ -561,7 +561,7 @@ impl Seat for crate::terminal::ChildSeat {
     }
 
     async fn stop(&mut self) {
-        self.end();
+        crate::terminal::ChildSeat::stop(self).await;
     }
 }
 
