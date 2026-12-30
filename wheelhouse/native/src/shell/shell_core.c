@@ -708,7 +708,8 @@ rd_setting_read(WheelhouseSettingQuery *query, U32 want)
   B32 good = query->levels == 0 || wheelhouse_setting_read(rd_state->settings, query, want, &value);
   // Reading a setting as a type it isn't is a bug.
   AssertAlways(good);
-  if(value.message.len != 0) { log_user_errorf("%S\n", str8((U8 *)value.message.data, value.message.len)); }
+  if(value.message.len != 0)
+  { UIShell_NoticesFrom(str8_lit("Settings"), str8_zero()) { log_user_errorf("%S\n", str8((U8 *)value.message.data, value.message.len)); } }
   return value;
 }
 
@@ -5980,6 +5981,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 
 #include "shell/shell_tab_list.c"
 // After the tab list renderer: section headers draw their lists with it.
+#include "uishell/uishell_notices.c"
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
@@ -9853,10 +9855,6 @@ rd_window_frame(void)
       {
         tag = str8_lit("pop");
       }
-      else if(ws->error_t >= 0.01f && ws->error_string_size != 0)
-      {
-        tag = str8_lit("bad_pop");
-      }
       //- rjf: compute fstrs for status explanation
       DR_FStrList status_fstrs = {0};
       {
@@ -9872,28 +9870,8 @@ rd_window_frame(void)
           DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), ui_color_from_name(str8_lit("text")), ui_top_font_size()};
           dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, string);
         }
-        else if(ws->error_t >= 0.01f && ws->error_string_size != 0)
-        {
-          String8 error_string = str8(ws->error_buffer, ws->error_string_size);
-          ws->error_t -= rd_state->frame_dt/8.f;
-          rd_request_frame();
-          ui_set_next_pref_width(ui_children_sum(1));
-          UI_CornerRadius(4)
-            UI_Row
-            UI_PrefWidth(ui_text_dim(10, 1))
-            UI_TextAlignment(UI_TextAlign_Center)
-          {
-            DR_FStrList error_fstrs = rd_fstrs_from_rich_string(scratch.arena, error_string);
-            DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), ui_color_from_name(str8_lit("text")), ui_top_font_size()};
-            dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, rd_icon_kind_text_table[RD_IconKind_WarningBig],
-                              .font = rd_font_from_slot(RD_FontSlot_Icons),
-                              .raster_flags = rd_raster_flags_from_slot(RD_FontSlot_Icons));
-            dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, str8_lit("  "));
-            dr_fstrs_concat_in_place(&status_fstrs, &error_fstrs);
-          }
-        }
       }
-      
+
       //- rjf: build bottom bar
       UI_Flags(UI_BoxFlag_DrawBackground) UI_CornerRadius(0)
         UI_Tag(tag)
@@ -11487,20 +11465,6 @@ rd_window_frame(void)
       p.y += 20.f;
     }
     
-    //- rjf: draw border/overlay color to signify error
-    // Only beside the status bar, which says what the error was and fades it
-    // (#536); without one there is nothing to explain the border, and the
-    // error is in the log.
-    if(!rd_setting_b32_from_name(str8_lit("show_status_bar"))) { ws->error_t = 0; }
-    if(ws->error_t > 0.01f) UI_TagF("bad")
-    {
-      Vec4F32 color = ui_color_from_name(str8_lit("text"));
-      color.w *= ws->error_t;
-      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
-      dr_rect(pad_2f32(rect, 24.f), color, 0, 16.f, 12.f);
-      dr_rect(rect, v4f32(color.x, color.y, color.z, color.w*0.025f), 0, 0, 0);
-    }
-    
     //- rjf: draw border/overlay color to signify rebinding
     if(rd_state->bind_change_active) UI_TagF("pop")
     {
@@ -12356,6 +12320,7 @@ rd_init(CmdLine *cmdln)
   UISHELL_APP_REGISTER_CMD_PACKS();
   uishell_register_shell_cmd_packs();
   rd_state->log = log_alloc();
+  rd_state->log->user_error = uishell_notice_log_error;
   log_select(rd_state->log);
   {
     Temp scratch = scratch_begin(0, 0);
@@ -13486,6 +13451,7 @@ rd_frame_build(RD_Turn *turn)
         U64 automation = cmd->regs->automation;
         if(automation != 0 && !UISHELL_APP_AUTOMATION_ADMIT(cmd->name, cmd->regs)) { continue; }
         if(automation != 0) { log_scope_begin(); }
+        rd_state->running_cmd = cmd;
         
         // rjf: process command
         for(UIShell_CmdPack *pack = rd_state->first_cmd_pack; pack != 0; pack = pack->next)
@@ -13499,11 +13465,11 @@ rd_frame_build(RD_Turn *turn)
         if(automation != 0)
         {
           Temp log_scratch = scratch_begin(0, 0);
-          LogScopeResult log = log_scope_end(log_scratch.arena);
+          LogScopeResult log = log_scope_end_into_parent(log_scratch.arena);
           UISHELL_APP_AUTOMATION_RAN(automation, log.strings[LogMsgKind_UserError]);
-          for EachEnumVal(LogMsgKind, kind) { if(log.strings[kind].size) { log_msg(kind, log.strings[kind]); } }
           scratch_end(log_scratch);
         }
+        rd_state->running_cmd = 0;
       }
     }
     
@@ -13903,14 +13869,6 @@ rd_frame_build(RD_Turn *turn)
       String8 error_log = log.strings[LogMsgKind_UserError];
       String8 error_log_file = push_str8f(scratch.arena, "user_errors:\n{\n%S}\n", error_log);
       append_data_to_file_path(rd_state->log_path, error_log_file);
-      String8List error_log_lines = str8_split(scratch.arena, error_log, (U8 *)"\n", 1, 0);
-      String8 error_log_string = str8_list_join(scratch.arena, &error_log_lines, &(StringJoin){.sep = str8_lit(" ")});
-      for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
-      {
-        ws->error_string_size = Min(sizeof(ws->error_buffer), error_log_string.size);
-        MemoryCopy(ws->error_buffer, error_log_string.str, ws->error_string_size);
-        ws->error_t = 1.f;
-      }
     }
   }
   

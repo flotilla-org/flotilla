@@ -3960,12 +3960,21 @@ entry_point(CmdLine *cmdline)
     StateCheck(str8_find_needle(saved, 0, push_str8f(scratch.arena, "subscription:\n{\n  id: \"%S\"\n  kind: \"flotilla\"\n  publication: \"%S\"\n}", beta_id, beta_publication), 0) < saved.size);
     StateCheck(str8_find_needle(saved, 0, own_id, 0) < saved.size);
     // Beta reads through its Binding, waiting while no Tender answers here;
-    // the sidebar's footer says so, and beta, which has nothing of the
+    // the failure's details say so, and beta, which has nothing of the
     // fleet's, is stale.
     String8 no_tender = str8_lit("waiting: Tender isn't answering here");
     StateCheck(own->tables != 0 && beta->tables != 0);
     StateWaitFor(ws, str8_match(str8_prefix(beta->status, no_tender.size), no_tender, 0) && beta->stale);
-    StateCheck(str8_match(uishell_sidebar_notice(scratch.arena, ws->sidebar), push_str8f(scratch.arena, "%S: %S", beta_publication, beta->status), 0));
+    {
+      // Seconds later, as a fleet that has just gone isn't missed yet.
+      WheelhouseNoticeTime later = uishell_notices_now();
+      later.us += 10000000;
+      WheelhouseText name = {0}, why = {0};
+      B32 told = 0;
+      for(U64 i = 0; wheelhouse_notices_lost(uishell_notices()->store, i, later, &name, &why); i++)
+      { told |= str8_match(uishell_sidebar_string(name), beta_publication, 0) && str8_match(uishell_sidebar_string(why), beta->status, 0); }
+      StateCheck(told);
+    }
     String8 project = str8_lit("project"), fleet = str8_lit("project:fleet"), session = str8_lit("session");
     String8 s1 = str8_lit("host:feta/convoy:c1/role:coder/session:s1");
     // Until flotillad serves its listing, what the provider gives isn't the
@@ -4003,8 +4012,7 @@ entry_point(CmdLine *cmdline)
     state_write(dir, "subscriptions_fresh.txt");
 
     //- Dismissing a failed convoy asks its own subscription's flotillad, and
-    // what that says comes back to the footer, until it is cleared or the
-    // convoy goes. The stand-in has no verbs, so it refuses.
+    // what that says is a notice, which the core then forgets. The stand-in has no verbs, so it refuses.
     {
       String8 gone = str8_lit("project:fleet/convoy:gone");
       String8 failed = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
@@ -4012,18 +4020,19 @@ entry_point(CmdLine *cmdline)
         "\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Failed\"}}},\"unset\":[]}");
       String8 left = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
         "\"set\":{},\"unset\":[\"entity.kind\",\"entity.id\",\"subject.state\"]}");
-      String8 refused = str8_lit("convoy:project:fleet/convoy:gone: not dismissed: the server answered ");
+      String8 refused = str8_lit("not dismissed: the server answered ");
       UIShell_SidebarIntent dismiss = {.some = 1, .kind = WHEELHOUSE_INTENT_DISMISS_CONVOY,
         .entity = uishell_sidebar_entity(own_id, str8_lit("convoy"), gone)};
       StateCheck(uishell_sidebar_apply_from(own, failed.str, failed.size) == 1);
       state_click(ws, dismiss);
-      StateWaitFor(ws, str8_match(str8_prefix(uishell_sidebar_notice(scratch.arena, ws->sidebar), refused.size), refused, 0));
-      wheelhouse_clear_errors(ws->sidebar->core);
-      StateWaitFor(ws, ws->sidebar->model.error_count == 0);
+      StateWaitFor(ws, str8_match(str8_prefix(uishell_notice_newest(), refused.size), refused, 0));
+      StateCheck(ws->sidebar->model.error_count == 0);
+      // Refused again, it is said again.
+      uishell_notices_dismiss_all();
       state_click(ws, dismiss);
-      StateWaitFor(ws, ws->sidebar->model.error_count == 1);
+      StateWaitFor(ws, str8_match(str8_prefix(uishell_notice_newest(), refused.size), refused, 0));
+      uishell_notices_dismiss_all();
       StateCheck(uishell_sidebar_apply_from(own, left.str, left.size) == 1);
-      StateWaitFor(ws, ws->sidebar->model.error_count == 0);
     }
 
     //- A subscription's entity has a hover card, as a local one does: its

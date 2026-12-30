@@ -852,11 +852,6 @@ struct RD_WindowState
   String8 completion_sources;
   String8 completion_query;
 
-  // rjf: error state
-  U8 error_buffer[512];
-  U64 error_string_size;
-  F32 error_t;
-
   // rjf: per-frame ui events state
   UI_EventList ui_events;
 
@@ -975,6 +970,8 @@ struct RD_FrameReplay
   B32 suppress_input;
   void (*prepare_window)(RD_WindowState *ws);
   void (*inspect_window)(RD_WindowState *ws);
+  // The time notices are kept and shown by, in place of the clocks'.
+  WheelhouseNoticeTime notice_time;
   // A diagnostic's pointer: the frame reads `events` and `mouse` instead of
   // the window's own.
   B32 inject_input;
@@ -1103,6 +1100,8 @@ struct RD_State
 
   // rjf: log
   Log *log;
+  // The command being run, for what it logs; 0 outside one.
+  UIShell_Cmd *running_cmd;
   String8 log_path;
 
   // rjf: frame history info

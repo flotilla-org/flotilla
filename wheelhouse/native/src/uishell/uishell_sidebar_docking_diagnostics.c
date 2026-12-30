@@ -92,13 +92,13 @@ uishell_sidebar_restore_menu_diagnostics(RD_WindowState *ws, UIShell_ControlledS
   cfg_node_insert_child(rd_state->cfg, parent, prev, view);
   uishell_sidebar_dock_layout(split);
   U64 generation = cfg_change_gen();
-  U8 saved_error[sizeof(state->error)]; MemoryCopy(saved_error, state->error, sizeof(saved_error));
+  uishell_notices_dismiss_all();
   if(uishell_sidebar_restore_from_menu(split, str8_lit("not-declared")) || !test->next_ctx_menu_open ||
-     !state->error[0] || cfg_change_gen() != generation)
+     uishell_notice_newest().size == 0 || cfg_change_gen() != generation)
   { ok = 0; fprintf(stderr, "FAIL failed section restore must leave menu open with a notice\n"); }
   if(!uishell_sidebar_restore_from_menu(split, state->titles[0].key) || test->next_ctx_menu_open)
   { ok = 0; fprintf(stderr, "FAIL successful section restore must close menu\n"); }
-  MemoryCopy(state->error, saved_error, sizeof(saved_error));
+  uishell_notices_dismiss_all();
   ui_select_state(saved); ui_state_release(test);
   return ok;
 }

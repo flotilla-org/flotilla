@@ -1590,6 +1590,8 @@ typedef struct WheelhouseEffects WheelhouseEffects;
 
 typedef struct WheelhouseList WheelhouseList;
 
+typedef struct WheelhouseNotices WheelhouseNotices;
+
 typedef struct WheelhouseRichDelta WheelhouseRichDelta;
 
 // A markdown document and its subscribers. Calls on one are serialised by
@@ -2743,6 +2745,52 @@ typedef struct {
   WheelhouseText source;
   uint32_t compact;
 } WheelhouseLocalIntent;
+
+typedef struct {
+  WheelhouseText text;
+  // What it is from, as the list names it.
+  WheelhouseText from;
+  // The window it is about, or 0.
+  uint64_t window;
+  // Where going there goes: the host's own bytes, given back as they are.
+  const uint8_t *place;
+  size_t place_len;
+  // It answers what the person just did, so it pops up.
+  uint32_t just_done;
+} WheelhouseNoticePost;
+
+// One moment on two clocks.
+typedef struct {
+  // A monotonic clock's, in microseconds: `due_us` is on it.
+  uint64_t us;
+  // The person's: seconds since 1970, as their clock shows it.
+  int64_t local_s;
+} WheelhouseNoticeTime;
+
+// What the windows show now.
+typedef struct {
+  size_t count;
+  // A failure takes over (wheelhouse_notices_failure).
+  uint32_t failing;
+  // The notice that pops up, or 0, and the window it is about.
+  uint64_t popup;
+  uint64_t popup_window;
+  // How far it has gone into the count, 0 to 1.
+  float shrunk;
+  // When to build a frame next, or 0.
+  uint64_t due_us;
+} WheelhouseNoticesShown;
+
+typedef struct {
+  uint64_t id;
+  WheelhouseText text;
+  WheelhouseText from;
+  // When it last happened, in words. Borrowed until the next get.
+  WheelhouseText when;
+  uint64_t window;
+  const uint8_t *place;
+  size_t place_len;
+} WheelhouseNotice;
 
 // An ordered overlay for the current sidebar snapshot. Increment revision
 // when any row changes. Rows supply display facts, never activation rights.
@@ -5308,6 +5356,65 @@ uint32_t wheelhouse_apply_local_intent(WheelhouseCore *h,
                                        const WheelhouseLocalIntent *intent,
                                        uint64_t *request_out,
                                        char **error_out);
+
+WheelhouseNotices *wheelhouse_notices_create(void);
+
+void wheelhouse_notices_free(WheelhouseNotices *n);
+
+// Adds a notice, or says again one that reads the same. Returns its ID, or 0
+// for text that isn't UTF-8.
+uint64_t wheelhouse_notices_post(WheelhouseNotices *n,
+                                 const WheelhouseNoticePost *post,
+                                 WheelhouseNoticeTime now);
+
+// Everything `source` has to say for now, each notice until it is no longer
+// given. One dismissed meanwhile stays away until it goes and comes back.
+uint32_t wheelhouse_notices_hold(WheelhouseNotices *n,
+                                 WheelhouseText source,
+                                 const WheelhouseNoticePost *posts,
+                                 size_t count,
+                                 WheelhouseNoticeTime now);
+
+void wheelhouse_notices_dismiss(WheelhouseNotices *n, uint64_t id);
+
+// How the fleet `key` stands. Once it has been gone for a few seconds, that
+// takes over until it is back. `why` is what its connection says meanwhile.
+uint32_t wheelhouse_notices_fleet(WheelhouseNotices *n,
+                                  WheelhouseText key,
+                                  WheelhouseText name,
+                                  WheelhouseText why,
+                                  uint32_t connected,
+                                  WheelhouseNoticeTime now);
+
+// The Dashboard no longer reads the fleet `key`.
+void wheelhouse_notices_forget_fleet(WheelhouseNotices *n, WheelhouseText key);
+
+// The list shows, so what pops up goes.
+void wheelhouse_notices_listed(WheelhouseNotices *n);
+
+// Settles what a frame about to be built shows. `listing`: a list shows,
+// with how long ago each was. `pointed`: the pointer is on the pop-up, which
+// stays meanwhile.
+WheelhouseNoticesShown wheelhouse_notices_frame(WheelhouseNotices *n,
+                                                WheelhouseNoticeTime now,
+                                                uint32_t listing,
+                                                uint32_t pointed);
+
+// The `index`th notice, newest first. Borrowed until the store changes.
+uint32_t wheelhouse_notices_get(WheelhouseNotices *n,
+                                size_t index,
+                                WheelhouseNoticeTime now,
+                                WheelhouseNotice *out);
+
+// What takes over, in words, as of the last frame; empty when nothing does.
+WheelhouseText wheelhouse_notices_failure(const WheelhouseNotices *n);
+
+// The `index`th fleet the failure is about: its name, and why.
+uint32_t wheelhouse_notices_lost(const WheelhouseNotices *n,
+                                 size_t index,
+                                 WheelhouseNoticeTime now,
+                                 WheelhouseText *name,
+                                 WheelhouseText *why);
 
 // Each frame, before reading it: the window's current workspace (zeroes for
 // none), its workspace region's width over height, the time, and whether
