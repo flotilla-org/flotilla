@@ -3105,7 +3105,8 @@ impl CrewService {
             Err(ResourceError::NotFound { .. }) => None,
             Err(error) => return Err(error.to_string()),
         };
-        let policy = convoy.workflow().supervision.clone().or(project_policy).unwrap_or_else(|| {
+        let declared = convoy.workflow().supervision.clone().or(project_policy);
+        let policy = declared.map(flotilla_resources::SupervisionTarget::declared).unwrap_or_else(|| {
             vec![
                 flotilla_resources::SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
                 flotilla_resources::SupervisionTarget::ProjectCrew {

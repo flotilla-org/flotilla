@@ -89,7 +89,7 @@ async fn direct_admission_contract_success_and_duplicate() {
     assert_eq!(events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message.contains("already exists"))).count(), 1);
     let convoys = engine.convoys.listed();
     assert_eq!(convoys.len(), 1);
-    assert_eq!(Some(convoys[0].launch.admission.as_ref().expect("started").dispatching_principal_ref.clone()), principal);
+    assert_eq!(convoys[0].launch.dispatching_principal().cloned(), principal);
     assert_eq!(
         convoys[0].launch.admission.as_ref().expect("started").inputs["task"],
         flotilla_resources::InputValue::String("preserve me".into())

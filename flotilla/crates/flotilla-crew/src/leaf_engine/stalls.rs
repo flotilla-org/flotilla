@@ -1,4 +1,4 @@
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -2590,8 +2590,8 @@ impl super::LeafSubscriptionTable {
         let project = self.inner.reads.projects.get_read(namespace, &convoy.launch.project).await.inspect_err(|error| {
             tracing::warn!(convoy = %convoy.name(), %error, "who holds the project's operator role does not read");
         });
-        let holder = project.ok().and_then(|project| project.object.spec.role_definitions.get(operator)?.principal.clone());
-        Some(holder.map_or_else(|| format!("principal:{operator}"), String::from))
+        let holder = project.ok().and_then(|project| project.object.spec.role_definitions.get(operator)?.holder().map(Cow::into_owned));
+        Some(holder.unwrap_or_else(|| format!("principal:{operator}")))
     }
 
     /// Tells `person`, or without one the convoy's dispatching principal, of the stall

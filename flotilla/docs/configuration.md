@@ -1187,7 +1187,7 @@ token_file = "~/.config/flotilla/ntfy-robert-token"
 ```
 
 `person` names the person as `person:<name>`. Their Messages are those waiting
-in a person role's inbox whose charter declares `principal:<name>` holds it, and
+in a person role's inbox whose charter declares `person:<name>` (or `principal:<name>`) holds it, and
 those in the fleet's `role:operator` inbox, which one person holds. The token file
 holds one ntfy publishing token for the topic and is read on each publish; keep
 it readable only by the daemon's account. It is never staged to crews.

@@ -104,8 +104,7 @@ pub struct ConvoySummary {
     pub generation: u64,
     pub origin_host: Option<HostName>,
     pub workflow_ref: String,
-    #[builder(default)]
-    pub dispatching_principal_ref: PrincipalRef,
+    pub dispatching_principal_ref: Option<PrincipalRef>,
     /// `None` exactly when the launch is `unreadable`.
     pub phase: Option<ConvoyPhase>,
     /// Why this launch's record could not be read.

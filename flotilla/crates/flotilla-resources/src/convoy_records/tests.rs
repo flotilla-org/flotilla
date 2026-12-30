@@ -72,7 +72,7 @@ fn record(coder: PromiseState) -> ConvoyRecord {
             role: "fixer".into(),
             ensure_admission: None,
             naming: None,
-            dispatching_principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "robert".into() },
+            dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
             continuation: None,
             inputs: BTreeMap::new(),
             repositories: Vec::new(),
