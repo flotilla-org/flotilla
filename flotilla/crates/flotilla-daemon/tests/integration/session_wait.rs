@@ -9,7 +9,7 @@ use flotilla_daemon_testkit::{
 };
 use flotilla_dummy_fleet::catalog;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{Project, RoleDefinition};
+use flotilla_resources::{convoy_reads::ConvoyRead, Project, RoleDefinition};
 use serde_json::{json, Value};
 
 use crate::crew_away_from_home::{away, away_with, crew_on, task, Away};
@@ -421,26 +421,24 @@ async fn a_full_hosts_refusal_is_told_at_the_convoys_home() {
     let first = start("first").await["convoy"].as_str().expect("an address").to_owned();
     let taken = fleet.fleet.wait_row("the slot is taken", "vessel", "", |row| text(row, "state") == "Realised").await;
     let second = start("second").await["convoy"].as_str().expect("an address").to_owned();
-    let refusal = async |said: &str| {
-        for _ in 0..60 {
-            let (_, waited) = invoke_verb(&fleet.socket, "convoy.wait", &second, json!({ "timeout": "5" })).await;
-            if waited["outcomes"][0]["result"]["convoys"][0]["refusal"].as_str().unwrap_or_default().contains(said) {
-                return;
-            }
-        }
-        panic!("`convoy.wait` never says `{said}`");
+    let refused = async |said: &str| {
+        let (_, waited) = invoke_verb(&fleet.socket, "convoy.wait", &second, json!({ "timeout": "0" })).await;
+        let refusal = &waited["outcomes"][0]["result"]["convoys"][0]["refusal"];
+        assert!(refusal.as_str().is_some_and(|refusal| refusal.contains(said)), "{waited}");
     };
     const FULL: &str = "placement refused on host `here`: all 1 of its vessel slots are leased";
     const SILENT: &str = "it has gone silent";
-    refusal(FULL).await;
     let mut heard = Vec::new();
     session.hear(FULL, &mut heard).await;
+    refused(FULL).await;
 
     TestDaemon::cut(&here, &fleet.fleet).await;
     session.hear(SILENT, &mut heard).await;
-    refusal(SILENT).await;
+    refused(SILENT).await;
     TestDaemon::heal(&here, &fleet.fleet).await;
-    refusal(FULL).await;
+    let full_again = |convoy: &ConvoyRead| convoy.role() == "second" && convoy.stalls().any(|stall| stall.evidence.contains(FULL));
+    fleet.fleet.wait_convoy("the host is full again", full_again).await;
+    refused(FULL).await;
     tokio::time::sleep(Duration::from_secs(600)).await;
     let rows = fleet.fleet.rows("message", "").await;
     for reason in [FULL, SILENT] {

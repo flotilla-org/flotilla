@@ -251,6 +251,11 @@ impl<'a> WaitingWork<'a> {
             .collect()
     }
 
+    /// The fulfilment kind its vessel is realised from, as its host's home reads it.
+    pub fn kind(&self) -> String {
+        crate::convoy::vessel_fulfilment_kind(self.convoy, &self.requirement.name)
+    }
+
     fn serves(&self, launch: &VesselRecord) -> bool {
         launch.convoy == self.convoy.name() && launch.convoy_home == self.convoy.launch.home && launch.work() == self.requirement.name
     }

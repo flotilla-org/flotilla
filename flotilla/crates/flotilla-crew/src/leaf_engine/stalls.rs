@@ -2132,6 +2132,15 @@ impl ReconcilerWake {
             .filter(|stall| convoy.notes.stalls.about(stall.seat()) != Some(*stall))
             .map(|stall| NotePatch::SetStall { condition: stall.clone() });
         for patch in ended.chain(set).collect::<Vec<_>>() {
+            // The Convoy controller may have noted a capacity wait since this pass read the notes.
+            let seatless = match &patch {
+                NotePatch::EndStall { seat } => seat.is_none(),
+                NotePatch::SetStall { condition } => condition.seat().is_none(),
+                _ => false,
+            };
+            if seatless && self.subscriptions.inner.convoy_engine.memory().get(convoy.name()).waits_for_capacity() {
+                continue;
+            }
             let written = self.note(convoy.name(), &patch);
             if let Err(error) = written {
                 tracing::warn!(namespace, convoy = %convoy.name(), %error, "write stalled condition failed");

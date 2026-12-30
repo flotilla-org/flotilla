@@ -438,9 +438,8 @@ async fn a_failed_work_ends_the_launch_and_an_ended_launch_is_forgotten() {
 }
 
 // Behaviour: a convoy whose placement chose a host that is not ready notes a capacity stall in its
-// home's memory and sets no timer: a change wakes it (a_host_change_wakes_only_the_convoys_waiting_on_it).
-// A sleeping host's wake is its one deadline. Once the host has room the stall is cleared, and the
-// next look is when its heartbeat goes stale.
+// home's memory, and looks again when the host's heartbeat goes stale: any other change wakes it.
+// A sleeping host's wake is its one deadline. Once the host has room the stall is cleared.
 // Nothing is written to the convoy.
 #[tokio::test(start_paused = true)]
 async fn a_capacity_wait_is_a_note() {
@@ -454,7 +453,8 @@ async fn a_capacity_wait_is_a_note() {
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
     let outcome = reconciler.pass(&convoy).await.expect("prepare unready");
-    assert_eq!(outcome.requeue_after(), None, "no timer: a change wakes it");
+    let silent = std::time::Duration::from_secs(60);
+    assert!(outcome.requeue_after().is_some_and(|after| after.abs_diff(silent) < std::time::Duration::from_secs(1)), "{outcome:?}");
     let stall = engine.memory.get(LAUNCH).stalls.about(None).cloned().expect("a capacity stall is noted");
     assert_eq!(stall.cause, Some(StallCause::Capacity));
     assert!(stall.evidence.contains("on host `feta` is unavailable"), "{}", stall.evidence);
@@ -471,7 +471,6 @@ async fn a_capacity_wait_is_a_note() {
     convoy.notes = engine.memory.get(LAUNCH);
     hosts.put(at(slots(1)));
     let prepared = reconciler.pass(&convoy).await.expect("prepare free");
-    let silent = std::time::Duration::from_secs(60);
     assert!(prepared.requeue_after().is_some_and(|after| after.abs_diff(silent) < std::time::Duration::from_secs(1)), "{prepared:?}");
     assert_eq!(engine.memory.get(LAUNCH).stalls.about(None), None, "the capacity stall is cleared");
 }
@@ -511,7 +510,8 @@ async fn a_lease_its_host_refuses_is_a_capacity_wait() {
     let launch = home.launch(record).await;
     let hosts = Arc::new(HeldHosts::default());
     let messages = crate::common::detached_messages();
-    let reconciler = ConvoyReconciler::new(Arc::clone(home.lifecycle()), hosts.clone(), home.convoys.path(), messages, NAMESPACE);
+    let reconciler = ConvoyReconciler::new(Arc::clone(home.lifecycle()), hosts.clone(), home.convoys.path(), messages, NAMESPACE)
+        .with_artifacts(home.keyed::<Artifact>());
     let evidence = || home.convoy(&launch).notes.stalls.about(None).map(|stall| stall.evidence.clone());
     let ssh = || HostFacts {
         connection: flotilla_resources::HostConnection::SshHost { owning_daemon: "kiwi".into(), destination: "crew@feta".into() },
@@ -533,14 +533,52 @@ async fn a_lease_its_host_refuses_is_a_capacity_wait() {
     let vessels = &home.engine.engine.vessels;
     let other = vessels.request("other", "work", "feta");
     vessels.request(&launch, "work", "feta");
+    publish_ledger(&*home.keyed::<Artifact>(), &launch).await;
     reconciler.pass(&home.convoy(&launch)).await.expect("pass");
     assert_eq!(evidence().as_deref(), Some("placement refused on host `feta`: all 2 of its vessel slots are leased"));
+    assert_eq!(home.convoy(&launch).launch.promises["work"]["coder"][0].state, PromiseState::Submitted, "the running crew is observed");
     assert_eq!(home.convoys.path().memory().reading("Host", "feta"), std::slice::from_ref(&launch));
 
+    let moved = || HostFacts { home: "elsewhere".into(), ..ssh() };
+    hosts.put(moved());
+    reconciler.pass(&home.convoy(&launch)).await.expect("pass");
+    assert_eq!(evidence(), None, "its home counts only the leases it wrote");
+
+    hosts.put(ssh());
     vessels.ready(&other, "env-other");
     vessels.step(&other, flotilla_resources::vessel_records::VesselStep::Lost { reason: "gone".into() });
     reconciler.pass(&home.convoy(&launch)).await.expect("pass");
     assert_eq!(evidence(), None, "the slot is free");
+}
+
+// Behaviour: a convoy whose works wait on two hosts says why of each, a line each: one host's wait
+// does not hide that the other has gone silent.
+#[tokio::test(start_paused = true)]
+async fn each_host_a_convoy_waits_on_gives_its_reason() {
+    let vessel = |name: &str| VesselRequirement::builder().name(name.to_string()).crew(vec![owing_tool("coder", "test")]).build();
+    let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".to_string()).build();
+    let mut launch = flotilla_engine_convoys_testkit::convoy(LAUNCH, spec, workflow(vec![vessel("review"), vessel("work")]));
+    let admission = launch.admission_mut().expect("started");
+    admission.placement_decision = Some(placement_on("feta"));
+    let pin = flotilla_resources::VesselPlacementPin { kind_ref: "docker".into(), decision: placement_on("brie") };
+    admission.vessel_placements.insert("work".into(), pin);
+    let convoy = ConvoyRead::derived(launch, &BTreeMap::new(), &Default::default(), None, true);
+    let hosts = Arc::new(HeldHosts::default());
+    let changed = |name: &str, change: fn(&mut flotilla_resources::HostStatus)| {
+        let mut host = host_with_slots(name, 0);
+        change(host.status.as_mut().expect("status"));
+        hosts.put(host);
+    };
+    changed("feta", |status| status.below_free_space_floor = Some(true));
+    changed("brie", |status| status.heartbeat_at = Some(flotilla_resources::clock::now() - chrono::Duration::seconds(61)));
+    let engine = Arc::new(Recording { holds: true, ..Default::default() });
+    reconciler_on(&store(), Arc::clone(&engine), hosts.clone()).pass(&convoy).await.expect("pass");
+    let stall = engine.memory.get(LAUNCH).stalls.about(None).cloned().expect("a capacity stall is noted");
+    let [full, silent] = stall.evidence.lines().collect::<Vec<_>>()[..] else { panic!("two reasons: {}", stall.evidence) };
+    assert!(
+        full.contains("`feta`: free space is below") && silent.ends_with("`brie` is unavailable (it has gone silent)"),
+        "{full} {silent}"
+    );
 }
 
 /// [`ledger_convoy`] placed on `host`, before its vessel is leased.
@@ -602,6 +640,7 @@ fn host_with_slots(name: &str, free: u32) -> HostFacts {
         connection: HostConnection::Daemon,
         max_vessels: None,
         units: BTreeMap::new(),
+        home: "home".into(),
         here: false,
         status: Some(status),
     }

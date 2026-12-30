@@ -274,7 +274,7 @@ impl ReadProjections<'_> {
         for work in waiting {
             let reference = work.decision.target_host.reference.as_str();
             let Some(host) = hosts.iter().map(|host| &host.object).find(|host| host.metadata.name == reference) else { continue };
-            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &work.decision.kind).await?;
+            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &work.kind()).await?;
             let realisation = kind.and_then(|kind| LeaseRealisation::of(&kind.spec.realisation));
             let leases = self.lifecycles.vessels()?.live_on(reference)?;
             let host = LeasingHost {

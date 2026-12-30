@@ -652,6 +652,7 @@ impl HostRecords for EngineHosts {
             max_vessels: host.spec.max_vessels,
             units: host.spec.units,
             here: host.home == self.home,
+            home: host.home,
             status: host.status,
             name: host.name,
         }))

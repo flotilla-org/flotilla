@@ -25,7 +25,9 @@ pub struct HostFacts {
     pub max_vessels: Option<u32>,
     /// How many of each capability its leases may hold together, where it says.
     pub units: BTreeMap<String, u32>,
-    /// Whether its home is this one, which is never silent to itself.
+    /// The home that holds it, which places its leases.
+    pub home: String,
+    /// Whether that home is this one, which is never silent to itself.
     pub here: bool,
     /// What its home last observed there, judged as of the read: readiness, sleep and fulfilment
     /// facts.

@@ -187,13 +187,14 @@ impl ConvoyReconciler {
 
     /// What the `waiting` works wait for of the hosts they were placed on, and when to look again
     /// without a change. Host, vessel, environment and convoy changes wake the convoy; a sleeping
-    /// host also by the time it sleeps until, and a ready one when its last heartbeat goes stale,
-    /// which nothing writes.
+    /// host also by the time it sleeps until, and any other when its last heartbeat goes stale, which
+    /// nothing writes.
     async fn capacity(&self, waiting: &[WaitingWork<'_>]) -> Result<Capacity, ResourceError> {
         let mut capacity = Capacity::default();
+        let mut reasons = Vec::new();
         for work in waiting {
             let now = self.clock.now();
-            let (reference, kind) = (work.decision.target_host.reference.as_str(), &work.decision.kind);
+            let (reference, kind) = (work.decision.target_host.reference.as_str(), work.kind());
             let host = self.hosts.get(reference).map_err(ResourceError::other)?;
             let status = host.as_ref().and_then(|host| host.status.clone()).map(|mut status| {
                 status.apply_heartbeat_readiness(now);
@@ -201,22 +202,26 @@ impl ConvoyReconciler {
             });
             let sleeping_until = status.as_ref().and_then(|status| status.sleeping_until).filter(|until| *until > now);
             let ready = status.as_ref().is_some_and(|status| status.ready);
+            let silent_at = host.as_ref().and_then(HostFacts::silent_at).filter(|silent| *silent > now);
             let (reason, until) = match (&host, &status) {
-                (Some(host), Some(status)) if ready && sleeping_until.is_none() => {
-                    (self.refusal(work, host, status).await?, host.silent_at())
-                }
+                (Some(host), Some(status)) if ready && sleeping_until.is_none() => (self.refusal(work, host, status).await?, silent_at),
                 _ => {
                     let why = match &status {
                         _ if sleeping_until.is_some() => " (sleeping)",
                         Some(status) if !status.heartbeat_is_fresh(now) => " (it has gone silent)",
                         _ => "",
                     };
-                    (Some(format!("capacity for fulfilment `{kind}` on host `{reference}` is unavailable{why}")), sleeping_until)
+                    (
+                        Some(format!("capacity for fulfilment `{kind}` on host `{reference}` is unavailable{why}")),
+                        sleeping_until.or(silent_at),
+                    )
                 }
             };
-            capacity.reason = capacity.reason.or(reason);
+            reasons.extend(reason.filter(|reason| !reasons.contains(reason)));
             capacity.until = capacity.until.into_iter().chain(until).min();
         }
+        // Each on a line of its own: the starter is told each once, whichever others hold with it.
+        capacity.reason = (!reasons.is_empty()).then(|| reasons.join("\n"));
         Ok(capacity)
     }
 
@@ -225,7 +230,7 @@ impl ConvoyReconciler {
     async fn refusal(&self, work: &WaitingWork<'_>, host: &HostFacts, status: &HostStatus) -> Result<Option<String>, ResourceError> {
         let (mut realisation, mut units) = (None, BTreeMap::new());
         if let Some((kinds, declared)) = &self.lease_terms {
-            realisation = match kinds.get_read(&self.namespace, &work.decision.kind).await {
+            realisation = match kinds.get_read(&self.namespace, &work.kind()).await {
                 Ok(read) => LeaseRealisation::of(&read.object.spec.realisation),
                 Err(ResourceError::NotFound { .. }) => None,
                 Err(error) => return Err(error),
@@ -237,6 +242,8 @@ impl ConvoyReconciler {
             .await
             .map_err(|error| ResourceError::other(format!("read the host's leases: {error}")))?
             .map_err(ResourceError::other)?;
+        // Its home counts the leases it wrote: a host that moved home may have others' held here.
+        let leases = leases.into_iter().filter(|lease| lease.home == host.home).collect::<Vec<_>>();
         let leasing = LeasingHost { below_floor: status.below_free_space_floor, units: &host.units, cap: host.lease_cap(realisation) };
         Ok(work.held_by(leasing, &units, &leases).map(|hold| hold.refusal(&work.decision.target_host.display_name)))
     }
@@ -621,12 +628,11 @@ impl ConvoyReconciler {
         }
 
         let mut pass = ConvoyPass { requeue_after: look_again };
-        let launch_vessels = if is_landing { self.launch_vessels(convoy).await? } else { Vec::new() };
         let settlement = is_landing.then(|| {
             evaluate_landing_settlement_with_disposition(
                 convoy,
                 &checkouts,
-                &launch_vessels,
+                &launches,
                 &change_requests,
                 &forges,
                 self.change_request_stale_after,
