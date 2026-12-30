@@ -147,7 +147,7 @@ impl PartSink for Vec<SnapshotPart> {
     }
 }
 
-fn no_part() -> io::Error {
+pub(super) fn no_part() -> io::Error {
     io::Error::other("no snapshot part was begun")
 }
 
@@ -218,7 +218,7 @@ impl<'s> PartWriter<'s> {
 
     fn array(&mut self, len: usize) -> Result<(), SnapshotDocumentError> {
         if len > SNAPSHOT_LIMITS.max_elements {
-            return Err(io::Error::other(format!("{len} records, limit {}", SNAPSHOT_LIMITS.max_elements)).into());
+            return Err(io::Error::other(format!("{len} items, limit {}", SNAPSHOT_LIMITS.max_elements)).into());
         }
         self.put(&flotilla_cbor::array_head(len))
     }

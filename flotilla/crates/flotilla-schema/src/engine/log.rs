@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    engine::snapshot::{PartDigest, PartSink},
+    engine::snapshot::{no_part, PartDigest, PartSink},
     event::{Cause, ChangeHeader, Event},
     time::Timestamp,
     value::{Hash, Identity, KindCode},
@@ -264,7 +264,7 @@ impl PartSink for SnapshotDraft {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let (_, written, digest) = self.open.as_mut().ok_or_else(|| io::Error::other("no snapshot part was begun"))?;
+        let (_, written, digest) = self.open.as_mut().ok_or_else(no_part)?;
         *written += bytes.len() as u64;
         digest.add(bytes);
         self.file.write_all(bytes)
