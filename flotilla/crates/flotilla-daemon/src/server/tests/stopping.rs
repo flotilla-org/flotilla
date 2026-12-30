@@ -8,13 +8,12 @@ use std::{
 use flotilla_protocol::{DaemonHostPath, EnvironmentId};
 use flotilla_test_support::TestSocketDir;
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::UnixStream,
     sync::{watch, Semaphore},
 };
 
-use super::super::{EnvironmentFrontDoor, HookEndpoint};
 use super::*;
+use crate::server::{environment_sockets::SocketAliasGuard, EnvironmentFrontDoor, HookEndpoint, HTTP_DRAIN_DEADLINE};
 
 const REQUEST: &[u8] = b"POST /hook HTTP/1.1\r\nHost: flotilla\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
@@ -26,7 +25,7 @@ struct Door {
     /// A permit for each request that has begun.
     begun: Arc<Semaphore>,
     release: Arc<Semaphore>,
-    _alias: crate::server::environment_sockets::SocketAliasGuard,
+    _alias: SocketAliasGuard,
     _state: (tempfile::TempDir, TestSocketDir),
 }
 
@@ -35,7 +34,7 @@ impl Door {
         let (config, daemon) = empty_daemon().await;
         let sockets = TestSocketDir::new();
         let directory = DaemonHostPath::new(sockets.path().join("env"));
-        let alias = crate::server::environment_sockets::SocketAliasGuard::new(&directory);
+        let alias = SocketAliasGuard::new(&directory);
         let (stopping, shutdown) = watch::channel(false);
         let mut door = EnvironmentFrontDoor::for_daemon(&daemon, HookEndpoint::default(), directory, shutdown);
         let (begun, release) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
@@ -104,7 +103,7 @@ async fn a_request_that_does_not_end_is_cut_off_at_the_drain_deadline() {
     door.stopping.send_replace(true);
     door.door.drained().await;
     assert_eq!(answer(begun).await, "");
-    assert!(stopped.elapsed() <= crate::server::HTTP_DRAIN_DEADLINE + Duration::from_millis(10), "{:?}", stopped.elapsed());
+    assert!(stopped.elapsed() <= HTTP_DRAIN_DEADLINE + Duration::from_millis(10), "{:?}", stopped.elapsed());
 }
 
 // A daemon whose server is gone without a stop, as a crash leaves it, answers nothing more.

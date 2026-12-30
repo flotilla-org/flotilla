@@ -152,7 +152,7 @@ pub struct ForgeTransport {
 /// The daemon's sockets, served until this is dropped, as they are while its process runs.
 struct FrontDoor {
     stopping: watch::Sender<bool>,
-    environments: EnvironmentFrontDoor,
+    environments: Box<EnvironmentFrontDoor>,
 }
 
 impl FrontDoor {
@@ -520,7 +520,7 @@ async fn compose(
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
     main_http.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the main socket's blob store");
-    (process, daemon, runtime, FrontDoor { stopping: shutdown, environments: front_door }, unanswering, main_http)
+    (process, daemon, runtime, FrontDoor { stopping: shutdown, environments: Box::new(front_door) }, unanswering, main_http)
 }
 
 impl TestDaemon {
