@@ -1,0 +1,65 @@
+# Executable expectations for every recorded marker.
+# Recorded harness: Claude Code 2.1.354 under flotilla crew settings at 200x50,
+# CLAUDE_CODE_NATIVE_CURSOR unset and no remote settings: the terminal's cursor is hidden
+# and the caret is a drawn block (flotilla-org/flotilla#5914). No box reads as a composer,
+# so no guarded send is admitted, over a draft or not.
+
+[[marker]]
+name = "empty"
+role = []
+
+[[marker]]
+name = "draft"
+role = []
+
+[[marker]]
+name = "draft-caret-home"
+role = []
+
+[[marker]]
+name = "cleared"
+role = []
+
+[[marker]]
+name = "draft-space"
+role = []
+
+[[marker]]
+name = "draft-newline-caret-up"
+role = []
+
+[[marker]]
+name = "cleared-newline"
+role = []
+
+[[marker]]
+name = "working"
+role = []
+
+[[marker]]
+name = "sent-while-working"
+role = []
+
+[[marker]]
+name = "drained"
+role = []
+
+[[marker]]
+name = "delivered"
+role = []
+
+[[marker]]
+name = "unfocused"
+role = []
+
+[[marker]]
+name = "focused"
+role = []
+
+[[marker]]
+name = "question"
+state = "blocked"
+[[marker.role]]
+role = "dialog"
+value = ""
+kind = "question"

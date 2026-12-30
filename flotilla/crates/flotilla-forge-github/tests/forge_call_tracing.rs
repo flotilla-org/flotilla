@@ -2,7 +2,7 @@
 // the same callsites without subscribers and race their cached interest.
 use async_trait::async_trait;
 use flotilla_forge_github::forge_budget::{BudgetedRunner, ForgeBudgets};
-use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
+use flotilla_provider_runtime::{forge_calls, ChannelLabel, CommandRunner};
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -71,6 +71,9 @@ fn every_call_traces_caller_and_unspanned_calls_are_unattributed() {
             runner.run("gh", &["api", "fail_spawn"], Path::new("/"), &ChannelLabel::Default).await.expect_err("transport failure");
         });
     });
+    let counted = forge_calls().into_iter().map(|(by, calls)| (by.caller.to_string(), by.budget, calls)).collect::<Vec<_>>();
+    let expected = [("test_forge_caller", "GraphQL", 1), ("unattributed", "REST", 2)];
+    assert_eq!(counted, expected.map(|(caller, budget, calls)| (caller.to_owned(), budget.to_owned(), calls)), "each call by its caller");
     let logs = String::from_utf8(logs.lock().expect("logs").clone()).expect("UTF-8");
     assert_eq!(logs.matches("forge call").count(), 3, "{logs}");
     for field in [

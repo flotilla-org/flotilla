@@ -4633,7 +4633,9 @@ dependencies = [
  "flotilla-engine-convoys-testkit",
  "flotilla-fake-forge",
  "flotilla-forge-forgejo",
+ "flotilla-forge-github",
  "flotilla-forgejo-providers",
+ "flotilla-github-providers",
  "flotilla-issue-tracker",
  "flotilla-manifest",
  "flotilla-protocol",
@@ -4649,10 +4651,13 @@ dependencies = [
  "http",
  "reqwest 0.13.5",
  "rigging-alloc",
+ "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

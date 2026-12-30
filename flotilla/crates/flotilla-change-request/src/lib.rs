@@ -20,6 +20,27 @@ pub struct ChangeRequestAdmission {
 pub type BoundObservations = HashMap<u64, Result<ChangeRequestStatus, ObservationError>>;
 pub type CrewGithubLoginsByRequest = BTreeMap<u64, Vec<String>>;
 
+/// What an event says may have changed of a change request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChangedPart {
+    /// The checks of its head commit.
+    Checks,
+    /// Its reviews and comments, and the decision they come to.
+    Reviews,
+    Anything,
+}
+
+impl ChangedPart {
+    /// What one read must cover to answer both.
+    pub fn and(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else {
+            Self::Anything
+        }
+    }
+}
+
 /// A change request's head and base commits, as its forge reported them, each with the full ref
 /// the forge serves it under.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +123,21 @@ pub trait ChangeRequestTracker: Send + Sync {
             );
         }
         Ok(statuses)
+    }
+    /// Reads change request `number` afresh, as far as `changed` says: a value not read again is
+    /// `held`'s, with the time it was read. A provider that cannot read a part reads the whole, as
+    /// does one that finds the part does not follow from `held`.
+    async fn observe_change(
+        &self,
+        number: u64,
+        changed: ChangedPart,
+        held: Option<&ChangeRequestStatus>,
+        crew_logins: &CrewGithubLoginsByRequest,
+        merge_check: Option<&dyn MergeCheck>,
+    ) -> Result<ChangeRequestStatus, ObservationError> {
+        let _ = (changed, held);
+        let mut observed = self.observe_bound(&[number], crew_logins, merge_check).await?;
+        observed.remove(&number).unwrap_or_else(|| Err(format!("change request {number} was not found").into()))
     }
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String>;
     /// Resolve the newest change request whose head is exactly `branch`.

@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::ChangedPart;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_provider_runtime::reply_field::Field;
@@ -12,6 +13,7 @@ use flotilla_provider_runtime::run;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
 use serde::{de, Deserialize, Deserializer};
+use tokio::time::Instant;
 
 use flotilla_resources::{
     address::{record_name, stored_service_scope, Address, AddressKind, GITHUB_FORGE_ID},
@@ -99,12 +101,22 @@ impl ChangeRequestKey {
 pub trait ChangeRequestObservationSource: Send + Sync {
     async fn observe(&self, subject: &ChangeRequestKey) -> Result<ChangeRequestStatus, ObservationError>;
 
+    /// Observes `subject` in one read shared with `subjects`, its repository's others; with
+    /// `after`, in a read begun after it.
     async fn observe_group(
         &self,
         subjects: &[ChangeRequestKey],
         subject: &ChangeRequestKey,
+        after: Option<Instant>,
     ) -> Result<ChangeRequestStatus, ObservationError> {
-        let _ = subjects;
+        let _ = (subjects, after);
+        self.observe(subject).await
+    }
+
+    /// Reads `subject` alone, now, as far as `changed` says. Its other values are those last
+    /// observed, with the times they were read.
+    async fn observe_change(&self, subject: &ChangeRequestKey, changed: ChangedPart) -> Result<ChangeRequestStatus, ObservationError> {
+        let _ = changed;
         self.observe(subject).await
     }
 

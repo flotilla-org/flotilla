@@ -233,6 +233,7 @@ impl HostFixture {
         let api = Arc::new(conformance_adapter::Recording::new(provider_api(self.daemon())));
         let provider = DrydockEnvironmentProvider::new(api.clone(), Arc::new(FixtureLink), "reference".into(), "reference".into())
             .with_guest_agent_socket(self.root.join("vessel/agent.sock"))
+            .with_guest_homes(self.root.join("homes"))
             .with_agent_timeout(Duration::from_secs(5));
         (provider, api)
     }

@@ -8,7 +8,9 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use flotilla_change_request::{BoundObservations, ChangeRequestAdmission, ChangeRequestTracker, CrewGithubLoginsByRequest, MergeCheck};
+use flotilla_change_request::{
+    BoundObservations, ChangeRequestAdmission, ChangeRequestTracker, ChangedPart, CrewGithubLoginsByRequest, MergeCheck,
+};
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_protocol::{
     issue_query::{IssueQuery, IssueResultPage},
@@ -19,8 +21,8 @@ use flotilla_resources::{
     host_records::{ObserverHost, ObserverHosts},
     normalize_issue_source,
     ownership::{placed_home, OwnerRule, Owners, Ownership, Subject},
-    resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, IssueSourceResolution, Project, ProjectSpec, Repository,
-    ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    resolve_project_issue_sources_from_inventory, ChangeRequestStatus, Clock, Forge, ForgeSpec, IssueSourceResolution, Project,
+    ProjectSpec, Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use futures::{stream::BoxStream, StreamExt};
@@ -436,6 +438,30 @@ impl ForgeReads {
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, ObservationError>> + Send,
     {
+        self.answer(source, request, false, load).await
+    }
+    /// The answer to `request` the forge gives now, which later reads share. A limit the forge set
+    /// is still kept to.
+    async fn read_afresh<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, ObservationError>
+    where
+        T: HeapBytes + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = Result<T, String>> + Send,
+    {
+        self.answer(source, request, true, || async { load().await.map_err(ObservationError::from) }).await
+    }
+    async fn answer<T, F, Fut>(
+        &self,
+        source: &IssueSource,
+        request: ForgeReadRequest,
+        afresh: bool,
+        load: F,
+    ) -> Result<Arc<T>, ObservationError>
+    where
+        T: HeapBytes + Send + Sync + 'static,
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = Result<T, ObservationError>> + Send,
+    {
         let source = canonical_source(source);
         // Incremental cursors change every poll and belong to the owner's
         // materialization loop. Never cache one result per cursor.
@@ -453,7 +479,7 @@ impl ForgeReads {
         let key_bytes = key.heap_bytes();
         let slot = self.slot(key).await;
         let mut held = slot.lock().await;
-        if let Some(read) = held.as_ref().filter(|read| read.usable_until > self.clock.now()) {
+        if let Some(read) = held.as_ref().filter(|read| read.usable_until > self.clock.now() && !(afresh && read.result.is_ok())) {
             return read.result.clone().map(|answer| answer.downcast().expect("a slot holds the type its key names"));
         }
         *held = None;
@@ -506,6 +532,15 @@ impl IssueProvider for ObservedIssueProvider {
             .await
             .map(Arc::unwrap_or_clone)
     }
+    async fn fetch_by_id_afresh(&self, reference: &IssueRef) -> Result<Issue, String> {
+        self.reads
+            .read_afresh(&reference.source, ForgeReadRequest::Issue { id: reference.id.clone() }, || {
+                self.inner.fetch_by_id_afresh(reference)
+            })
+            .await
+            .map(Arc::unwrap_or_clone)
+            .map_err(|error| error.to_string())
+    }
     async fn list_changed_since(&self, source: &IssueSource, since: &str, count: usize) -> Result<IssueChangeset, String> {
         self.reads
             .read(source, ForgeReadRequest::Changes { since: since.into(), count }, || self.inner.list_changed_since(source, since, count))
@@ -534,6 +569,19 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
             return Err("bound PR observation belongs to another source owner".into());
         }
         self.inner.observe_bound(numbers, logins, merge_check).await
+    }
+    async fn observe_change(
+        &self,
+        number: u64,
+        changed: ChangedPart,
+        held: Option<&ChangeRequestStatus>,
+        logins: &CrewGithubLoginsByRequest,
+        merge_check: Option<&dyn MergeCheck>,
+    ) -> Result<ChangeRequestStatus, ObservationError> {
+        if !owns_source(&self.reads.ownership, &self.reads.namespace, &self.source).await? {
+            return Err("change request observation belongs to another source owner".into());
+        }
+        self.inner.observe_change(number, changed, held, logins, merge_check).await
     }
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
         self.reads

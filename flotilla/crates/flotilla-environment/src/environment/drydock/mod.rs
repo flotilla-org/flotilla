@@ -27,23 +27,26 @@ use flotilla_resources::HostImageAction;
 use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
-/// Where the guest's agent and lab service are.
+/// Where the guest's agent, lab service and users' homes are.
 struct GuestLayout {
     /// The agent's socket.
     agent: PathBuf,
     /// The port the lab service's name answers on.
     lab_port: u16,
+    /// Holds the homes made for users their image gives none.
+    homes: PathBuf,
 }
 
 impl Default for GuestLayout {
     fn default() -> Self {
-        Self { agent: "/run/drydock/agent.sock".into(), lab_port: 443 }
+        Self { agent: "/run/drydock/agent.sock".into(), lab_port: 443, homes: "/home".into() }
     }
 }
 /// The lab service's name inside the guest.
 const LAB_HOSTNAME: &str = "forgejo.lab.flotilla.work";
 /// The name a vessel reaches flotillad's HTTP by.
 const CONTROLLER_HOSTNAME: &str = "flotillad.internal";
+const HOME: &str = "HOME";
 /// How long one agent connection may take, the vessel's boot included.
 const AGENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -104,6 +107,12 @@ impl DrydockEnvironmentProvider {
     /// stand-in vessel that is not a drydock guest.
     pub fn with_guest_lab_port(mut self, port: u16) -> Self {
         self.guest.lab_port = port;
+        self
+    }
+    /// Where a user its image gives no home gets one, for a stand-in vessel that is not a
+    /// drydock guest.
+    pub fn with_guest_homes(mut self, homes: PathBuf) -> Self {
+        self.guest.homes = homes;
         self
     }
     /// How long one agent connection may take, the vessel's boot included.
@@ -262,6 +271,20 @@ impl DrydockEnvironmentProvider {
         Ok(())
     }
 
+    /// The `HOME` of the vessel's processes, given whom they run as; none for a vessel on its
+    /// host's own filesystem, whose users' homes are the host's to give.
+    async fn home(
+        &self,
+        handle: &DrydockEnvironment,
+        agent: &Arc<AgentRunner>,
+        chosen: Option<&str>,
+    ) -> Result<Option<String>, VesselError> {
+        match agent.user().filter(|_| !handle.capabilities.host_filesystem) {
+            Some(user) => crew_user::home(agent, handle.image.as_str(), user, chosen, &self.guest.homes).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// The lab service, reachable in the vessel where this instance reaches one.
     async fn expose_lab(&self, handle: &DrydockEnvironment) -> Result<(), EnvironmentProvisionError> {
         if let Some((hostname, port)) = &self.lab_reach {
@@ -287,7 +310,7 @@ impl DrydockEnvironmentProvider {
         active.insert(id, Arc::downgrade(handle));
     }
 
-    /// Bring the vessel to what this provision asks: its user, its environment, through
+    /// Bring the vessel to what this provision asks: its user and home, its environment, through
     /// the agent, and the lab service reachable. Each step is idempotent, so a
     /// retried provision runs it again; a lab exposure already standing is left as
     /// drydock keeps it. Tools and sockets are the vessel layer's.
@@ -299,7 +322,10 @@ impl DrydockEnvironmentProvider {
     ) -> Result<(), EnvironmentProvisionError> {
         let agent = handle.agent.as_ref().ok_or("inventory handle has no vessel agent")?;
         self.give_user(handle, agent, owner, image_user).await?;
-        let environment = handle.env.read().expect("environment").clone();
+        let mut environment = handle.env.read().expect("environment").clone();
+        if let Some(home) = self.home(handle, agent, environment.get(HOME).map(String::as_str)).await? {
+            environment.insert(HOME.into(), home);
+        }
         agent.configure_environment(environment).await?;
         self.expose_lab(handle).await?;
         Ok(own_dir(agent, &handle.capabilities.workspace_root, handle.capabilities.host_filesystem).await?)
@@ -526,7 +552,12 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let handle = self.handle(environment, image, spec.env.clone(), Some(mounted))?;
         let agent = handle.agent.as_ref().ok_or("an adopted environment has a vessel agent")?;
         self.give_user(&handle, agent, owner, image_user).await.map_err(|error| error.to_string())?;
-        agent.restore_environment(spec.env.clone()).await?;
+        let mut environment = spec.env.clone();
+        // A crew already works here, so a home its spec names is not judged again.
+        if !environment.contains_key(HOME) {
+            environment.extend(self.home(&handle, agent, None).await?.map(|home| (HOME.to_owned(), home)));
+        }
+        agent.restore_environment(environment).await?;
         self.expose_lab(&handle).await.map_err(|error| error.to_string())?;
         self.hold(id.clone(), &handle).await;
         Ok(handle)

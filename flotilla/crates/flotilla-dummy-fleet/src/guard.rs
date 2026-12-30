@@ -10,7 +10,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_change_request::{BoundObservations, ChangeRequestAdmission, ChangeRequestTracker, CrewGithubLoginsByRequest, MergeCheck};
+use flotilla_change_request::{
+    BoundObservations, ChangeRequestAdmission, ChangeRequestTracker, ChangedPart, CrewGithubLoginsByRequest, MergeCheck,
+};
 use flotilla_discovery::ProviderFactory;
 use flotilla_discovery_api::{provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderDescriptor, UnmetRequirement};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
@@ -18,6 +20,7 @@ use flotilla_protocol::{ChangeRequest, Checkout, CheckoutIntent};
 use flotilla_provider_runtime::{
     execution_context::AccountState, ChannelLabel, CommandOutput, CommandRunner, HttpClient, ObservationError,
 };
+use flotilla_resources::ChangeRequestStatus;
 use flotilla_vcs::vcs::{
     CheckoutMaterialisation, CheckoutMaterialisationError, CheckoutRegistration, CheckoutRemoval, CommitFetchError, EnumeratedCheckout,
     GitCredentialFile, LocalCloneRequest, MergeTreeCheck, MergeTreeOutcome, RemovalContext, RepositoryRead, TreeEntry, Vcs, VcsCheck,
@@ -121,6 +124,17 @@ impl ChangeRequestTracker for ReadOnlyChangeRequests {
         merge_check: Option<&dyn MergeCheck>,
     ) -> Result<BoundObservations, ObservationError> {
         self.0.observe_bound(numbers, crew_logins, merge_check).await
+    }
+
+    async fn observe_change(
+        &self,
+        number: u64,
+        changed: ChangedPart,
+        held: Option<&ChangeRequestStatus>,
+        crew_logins: &CrewGithubLoginsByRequest,
+        merge_check: Option<&dyn MergeCheck>,
+    ) -> Result<ChangeRequestStatus, ObservationError> {
+        self.0.observe_change(number, changed, held, crew_logins, merge_check).await
     }
 
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {

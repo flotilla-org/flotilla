@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use flotilla_change_request::{
     observation::{ChangeRequestKey, ChangeRequestObservationSource},
-    BoundObservations, ChangeRequestTracker, MergeCheck,
+    BoundObservations, ChangeRequestTracker, ChangedPart, MergeCheck,
 };
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_provider_runtime::ObservationError;
@@ -44,13 +44,40 @@ fn repository_observes_subject(spec: &RepositorySpec, service: &str, scope: &str
 
 #[derive(bon::Builder)]
 struct CachedObservation {
+    begun_at: tokio::time::Instant,
     expires_at: tokio::time::Instant,
     queried: BTreeSet<u64>,
     next_history_start: usize,
     result: Result<BoundObservations, ObservationError>,
 }
 
+/// What answers an observation.
+#[derive(Clone, Copy)]
+enum Read {
+    /// The repository's last read while it is held, if it began after the instant given.
+    Shared { after: Option<tokio::time::Instant> },
+    /// A read of the repository made now.
+    Fresh,
+    /// A read of the subject alone made now, as far as an event says it changed.
+    Change(ChangedPart),
+}
+
 impl CachedObservation {
+    /// Puts `read`, a later read of `number` alone, in place of this one's answer for it.
+    fn put(&mut self, number: u64, read: &Result<flotilla_resources::ChangeRequestStatus, ObservationError>) {
+        let Ok(statuses) = &mut self.result else { return };
+        match read {
+            Ok(status) if self.queried.contains(&number) => {
+                statuses.insert(number, Ok(status.clone()));
+            }
+            // What was read before the event no longer answers for it.
+            _ => {
+                statuses.remove(&number);
+                self.queried.remove(&number);
+            }
+        }
+    }
+
     // A classified quota can affect every subject even when encountered in
     // one history page. This repository's cache pauses all its subjects,
     // including successful entries in an Ok batch; other scopes are independent.
@@ -159,6 +186,11 @@ pub trait IssueQueryPort: Send + Sync {
     async fn fetch_issue_by_ref(&self, reference: &flotilla_protocol::IssueRef) -> Result<flotilla_protocol::Issue, String> {
         self.provider_for_source(&reference.source).await?.fetch_by_id(reference).await
     }
+
+    /// [`Self::fetch_issue_by_ref`], read from the forge now.
+    async fn fetch_issue_by_ref_afresh(&self, reference: &flotilla_protocol::IssueRef) -> Result<flotilla_protocol::Issue, String> {
+        self.provider_for_source(&reference.source).await?.fetch_by_id_afresh(reference).await
+    }
 }
 
 /// The issue source a subject is read from: its forge's declared HTTPS
@@ -177,7 +209,19 @@ fn issue_source_for_subject(
 
 #[async_trait]
 impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationSource {
+    #[tracing::instrument(name = "issue_observer_read", skip_all)]
     async fn observe(&self, subject: &crate::issue_observer::IssueKey) -> Result<flotilla_resources::IssueStatus, String> {
+        self.read(subject, false).await
+    }
+
+    #[tracing::instrument(name = "issue_event_read", skip_all)]
+    async fn observe_afresh(&self, subject: &crate::issue_observer::IssueKey) -> Result<flotilla_resources::IssueStatus, String> {
+        self.read(subject, true).await
+    }
+}
+
+impl ProviderIssueObservationSource {
+    async fn read(&self, subject: &crate::issue_observer::IssueKey, afresh: bool) -> Result<flotilla_resources::IssueStatus, String> {
         let forges = self
             .forges
             .definitions(subject.namespace())
@@ -198,7 +242,11 @@ impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationS
             .map(|issue| issue.reference)
             .find(|reference| issue_reference_address(reference, &forges).is_ok_and(|address| &address == subject.address()))
             .unwrap_or(fallback);
-        let issue = self.query_port.fetch_issue_by_ref(&reference).await?;
+        let issue = if afresh {
+            self.query_port.fetch_issue_by_ref_afresh(&reference).await?
+        } else {
+            self.query_port.fetch_issue_by_ref(&reference).await?
+        };
         let observed_at = flotilla_resources::clock::now();
         Ok(flotilla_resources::IssueStatus {
             title: flotilla_resources::Observation::known(issue.title, observed_at),
@@ -251,11 +299,29 @@ impl ProviderChangeRequestObservationSource {
     }
 
     #[tracing::instrument(name = "pr_observer_bound_batch", skip_all)]
+    async fn query_group(
+        &self,
+        subjects: &[ChangeRequestKey],
+        subject: &ChangeRequestKey,
+        read: Read,
+    ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
+        self.query(subjects, subject, read).await
+    }
+
+    #[tracing::instrument(name = "pr_event_read", skip_all)]
+    async fn query_change(
+        &self,
+        subject: &ChangeRequestKey,
+        changed: ChangedPart,
+    ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
+        self.query(&[], subject, Read::Change(changed)).await
+    }
+
     async fn query(
         &self,
         subjects: &[ChangeRequestKey],
         subject: &ChangeRequestKey,
-        fresh: bool,
+        read: Read,
     ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
         let (service, scope) = subject.stored_service_scope();
         let credential = self.query_port.reading_credential(subject.namespace(), &service, &scope).await?;
@@ -281,7 +347,11 @@ impl ProviderChangeRequestObservationSource {
             .map_err(|error| error.to_string())?;
         let selected = select_change_requests(records.iter().map(|source| &source.object));
         let mut merged_numbers = BTreeSet::new();
+        let mut held = None;
         for record in selected.values().filter(|record| record.spec.service == service && record.spec.scope == scope) {
+            if record.spec.number == subject.number() {
+                held = record.status.clone();
+            }
             if let Some(status) = record.status.as_ref().filter(|status| status.state.value == Some(ObservedChangeRequestState::Merged)) {
                 merged_numbers.insert(record.spec.number);
                 if record.spec.number == subject.number() {
@@ -357,10 +427,16 @@ impl ProviderChangeRequestObservationSource {
                 .map(|record| record.spec.number),
         );
         numbers.retain(|number| !merged_numbers.contains(number));
+        if matches!(read, Read::Change(_)) {
+            numbers.retain(|number| *number == subject.number());
+        }
         let queried = numbers;
-        if !fresh {
+        if let Read::Shared { after } = read {
             if let Some(entry) = cache.as_ref() {
-                if tokio::time::Instant::now() < entry.expires_at && queried.is_subset(&entry.queried) {
+                if tokio::time::Instant::now() < entry.expires_at
+                    && queried.is_subset(&entry.queried)
+                    && after.is_none_or(|after| entry.begun_at >= after)
+                {
                     return entry
                         .result
                         .as_ref()
@@ -374,7 +450,7 @@ impl ProviderChangeRequestObservationSource {
         let mut numbers = queried.iter().copied().collect::<Vec<_>>();
         // The provider is rediscovered per observation. Keep fair history
         // scheduling with this source's cache rather than on that provider.
-        let history_start = cache.as_ref().map_or(0, |cached| cached.next_history_start) % numbers.len();
+        let history_start = cache.as_ref().map_or(0, |cached| cached.next_history_start) % numbers.len().max(1);
         numbers.rotate_left(history_start);
         let mut crew_logins = BTreeMap::<u64, BTreeSet<String>>::new();
         let credentials = if credential_refs_by_number.is_empty() {
@@ -420,6 +496,28 @@ impl ProviderChangeRequestObservationSource {
         let provider = self.query_port.discover_repository_change_request(subject.namespace(), &repository.object.spec).await?;
         let crew_logins = crew_logins.into_iter().map(|(number, logins)| (number, logins.into_iter().collect())).collect();
         let merge_check = self.query_port.merge_check(&repository.object.spec);
+        let begun_at = tokio::time::Instant::now();
+        if let Read::Change(changed) = read {
+            let number = subject.number();
+            let status = provider.observe_change(number, changed, held.as_ref(), &crew_logins, Some(merge_check.as_ref())).await;
+            if let Some(retry_at) = status.as_ref().err().and_then(ObservationError::retry_at) {
+                let delay = observation_cache_delay(Some(retry_at), flotilla_resources::clock::now());
+                // The limit is every subject's of this scope, so those read together wait with it.
+                let limited = cache.take().map(|entry| entry.queried).unwrap_or_default();
+                *cache = Some(
+                    CachedObservation::builder()
+                        .begun_at(begun_at)
+                        .expires_at(tokio::time::Instant::now() + delay)
+                        .queried(limited.into_iter().chain(queried).collect())
+                        .next_history_start(history_start)
+                        .result(status.clone().map(|_| BoundObservations::new()))
+                        .build(),
+                );
+            } else if let Some(entry) = cache.as_mut() {
+                entry.put(number, &status);
+            }
+            return status;
+        }
         let result = provider.observe_bound(&numbers, &crew_logins, Some(merge_check.as_ref())).await;
         let delay = observation_cache_delay(
             observation_rate_limit_error(&result).and_then(ObservationError::retry_at),
@@ -437,6 +535,7 @@ impl ProviderChangeRequestObservationSource {
         };
         *cache = Some(
             CachedObservation::builder()
+                .begun_at(begun_at)
                 .expires_at(tokio::time::Instant::now() + delay)
                 .queried(queried)
                 .next_history_start((history_start + 1) % numbers.len())
@@ -450,22 +549,31 @@ impl ProviderChangeRequestObservationSource {
 #[async_trait]
 impl ChangeRequestObservationSource for ProviderChangeRequestObservationSource {
     async fn observe(&self, subject: &ChangeRequestKey) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
-        self.query(std::slice::from_ref(subject), subject, false).await
+        self.query_group(std::slice::from_ref(subject), subject, Read::Shared { after: None }).await
     }
 
     async fn observe_group(
         &self,
         subjects: &[ChangeRequestKey],
         subject: &ChangeRequestKey,
+        after: Option<tokio::time::Instant>,
     ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
-        self.query(subjects, subject, false).await
+        self.query_group(subjects, subject, Read::Shared { after }).await
+    }
+
+    async fn observe_change(
+        &self,
+        subject: &ChangeRequestKey,
+        changed: ChangedPart,
+    ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
+        self.query_change(subject, changed).await
     }
 
     async fn observe_for_completion(
         &self,
         subject: &ChangeRequestKey,
     ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
-        self.query(std::slice::from_ref(subject), subject, true).await
+        self.query_group(std::slice::from_ref(subject), subject, Read::Fresh).await
     }
 }
 
