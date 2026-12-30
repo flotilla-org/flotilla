@@ -122,15 +122,9 @@ pub trait TerminalPool: Send + Sync {
         false
     }
 
+    /// What became of a session, by a listing made for the question.
     async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        if !self.tracks_session_liveness() {
-            return Ok(TerminalSessionLiveness::Running);
-        }
-        Ok(if self.list_sessions().await?.iter().any(|session| session.session_name == session_id) {
-            TerminalSessionLiveness::Running
-        } else {
-            TerminalSessionLiveness::Stopped
-        })
+        Ok(self.listing().await?.liveness(session_id))
     }
 
     /// The pool's sessions with what became of those that ended, in one listing, which a wrapper

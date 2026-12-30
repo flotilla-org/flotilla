@@ -220,11 +220,6 @@ impl DummySessions {
         self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name);
     }
 
-    /// Whether the pool lost `name`.
-    fn is_lost(&self, name: &str) -> bool {
-        self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(name)
-    }
-
     /// The names of the sessions their pool lost.
     fn lost(&self) -> Vec<String> {
         self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
@@ -461,16 +456,6 @@ impl TerminalPool for DummyTerminalPool {
 
     /// A session that ended reads as stopped, as an exited process does; one its pool lost reads
     /// as absent, as cleat reports a session its daemon no longer has.
-    async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        Ok(if self.own(session_id).is_some() {
-            TerminalSessionLiveness::Running
-        } else if self.fleet.sessions.is_lost(session_id) {
-            TerminalSessionLiveness::Absent
-        } else {
-            TerminalSessionLiveness::Stopped
-        })
-    }
-
     async fn listing(&self) -> Result<SessionListing, String> {
         let ended = self.fleet.sessions.lost().into_iter().map(|name| (name, TerminalSessionLiveness::Absent)).collect();
         Ok(SessionListing { sessions: self.list_sessions().await?, ended, unlisted: TerminalSessionLiveness::Stopped })

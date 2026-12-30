@@ -118,8 +118,8 @@ pub struct CleatTerminalPool {
     endpoint_cache: tokio::sync::Mutex<Option<EndpointCache>>,
     last_recording_prune: tokio::sync::Mutex<Instant>,
     /// The harness whose recognizer each session is known to run. Forgotten once the session is no
-    /// longer listed, or a delivery that reads the screen by it does not go through: either may
-    /// mean it was lost.
+    /// longer listed. A turn reads the screen by it, and inspects the session first
+    /// ([`TerminalPool::abandoned_draft`]): one lost since is set again there.
     recognizers: std::sync::Mutex<HashMap<String, String>>,
 }
 
@@ -348,6 +348,12 @@ impl CleatTerminalPool {
     }
 }
 
+/// Whether the session inspected runs `harness`'s recognizer, without an error.
+fn recognizes(inspection: &serde_json::Value, harness: &str) -> bool {
+    inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
+        && inspection.pointer("/recognizer/error").is_none_or(|error| error.is_null())
+}
+
 fn valid_recording_daemon(daemon: &DaemonInfo) -> bool {
     Path::new(&daemon.runtime_root).is_absolute()
         && !daemon.name.is_empty()
@@ -393,9 +399,6 @@ impl TerminalPool for CleatTerminalPool {
             self.runner.run("sh", &args, Path::new("/"), &ChannelLabel::Default).await?;
         }
         Ok(())
-    }
-    async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        Ok(self.listed().await?.liveness(session_id))
     }
     async fn cleat_endpoint(&self, session_id: &str) -> Result<Option<CleatEndpoint>, String> {
         self.hosting(session_id).await
@@ -460,9 +463,7 @@ impl TerminalPool for CleatTerminalPool {
         }
         let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
         let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
-        let running = inspection.pointer("/recognizer/id").and_then(|id| id.as_str()) == Some(harness)
-            && inspection.pointer("/recognizer/error").is_none_or(|error| error.is_null());
-        if !running {
+        if !recognizes(&inspection, harness) {
             run!(self.runner, &self.binary, &["recognizer", "set", session, harness], Path::new("/"))?;
         }
         self.recognizers().insert(session.to_owned(), harness.to_owned());
@@ -472,6 +473,10 @@ impl TerminalPool for CleatTerminalPool {
     async fn abandoned_draft(&self, session: &str) -> Result<Option<String>, String> {
         let raw = run!(self.runner, &self.binary, &["inspect", session, "--json"], Path::new("/"))?;
         let inspection: serde_json::Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let known = self.recognizers().get(session).cloned();
+        if let Some(harness) = known.filter(|harness| !recognizes(&inspection, harness)) {
+            run!(self.runner, &self.binary, &["recognizer", "set", session, &harness], Path::new("/"))?;
+        }
         // No controller history also means quiet. Cleat rechecks this predicate
         // together with the exact draft when clearing, closing this read/write race.
         if inspection["last_controller_input_at"].as_i64().is_some_and(|at| {
@@ -524,11 +529,7 @@ impl TerminalPool for CleatTerminalPool {
     async fn guarded_deliver(&self, session_name: &str, text: &str, key: &str) -> Result<TerminalSubmission, String> {
         // Always keyed: a cleat that cannot record the key refuses the send rather than
         // risk duplicating the turn on a retype.
-        let submission = self.submit(session_name, text, Some(key)).await;
-        if !matches!(submission, Ok(TerminalSubmission::Submitted { .. } | TerminalSubmission::AlreadySubmitted { .. })) {
-            self.recognizers().remove(session_name);
-        }
-        submission
+        self.submit(session_name, text, Some(key)).await
     }
 
     async fn accepted(&self, session_name: &str, key: &str) -> Result<bool, String> {
@@ -1271,8 +1272,8 @@ mod tests {
     }
 
     // Glue: launch selects the declared harness; a roll installs a missing live
-    // recognizer, and it is asked about again only once something may have lost it: a refused
-    // delivery, or a listing without the session.
+    // recognizer, and one known to run is not asked about again until the session is not listed.
+    // One lost since is set again before a turn reads the screen by it.
     #[tokio::test]
     async fn crew_recognizer_is_selected_at_launch_and_repaired_live() {
         for harness in ["codex", "claude-code"] {
@@ -1281,8 +1282,8 @@ mod tests {
                 Ok(String::new()),
                 Ok("{\"recognizer\":null}".into()),
                 Ok(String::new()),
-                Err("the guard could not read the screen".into()),
-                Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\"}}}}")),
+                Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\",\"error\":\"rules lost\"}}}}")),
+                Ok(String::new()),
                 Ok("[]".into()),
                 Ok(format!("{{\"recognizer\":{{\"id\":\"{harness}\"}}}}")),
             ]));
@@ -1303,14 +1304,13 @@ mod tests {
             assert_eq!(calls[3].1, ["recognizer", "set", "agent", harness]);
             assert_eq!(calls.len(), 4, "a recognizer known to run is not asked about");
 
-            pool.guarded_deliver("agent", "turn", "turn-k").await.expect_err("refused");
-            pool.ensure_recognizer("agent", harness).await.unwrap();
+            assert_eq!(pool.abandoned_draft("agent").await.unwrap(), None);
             pool.ensure_recognizer("agent", harness).await.unwrap();
             assert!(pool.list_sessions().await.unwrap().is_empty());
             pool.ensure_recognizer("agent", harness).await.unwrap();
             pool.ensure_recognizer("agent", harness).await.unwrap();
             let verbs = logical_calls(&runner)[4..].iter().map(|call| call.1[0].clone()).collect::<Vec<_>>();
-            assert_eq!(verbs, ["send", "inspect", "list", "inspect"]);
+            assert_eq!(verbs, ["inspect", "recognizer", "list", "inspect"]);
         }
     }
 

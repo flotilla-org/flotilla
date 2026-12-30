@@ -1,4 +1,4 @@
-use crate::{SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSize, TerminalSubmission};
+use crate::{SessionListing, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSize, TerminalSubmission};
 use async_trait::async_trait;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::result_set::CleatEndpoint;
@@ -19,11 +19,6 @@ impl SharedTerminalPool {
 
 #[async_trait]
 impl TerminalPool for SharedTerminalPool {
-    async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        // Attach needs the endpoint's current state, not the shared discovery snapshot.
-        self.inner.session_liveness(session_id).await
-    }
-
     fn tracks_session_liveness(&self) -> bool {
         self.inner.tracks_session_liveness()
     }
@@ -32,6 +27,7 @@ impl TerminalPool for SharedTerminalPool {
         self.sessions.get_or_scan(|| self.inner.list_sessions()).await
     }
 
+    // The terminal check and attach need the sessions as they are now, not the shared snapshot.
     async fn listing(&self) -> Result<SessionListing, String> {
         self.inner.listing().await
     }

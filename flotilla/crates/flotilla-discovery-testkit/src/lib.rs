@@ -958,17 +958,6 @@ impl FakeTerminalPool {
 
 #[async_trait::async_trait]
 impl TerminalPool for FakeTerminalPool {
-    async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        if let Some(result) = self.liveness_override.lock().await.clone() {
-            return result;
-        }
-        Ok(if self.sessions.lock().await.iter().any(|session| session.session_name == session_id) {
-            TerminalSessionLiveness::Running
-        } else {
-            TerminalSessionLiveness::Stopped
-        })
-    }
-
     async fn listing(&self) -> Result<flotilla_terminal::SessionListing, String> {
         let unlisted = self.liveness_override.lock().await.clone().unwrap_or(Ok(TerminalSessionLiveness::Stopped))?;
         Ok(flotilla_terminal::SessionListing { sessions: self.list_sessions().await?, ended: Default::default(), unlisted })
