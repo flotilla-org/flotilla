@@ -679,6 +679,50 @@ async fn a_crew_reads_every_table_and_an_unknown_caller_none() {
     empty.stop().await;
 }
 
+// Behaviour (#5922): an ordinary crew lists by command the convoys the table shows it, every project's,
+// with no URL's login and nothing else of the fleet. A project's own fleet stays its supervisor's, and a
+// caller that no one crew answers for lists none.
+#[tokio::test]
+async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN, SECOND]).await;
+    let foreign = place_crew_in(&fixture.daemon, "elsewhere", FOREIGN, "other").await;
+    // Both failed: the one whose vessel still holds it is in the table, and the other left it at once.
+    let (failing, _) = super::crew_session(&fixture.daemon, &fixture.environment, "failing").await;
+    let spec = flotilla_resources::ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("other".into()).build();
+    let gone = flotilla_engine_convoys_testkit::convoy("gone", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+    let gone = crate::testkits::engine::admit_convoy(&fixture.daemon, gone).await;
+    let reason = "unable to access 'https://crew:made-up@forge.example/team/app/': 403";
+    for convoy in [&failing, &gone] {
+        let launch = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), convoy).expect("the convoy").launch;
+        fixture.daemon.convoy_engine_path().fail(&launch, "operator", reason).await.expect("fail it");
+    }
+    let project = flotilla_resources::InputMeta::builder().name("flotilla".into()).build();
+    let projects = fixture.daemon.resource_reads().keyed::<flotilla_resources::Project>();
+    let spec = serde_json::from_value(serde_json::json!({"display_name": "flotilla"})).expect("a project");
+    projects.create("flotilla", &project, spec).await.expect("the crew's project");
+    let own = launch_of(&fixture.daemon, OWN.session);
+    let claims = [("FLOTILLA_CREW_ID", own.as_str())];
+    let seat = Seat { convoy: current_launch(&fixture.daemon, OWN.convoy), project: Some("flotilla".into()) };
+    let list = Ask::every_convoy().from(&seat).expect("the list");
+    let answered = Ask::every_convoy().value(call(&fixture.guest, &claims, &list).await.expect("listed"));
+    let CommandValue::FleetList(listed) = answered else { panic!("a fleet list: {answered:?}") };
+    let table = rows_where(&fixture.guest, &claims, "convoys", "spec.project_ref != \"\"").await;
+    let tabled: std::collections::BTreeSet<_> = table.iter().map(|row| row["metadata.name"].as_str().expect("a name")).collect();
+    let named: std::collections::BTreeSet<_> = listed.rows.iter().map(|row| row.convoy_ref.as_deref().expect("of a convoy")).collect();
+    assert_eq!(named, tabled);
+    assert!([&foreign, &failing].into_iter().all(|convoy| named.contains(convoy.as_str())), "every project's: {named:?}");
+    assert!(!named.contains(gone.as_str()), "{named:?}");
+    assert!(listed.declaration_attention.is_empty() && listed.replicas.is_empty(), "{listed:?}");
+    let failed = listed.rows.iter().find(|row| row.convoy_ref.as_ref() == Some(&failing)).expect("the failed convoy");
+    assert!(failed.crew_state.contains("unable to access 'https://forge.example/team/app/': 403"), "{failed:?}");
+
+    let fleet = verb_call("project.fleet", "project:flotilla".into(), serde_json::json!({}));
+    let refused = call(&fixture.guest, &claims, &fleet).await.expect_err("a supervisor's");
+    assert!(refused.contains("not the project's current supervisor"), "{refused}");
+    call(&fixture.guest, &[("FLOTILLA_CREW_ID", "nobody")], &list).await.expect_err("a crew placed nowhere here");
+    fixture.stop().await;
+}
+
 // #4345: a login in a URL is served to no one, crew or operator, in a document's cell or a text that
 // quotes it, and no condition tells what was left out.
 #[tokio::test]

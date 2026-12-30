@@ -401,8 +401,12 @@ impl super::LeafSubscriptionTable {
             // A session answers the message itself, as `session.wait` tells it.
             if matches!(to, To::Seat(..)) {
                 brief.push_str(&format!(
-                    "\nAnswer with `flotilla verb run convoy.resume --subject {} --role {} --prompt '<answer>'`: it reaches the child as its next turn.\n",
-                    state.convoy, question.role
+                    "\nThe child waits for your answer. To answer it, call the `convoy_resume` tool with subject `{convoy}`, role `{role}` and your answer as `prompt`. \
+                     Without that tool, run `flotilla verb run convoy.resume --subject {convoy} --role {role} --prompt '<answer>'`. \
+                     Either one answers the child, whose next turn is your answer. Answer once: `convoy_brief_delivered` says that the child has it, \
+                     and `convoy_brief_queued` that it is kept and the child is given it as soon as it can take a turn.\n",
+                    convoy = state.convoy,
+                    role = question.role
                 ));
             }
         } else if let Some(refusal) = news.refusal {

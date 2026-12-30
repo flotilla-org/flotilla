@@ -1169,6 +1169,19 @@ impl ReadProjections<'_> {
         Ok(fleet)
     }
 
+    /// The rows of the whole fleet's list that are of a convoy the `convoys` table lists, and nothing
+    /// else of the fleet: what a crew, which reads that table, is shown.
+    pub async fn every_convoy(&self, namespace: &str) -> Result<FleetListResponse, String> {
+        let mut fleet = self.fleet_request(namespace, None, None, None).await?;
+        let listed = convoy_reads::listed(self.lifecycles)?;
+        let mut tabled: BTreeSet<&str> = listed.convoys.iter().map(ConvoyRead::name).collect();
+        tabled.extend(listed.unreadable.iter().map(|launch| launch.name.as_str()));
+        fleet.rows.retain(|row| row.convoy_ref.as_deref().is_some_and(|convoy| tabled.contains(convoy)));
+        fleet.declaration_attention.clear();
+        fleet.replicas.clear();
+        Ok(fleet)
+    }
+
     /// A row for each launch admitted within [`FAILED_LAUNCH_SHOWN_FOR`] that ended failed and
     /// that no other row shows (#4840): a convoy that failed
     /// at launch retires as soon as nothing holds it, and would otherwise leave the list with no

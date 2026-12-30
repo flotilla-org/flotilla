@@ -122,7 +122,7 @@ pub fn ask_of(command: &DomainCommand, crew: bool) -> Result<Option<Result<Ask, 
                 }
                 ConvoyVerb::Rename(args) if crew => named(&args.name, &|name| Ask::rename(name, &args.title)),
                 ConvoyVerb::Explain(args) if crew => named(args.convoy(noun.subject.as_ref())?, &Ask::explain),
-                ConvoyVerb::List if crew => Ok(Ask::fleet(None, None)),
+                ConvoyVerb::List if crew => Ok(Ask::every_convoy()),
                 ConvoyVerb::Start(args) if crew => Ask::start(&args.as_ref().clone().intent()?),
                 ConvoyVerb::Preview(args) if crew => Ask::preview(&args.start.clone().intent()?),
                 ConvoyVerb::Create(args) if crew && args.adopted_checkout.is_none() => {
@@ -650,7 +650,7 @@ mod tests {
             (&["message", "contacts", "--title", "t"], "convoy.contacts", own, json!({"title": "t"})),
             (&["convoy", "rename", "own#1", "t"], "convoy.rename", own, json!({"title": "t"})),
             (&["convoy", "explain", "c"], "convoy.explain", "convoy:c", json!({})),
-            (&["convoy", "list"], "project.fleet", "project:p", json!({})),
+            (&["convoy", "list"], "project.convoys", "project:p", json!({})),
             (&["project", "explain", "q"], "project.explain", "project:q", json!({})),
         ] {
             assert_eq!(called(line, true), Some((verb, subject.into(), params)), "{line:?}");

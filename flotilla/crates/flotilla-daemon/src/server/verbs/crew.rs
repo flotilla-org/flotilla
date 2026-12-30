@@ -9,7 +9,8 @@
 //!   supervision of that project is routed to its seat ([`supervised_project`]).
 //! - `inbox`: a message addressed to an inbox its session holds here, its seat or the standing
 //!   role it holds, as role routing reads them (#5002).
-//! - `any`: every subject of the verb's kind; a session's address, which anyone may send to (#5459).
+//! - `any`: every subject of the verb's kind: a session's address, which anyone may send to (#5459),
+//!   or a project, where the verb tells of no one project.
 //!
 //! A refusal names why, and the route answers `403 unauthorized` naming the subject. A call
 //! forwarded by another host is checked at the host the crew called, and is not checked again at
@@ -70,8 +71,8 @@ impl Subjects<'_> {
                 let convoy = ConvoyName::of(subject).lookup(reads.as_ref())?.ok_or_else(|| NOT_HELD.to_string())?;
                 self.convoy_allows(grants, &convoy).await
             }
+            Kind::Session | Kind::Project if grants.contains(&CrewGrant::Any) => Ok(()),
             Kind::Project => self.project_allows(grants, subject.name()).await,
-            Kind::Session if grants.contains(&CrewGrant::Any) => Ok(()),
             Kind::Message => self.message_allows(grants, subject).await,
             kind => Err(format!("a crew reaches no {kind} subject")),
         }

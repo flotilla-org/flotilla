@@ -77,7 +77,8 @@ pub enum CrewGrant {
     /// A message addressed to an inbox the crew's session holds (#5002): its seat, or the
     /// project's standing role it holds.
     Inbox,
-    /// Any subject of the verb's kind: a session's address, which anyone may send to (#5459).
+    /// Any subject of the verb's kind: a session's address, which anyone may send to (#5459), or a
+    /// project, where the verb tells of no one project.
     Any,
 }
 
