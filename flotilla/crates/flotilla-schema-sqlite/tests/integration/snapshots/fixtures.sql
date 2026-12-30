@@ -267,7 +267,7 @@ CREATE TABLE "convoy" (
       THEN "disposition" IS NULL
       AND "reason" IS NULL
       END),
-  CHECK (("admission" IS NULL) = ("workflow_ref" IS NULL) AND ("admission" IS NULL) = ("kinds" IS NULL)),
+  CHECK (("admission" IS NULL) = ("workflow_ref" IS NULL)),
   CHECK ("admission" IS NOT NULL OR "wanted" IS NOT NULL),
   CHECK ("failures" = 0 OR "last_failure_at" IS NOT NULL)
 ) STRICT;
@@ -867,6 +867,108 @@ CREATE VIEW "message_references_view" AS SELECT
   "message_references"."revision",
   "message_references"."subject"
 FROM "message_references";
+CREATE TABLE "promise" (
+  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
+  "version" INTEGER NOT NULL,
+  "convoy" INTEGER NOT NULL REFERENCES "resource_identity" ("id"),
+  "label" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "owner" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "asked_by" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "state" TEXT NOT NULL,
+  "state_since" INTEGER NOT NULL
+) STRICT;
+CREATE TABLE "promise_conditions" (
+  "promise" INTEGER NOT NULL,
+  "pos" INTEGER NOT NULL,
+  "name" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "waits_on" INTEGER REFERENCES "strings" ("id"),
+  "table" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "where" TEXT NOT NULL,
+  "met_since" INTEGER,
+  PRIMARY KEY ("promise", "pos"),
+  FOREIGN KEY ("promise") REFERENCES "promise" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TABLE "promise_tries" (
+  "promise" INTEGER NOT NULL,
+  "pos" INTEGER NOT NULL,
+  "version" INTEGER NOT NULL,
+  "address" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "revision" TEXT NOT NULL,
+  "by" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  PRIMARY KEY ("promise", "pos"),
+  FOREIGN KEY ("promise") REFERENCES "promise" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TABLE "promise_tries_answers" (
+  "promise" INTEGER NOT NULL,
+  "tries_pos" INTEGER NOT NULL,
+  "pos" INTEGER NOT NULL,
+  "version" INTEGER NOT NULL,
+  "by" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "answer" TEXT NOT NULL,
+  "answer_note" TEXT,
+  PRIMARY KEY ("promise", "tries_pos", "pos"),
+  FOREIGN KEY ("promise", "tries_pos") REFERENCES "promise_tries" ("promise", "pos") ON DELETE CASCADE,
+  CHECK (CASE WHEN "answer" = 'sb'
+      THEN "answer_note" IS NOT NULL
+      END)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX "promise_by_label" ON "promise" ("convoy", "label");
+CREATE INDEX "promise_by_owner" ON "promise" ("owner") WHERE "state" IN ('pe', 'su');
+CREATE INDEX "promise_tries_by_address" ON "promise_tries" ("address");
+INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
+  ('pm', 'state', 'dr', 'Dropped'),
+  ('pm', 'state', 'ke', 'Kept'),
+  ('pm', 'state', 'pe', 'Pending'),
+  ('pm', 'state', 'su', 'Submitted'),
+  ('pm', 'tries_answers.answer', 'ac', 'Accepted'),
+  ('pm', 'tries_answers.answer', 'sb', 'SentBack'),
+  ('pm', 'log:edge', 'ac', 'Accept'),
+  ('pm', 'log:edge', 'dr', 'Drop'),
+  ('pm', 'log:edge', 'gi', 'Give'),
+  ('pm', 'log:edge', 'ke', 'Keep'),
+  ('pm', 'log:edge', 'lo', 'Look'),
+  ('pm', 'log:edge', 'sb', 'SendBack'),
+  ('pm', 'log:edge', 'su', 'Submit'),
+  ('pm', 'log:label', 'dr', 'Dropped'),
+  ('pm', 'log:label', 'ke', 'Kept'),
+  ('pm', 'log:label', 'pe', 'Pending'),
+  ('pm', 'log:label', 'su', 'Submitted');
+CREATE VIEW "promise_view" AS SELECT
+  "promise"."id",
+  "promise"."version",
+  "promise"."convoy",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise"."label") AS "label",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise"."owner") AS "owner",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise"."asked_by") AS "asked_by",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pm' AND "field" = 'state' AND "code" = "promise"."state") AS "state",
+  "promise"."state_since"
+FROM "promise";
+CREATE VIEW "promise_conditions_view" AS SELECT
+  "promise_conditions"."promise",
+  "promise_conditions"."pos",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise_conditions"."name") AS "name",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise_conditions"."waits_on") AS "waits_on",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise_conditions"."table") AS "table",
+  "promise_conditions"."where",
+  "promise_conditions"."met_since"
+FROM "promise_conditions";
+CREATE VIEW "promise_tries_view" AS SELECT
+  "promise_tries"."promise",
+  "promise_tries"."pos",
+  "promise_tries"."version",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise_tries"."address") AS "address",
+  "promise_tries"."revision",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise_tries"."by") AS "by"
+FROM "promise_tries";
+CREATE VIEW "promise_tries_answers_view" AS SELECT
+  "promise_tries_answers"."promise",
+  "promise_tries_answers"."tries_pos",
+  "promise_tries_answers"."pos",
+  "promise_tries_answers"."version",
+  (SELECT "s" FROM "strings" WHERE "id" = "promise_tries_answers"."by") AS "by",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'pm' AND "field" = 'tries_answers.answer' AND "code" = "promise_tries_answers"."answer") AS "answer",
+  "promise_tries_answers"."answer_note"
+FROM "promise_tries_answers";
 CREATE TABLE "person" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
