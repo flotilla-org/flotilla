@@ -194,8 +194,10 @@ impl CrewProgress {
         waiting: Option<u64>,
         typed: std::sync::Arc<TypedText>,
     ) -> Submission {
-        // Those of a launch from before this daemon were not heard here.
-        let brief_unheard = self.unheard(agent) && briefed.is_some_and(|requested| requested >= self.watched_from);
+        // Those of a launch from before this daemon were not heard here. A launch's request is recorded
+        // to the microsecond, so one made just as this daemon began is not from before it.
+        let watched = self.watched_from.timestamp_micros();
+        let brief_unheard = self.unheard(agent) && briefed.is_some_and(|requested| requested.timestamp_micros() >= watched);
         let ahead = self.prompts.max(u64::from(brief_unheard)).max(waiting.unwrap_or(0));
         // A prompt is heard before the activity it begins is recorded.
         let recorded = agent.and_then(|agent| agent.reading.activity_since).map(|since| since.timestamp_micros());
@@ -542,7 +544,7 @@ mod tests {
 
     use hegel::generators as gs;
 
-    use super::{home_current, AgentActivityView, ProgressFacts, Submission, HOME_HEARD_WITHIN};
+    use super::{home_current, AgentActivityView, Behind, ProgressFacts, Submission, HOME_HEARD_WITHIN};
     use crate::{
         crew_sessions::{sample, CrewSession},
         ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
@@ -723,6 +725,20 @@ mod tests {
                 assert_eq!(view.took_up(turn), *taken, "after {step:?}: {turn:?}");
             }
         }
+    }
+
+    // Behaviour (#5551): the brief of a launch requested as this daemon began is ahead of a turn typed to
+    // it, whatever its record of that instant leaves out, and one requested before is not: it went unheard.
+    #[test]
+    fn a_launch_requested_as_the_daemon_began_has_its_brief_ahead_of_a_turn() {
+        let recorded = crate::clock::fixed();
+        let behind = |began: chrono::DateTime<chrono::Utc>| {
+            let facts = ProgressFacts::new(began);
+            facts.get("launch").submission(None, began, Some(recorded), None, facts.typed("launch", &["wake"])).behind
+        };
+        assert_eq!(behind(recorded), Behind::Brief);
+        assert_eq!(behind(recorded + chrono::Duration::nanoseconds(999)), Behind::Brief);
+        assert_eq!(behind(recorded + chrono::Duration::microseconds(1)), Behind::Nothing);
     }
 
     // Behaviour (#5489): a briefed launch takes input once a prompt, a tool, an activity its hooks
