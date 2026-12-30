@@ -37,6 +37,14 @@ remap_src_paths = yes
 [project]
 ignore = .git, target, .tools, buck-out
 
+# Buck's own downloads. Buck tries each four times, 2, 4 and 8 s apart, and no
+# setting changes that. These say how long one try waits for a site to connect
+# or to send more (5 and 10 s by default), so a site may stall for a minute at
+# each try, but one that answers 5xx at once fails the build after 14 s.
+[http]
+connect_timeout_ms = 60000
+read_timeout_ms = 60000
+
 # buck-out's disk care: the daemon removes outputs no build has used for three
 # days, or for one when a tenth of the disk or less is free. A checkout nobody
 # builds in has no daemon: flotilla/scripts/host-sweep.sh removes its buck-out.

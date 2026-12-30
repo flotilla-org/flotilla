@@ -81,7 +81,8 @@ class Salt(unittest.TestCase):
             def salt(checkout, *options, pin="1.0"):
                 tree = Path(directory) / checkout
                 (tree / "buck2").mkdir(parents=True, exist_ok=True)
-                shutil.copy(BUCK2 / "cache.sh", tree / "buck2")
+                for script in ("cache.sh", "fetch.sh"):
+                    shutil.copy(BUCK2 / script, tree / "buck2")
                 (tree / "rust-toolchain.toml").write_text(pin)
                 return subprocess.run([tree / "buck2/cache.sh", "salt", *options], env=env, check=True, capture_output=True, text=True).stdout
             salts = [salt("a"), salt("b"), salt("a", "--salt", "x"), salt("a", "--host"), salt("a", "--host", pin="2.0")]
