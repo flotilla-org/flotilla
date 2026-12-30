@@ -236,14 +236,18 @@ fn a_grammar_is_checked_building_and_parsing() {
     assert_eq!(Address::parse_with("person:ada/session:7", &Rules), Err(Error::QualifiesNothing), "not whole");
 }
 
-/// A publisher that holds either qualifier as `of:`.
-struct HoldsOf;
+/// A publisher that holds either qualifier as `about:`, and its subjects in lowercase.
+struct HoldsAbout;
 
-impl Grammar for HoldsOf {
+impl Grammar for HoldsAbout {
     type Error = Error;
 
     fn held_as(&self, _read: Qualifier) -> Qualifier {
-        Qualifier::Of
+        Qualifier::About
+    }
+
+    fn held_subject(&self, subject: &str) -> Option<String> {
+        subject.contains(char::is_uppercase).then(|| subject.to_lowercase())
     }
 }
 
@@ -251,9 +255,11 @@ impl Grammar for HoldsOf {
 // held as it is read.
 #[test]
 fn a_grammar_may_hold_one_qualifier_as_the_other() {
-    let read = Address::parse_with("person:ada/about:x%2Fy", &HoldsOf).expect("about");
-    assert_eq!(read.as_str(), "person:ada/of:x%2Fy");
-    assert_eq!(Address::parse_with(read.as_str(), &HoldsOf), Ok(read));
+    let read = Address::parse_with("person:ada/of:x%2Fy", &HoldsAbout).expect("of");
+    assert_eq!(read.as_str(), "person:ada/about:x%2Fy");
+    assert_eq!(Address::parse_with(read.as_str(), &HoldsAbout), Ok(read.clone()));
+    assert_eq!(Address::parse_with("person:ada/about:X%2Fy", &HoldsAbout), Ok(read.clone()));
+    assert_eq!(Address::root(PERSON, "ada").expect("person").qualified_with("X/y", &HoldsAbout), Ok(read));
     let (of, about): (Address, Address) = ("person:ada/of:x".parse().expect("of"), "person:ada/about:x".parse().expect("about"));
     assert_ne!(of, about);
 }

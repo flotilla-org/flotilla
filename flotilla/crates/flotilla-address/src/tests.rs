@@ -1,4 +1,5 @@
 use hegel::generators as gs;
+use sha2::{Digest, Sha256};
 
 use crate::*;
 
@@ -105,7 +106,7 @@ fn address_print_then_parse_is_identity(tc: hegel::TestCase) {
     let parsed: Address = text.parse().unwrap_or_else(|error| panic!("{text} must parse: {error}"));
     assert_eq!(parsed, address);
     assert_eq!(parsed.segments(), address.segments(), "decoded values are exactly the values built");
-    assert_eq!(parsed.of(), address.of());
+    assert_eq!(parsed.about(), address.about());
     // Canonical text is already resolved: resolving it changes nothing.
     assert_eq!(resolve(&text, &BuiltinForges).as_ref(), Ok(&address));
 }
@@ -266,7 +267,7 @@ fn condition_other_spellings_are_refused() {
 fn references_split_at_the_unencoded_at() {
     let artifact = convoy_role("demo", "coder").artifact("note", "a@b").expect("artifact");
     let reference = Reference::new(artifact, Revision::new("rev@1").expect("revision"));
-    assert!(reference.to_string().ends_with("of:a%40b@rev%401"));
+    assert!(reference.to_string().ends_with("about:a%40b@rev%401"));
     assert_eq!(reference.to_string().parse::<Reference>(), Ok(reference));
 }
 
@@ -346,7 +347,7 @@ mod appendix {
         let parsed: Address = artifact.as_str().parse().expect("parse");
         assert_eq!(parsed.get(Kind::Role), Some("p/q"));
         assert_eq!(parsed.name(), "review-round");
-        assert_eq!(parsed.of(), Some("subject"));
+        assert_eq!(parsed.about(), Some("subject"));
     }
 
     #[test]
@@ -354,7 +355,7 @@ mod appendix {
         assert!(resolve("cr/github//1", &BuiltinForges).is_err());
         assert!("forge:github/repo:/cr:1".parse::<Address>().is_err());
         assert!(convoy_role("demo", "coder").artifact("review-round", "").is_err());
-        assert!("project:flotilla/convoy:demo/role:coder/artifact:review-round/of:".parse::<Address>().is_err());
+        assert!("project:flotilla/convoy:demo/role:coder/artifact:review-round/about:".parse::<Address>().is_err());
         assert!("project:flotilla/convoy:demo/role:coder/artifact:review-round".parse::<Address>().is_err());
     }
 
@@ -517,7 +518,7 @@ mod normalisation {
         assert_eq!(resolve("usage/claude/team", &BuiltinForges).map(|a| a.to_string()).as_deref(), Ok("usage:claude/account:team"));
         assert_eq!(
             resolve("artifact/demo/coder/decision-ledger/a/b", &BuiltinForges).map(|a| a.to_string()).as_deref(),
-            Ok("convoy:demo/role:coder/artifact:decision-ledger/of:a%2Fb")
+            Ok("convoy:demo/role:coder/artifact:decision-ledger/about:a%2Fb")
         );
     }
 
@@ -560,9 +561,9 @@ mod shape {
 
     #[test]
     fn of_is_valid_only_directly_after_artifact() {
-        assert_eq!("convoy:demo/of:x".parse::<Address>(), Err(Error::OfNotAfterArtifact));
-        assert_eq!("convoy:demo/role:r/artifact:k/of:x/role:r".parse::<Address>(), Err(Error::OfNotLast));
-        assert!("of:x".parse::<Address>().is_err());
+        assert_eq!("convoy:demo/about:x".parse::<Address>(), Err(Error::AboutNotAfterArtifact));
+        assert_eq!("convoy:demo/role:r/artifact:k/about:x/role:r".parse::<Address>(), Err(Error::AboutNotLast));
+        assert!("about:x".parse::<Address>().is_err());
     }
 
     #[test]
@@ -603,9 +604,9 @@ mod shape {
         let artifact = convoy_role("demo", "reviewer").artifact("review-round", commit.as_str()).expect("artifact");
         assert_eq!(
             artifact.as_str(),
-            "project:flotilla/convoy:demo/role:reviewer/artifact:review-round/of:forge%3Agithub%2Frepo%3Aflotilla-org%252Fflotilla%2Fcommit%3A0123456789abcdef0123456789abcdef01234567"
+            "project:flotilla/convoy:demo/role:reviewer/artifact:review-round/about:forge%3Agithub%2Frepo%3Aflotilla-org%252Fflotilla%2Fcommit%3A0123456789abcdef0123456789abcdef01234567"
         );
-        assert_eq!(artifact.of().map(str::parse::<Address>), Some(Ok(commit)));
+        assert_eq!(artifact.about().map(str::parse::<Address>), Some(Ok(commit)));
     }
 
     #[test]
@@ -713,11 +714,11 @@ fn a_checkout_sits_only_under_its_host() {
 // the roles that have them keep them.
 #[test]
 fn a_hosts_role_has_no_artifact_slots() {
-    assert_eq!("host:h/role:r/artifact:k/of:s".parse::<Address>(), Err(Error::ArtifactUnderHostRole));
+    assert_eq!("host:h/role:r/artifact:k/about:s".parse::<Address>(), Err(Error::ArtifactUnderHostRole));
     let role = Address::root(Kind::Host, "h").and_then(|host| host.child(Kind::Role, "r")).expect("host role");
     assert_eq!(role.artifact("k", "s"), Err(Error::ArtifactUnderHostRole));
     assert!(Address::message(&role, "m1").is_ok());
-    for valid in ["convoy:c/role:r/artifact:k/of:s", "project:p/role:r/artifact:k/of:s", "fleet:f/role:r/artifact:k/of:s"] {
+    for valid in ["convoy:c/role:r/artifact:k/about:s", "project:p/role:r/artifact:k/about:s", "fleet:f/role:r/artifact:k/about:s"] {
         assert!(valid.parse::<Address>().is_ok(), "{valid}");
     }
 }
@@ -799,34 +800,70 @@ fn convoy_addresses_complete_from_a_checkout_or_a_vessel() {
     assert_eq!(complete(&parse("project:other/convoy:lander"), Some(&vessel), &candidates), Ok(candidates[1].clone()));
 }
 
-// Shim `address-about-qualifier`: an artifact's `about:`, which a later build writes, is the
-// address its `of:` is, wherever one is read, and is written `of:`. Nothing else may end so.
+// Shim `address-of-qualifier`: an artifact's `of:`, which an earlier build wrote, is the address
+// its `about:` is, wherever one is read, and is written `about:`. Nothing else may end so.
 #[test]
-fn an_artifacts_about_is_its_of() {
+fn an_artifacts_of_is_its_about() {
     let subject = "forge%3Agithub%2Frepo%3Ao%252Fr%2Fcr%3A1";
     let ending = |qualifier: &str| format!("convoy:c/role:r/artifact:report/{qualifier}:{subject}");
     let (of, about) = (ending("of"), ending("about"));
-    let read: Address = about.parse().unwrap();
-    assert_eq!(read, of.parse().unwrap());
-    assert_eq!(std::collections::HashSet::from([read.clone()]).get(&of.parse().unwrap()), Some(&read));
-    assert_eq!(read.to_string(), of);
-    assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::json!(of));
-    assert_eq!(serde_json::from_value::<Address>(serde_json::json!(about)).unwrap(), read);
-    assert_eq!(record_name(&read), record_name(&of.parse().unwrap()));
-    assert_eq!(resolve(&about, &BuiltinForges), Ok(read));
+    let read: Address = of.parse().unwrap();
+    assert_eq!(read, about.parse().unwrap());
+    assert_eq!(std::collections::HashSet::from([read.clone()]).get(&about.parse().unwrap()), Some(&read));
+    assert_eq!(read.to_string(), about);
+    assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::json!(about));
+    assert_eq!(serde_json::from_value::<Address>(serde_json::json!(of)).unwrap(), read);
+    assert_eq!(record_name(&read), record_name(&about.parse().unwrap()));
+    assert_eq!(resolve(&of, &BuiltinForges), Ok(read));
 
     let reference = |address: &str| format!("{address}@abc").parse::<Reference>().unwrap();
-    assert_eq!(reference(&about), reference(&of));
-    assert_eq!(reference(&about).to_string(), format!("{of}@abc"));
+    assert_eq!(reference(&of), reference(&about));
+    assert_eq!(reference(&of).to_string(), format!("{about}@abc"));
     let condition = |address: &str| format!("{address} .phase == Done").parse::<Condition>().unwrap();
-    assert_eq!(condition(&about), condition(&of));
-    assert_eq!(condition(&about).to_string(), format!("{of} .phase == Done"));
+    assert_eq!(condition(&of), condition(&about));
+    assert_eq!(condition(&of).to_string(), format!("{about} .phase == Done"));
 
-    assert_eq!(respell(&about), Some(of.clone()));
-    assert_eq!(respell(&format!("{about} .phase == Done")), Some(format!("{of} .phase == Done")));
-    for same in [&of, "convoy:c/role:r", "words with /about: in them"] {
+    assert_eq!(respell(&of), Some(about.clone()));
+    assert_eq!(respell(&format!("{of} .phase == Done")), Some(format!("{about} .phase == Done")));
+    for same in [&about, "convoy:c/role:r", "words with /of: in them"] {
         assert_eq!(respell(same), None);
     }
-    assert_eq!("convoy:demo/about:x".parse::<Address>(), Err(Error::OfNotAfterArtifact));
-    assert_eq!("convoy:demo/role:r/artifact:k/about:x/of:x".parse::<Address>(), Err(Error::OfNotLast));
+    assert_eq!("convoy:demo/of:x".parse::<Address>(), Err(Error::AboutNotAfterArtifact));
+    assert_eq!("convoy:demo/role:r/artifact:k/of:x/about:x".parse::<Address>(), Err(Error::AboutNotLast));
+}
+
+// An artifact about an artifact is one thing under either spelling of its subject. The subject is
+// held as it always was, ending `of:`, so its record keeps the name every build gives it.
+#[test]
+fn an_artifact_about_an_artifact_has_one_name() {
+    let role = convoy_role("demo", "reviewer");
+    let (of, about) = ("convoy:demo/role:coder/artifact:report/of:x", "convoy:demo/role:coder/artifact:report/about:x");
+    let review = role.artifact("review-round", of).expect("artifact");
+    assert_eq!(review.about(), Some(of));
+    assert_eq!(role.artifact("review-round", about).as_ref(), Ok(&review));
+    let mut hash = Sha256::new();
+    for component in ["demo", "reviewer", "review-round", of] {
+        hash.update((component.len() as u64).to_be_bytes());
+        hash.update(component.as_bytes());
+    }
+    assert_eq!(record_name(&review), Some(format!("artifact-{:x}", hash.finalize())));
+
+    let written = format!("{role}/artifact:review-round/about:{}", encode(of));
+    assert_eq!(review.to_string(), written);
+    assert_eq!(respell(&written), None);
+    for qualifier in ["of", "about"] {
+        for subject in [of, about] {
+            let text = format!("{role}/artifact:review-round/{qualifier}:{}", encode(subject));
+            assert_eq!(text.parse().as_ref(), Ok(&review), "{text}");
+            assert_eq!(respell(&text), (text != written).then(|| written.clone()), "{text}");
+        }
+    }
+    // So at every depth, whichever spelling each address inside is given in.
+    let deeper = role.artifact("note", &review.to_string()).expect("artifact");
+    let mixed = format!("{role}/artifact:review-round/of:{}", encode(about));
+    assert_eq!(role.artifact("note", &mixed), Ok(deeper));
+
+    for same in ["about", "project:about", "words about/of:them", of] {
+        assert_eq!(held_subject(same), None, "{same}");
+    }
 }

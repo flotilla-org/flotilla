@@ -1284,8 +1284,7 @@ pub enum CommandAction {
     },
     /// Starts the crew member `context` names aboard its vessel, or its next launch where the last
     /// ended; one already running is left as it is. A convoy's home asks it of the home the vessel's
-    /// sessions are held at, before work handed to that crew member can reach it (#5558). Served
-    /// from hosts interface version [`HOSTS_START_CREW`](crate::versions::HOSTS_START_CREW).
+    /// sessions are held at, before work handed to that crew member can reach it (#5558).
     CrewStart {
         context: CrewCommandContext,
     },

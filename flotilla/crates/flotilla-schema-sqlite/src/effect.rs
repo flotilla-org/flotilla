@@ -89,7 +89,7 @@ impl Op {
 
 /// `value` as this build holds it in `column`: rows are compared and indexed by their text, so an
 /// address or condition another build spelled its own way is held in this build's spelling (shim
-/// `address-about-qualifier`). The entry or snapshot it came from keeps the text it has.
+/// `address-of-qualifier`). The entry or snapshot it came from keeps the text it has.
 pub(crate) fn held(column: &ColumnDef, value: &Value) -> Value {
     match value {
         Value::Str(text) if column.ty == ColumnType::Interned(ADDRESS_DOMAIN) => Value::Str(respell(text).unwrap_or_else(|| text.clone())),

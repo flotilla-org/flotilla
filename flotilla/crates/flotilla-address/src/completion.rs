@@ -75,5 +75,5 @@ fn place(partial: &Address, context: &Address) -> Option<Address> {
 
 /// Whether `candidate`'s segments end with `partial`'s, and their artifact subjects agree.
 fn ends_with(candidate: &Address, partial: &Address) -> bool {
-    candidate.segments().ends_with(&partial.segments()) && candidate.of() == partial.of()
+    candidate.segments().ends_with(&partial.segments()) && candidate.about() == partial.about()
 }
