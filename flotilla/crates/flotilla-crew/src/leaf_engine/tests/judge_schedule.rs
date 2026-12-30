@@ -8,18 +8,26 @@ use flotilla_resources::Clock as _;
 use flotilla_store_testkit::PausedClock;
 
 /// The Message path, counting each call into it by name: every one reads or writes the store.
-struct CountedMessages {
+pub(super) struct CountedMessages {
     inner: Arc<dyn EngineMessages>,
     calls: std::sync::Mutex<BTreeMap<&'static str, usize>>,
     /// The seats each settling of stalls was asked about.
     settled: std::sync::Mutex<Vec<Vec<String>>>,
     /// The seats each read of seats' messages asked for.
     standings: std::sync::Mutex<Vec<Vec<String>>>,
+    /// Whom every seat awaits a reply from, in place of what the records say.
+    pub(super) awaited: std::sync::Mutex<Option<Result<Vec<String>, String>>>,
 }
 
 impl CountedMessages {
-    fn over(inner: Arc<dyn EngineMessages>) -> Arc<Self> {
-        Arc::new(Self { inner, calls: Default::default(), settled: Default::default(), standings: Default::default() })
+    pub(super) fn over(inner: Arc<dyn EngineMessages>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            calls: Default::default(),
+            settled: Default::default(),
+            standings: Default::default(),
+            awaited: Default::default(),
+        })
     }
 
     fn count(&self, call: &'static str) {
@@ -30,7 +38,7 @@ impl CountedMessages {
         self.calls.lock().expect("calls").clone()
     }
 
-    fn path(self: &Arc<Self>) -> crate::ports::MessagePath {
+    pub(super) fn path(self: &Arc<Self>) -> crate::ports::MessagePath {
         Arc::clone(self) as Arc<dyn EngineMessages>
     }
 }
@@ -126,6 +134,13 @@ impl EngineMessages for CountedMessages {
     ) -> Result<bool, String> {
         self.count("await_reply");
         self.inner.await_reply(namespace, name, intent, home, kind, stall).await
+    }
+    async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
+        let awaited = self.awaited.lock().expect("awaited").clone();
+        match awaited {
+            Some(awaited) => awaited,
+            None => self.inner.awaited_people(namespace, seat).await,
+        }
     }
     async fn delivery_wait(&self, namespace: &str) -> Result<Option<String>, String> {
         self.count("delivery_wait");

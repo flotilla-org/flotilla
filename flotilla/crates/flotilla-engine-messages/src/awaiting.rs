@@ -52,6 +52,9 @@ pub const STALL: &str = flotilla_resources::STALL_KIND;
 /// the asking seat, beside the seat's stall record.
 pub const QUESTION: &str = flotilla_resources::QUESTION_KIND;
 
+/// The record kind of any other message expecting a reply.
+pub const REPLY: &str = flotilla_resources::REPLY_KIND;
+
 /// A declared stall's reason as its record stores it.
 pub fn stored_reason(reason: flotilla_protocol::StallReason) -> StoredStallReason {
     use flotilla_protocol::StallReason;
@@ -122,6 +125,18 @@ impl OpenAwaiting {
         }
         let record = read.get::<Resource<AwaitingReply>>(name, home)?;
         Ok(record.filter(|record| record.label() == AwaitingReplyLabel::Open).map(Arc::unwrap_or_clone))
+    }
+
+    /// The sender of record `name` homed at `home`, open or ended, when it awaits a reply to a
+    /// message that is no stall's; none for any other, or one not held.
+    pub(crate) fn awaiting_reply(&self, home: &str, name: &str) -> Result<Option<Address>, StoreError> {
+        let read = self.read()?;
+        let state = read.in_place();
+        let Some(record) = state.get::<AwaitingReplySpec>(name, home)? else { return Ok(None) };
+        if record.get(AwaitingReplySpec::KIND_)? != REPLY {
+            return Ok(None);
+        }
+        Ok(Some(address_in(record.get(AwaitingReplySpec::SENDER)?.as_str(), &record, "sender")?))
     }
 
     /// The open records about `subject`, every home's.

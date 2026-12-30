@@ -67,6 +67,7 @@ impl ConvoyRead {
         // An over convoy has no open stall, whatever its home had noted.
         if phases.phase.is_terminal() {
             notes.stalls.clear();
+            notes.waiting.clear();
         }
         Self {
             here,

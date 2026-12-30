@@ -350,6 +350,16 @@ revision evidence does not. Nudges back off by the grace interval, then twice
 that interval, and so on. Exhausting the budget enters the supervision ladder
 only after the next backoff has elapsed.
 
+An idle crew that waits for something outside it is not stalled, and is not nudged
+(#5617). It waits while a change request it submitted, or whose settled checks a turn
+rule tells it of, is open with checks running at its head, as last observed; and while a
+person owes a reply to a message it sent expecting one. `flotilla crew list` and
+`flotilla fleet list` show what it waits for. When that is over it has the idle grace
+again for the turn that follows, and is then nudged and stalled as any other, with
+what is left of its nudges. An
+observer that stops is raised as its own stall meanwhile. A crew whose harness needs input, or was stopped by its usage limit, is
+raised whatever its checks do.
+
 Claude Code's `Stop` remains a candidate `Idle` observation: it ends a response,
 not necessarily the assigned work. It is weaker evidence of inability than a
 sustained quiet period; a fresh Stop restarts grace rather than bypassing it.
