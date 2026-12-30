@@ -4910,6 +4910,7 @@ rust_library(
     ],
     deps = [
         "//rigging:flotilla-cbor",
+        "//rigging:rigging-process",
         "//third-party:axum",
         "//third-party:futures-util",
         "//third-party:image-webp",
@@ -4969,6 +4970,7 @@ rust_test(
     deps = [
         "//rigging:flotilla-cbor",
         "//rigging:rigging-alloc",
+        "//rigging:rigging-process",
         "//third-party:axum",
         "//third-party:futures-util",
         "//third-party:hegeltest",

@@ -12296,6 +12296,7 @@ dependencies = [
  "png 0.18.1",
  "rigging-alloc",
  "rigging-http-serve",
+ "rigging-process",
  "serde",
  "serde_json",
  "tokio",
