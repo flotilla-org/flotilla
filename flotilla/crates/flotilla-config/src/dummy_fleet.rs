@@ -76,6 +76,10 @@ pub struct DummyTerminalConfig {
     /// a retried delivery goes through.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub refusal_rate: f64,
+    /// What a refusal says, as cleat spells it (`<code>: <message>`); by default, that the composer
+    /// was not empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
     /// How long a submission takes to be accepted, or answered as accepted before.
     #[serde(default)]
     pub answer_delay_ms: u64,

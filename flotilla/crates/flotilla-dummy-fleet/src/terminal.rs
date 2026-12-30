@@ -552,8 +552,8 @@ impl TerminalPool for DummyTerminalPool {
 }
 
 impl DummyTerminalPool {
-    /// Cleat's pre-write refusal of this submission, at the configured rate: the composer held
-    /// text when the send looked. Every attempt draws anew.
+    /// Cleat's pre-write refusal of this submission, at the configured rate and in the
+    /// configured words: by default, that the composer held text when the send looked. Every attempt draws anew.
     fn refusal(&self) -> Option<String> {
         let rate = self.fleet.config.terminal.refusal_rate;
         if rate <= 0.0 {
@@ -564,7 +564,8 @@ impl DummyTerminalPool {
             return None;
         }
         self.fleet.count(Counter::SubmissionsRefused);
-        Some("not-matched: composer[value=''] did not match\n".into())
+        let refusal = self.fleet.config.terminal.refusal.as_deref();
+        Some(format!("{}\n", refusal.unwrap_or("not-matched: composer[value=''] did not match")))
     }
 
     /// Whether `session`'s harness drops what is typed to it now.
