@@ -1,0 +1,21 @@
+# The OpenCode connector (#5758): its segments, its one shape, and how that launches.
+[package]
+name = "flotilla-connector-opencode"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-agent-connector = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-types = {workspace = true}

@@ -385,6 +385,10 @@ pub trait VesselRecords: Send + Sync {
     fn live_on(&self, host: &str, home: &str) -> Result<Vec<VesselRecord>, String> {
         Ok(self.readable_at(home)?.into_iter().filter(|record| record.host == host && !record.reading.ended()).collect())
     }
+    /// Every launch that has not ended, at every home this store holds, that can be read.
+    fn live(&self) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.every()?.into_iter().filter(|record| !record.reading.ended()).collect())
+    }
     /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<VesselRecord>, String>;
     /// Those of [`VesselRecords::every`] held at `home`.

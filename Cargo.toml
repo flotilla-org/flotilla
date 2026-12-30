@@ -45,6 +45,7 @@ members = [
     "flotilla/crates/flotilla-connector-claude-code",
     "flotilla/crates/flotilla-connector-codex",
     "flotilla/crates/flotilla-connector-dummy",
+    "flotilla/crates/flotilla-connector-opencode",
     "flotilla/crates/flotilla-core",
     "flotilla/crates/flotilla-credentials",
     "flotilla/crates/flotilla-credentials-testkit",
@@ -257,6 +258,7 @@ flotilla-config = {path = "flotilla/crates/flotilla-config"}
 flotilla-connector-claude-code = {path = "flotilla/crates/flotilla-connector-claude-code"}
 flotilla-connector-codex = {path = "flotilla/crates/flotilla-connector-codex"}
 flotilla-connector-dummy = {path = "flotilla/crates/flotilla-connector-dummy"}
+flotilla-connector-opencode = {path = "flotilla/crates/flotilla-connector-opencode"}
 flotilla-core = {path = "flotilla/crates/flotilla-core"}
 flotilla-credentials = {path = "flotilla/crates/flotilla-credentials"}
 flotilla-credentials-testkit = {path = "flotilla/crates/flotilla-credentials-testkit"}
@@ -687,6 +689,9 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.flotilla-connector-dummy]
+opt-level = "s"
+
+[profile.release.package.flotilla-connector-opencode]
 opt-level = "s"
 
 [profile.release.package.flotilla-core]

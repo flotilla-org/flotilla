@@ -60,7 +60,7 @@ use super::{
     leasing::{self, realisation, Caps, Leasing},
     reads::{indexed, keyed, newest_of, scan, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::{RecordFeed, EACH_CREW},
-    viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
+    viewed_read, EngineError, Gather, Lifecycles, LiveKind, ReleaseEvidence, Step,
 };
 use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
 
@@ -397,6 +397,18 @@ impl VesselRecords for EngineVessels {
                 if *vessel.home == *home {
                     found.push(vessel);
                 }
+                true
+            })?;
+            found.into_iter().map(|vessel| view(read, vessel)).collect()
+        })
+    }
+
+    /// Read by the `live` index.
+    fn live(&self) -> Result<Vec<VesselRecord>, String> {
+        self.records("live at every home", |read| {
+            let mut found = Vec::new();
+            read.views().walk_readable::<_, Resource<Vessel>>(&<VesselKind as LiveKind>::live(), false, |vessel| {
+                found.push(vessel);
                 true
             })?;
             found.into_iter().map(|vessel| view(read, vessel)).collect()

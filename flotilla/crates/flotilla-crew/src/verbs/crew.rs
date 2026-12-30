@@ -308,7 +308,7 @@ impl SeatVerb for Artifacts {
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "project.artifacts", subject = "project", effect = "read", idempotent, crew(project), crew_only, here)]
 struct ListProjectArtifacts {
-    /// Only this convoy's, by its record name.
+    /// Only this convoy's, named as to `convoy.explain`: `<name>@<project>`, or its record name.
     convoy: Option<String>,
     kind: Option<String>,
     about: Option<String>,

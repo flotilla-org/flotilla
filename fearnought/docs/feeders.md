@@ -70,7 +70,8 @@ Every line is one JSON object: a contract event, or a reply.
   its `threadId`: runs, messages, tool calls, interrupts, and state documents
   (`status`, `checklist`, `tasks`, `commands`, and `rate-limits`, the
   harness's own report of the account's usage windows: the app-server's from
-  the Codex feeder, the SDK's `rate_limit_info` from the Claude one). A run
+  the Codex feeder, the SDK's `rate_limit_info` from the Claude one; and
+  `model`, the model in force, from the ACP feeder). A run
   that failed ends with a `RunError`, not a `RunFinished`: its `message` is
   the harness's own words, its `code` the harness's name for the error, and
   its `resetsAt`, when a usage limit ended it, when that resets, in
@@ -175,6 +176,7 @@ latest of each state document. Pages back stop at the oldest kept event.
 |---|---|---|
 | [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY] [--model M]` |
 | [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M] [--claude PATH] [--settings SOURCES] [--settings-file FILE]` |
+| [`feeders/acp`](../feeders/acp/acp-feeder.mjs) | Any harness that speaks the Agent Client Protocol, from a data entry in `feeders/acp/harnesses`: OpenCode (`opencode`) | `node feeders/acp/acp-feeder.mjs --harness NAME (--new \| --thread ID) [--cwd DIR] [--model M] [--approval ask\|never] [--home DIR] [--key-file FILE] [--program PATH]` |
 | [`feeders/claude-log`](../feeders/claude-log/claude-to-events.py) | Claude Code's session logs, watch-only | `python3 feeders/claude-log/claude-to-events.py TRANSCRIPT.jsonl --follow` |
 
 flotillad reads its crews' Claude Code transcripts with a translator of its own,
@@ -218,6 +220,33 @@ The Claude SDK feeder's test loads a scripted stand-in for the SDK, which
 the stand-in sends for a turn that failed was recorded from the real SDK and
 Claude Code: `record-turns.mjs` runs them against an API on loopback that
 refuses every request, with no login, and writes `recordings/`.
+
+### The ACP feeder
+
+One feeder process runs one harness process, with one session, over stdio, and ends it when it exits.
+What differs between harnesses is data ([feeders/acp](../feeders/acp/README.md) names the fields), and
+beyond it the feeder uses only what the harness advertises: `steer` where it has `_session/steering`,
+subagents where it tells of them, `session/load` to resume. A second prompt during a turn is refused by
+ACP harnesses, so the feeder holds the queue itself.
+
+- **Account.** The key is read from `--key-file`, else from the entry's variable in the feeder's
+  environment, and passed on in the harness's environment only. With neither, the feeder says so and exits
+  before it declares a thread, as it does when the harness refuses `--model`. A key refused later ends the
+  turn with a `RunError`, `auth_required`. With `--home`, the harness's settings, logins and sessions are in
+  that directory and not the user's own.
+- **Model.** The state document `model` holds the model in force, a JSON string, for a harness that names
+  one: left without `--model`, it picks its own.
+- **Turns nobody prompted.** A harness may go on by itself, as OpenCode does when a background subagent
+  reports, and ACP marks neither the start nor the end. Output outside a prompt starts a run. It ends once
+  the harness answers the entry's `turnProbe` that no turn runs and nothing has come for a second; without
+  a probe, once nothing has come for `quiet` and no tool call is open. The thread stays `running` while a
+  subagent does, and until its report has been answered or shown to have no answer. A background shell
+  holds it nothing: ACP doesn't tell of its end, and it may be a server that never ends.
+- **Stop.** `session/cancel` ends a prompted turn. A turn nobody prompted has no cancel: its session is
+  closed and resumed, where the harness can do both, after those of its running subagents.
+- **Prompt ids.** A history names its prompts by the harness's ids. The feeder keeps the ids they were given
+  under, with a hash of each text, in `fearnought-prompts` in `--home`, and tells the history with them.
+- `--approval never` answers each permission with the harness's own allow option.
 
 `ci/test-feeders.sh` (`buck2 test //fearnought:feeder-tests`) runs each feeder's tests, against a scripted stand-in
 for its harness, and then `fearnought-client` against the server running

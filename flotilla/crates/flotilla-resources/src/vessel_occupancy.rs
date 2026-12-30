@@ -2,8 +2,9 @@
 //!
 //! Admission ranks candidates by it and the host publishes it as `free_vessel_slots`; neither
 //! gates anything. The cap itself is decided by the host's home as each lease is placed. A vessel
-//! counts from its convoy's admission until its Vessel record is gone, which the teardown
-//! finalizer allows only once teardown has finished: a crash mid-teardown keeps it counted.
+//! counts from its convoy's admission until its launch is released, which its teardown writes last: a
+//! crash mid-teardown keeps it counted. One that was lost or failed counts while its convoy is live,
+//! since its work's next launch takes the slot; once the convoy is over it holds none.
 
 use crate::convoy_reads::ConvoyRead;
 use std::collections::{BTreeMap, BTreeSet};

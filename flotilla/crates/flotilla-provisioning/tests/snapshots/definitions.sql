@@ -94,6 +94,8 @@ CREATE TABLE "credential_spec" (
   "consumer_username" TEXT,
   "consumer_host" TEXT,
   "consumer_account_email" TEXT,
+  "consumer_service" TEXT,
+  "consumer_account" TEXT,
   "consumer_registry" TEXT,
   "consumer_endpoint" TEXT,
   "consumer_bucket" TEXT,
@@ -119,6 +121,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_username" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -133,6 +137,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_username" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -150,6 +156,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_permissions" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -167,6 +175,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_permissions" IS NULL
       AND "consumer_forge_ref" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -184,6 +194,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_username" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -201,6 +213,27 @@ CREATE TABLE "credential_spec" (
       AND "consumer_forge_ref" IS NULL
       AND "consumer_username" IS NULL
       AND "consumer_host" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
+      AND "consumer_registry" IS NULL
+      AND "consumer_endpoint" IS NULL
+      AND "consumer_bucket" IS NULL
+      AND "consumer_region" IS NULL
+      AND "consumer_public_base_url" IS NULL
+      AND "consumer_allow_http" IS NULL
+      AND "consumer_virtual_hosted_style" IS NULL
+      END),
+  CHECK (CASE WHEN "consumer" = 'as'
+      THEN "consumer_service" IS NOT NULL
+      AND "consumer_account" IS NOT NULL
+      AND "consumer_actor_login" IS NULL
+      AND "consumer_installation_id" IS NULL
+      AND "consumer_installation_repository" IS NULL
+      AND "consumer_permissions" IS NULL
+      AND "consumer_forge_ref" IS NULL
+      AND "consumer_username" IS NULL
+      AND "consumer_host" IS NULL
+      AND "consumer_account_email" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -218,6 +251,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_username" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
@@ -236,6 +271,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_forge_ref" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_endpoint" IS NULL
       AND "consumer_bucket" IS NULL
       AND "consumer_region" IS NULL
@@ -258,6 +295,8 @@ CREATE TABLE "credential_spec" (
       AND "consumer_username" IS NULL
       AND "consumer_host" IS NULL
       AND "consumer_account_email" IS NULL
+      AND "consumer_service" IS NULL
+      AND "consumer_account" IS NULL
       AND "consumer_registry" IS NULL
       END),
   CHECK (CASE WHEN "source" = 'fi'
@@ -308,6 +347,7 @@ CREATE TABLE "credential_spec_binaries" (
   FOREIGN KEY ("credential_spec") REFERENCES "credential_spec" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
+  ('cp', 'consumer', 'as', 'AgentServiceKey'),
   ('cp', 'consumer', 'cl', 'Claude'),
   ('cp', 'consumer', 'co', 'ClaudeOauth'),
   ('cp', 'consumer', 'cx', 'Codex'),
@@ -337,6 +377,8 @@ CREATE VIEW "credential_spec_view" AS SELECT
   "credential_spec"."consumer_username",
   "credential_spec"."consumer_host",
   "credential_spec"."consumer_account_email",
+  "credential_spec"."consumer_service",
+  "credential_spec"."consumer_account",
   "credential_spec"."consumer_registry",
   "credential_spec"."consumer_endpoint",
   "credential_spec"."consumer_bucket",
