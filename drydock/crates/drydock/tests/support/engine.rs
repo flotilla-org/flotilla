@@ -35,6 +35,8 @@ pub struct Engine {
     pub owner: (u64, u64),
     /// A delete is answered, the container already gone, once one is free.
     pub deletes: Arc<Semaphore>,
+    /// How many of the next starts it fails, leaving the container made and not started.
+    pub failed_starts: Arc<Mutex<usize>>,
     pub events: broadcast::Sender<String>,
 }
 impl Default for Engine {
@@ -47,6 +49,7 @@ impl Default for Engine {
             stats: json!({}),
             owner: (0, 0),
             deletes: Arc::new(Semaphore::new(64)),
+            failed_starts: Default::default(),
             events: broadcast::channel(64).0,
         }
     }
@@ -139,6 +142,14 @@ impl Engine {
             }
             ("POST", ["containers", id, "start"]) => {
                 let n = at(&held, id).unwrap();
+                let mut failed = self.failed_starts.lock().unwrap();
+                if *failed > 0 {
+                    *failed -= 1;
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"message": "not started"}))).into_response();
+                }
+                if held[n]["State"]["Status"] == "running" {
+                    return StatusCode::NOT_MODIFIED.into_response();
+                }
                 held[n]["State"] = json!({"Status": "running"});
                 self.send(&held[n], "start", json!({}));
                 StatusCode::NO_CONTENT.into_response()
