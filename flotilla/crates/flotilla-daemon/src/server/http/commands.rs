@@ -1045,6 +1045,7 @@ mod tests {
             ("DELETE", "/v1/repos", Some(json!({"path":"/missing-http-test-repo"})), StatusCode::NOT_FOUND),
             ("POST", "/v1/repos/refresh", Some(json!({"repo":"/missing-http-test-repo"})), StatusCode::NOT_FOUND),
             ("GET", "/v1/artifacts", None, StatusCode::OK),
+            ("GET", "/v1/artifacts?convoy=missing@flotilla", None, StatusCode::NOT_FOUND),
             (
                 "POST",
                 "/v1/artifacts",

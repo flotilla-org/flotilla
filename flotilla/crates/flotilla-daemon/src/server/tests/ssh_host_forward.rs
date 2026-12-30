@@ -666,6 +666,16 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
     assert!(matches!(answer(call(&fixture.guest, &second, &get).await.unwrap()), Ok(Response::ArtifactGet { .. })));
     assert_eq!(std::fs::read(&fetched).unwrap(), body.as_bytes());
 
+    // It names the convoy as `convoy explain` takes it, and a name of no convoy is refused by
+    // that name, not answered with an empty listing (#5864).
+    let named = |seat: &Seat, convoy: &str| crew_verbs::project_artifacts(seat, None, Some(convoy), None, None).unwrap();
+    for name in ["own@flotilla", "own", &current_launch(&fixture.daemon, OWN.convoy)] {
+        let listed = answer(call(&fixture.guest, &second, &named(&second_seat, name)).await.unwrap());
+        assert!(matches!(&listed, Ok(Response::ArtifactList { items }) if items.len() == 1), "{name}: {listed:?}");
+    }
+    let missing = answer(call(&fixture.guest, &second, &named(&second_seat, "missing@flotilla")).await.unwrap());
+    assert_eq!(missing.unwrap_err(), "no convoy matches `missing@flotilla`");
+
     // Its put still lands only in its own convoy.
     let Response::ArtifactPut { address: second_address, .. } =
         answer(call(&fixture.guest, &second, &put(&second_seat).unwrap()).await.unwrap()).unwrap()
@@ -688,6 +698,9 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
         panic!("a listing")
     };
     assert!(items.is_empty(), "{items:?}");
+    let theirs = answer(call(&fixture.guest, &foreign, &named(&foreign_seat, "own@flotilla")).await.unwrap());
+    let refused = theirs.expect_err("another project's convoy is refused");
+    assert!(refused.contains("outside this crew's project"), "{refused}");
     let named = crew_verbs::project_artifacts(&foreign_seat, Some("flotilla"), None, None, None).unwrap();
     let refused = call(&fixture.guest, &foreign, &named).await.expect_err("another project's listing is refused");
     assert!(refused.contains("(403 unauthorized)") && refused.contains("not this crew's project"), "{refused}");
