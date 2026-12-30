@@ -605,6 +605,10 @@ impl Archiver {
         };
         let mut write = store.write()?;
         let Some(id) = write.resolve(identity.kind, &identity.name, &identity.home)? else { return Ok(true) };
+        // Asked before a change is opened, which copies nodes of the state: every pass asks again.
+        if write.is_referenced(identity) {
+            return Ok(false);
+        }
         let change = write.open_change(&NewChange::new(ARCHIVE_WRITER, at))?;
         // Companions refer to nothing, so theirs go first, in the same change. One still held was
         // left behind by an older delete: it ships as an orphan first, and is expunged as one.
@@ -615,11 +619,7 @@ impl Archiver {
                 }
             }
         }
-        match expunge(&mut write, id, change) {
-            Ok(_) => {}
-            Err(StoreError::Referenced { .. }) => return Ok(false),
-            Err(error) => return Err(error.into()),
-        }
+        expunge(&mut write, id, change)?;
         write.commit()?;
         Ok(true)
     }
