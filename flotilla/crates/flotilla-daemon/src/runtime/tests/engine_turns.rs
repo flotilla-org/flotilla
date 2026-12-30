@@ -1240,44 +1240,56 @@ async fn a_harness_that_exits_before_delivery_sees_it_is_given_up_at_its_third_l
     assert_eq!(given_up, [false, false, false, false, false, true], "given up once three in a row did nothing, after the third worked");
 }
 
-// Behaviour (d8): a turn typed just before a restart, which its agent took up and finished before
-// the restarted daemon looked, is received after the restart. The restarted daemon finds the turn
-// typed and holds it; the Idle the agent's hooks recorded after the submission confirms it, though
-// the agent is no longer working and this daemon saw nothing of the turn.
+// Behaviour (#5496): what an agent with prompt hooks and no rollout to read is recorded as doing since a
+// turn was typed may be of another turn, so after a restart it neither confirms the turn nor has it typed
+// again, however long ago it was typed. The turn shows as unconfirmed until its own prompt is heard.
 #[tokio::test(start_paused = true)]
-async fn a_turn_its_agent_finished_before_a_restart_is_received_after_it() {
-    let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
-    pool.inner
-        .add_sessions(vec![ProviderTerminalSession::builder()
-            .session_name("agent".into())
-            .status(TerminalStatus::Running)
-            .screen_activity(ScreenActivity::Stable)
-            .build()])
-        .await;
-    let crew = engine_crew("codex", pool.clone()).await;
-    let agents = Arc::clone(crew.primitives.sessions());
-    agents.observe(&crew.launch, Activity::Idle, "Stop".into(), EngineCrew::at(crew.now())).expect("idle before the turn");
-    crew.send("restart-turn", "system:turn-rules", MessageRelation::System, "wake").await;
-    // One pass types the turn; the daemon stops before any pass collects it.
-    crew.delivery().pass().await.expect("delivery pass");
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while pool.inner.delivered.lock().await.is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the turn is typed");
-    // The agent takes the turn up and finishes it, as its hooks record.
-    let typed = crew.now();
-    agents
-        .observe(&crew.launch, Activity::Working, "UserPromptSubmit".into(), EngineCrew::at(typed + chrono::Duration::seconds(1)))
-        .expect("working");
-    agents.observe(&crew.launch, Activity::Idle, "Stop".into(), EngineCrew::at(typed + chrono::Duration::seconds(2))).expect("idle");
+async fn a_turn_typed_before_a_restart_is_confirmed_by_its_own_prompt_alone() {
+    let hold = flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("the hold");
+    let since = [(Activity::Idle, Some("Stop")), (Activity::Working, Some("UserPromptSubmit")), (Activity::NeedsInput, None)];
+    for ((activity, hook), down) in since.into_iter().flat_map(|since| [(since, Duration::from_secs(1)), (since, 2 * hold)]) {
+        let case = format!("{activity:?} by {hook:?}, down for {down:?}");
+        let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
+        pool.inner
+            .add_sessions(vec![ProviderTerminalSession::builder()
+                .session_name("agent".into())
+                .status(TerminalStatus::Running)
+                .screen_activity(ScreenActivity::Stable)
+                .build()])
+            .await;
+        let crew = engine_crew("codex", pool.clone()).await;
+        finish_brief(&crew.daemon, &crew.launch).await;
+        let mut delivery = crew.delivery();
+        crew.send("restart-turn", "system:turn-rules", MessageRelation::System, "wake").await;
+        passes(&mut delivery, 20).await;
+        let typed = pool.inner.delivered.lock().await.iter().map(|(_, text, _)| text.clone()).collect::<Vec<_>>();
+        assert_eq!(typed.len(), 1, "{case}");
+        delivery.settle_turns().await;
+        drop(delivery);
+        crew.daemon.crew_progress().forget(&crew.launch);
+        let (agents, now) = (crew.primitives.sessions(), EngineCrew::at(crew.now()));
+        match hook {
+            Some(hook) => agents.observe(&crew.launch, activity, hook.into(), now).expect("a hook's activity"),
+            None => agents.observe_screen(&crew.launch, activity, now).expect("a screen's activity"),
+        };
+        tokio::time::advance(down).await;
 
-    let mut restarted = crew.restarted_delivery();
-    passes(&mut restarted, 20).await;
-    assert_eq!(pool.inner.delivered.lock().await.len(), 1, "the restarted daemon does not type the turn again");
-    assert!(crew.delivered("restart-turn").await, "the agent's recorded Idle after the turn confirms it");
+        let mut restarted = crew.restarted_delivery();
+        for _ in 0..3 {
+            passes(&mut restarted, 20).await;
+            tokio::time::advance(hold).await;
+        }
+        assert_eq!(pool.inner.delivered.lock().await.len(), 1, "{case}: it is not typed again");
+        assert!(!crew.delivered("restart-turn").await, "{case}: nothing shows it taken up");
+        assert!(crew.session().delivery().unconfirmed_since.is_some(), "{case}: it shows as unconfirmed");
+        crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now(), Some("A person's."));
+        passes(&mut restarted, 2).await;
+        assert!(!crew.delivered("restart-turn").await, "{case}: another's prompt");
+        crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now(), Some(&typed[0]));
+        passes(&mut restarted, 2).await;
+        assert!(crew.delivered("restart-turn").await, "{case}: its own prompt");
+        assert_eq!(pool.inner.delivered.lock().await.len(), 1, "{case}");
+    }
 }
 
 // Behaviour (d8): a graceful stop settles the turn being typed and records its receipt before
