@@ -147,14 +147,7 @@ impl Vessel {
 
     async fn ready(&self) -> Result<(), VesselError> {
         let Some(agent) = &self.agent else { return Ok(()) };
-        // The process outside binds a new vessel's socket within a moment.
-        let socket = self.directory.join("agent.sock");
-        for _ in 0..500 {
-            if socket.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // It waits for the socket, which the process outside binds within a moment.
         VesselAgent::ready(agent).await
     }
 

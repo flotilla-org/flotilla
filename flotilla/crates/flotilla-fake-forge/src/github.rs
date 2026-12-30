@@ -8,13 +8,14 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use http::StatusCode;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use url::form_urlencoded;
 
 use crate::model::{CheckState, FakeForge, Item, ItemState, MergeStatus, Repository, ReviewState, StateFilter};
+use crate::render::time;
 
 const API: &str = "https://api.github.com";
 const WEB: &str = "https://github.com";
@@ -277,10 +278,6 @@ fn run_state(state: CheckState) -> (&'static str, Option<&'static str>) {
         CheckState::Success => ("completed", Some("success")),
         CheckState::Failure | CheckState::Error => ("completed", Some("failure")),
     }
-}
-
-fn time(value: DateTime<Utc>) -> String {
-    value.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 /// `value` with a URL for each of `suffixes`, named as GitHub names it.
