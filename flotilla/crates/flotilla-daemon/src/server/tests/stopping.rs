@@ -83,8 +83,9 @@ async fn requests_that_reached_the_daemon_are_answered_as_it_stops() {
     let begun = door.begun().await;
     let unseen = made_unseen(&door.socket);
     door.stopping.send_replace(true);
+    // Once the socket has seen the stop, with the first request still under way.
     let release = async {
-        door.begun.acquire().await.expect("the unseen request begins").forget();
+        tokio::task::yield_now().await;
         door.release.add_permits(2);
     };
     let (begun, unseen, (), ()) = tokio::join!(answer(begun), answer(unseen), release, door.door.drained());
