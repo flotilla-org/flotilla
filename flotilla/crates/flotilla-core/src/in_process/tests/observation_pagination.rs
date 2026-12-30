@@ -102,7 +102,8 @@ async fn source_pagination_fairness_survives_provider_rediscovery() {
         .expect("key")
     });
     for _ in 0..4 {
-        let error = daemon.change_request_observation_source.observe_group(&subjects, &subjects[0]).await.expect_err("incomplete history");
+        let error =
+            daemon.change_request_observation_source.observe_group(&subjects, &subjects[0], None).await.expect_err("incomplete history");
         assert!(error.to_string().contains("pagination budget"));
         tokio::time::advance(Duration::from_secs(10)).await;
     }

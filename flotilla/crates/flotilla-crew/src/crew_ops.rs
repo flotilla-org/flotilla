@@ -1,4 +1,5 @@
 //! Crew outcomes, lifecycle teardown, and serialized crew message delivery.
+use flotilla_observation::forge_events::ForgeEvents;
 use flotilla_resources::attentions::{Sender, Subject};
 use tracing::Instrument;
 
@@ -582,16 +583,9 @@ impl CrewService {
         self.leaf_subscriptions.watch_change_request_convoy_demands(namespace).await;
     }
 
-    pub async fn refresh_change_request_hint(&self, hint: &flotilla_address::Address) -> Result<(), String> {
-        self.leaf_subscriptions.refresh_change_request_hint(hint).await
-    }
-
-    pub async fn refresh_demanded_owned_change_requests(&self) -> Result<(), String> {
-        self.leaf_subscriptions.refresh_demanded_owned_change_requests().await
-    }
-
-    pub fn set_change_request_relay_healthy(&self, healthy: bool) {
-        self.leaf_subscriptions.set_change_request_relay_healthy(healthy);
+    /// The way in for a forge's events.
+    pub fn forge_events(&self) -> ForgeEvents {
+        self.leaf_subscriptions.forge_events()
     }
 
     pub async fn set_turn_delivery_actuator(&self, actuator: Arc<dyn TurnDeliveryActuator>) {

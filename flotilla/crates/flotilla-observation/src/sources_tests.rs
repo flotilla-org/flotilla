@@ -156,6 +156,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
         ("flotilla".into(), "github.com".into(), "team/repo".into(), None),
         Arc::new(Mutex::new(Some(
             CachedObservation::builder()
+                .begun_at(tokio::time::Instant::now())
                 .expires_at(expires_at)
                 .queried([1, 2, 3, 4].into_iter().collect())
                 .next_history_start(0)
@@ -174,7 +175,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
             let expected = if number == 4 { ObservationError::Failed("hard refusal".into()) } else { controlling.clone() };
             assert_eq!(source.observe(&subject).await.expect_err("ordinary read waits"), expected);
             assert_eq!(source.observe_for_completion(&subject).await.expect_err("completion waits"), expected);
-            assert_eq!(source.observe_group(std::slice::from_ref(&subject), &subject).await.expect_err("batch waits"), expected);
+            assert_eq!(source.observe_group(std::slice::from_ref(&subject), &subject, None).await.expect_err("batch waits"), expected);
         }
     }
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -428,7 +429,7 @@ async fn merged_record_excluded_from_bound_batch() {
         )
         .expect("subject")
     });
-    source.observe_group(&subjects, &subjects[1]).await.expect("sibling read");
+    source.observe_group(&subjects, &subjects[1], None).await.expect("sibling read");
     assert_eq!(*batches.lock().await, vec![vec![42, 43]]);
     assert_eq!(source.observe(&subjects[0]).await.expect("merged record").state.value, Some(ObservedChangeRequestState::Merged));
     assert_eq!(batches.lock().await.len(), 1);
