@@ -12,7 +12,7 @@ use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{Project, RoleDefinition};
 use serde_json::{json, Value};
 
-use crate::crew_away_from_home::{away, crew_on, task, Away};
+use crate::crew_away_from_home::{away, away_with, crew_on, task, Away};
 use crate::outside_sessions::{text, Agent, Fleet};
 use crate::stalls_over_restarts;
 
@@ -386,13 +386,13 @@ async fn a_refused_placement_is_told_once_to_its_starter() {
     crew.done("convoy.start", &format!("project:{}", catalog::FLEET_PROJECT), task("crews", "reporter")).await;
     session.done("convoy_start", Value::Object(child)).await;
 
-    // Its last heartbeat goes stale, and the convoys' home reads that as it starts again.
-    tokio::time::sleep(Duration::from_secs(600)).await;
-    let fleet = fleet.restarted().await;
-
+    // Its last heartbeat goes stale, which nothing writes.
     let mut heard = Vec::new();
     let refused = session.hear("can't be placed yet", &mut heard).await;
-    assert!(said(&refused).contains("is unavailable") && refused["needs_answer"].is_null(), "with the reason: {refused}");
+    assert!(
+        said(&refused).contains("is unavailable (it has gone silent)") && refused["needs_answer"].is_null(),
+        "with the reason: {refused}"
+    );
     let to_crew = |row: &Row| row["body"].to_string().contains("can't be placed yet") && text(row, "inbox").ends_with("/role:worker");
     fleet.fleet.wait_row("the crew is told", "message", "", to_crew).await;
     // The reason stands over another start.
@@ -402,6 +402,54 @@ async fn a_refused_placement_is_told_once_to_its_starter() {
     let told: Vec<_> =
         told.iter().filter(|row| row["body"].to_string().contains("can't be placed yet")).map(|row| text(row, "inbox")).collect();
     assert_eq!(told.len(), 2, "each starter once: {told:?}");
+}
+
+// Behaviour (#5506): a convoy whose host is another home's and full says so in `convoy.wait` at its
+// own home, and its starter is told, once for each reason: the full host, then its silence. Heard from
+// again, the host is what it was, which `convoy.wait` shows and nobody is told twice; once the slot is
+// free the convoy is placed.
+#[tokio::test(start_paused = true)]
+async fn a_full_hosts_refusal_is_told_at_the_convoys_home() {
+    let Away { here, there, .. } = away_with("max_vessels = 1\n", None).await;
+    let fleet = Fleet::of(there).await;
+    let session = Session::of(&fleet, "one", None);
+    let start = |name: &str| {
+        let Value::Object(mut start) = task(name, "supervisor") else { panic!("parameters are an object") };
+        start.insert("subject".into(), json!(format!("project:{}", catalog::FLEET_PROJECT)));
+        session.done("convoy_start", Value::Object(start))
+    };
+    let first = start("first").await["convoy"].as_str().expect("an address").to_owned();
+    let taken = fleet.fleet.wait_row("the slot is taken", "vessel", "", |row| text(row, "state") == "Realised").await;
+    let second = start("second").await["convoy"].as_str().expect("an address").to_owned();
+    let refusal = async |said: &str| {
+        for _ in 0..60 {
+            let (_, waited) = invoke_verb(&fleet.socket, "convoy.wait", &second, json!({ "timeout": "5" })).await;
+            if waited["outcomes"][0]["result"]["convoys"][0]["refusal"].as_str().unwrap_or_default().contains(said) {
+                return;
+            }
+        }
+        panic!("`convoy.wait` never says `{said}`");
+    };
+    const FULL: &str = "placement refused on host `here`: all 1 of its vessel slots are leased";
+    const SILENT: &str = "it has gone silent";
+    refusal(FULL).await;
+    let mut heard = Vec::new();
+    session.hear(FULL, &mut heard).await;
+
+    TestDaemon::cut(&here, &fleet.fleet).await;
+    session.hear(SILENT, &mut heard).await;
+    refusal(SILENT).await;
+    TestDaemon::heal(&here, &fleet.fleet).await;
+    refusal(FULL).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let rows = fleet.fleet.rows("message", "").await;
+    for reason in [FULL, SILENT] {
+        assert_eq!(rows.iter().filter(|row| row["body"].to_string().contains(reason)).count(), 1, "{reason}: {rows:#?}");
+    }
+
+    session.done("convoy_abandon", json!({"subjects": [first], "reason": "done"})).await;
+    let placed = |row: &Row| row["convoy"] != taken["convoy"] && text(row, "state") == "Realised";
+    fleet.fleet.wait_row("the second is placed", "vessel", "", placed).await;
 }
 
 // Behaviour (#5459): news waits for a session whose app is closed: the convoy it started ends while

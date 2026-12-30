@@ -1057,6 +1057,10 @@ impl ReconcilerWake {
         for (seat, cause) in stall_causes(convoy, unable, holding, unmoved, stuck, seats_stuck) {
             let seat = seat.as_ref().map(|(work, role)| (work.as_str(), role.as_str()));
             let held = convoy.notes.stalls.about(seat);
+            // A convoy waiting for capacity has a host to move it, and says so itself.
+            if seat.is_none() && held.is_some_and(|held| held.cause == Some(flotilla_resources::StallCause::Capacity)) {
+                continue;
+            }
             // A consumed ladder stays consumed until the crew makes progress.
             if let Some(held) = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase)) {
                 next.set(held.clone());

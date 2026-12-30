@@ -5,6 +5,10 @@
 //! reads one host by that name. There is no list: the later placement auction replaces what serves
 //! this port without touching the planners.
 
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+
 use crate::lifecycle_reads::RecordChange;
 use crate::{
     vessel_records::{HostCap, LeaseRealisation},
@@ -19,6 +23,10 @@ pub struct HostFacts {
     pub connection: HostConnection,
     /// The vessels it declares it can hold, if it is capped.
     pub max_vessels: Option<u32>,
+    /// How many of each capability its leases may hold together, where it says.
+    pub units: BTreeMap<String, u32>,
+    /// Whether its home is this one, which is never silent to itself.
+    pub here: bool,
     /// What its home last observed there, judged as of the read: readiness, sleep and fulfilment
     /// facts.
     pub status: Option<HostStatus>,
@@ -28,6 +36,11 @@ impl HostFacts {
     /// The cap a lease of `realisation` here counts against; none is unbounded.
     pub fn lease_cap(&self, realisation: Option<LeaseRealisation>) -> Option<HostCap> {
         crate::host::lease_cap(&self.connection, self.max_vessels, realisation)
+    }
+
+    /// When this host goes silent unless it is heard from again; none for this home's own.
+    pub fn silent_at(&self) -> Option<DateTime<Utc>> {
+        self.status.as_ref().filter(|_| !self.here)?.heartbeat_stale_at()
     }
 }
 
@@ -39,6 +52,7 @@ pub const HOST_CHANGES: usize = 256;
 pub trait HostRecords: Send + Sync {
     /// The host named `name`, if one is held.
     fn get(&self, name: &str) -> Result<Option<HostFacts>, String>;
-    /// The hosts' changes from now on, as their records are written or replicated here.
+    /// The hosts' changes from now on, as their records are written or replicated here, and as a
+    /// home that had gone silent is heard from again: its hosts are ready with nothing written.
     fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange>;
 }
