@@ -11,12 +11,16 @@
 //! The binary serves [`api`] and the scenario controls in [`admin`] over HTTPS
 //! from a [`config::Config`], optionally seeded from a [`seed::Seed`]; see
 //! [`serve`].
+//!
+//! [`github`] answers `gh` from the same model, in GitHub's shapes and sizes, for a load test of the
+//! GitHub client and providers.
 
 pub mod admin;
 pub mod api;
 mod client;
 pub mod config;
 pub mod git;
+pub mod github;
 pub mod model;
 pub mod recorded;
 mod render;
