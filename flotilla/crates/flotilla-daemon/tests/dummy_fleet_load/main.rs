@@ -1155,6 +1155,42 @@ fn said_to_be_held() {
     );
 }
 
+#[cfg(unix)]
+fn now_nanos() -> i64 {
+    Utc::now().timestamp_nanos_opt().expect("now")
+}
+
+/// Starts recording which code allocates, as `flotilla allocations` does: a stack about every
+/// `FLOTILLA_LOAD_EVERY` bytes.
+#[cfg(unix)]
+fn record_held() {
+    assert!(flotilla_tracing::pprof::start(env_or("FLOTILLA_LOAD_EVERY", 4096), now_nanos()), "the only recording");
+}
+
+/// Ends the recording, and writes `report`: a line for each stack whose blocks are still held, with
+/// its bytes, its blocks and its calls, innermost first.
+#[cfg(unix)]
+fn write_held(report: String) {
+    let mut profile = flotilla_tracing::pprof::stop(now_nanos()).expect("the recording");
+    flotilla_cli::frontend::allocations::name_calls(&mut profile, None).expect("this program's symbols");
+    let functions: HashMap<u64, &str> = profile.function.iter().map(|function| (function.id, profile.string(function.name))).collect();
+    let locations: HashMap<u64, String> = profile
+        .location
+        .iter()
+        .map(|location| {
+            let calls = location.line.iter().map(|line| format!("{}:{}", functions[&line.function_id], line.line));
+            (location.id, calls.collect::<Vec<_>>().join("|"))
+        })
+        .collect();
+    let mut lines = String::new();
+    for sample in profile.sample.iter().filter(|sample| sample.value[3] > 0) {
+        let calls = sample.location_id.iter().map(|id| locations[id].as_str()).collect::<Vec<_>>().join("|");
+        lines.push_str(&format!("{}\t{}\t{calls}\n", sample.value[3], sample.value[2]));
+    }
+    std::fs::write(&report, lines).expect("the report");
+    println!("held {} MB in {report}", profile.totals().1 / 1_000_000);
+}
+
 /// What a daemon holds once it has started over a filled store and settled: what its parts say
 /// (`flotilla memory`), and each stack whose blocks are still held, with its bytes and blocks. Fill
 /// `FLOTILLA_LOAD_DIR` with `load_baseline` first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
@@ -1163,9 +1199,8 @@ fn said_to_be_held() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement: run over a store load_baseline has filled"]
 async fn held_at_rest() {
-    let nanos = || Utc::now().timestamp_nanos_opt().expect("now");
     let before = memory(Duration::ZERO);
-    assert!(flotilla_tracing::pprof::start(env_or("FLOTILLA_LOAD_EVERY", 4096), nanos()), "the only recording");
+    record_held();
     let traces = flotilla_tracing::SdkTracerProvider::builder().build();
     tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber("info".into(), &traces, std::io::sink)).expect("subscriber");
     let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
@@ -1183,25 +1218,7 @@ async fn held_at_rest() {
     let live = rigging_alloc::process().sum();
     println!("before the fleet: {before}\ncounted: {live:?}");
     said_to_be_held();
-    let mut profile = flotilla_tracing::pprof::stop(nanos()).expect("the recording");
-    flotilla_cli::frontend::allocations::name_calls(&mut profile, None).expect("this program's symbols");
-    let functions: HashMap<u64, &str> = profile.function.iter().map(|function| (function.id, profile.string(function.name))).collect();
-    let locations: HashMap<u64, String> = profile
-        .location
-        .iter()
-        .map(|location| {
-            let calls = location.line.iter().map(|line| format!("{}:{}", functions[&line.function_id], line.line));
-            (location.id, calls.collect::<Vec<_>>().join("|"))
-        })
-        .collect();
-    let mut lines = String::new();
-    for sample in profile.sample.iter().filter(|sample| sample.value[3] > 0) {
-        let calls = sample.location_id.iter().map(|id| locations[id].as_str()).collect::<Vec<_>>().join("|");
-        lines.push_str(&format!("{}\t{}\t{calls}\n", sample.value[3], sample.value[2]));
-    }
-    let report: String = env_or("FLOTILLA_LOAD_REPORT", "held.tsv".to_owned());
-    std::fs::write(&report, lines).expect("the report");
-    println!("held {} MB in {report}", profile.totals().1 / 1_000_000);
+    write_held(env_or("FLOTILLA_LOAD_REPORT", "held.tsv".to_owned()));
     drop(fleet);
 }
 

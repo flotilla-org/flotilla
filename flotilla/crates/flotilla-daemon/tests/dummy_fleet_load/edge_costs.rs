@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     count_operations, crews_of,
     edges::{NAMES, SETTING},
-    env_or, trace_if_asked, InProcessFleet,
+    env_or, record_held, trace_if_asked, write_held, InProcessFleet,
 };
 
 /// The file one run leaves its figures in.
@@ -131,6 +131,12 @@ async fn measured() -> Figures {
         Some(_) => trace_if_asked(),
         None => count_operations(),
     }
+    // Where to write what is held by call stack, and whether once the crews have ended.
+    let stacks = std::env::var("FLOTILLA_LOAD_REPORT").ok();
+    let once_ended = env_or("FLOTILLA_LOAD_REPORT_ENDED", false);
+    if stacks.is_some() {
+        record_held();
+    }
     let convoys = env_or("FLOTILLA_LOAD_RUNNING", 24usize);
     let seconds = |name: &str, default| Duration::from_secs(env_or(name, default));
     // Crews that go on exchanging turns until they are ended.
@@ -161,6 +167,9 @@ async fn measured() -> Figures {
     caught_up.expect("the transcripts' first part is shipped and read");
     let (running, allocated) = sampled(seconds("FLOTILLA_LOAD_WINDOW_SECS", 20)).await;
     assert_eq!(live().0, crews, "the crews ran throughout");
+    if let Some(report) = stacks.clone().filter(|_| !once_ended) {
+        write_held(report);
+    }
     for name in &names {
         fleet.abandon(0, name, "the measurement is done").await.expect("abandoned");
     }
@@ -168,6 +177,9 @@ async fn measured() -> Figures {
     tokio::time::sleep(seconds("FLOTILLA_LOAD_ENDED_SECS", 10)).await;
     let did = home.edges.did();
     let (after, _) = sampled(Duration::from_secs(3)).await;
+    if let Some(report) = stacks.filter(|_| once_ended) {
+        write_held(report);
+    }
     Figures { crews, before, running, after, allocated, did }
 }
 
@@ -231,6 +243,9 @@ fn operations(figures: &Figures, plain: &Figures) -> String {
 /// `FLOTILLA_LOAD_RUNNING` is how many convoys of two crews run (24), `FLOTILLA_LOAD_WINDOW_SECS`
 /// how long they are measured (20), after `FLOTILLA_LOAD_SETTLE_SECS` (15) and once what the
 /// crews' transcripts began with has been shipped and read.
+///
+/// `FLOTILLA_LOAD_REPORT`, with `FLOTILLA_LOAD_EDGES`, names a file to write what is held to by call
+/// stack: while the crews run, or with `FLOTILLA_LOAD_REPORT_ENDED=true` once they have ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "measurement: starts the dummy fleet"]
 async fn load_edges() {
