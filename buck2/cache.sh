@@ -134,9 +134,11 @@ bazel_remote() {
     mkdir -p "$tools"
     local tmp
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --output "$tmp/bazel-remote" \
-      "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64"
-    echo "$BAZEL_REMOTE_SHA256  $tmp/bazel-remote" | sha256sum --check --quiet -
+    # shellcheck source=buck2/fetch.sh
+    source "$root/buck2/fetch.sh"
+    # `start` calls this in a command substitution, where `set -e` is off.
+    fetch_checked "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64" \
+      "$BAZEL_REMOTE_SHA256" "$tmp/bazel-remote" || return 1
     chmod +x "$tmp/bazel-remote"
     mv "$tmp/bazel-remote" "$bin"
     echo "$BAZEL_REMOTE_SHA256" > "$stamp"
