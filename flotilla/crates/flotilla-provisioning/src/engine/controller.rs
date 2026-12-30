@@ -1056,7 +1056,7 @@ where
                 self.holdings.insert(name.to_owned(), holdings);
             }
             (Done::Held(Err(failure)), LifecycleState::Requested { .. }) => {
-                waits = self.failed(runner, name, resource.spec(), &state, failure, scheduled, kept).await;
+                waits = self.failed(runner, &resource, failure, scheduled, kept).await;
             }
             // A realised resource's holdings read again: its observation, not this read, ends it.
             (Done::Held(Err(failure)), _) => warn!(kind = K::NAME, name, cause = ?failure.cause, "holdings could not be read"),
@@ -1086,7 +1086,7 @@ where
                     }
                 }
             }
-            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, resource.spec(), &state, failure, scheduled, kept).await,
+            (Done::Realised(Err(failure)), _) => waits = self.failed(runner, &resource, failure, scheduled, kept).await,
             (Done::Released, state) if state.live() => {
                 self.write(runner, name, Step::Released).await;
                 self.withdraw_ended(name).await;
@@ -1162,23 +1162,22 @@ where
         }
     }
 
-    /// Records a try at `name`, made in `state`, that failed so, and schedules the next. A try
+    /// Records a try at `resource`, made in its state here, that failed so, and schedules the next. A try
     /// made before the pending retry was due, as a wake makes, is not counted and leaves that
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
     /// how often something woke the resource. True when the next try waits: a request that never
     /// reached its home is tried again once that home's front door changes or another home is the
-    /// one to ask, not at once. A
-    /// request `kept`, for its release or because it stands, is not given up when its attempts are spent.
+    /// one to ask, not at once. A request `kept`, for its release or because it stands, is not given
+    /// up when its attempts are spent.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,
-        name: &str,
-        request: &K::Request,
-        state: &LifecycleState,
+        resource: &Controlled<K::Request>,
         failure: ProviderFailure,
         scheduled: Option<Timestamp>,
         kept: bool,
     ) -> bool {
+        let name = resource.name();
         let retry_at = failure.retry_at.filter(|_| failure.retryable);
         let (cause, retryable) = (failure.cause, failure.retryable);
         let now = runner.now();
@@ -1191,7 +1190,7 @@ where
                 runner.retry_at(name, at);
             }
             let actuator = Arc::clone(&self.actuator);
-            let (request, asked) = (request.clone(), home.clone());
+            let (request, asked) = (resource.spec().clone(), home.clone());
             runner.when_door_changes(name, &home, async move { actuator.asked_elsewhere(&request, &asked).await });
             return true;
         }
@@ -1206,7 +1205,7 @@ where
             runner.when_record_changes(name, *record);
             return true;
         }
-        match judge::<K>(state) {
+        match judge::<K>(resource.state()) {
             Judgement::Retrying { next, .. } if now < next => {
                 self.write(runner, name, Step::FailedEarly { cause, retryable }).await;
                 self.schedule(runner, name, retry_at.or(scheduled));
