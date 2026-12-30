@@ -1197,6 +1197,19 @@ login. `flotillad` closes, merges and edits change requests only as the host log
 so those commands are refused for a granted project; its crews do them with their
 own tokens. The host needs the `gh` command, but not a login, for a granted project.
 
+## Where links open
+
+An address of the fleet's opens in a browser under its link prefix:
+
+```toml
+[web]
+link_prefix = "https://pages.example/fleet"
+```
+
+Without one the prefix is `https://flotilla.work/<fleet>`, and a fleet with no
+name yet has none. The root document (`GET /`) gives it as `link_prefix` and
+sends a browser there, and a push to a person links under it.
+
 ## Pushes to a person
 
 When a Message addressed to a person is admitted (a crew's question, an escalated
@@ -1223,8 +1236,9 @@ paths under the home directory, and relative paths under the config directory.
 Each notification is titled with the conversation's title: the sender's convoy's
 title, else that convoy's name, else, for a sender in no convoy, its address. One
 the fleet sends about a convoy, as of a stall, takes that convoy's title. It
-carries the Message's first lines, and links to
-`https://flotilla.work/<message address>`. A Message pushes once: the host keeps
+carries the Message's first lines, and links to `<prefix>/<message address>`,
+where the prefix is the fleet's [link prefix](#where-links-open). While the fleet
+has none, the push goes without a link. A Message pushes once: the host keeps
 the addresses it pushed under its state directory (`notify/`) while they wait,
 so a restart pushes nothing again. An answered or acknowledged Message sends
 nothing more; a question that replaces it is a new Message and pushes once. A
