@@ -144,6 +144,43 @@ async fn an_admission_is_told_as_its_receivers_inbox_change() {
     assert_eq!(change, flotilla_messaging::InboxChange::Touched(std::collections::BTreeSet::from([inbox])));
 }
 
+// Behaviour (#5617): a crew awaits the person it asked, by the role they hold, until the question
+// ends, and is told each time as a change to its own inbox. A stall's record names nobody it
+// awaits, and neither does a question to another crew.
+#[tokio::test(start_paused = true)]
+async fn a_crew_awaits_the_person_it_asked_until_the_question_ends() {
+    use futures::StreamExt;
+    let home = home().await;
+    let primitives = home.messages.primitives();
+    let seat = primitives.inbox_for(NAMESPACE, RECEIVER).await.expect("the crew's inbox");
+    let ask = |to: &str| {
+        let mut ask = flotilla_engine_messages_testkit::intent(RECEIVER, to, MessageRelation::Peer, "which one?");
+        ask.expectation = IntentExpectation::Reply;
+        ask
+    };
+    let person = "project:fleet/role:operator";
+    let awaited = || async { primitives.awaited_people(NAMESPACE, RECEIVER).await.expect("awaited") };
+    for (name, to, kind) in [("a-stall", person, "stall"), ("to-a-crew", "fleet/work/crew/reviewer", "reply")] {
+        assert!(primitives.await_reply(NAMESPACE, name, &ask(to), primitives.home(), kind, None).await.expect(name));
+    }
+    assert_eq!(awaited().await, Vec::<String>::new());
+
+    let mut changes = primitives.inbox_changes().expect("inbox changes");
+    let mut told = async || {
+        let change = tokio::time::timeout(std::time::Duration::from_secs(10), changes.next()).await.expect("told in time");
+        assert_eq!(change, Some(flotilla_messaging::InboxChange::Touched(std::collections::BTreeSet::from([seat.clone()]))));
+    };
+    assert!(primitives.await_reply(NAMESPACE, "asked", &ask(person), primitives.home(), "reply", None).await.expect("recorded"));
+    told().await;
+    assert_eq!(awaited().await, ["operator"]);
+
+    let asked = primitives.awaiting().open_from(&seat).expect("open records");
+    let asked = asked.iter().map(|record| record.spec()).find(|spec| spec.message.name.contains("asked")).expect("the question");
+    primitives.awaiting().withdraw(&asked.message, &seat, "answered otherwise", Timestamp(1)).expect("withdrawn");
+    told().await;
+    assert_eq!(awaited().await, Vec::<String>::new());
+}
+
 // Behaviour (#3108): a message is admitted only from its sender's intent. One written in the old
 // shape through the generic resource verbs is refused, and nothing is admitted.
 #[tokio::test]

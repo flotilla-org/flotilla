@@ -146,9 +146,10 @@ impl<R: Resource> KindReads<R> {
         counted::<R, _>(ReadShape::WholeKind, self.records.sources().await)
     }
 
-    /// Every home's record `name`, as a listing holds them.
-    pub(crate) async fn listed_copies(&self, name: &str) -> Result<Vec<Record<R>>, ResourceError> {
-        counted::<R, _>(ReadShape::Keyed, self.records.sources_named(name).await)
+    /// The record `change` is of, as a listing holds it.
+    pub(crate) async fn listed_change(&self, change: &Change) -> Result<Option<Record<R>>, ResourceError> {
+        let copies = counted::<R, _>(ReadShape::Keyed, self.records.sources_changed(change).await)?;
+        Ok(copies.into_iter().find(|copy| copy.home == change.home))
     }
 
     /// This home's own records: no built-in and no other home's.

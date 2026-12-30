@@ -653,7 +653,7 @@ impl StoreReads {
         let mut read_with = BTreeSet::new();
         for (home, entry) in entries {
             if Some(&entry.kind) == kinds.first() {
-                changes.push(Change { name: entry.name, home, what: entry.what.into() });
+                changes.push(Change { name: entry.name, home, what: entry.what.into(), stored: None });
             } else if read_with.insert((home.clone(), entry.kind, entry.name.clone())) {
                 changes.extend(joins(&read, &home, &entry));
             }
@@ -664,7 +664,7 @@ impl StoreReads {
 
 /// `home`'s records named `names`, each read with a record that changed.
 pub(crate) fn joined(home: &str, names: impl IntoIterator<Item = String>) -> Vec<Change> {
-    names.into_iter().map(|name| Change { name, home: home.to_owned(), what: Happened::Joined }).collect()
+    names.into_iter().map(|name| Change { name, home: home.to_owned(), what: Happened::Joined, stored: None }).collect()
 }
 
 pub(crate) fn view<K>(read: &Reading, found: Found<Resource<Lifecycle<K>>>) -> Result<View<K>, ReadError>

@@ -567,7 +567,7 @@ impl SubjectVerb for Stalls {
 /// The convoy's shipped session logs, one per thread (#4960): only the threads of its sessions,
 /// and its crews whose logs are not being saved (#5632).
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.session_logs", subject = "convoy", effect = "read", idempotent, crew(own))]
+#[verb(name = "convoy.session_logs", subject = "convoy", effect = "read", idempotent, crew(own, supervised))]
 struct SessionLogs {}
 
 #[async_trait]
@@ -580,7 +580,7 @@ impl SubjectVerb for SessionLogs {
 
 /// A page of one of the convoy's threads' shipped session log (#4960), from a cursor.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.session_log", subject = "convoy", effect = "read", idempotent, crew(own))]
+#[verb(name = "convoy.session_log", subject = "convoy", effect = "read", idempotent, crew(own, supervised))]
 struct SessionLog {
     /// The thread's harness, as `session-log list` names it before the colon.
     harness: String,

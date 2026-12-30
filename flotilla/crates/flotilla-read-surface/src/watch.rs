@@ -210,12 +210,12 @@ impl<R: Resource> Watcher<R> {
     /// `change` with its record as it now reads. A record that is there and does not read is not told
     /// of until it does: it is neither changed to anything nor gone.
     async fn event(&mut self, change: &Change) -> Result<Option<ReadWatchEvent<R>>, ResourceError> {
-        let Change { name, home, what } = change;
+        let Change { name, home, what, .. } = change;
         if *what == Happened::Deleted {
             return Ok(Some(self.deleted(name, home)));
         }
-        let found = match self.kind.listed_copies(name).await {
-            Ok(copies) => copies.into_iter().find(|copy| copy.home == *home),
+        let found = match self.kind.listed_change(change).await {
+            Ok(found) => found,
             Err(error) => match unreadable(&self.kind, name, home).await? {
                 true => return Ok(None),
                 false => return Err(error),

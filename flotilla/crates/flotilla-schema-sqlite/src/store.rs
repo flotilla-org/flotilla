@@ -474,8 +474,9 @@ impl<'a> View<'a> {
         let log = self.log()?;
         let named = History::of(identity.home, identity.kind.as_str(), identity.name, limit);
         // A name can be used again once its record is expunged; the earlier record's entries are
-        // not this one's.
-        let expunged = log.history(History { limit: 1, ..named }.only(What::Expunge).newest_first())?;
+        // not this one's. One before the page changes nothing in it, and is not looked for.
+        let next = after.saturating_add(1);
+        let expunged = log.history(History { limit: 1, ..named }.only(What::Expunge).newest_first().down_to(next))?;
         let from = after.max(expunged.first().map_or(0, Logged::position)).saturating_add(1);
         let page = History { only, ..named.from(from) };
         let mut entries = log.history(page)?;

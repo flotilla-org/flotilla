@@ -632,13 +632,13 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         let mut changes: Vec<Change> = entries
             .into_iter()
             .filter(|(_, entry)| !matches!(entry.what, What::Delete | What::Expunge))
-            .map(|(home, entry)| Change { name: base(&entry.name).to_owned(), home, what: entry.what.into() })
+            .map(|(home, entry)| Change { name: base(&entry.name).to_owned(), home, what: entry.what.into(), stored: None })
             .collect();
         let changed: BTreeSet<(String, String)> = changes.iter().map(|change| (change.name.clone(), change.home.clone())).collect();
         // One with an unreadable generation may still be live.
         let ended =
             |(name, home): &(String, String)| live_roots(&read, Some(name)).is_ok_and(|live| live.iter().all(|root| *root.home != **home));
-        changes.extend(changed.into_iter().filter(ended).map(|(name, home)| Change { name, home, what: Happened::Deleted }));
+        changes.extend(changed.into_iter().filter(ended).map(|(name, home)| Change { name, home, what: Happened::Deleted, stored: None }));
         let unlogged = locked(&self.unlogged);
         match unlogged.since(position.unlogged.as_ref()) {
             Ok(names) => changes.extend(joined(&self.home, names)),

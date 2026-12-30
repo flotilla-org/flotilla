@@ -6,7 +6,11 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, CheckoutRecords, Launches};
+use flotilla_resources::{
+    checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, CheckoutRecords, Launches},
+    launch_name::LaunchName,
+    CheckoutSpec,
+};
 use rigging_alloc::held::{Figure, HeapBytes, Table, Tree, TreeSet};
 
 /// A launch's home and name.
@@ -15,6 +19,12 @@ type LaunchKey = (String, String);
 pub(super) struct HeldLaunches {
     launches: Tree<LaunchKey, CheckoutLaunch>,
     by_holder: Table<CheckoutHolder, TreeSet<LaunchKey>>,
+    /// The adopted checkouts held: each checkout's latest launch at its home, where that is of an
+    /// observed checkout and has not ended.
+    adopted: TreeSet<LaunchKey>,
+    /// Launches looked at to find each checkout's latest, for read-cost tests.
+    #[cfg(test)]
+    looked: u64,
     figure: Arc<Figure>,
     /// Why no whole read has succeeded since the last that failed, or since none was made: each
     /// holder's checkouts read as this error until one does.
@@ -27,6 +37,9 @@ impl Default for HeldLaunches {
         Self {
             launches: Tree::default(),
             by_holder: Table::default(),
+            adopted: TreeSet::default(),
+            #[cfg(test)]
+            looked: 0,
             figure,
             unread: Some("the engine's checkouts are not read yet".into()),
         }
@@ -51,7 +64,7 @@ impl HeldLaunches {
         };
         match checkouts.launches(Launches::Every) {
             Ok(launches) => {
-                (self.launches, self.by_holder) = Default::default();
+                (self.launches, self.by_holder, self.adopted) = Default::default();
                 launches.into_iter().for_each(|launch| self.insert(launch));
                 self.reckon();
                 self.unread = None;
@@ -90,14 +103,49 @@ impl HeldLaunches {
         Ok(latest_launches(keys.filter_map(|key| self.launches.get(key)).cloned()))
     }
 
-    /// Every launch held, at every home.
-    pub(super) fn launches(&self) -> impl Iterator<Item = &CheckoutLaunch> {
-        self.launches.values()
+    /// The adopted checkouts, by home: each checkout's latest launch there, where it has not ended.
+    pub(super) fn adopted(&self) -> impl Iterator<Item = &CheckoutLaunch> {
+        self.adopted.iter().filter_map(|key| self.launches.get(key))
+    }
+
+    /// Chooses again which launch of the checkout launch `key` is of is adopted, if any, from that
+    /// checkout's launches at its home alone.
+    fn choose(&mut self, key: &LaunchKey) {
+        let (home, checkout) = (&key.0, LaunchName::launch_of(&key.1));
+        let numbered = (home.clone(), format!("{checkout}#"));
+        let launches = self
+            .launches
+            .get_key_value(&(home.clone(), checkout.to_owned()))
+            .into_iter()
+            .chain(self.launches.range(&numbered..).take_while(|((at, name), _)| at == home && name.starts_with(&numbered.1)));
+        let mut own = Vec::new();
+        self.adopted.remove(key);
+        for (key, launch) in launches {
+            #[cfg(test)]
+            {
+                self.looked += 1;
+            }
+            if launch.checkout_name() == checkout {
+                self.adopted.remove(key);
+                own.push(launch);
+            }
+        }
+        let latest = latest_launches(own).remove(checkout);
+        if let Some(adopted) = latest.filter(|launch| matches!(launch.spec, CheckoutSpec::Observed(_)) && !launch.reading.ended()) {
+            self.adopted.insert((adopted.home.clone(), adopted.name.clone()));
+        }
+    }
+
+    /// Holds `launches` alone.
+    #[cfg(test)]
+    pub(super) fn hold(&mut self, launches: Vec<CheckoutLaunch>) {
+        (self.launches, self.by_holder, self.adopted) = Default::default();
+        launches.into_iter().for_each(|launch| self.insert(launch));
     }
 
     /// Says what is held now.
     fn reckon(&self) {
-        self.figure.set(self.launches.heap_bytes() + self.by_holder.heap_bytes(), self.launches.len());
+        self.figure.set(self.launches.heap_bytes() + self.by_holder.heap_bytes() + self.adopted.heap_bytes(), self.launches.len());
     }
 
     fn insert(&mut self, launch: CheckoutLaunch) {
@@ -110,7 +158,8 @@ impl HeldLaunches {
                 self.by_holder.insert(holder.clone(), keys);
             }
         }
-        self.launches.insert(key, launch);
+        self.launches.insert(key.clone(), launch);
+        self.choose(&key);
     }
 
     fn remove(&mut self, key: &LaunchKey) -> Option<CheckoutLaunch> {
@@ -124,6 +173,7 @@ impl HeldLaunches {
                 self.by_holder.remove(holder);
             }
         }
+        self.choose(key);
         Some(launch)
     }
 }
@@ -131,9 +181,55 @@ impl HeldLaunches {
 #[cfg(test)]
 mod tests {
     use flotilla_protocol::{LifecycleReading, RepositoryKey};
-    use flotilla_resources::{CheckoutSpec, ObservedCheckoutSpec};
+    use flotilla_resources::ObservedCheckoutSpec;
 
     use super::*;
+
+    fn observed(name: &str, reading: LifecycleReading) -> CheckoutLaunch {
+        CheckoutLaunch {
+            name: name.to_owned(),
+            home: "home".into(),
+            spec: CheckoutSpec::Observed(ObservedCheckoutSpec {
+                r#ref: "main".into(),
+                path: format!("/work/{name}"),
+                repo_ref: RepositoryKey("repo".into()),
+                host_ref: "local".into(),
+                is_main: false,
+            }),
+            holder: None,
+            requested_at: chrono::DateTime::UNIX_EPOCH,
+            reading,
+            degraded: None,
+            waiting: None,
+            integration: (),
+        }
+    }
+
+    /// The adopted launches after `mine#9` ends and `mine#10` takes its place, and how many
+    /// launches were looked at for that, among `ended` other checkouts whose launches have ended.
+    fn replaced_among(ended: usize) -> (Vec<String>, u64) {
+        let ready = || LifecycleReading::Ready { identity: "/work".into() };
+        let mut held = HeldLaunches::default();
+        (0..ended).for_each(|n| held.insert(observed(&format!("other-{n}#1"), LifecycleReading::Lost { reason: None })));
+        for name in ["mine#9", "mine-too#1", "mine#a#1"] {
+            held.insert(observed(name, ready()));
+        }
+        let before = held.looked;
+        held.insert(observed("mine#9", LifecycleReading::Lost { reason: None }));
+        assert!(held.adopted().all(|launch| launch.checkout_name() != "mine"), "its latest launch has ended");
+        held.insert(observed("mine#10", ready()));
+        (held.adopted().map(|launch| launch.name.clone()).collect(), held.looked - before)
+    }
+
+    // Behaviour: a changed launch is judged against its own checkout's launches alone, so what that
+    // looks at does not grow with the checkouts that have ended.
+    #[test]
+    fn a_changed_launch_looks_at_its_own_checkouts_launches_alone() {
+        let (few, some) = replaced_among(3);
+        let (many, as_many) = replaced_among(300);
+        assert_eq!(few, ["mine#10", "mine#a#1", "mine-too#1"]);
+        assert_eq!((many, as_many), (few, some));
+    }
 
     // Behaviour: what the launches say they hold is what dropping them frees, after some went.
     #[test]
