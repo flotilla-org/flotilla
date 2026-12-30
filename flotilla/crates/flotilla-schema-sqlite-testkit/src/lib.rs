@@ -168,7 +168,7 @@ pub fn kind_tables(store: &Store) -> Connection {
 /// kind tables and its entries, through the state backend that keeps those, and when each other
 /// home was last heard.
 pub fn write_kind_tables(store: &Store, open: impl Fn() -> Connection) {
-    let mut state = SqliteState::open(open(), store.kinds().clone()).expect("the state opens");
+    let mut state = SqliteState::open(open(), KindRegistry::clone(store.kinds())).expect("the state opens");
     start_logs(&**store.log(), &mut state, PageLimit::default()).expect("the log rebuilds");
     drop(state);
     let conn = open();
