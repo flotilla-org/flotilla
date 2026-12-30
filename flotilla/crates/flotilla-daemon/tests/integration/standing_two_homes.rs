@@ -345,6 +345,9 @@ async fn bound_to(reader: &TestDaemon, map: PathBuf, charter: &Path) -> Ops {
     ops
 }
 
+/// A workflow of the project's own.
+const PATROL: &str = "---\nkind: workflow_template\nname: patrol\n---\nroles:\n  - role: walk\n    command: cargo test\n";
+
 fn declare_in(charter: &Path, workflow: &str) {
     std::fs::create_dir_all(charter).expect("charter directory");
     std::fs::write(charter.join("governor.md"), governor(workflow)).expect("the governor's entry");
@@ -400,7 +403,12 @@ async fn a_refresh_has_the_reading_host_send_the_roles_and_says_what_became_of_t
     declare_in(&charter, "wheelhouse-standing-next");
     let changed = vec!["governor@wheelhouse: its settings changed".to_owned()];
     // Asked at the reader, it runs at the home all the same.
-    assert_eq!(refresh(&kiwi).await, (changed, read, None));
+    assert_eq!(refresh(&kiwi).await, (changed, read.clone(), None));
+
+    // A definition kiwi writes is told of once, and not when nothing changed.
+    std::fs::write(charter.join("patrol.md"), PATROL).expect("the workflow's entry");
+    assert_eq!(refresh(&udder).await, (vec!["WorkflowTemplate/patrol".to_owned()], read.clone(), None));
+    assert_eq!(refresh(&udder).await, (Vec::new(), read.clone(), None));
 
     TestDaemon::cut(&udder, &kiwi).await;
     let (changes, entries, unapplied) = refresh(&udder).await;

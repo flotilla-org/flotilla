@@ -96,11 +96,12 @@ fn log_ignored_fields(desired: &BTreeMap<String, String>) {
 }
 
 /// Whether a materialised definition already carries the stamps an operational entry gives it. The
-/// entry's path and ignored fields are read with the entry, for its refusals and its write's log;
-/// the stored record's change holds neither, so they are left out of the comparison and a refresh
-/// that changes nothing writes nothing.
+/// entry's path and ignored fields are read with the entry, for its refusals and its write's log, and
+/// a bound host stamps the root it read; the stored record's change holds none of them, so they are
+/// left out of the comparison and a refresh that changes nothing writes nothing.
 fn stamped_alike(stored: &BTreeMap<String, String>, desired: &BTreeMap<String, String>) -> bool {
-    let kept = |(key, _): &(&String, &String)| ![SOURCE_ENTRY_PATH_ANNOTATION, IGNORED_FIELDS_ANNOTATION].contains(&key.as_str());
+    const UNHELD: [&str; 3] = [SOURCE_ENTRY_PATH_ANNOTATION, IGNORED_FIELDS_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION];
+    let kept = |(key, _): &(&String, &String)| !UNHELD.contains(&key.as_str());
     stored.iter().filter(kept).eq(desired.iter().filter(kept))
 }
 
