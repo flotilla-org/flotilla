@@ -17,7 +17,7 @@ the shared docking checker; at the end of a gesture the whole document is
 committed (`wheelhouse_sidebar_arrangement_commit`). Closing a section is
 committing without it. When the core changes the document itself (a newly
 declared section placed by its hints, a duplicate removed, another frontend's
-commit), the live copy follows it. The Sections menu's Restore and
+commit), the live copy follows it. A closed section's Bring back and
 Reset To Default Panel Layout are the core's calls.
 
 The rules the core applies, as Wheelhouse's C reconciliation did before:

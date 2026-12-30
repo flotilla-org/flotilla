@@ -490,12 +490,13 @@ impl TerminalPool for DummyTerminalPool {
         if self.own(session_name).is_some() {
             return Ok(());
         }
-        if let Some(runner) = self.fleet.vendor.runner(&self.environment) {
-            // Its command starts in `cwd`, as every process of the vessel does.
-            runner.run("true", &[], cwd.as_path(), &ChannelLabel::Default).await?;
-        }
         let account = self.account(session_name, env_vars).await?;
         self.fleet.vendor.launches_released().await;
+        if let Some(runner) = self.fleet.vendor.daemon_runner(&self.environment) {
+            // The daemon asks for it over its link to the vessel, and its command starts in `cwd`, as
+            // every process of the vessel does.
+            runner.run("true", &[], cwd.as_path(), &ChannelLabel::Default).await?;
+        }
         self.launch(session_name, command, cwd, env_vars, account)
     }
 

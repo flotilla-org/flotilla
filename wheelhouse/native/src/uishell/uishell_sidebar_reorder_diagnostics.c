@@ -243,32 +243,32 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "data order");
 
   // Within the threshold nothing drags, and a click never reorders. These
-  // rows have no recipe, so an activation leaves an inspection message.
-  state.inspection[0] = 0;
+  // rows have no recipe, so an activation leaves a notice.
+  uishell_notices_dismiss_all();
   UIShell_ReorderDrag still = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(0, 3), str8_zero(), 0, UIShell_ReorderMode_Drag, str8_zero());
   ReorderCheck(!still.started && !still.line, "sub-threshold press stays a click");
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "click keeps order");
-  ReorderCheck(state.inspection[0] != 0, "a click activates the row");
+  ReorderCheck(uishell_notice_newest().size != 0, "a click activates the row");
 
   // c1 has a session under it, so its label is only as wide as its text. A
   // press there that a hand's jitter carries off the label before the release
   // still activates the row; only a move past the threshold drags it.
-  state.inspection[0] = 0;
+  uishell_notices_dismiss_all();
   UIShell_ReorderDrag jitter = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(6, 3), str8_zero(), 0, UIShell_ReorderMode_Drag, str8_zero());
   ReorderCheck(!jitter.started, "a press, a move within the threshold and a release doesn't drag a row with children");
-  ReorderCheck(state.inspection[0] != 0, "a press, a move within the threshold and a release activates a row with children");
-  state.inspection[0] = 0;
+  ReorderCheck(uishell_notice_newest().size != 0, "a press, a move within the threshold and a release activates a row with children");
+  uishell_notices_dismiss_all();
   UIShell_ReorderDrag past = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(2*UIShell_DragThresholdPT, 0), str8_zero(), 0, UIShell_ReorderMode_Drag, str8_zero());
   ReorderCheck(past.started, "a move past the threshold drags a row with children");
-  ReorderCheck(state.inspection[0] == 0, "a row's drag doesn't activate it");
+  ReorderCheck(uishell_notice_newest().size == 0, "a row's drag doesn't activate it");
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "a drag beside its run keeps order");
 
   // Esc mid-drag, then a release back over the row: no reorder, no activation.
-  state.inspection[0] = 0;
+  uishell_notices_dismiss_all();
   UIShell_ReorderDrag cancel = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(0, 0), str8_lit("c3"), 0.8f, UIShell_ReorderMode_Cancel, str8_zero());
   ReorderCheck(cancel.started, "cancelled drag had started");
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "cancel keeps order");
-  ReorderCheck(state.inspection[0] == 0, "release after cancel doesn't activate");
+  ReorderCheck(uishell_notice_newest().size == 0, "release after cancel doesn't activate");
 
   // Below c3's midpoint lands c1 last; the drag shows the line meanwhile.
   UIShell_ReorderDrag down = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c1"), v2f32(0, 0), str8_lit("c3"), 0.8f, UIShell_ReorderMode_Drag, str8_zero());

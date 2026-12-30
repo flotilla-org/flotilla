@@ -45,6 +45,7 @@ the parts grow with the font.
 | `font_strong` | What a person picked, among values they did not |
 | `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
 | `refusal` | Text that says why something can't be done: the theme's red, shifted until it reads at 4.5:1 on a card |
+| `bad` | The theme's red as it is, for a mark, an edge or a tint; text takes `refusal` |
 | `focus` | The ring of the box the keyboard has reached |
 | `hover`, `selection`, `rule`, `accent` | Under the pointer; chosen; a rule; a selected tile's ring |
 
@@ -79,6 +80,9 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place. One the person picked is heavier and has an Undo. The source goes under the value on a narrow card. A row is as tall whatever it says |
 | Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
+| Notice | `uishell_notice` | Something to tell the person: its text, wrapped, then where it is from and when, and links to act on it. It is laid out at a width, or only measured |
+| Count | `uishell_count`, `uishell_count_width` | A pill with a red dot: how many problems there are, in words, or the number alone. Ringed while its list is open |
+| Failure | `uishell_failure` | Something wrong that lasts: a warning sign, words, what is being done about it and a link to more, on a card tinted and edged in red. On one line where it fits, the link at its end |
 | Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
 | List row | `uishell_list_row` | One row of a list a person searches ([lists.md](lists.md)): an icon, a label with what the query found marked, a line about it where the row is tall enough, and for a setting its value, where that comes from, and what changes it: a field, a switch, a slider or a button. A selected row offers "Only on this device"; one that differs always offers "Same as everywhere". Unlike the other parts it fills the width and height set for it, as the list's row height is a setting |
 
