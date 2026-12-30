@@ -176,7 +176,6 @@ CREATE TABLE "convoy" (
       END),
   CHECK (CASE WHEN "state" = 're'
       THEN "disposition" IS NULL
-      AND "cause" IS NULL
       AND "reason" IS NULL
       END),
   CHECK (("admission" IS NULL) = ("workflow_ref" IS NULL) AND ("admission" IS NULL) = ("kinds" IS NULL)),

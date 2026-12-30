@@ -68,7 +68,7 @@ fn a_convoy(n: u64) -> Resource<Convoy> {
     let state = match n % 4 {
         0 => ConvoyState::Open { retired_duties: Default::default() },
         1 => ConvoyState::Delivered { retired_duties: Default::default(), disposition: "merged".into() },
-        _ => ConvoyState::Retired,
+        _ => ConvoyState::Retired { cause: None },
     };
     resource(convoy::sample().spec().clone(), State::new(state, Timestamp(n as i64)))
 }

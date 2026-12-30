@@ -159,18 +159,18 @@ fn retired(tc: &TestCase, pick: Pick) -> BTreeSet<DutyId> {
     map(tc, pick.nth(2), 2, |pick, n| (DutyId(small(tc, pick, n)), ())).into_keys().collect()
 }
 
+fn cause(tc: &TestCase, pick: Pick) -> AbandonCause {
+    code_enum(tc, pick.nth(3), &[AbandonCause::Failed, AbandonCause::Operator, AbandonCause::NotDeclared])
+}
+
 /// A state of every label in turn when covering, its collections of every size.
 pub fn state_value(tc: &TestCase, pick: Pick) -> ConvoyState {
     let retired = retired(tc, pick);
     match pick.digit(tc, 4, SHAPES) {
         0 => ConvoyState::Open { retired_duties: retired },
         1 => ConvoyState::Delivered { retired_duties: retired, disposition: text(tc).into() },
-        3 => ConvoyState::Retired,
-        _ => ConvoyState::Abandoned {
-            retired_duties: retired,
-            cause: code_enum(tc, pick.nth(3), &[AbandonCause::Failed, AbandonCause::Operator, AbandonCause::NotDeclared]),
-            reason: text(tc).into(),
-        },
+        3 => ConvoyState::Retired { cause: pick.nth(4).some(tc, SHAPES / 2).then(|| cause(tc, pick)) },
+        _ => ConvoyState::Abandoned { retired_duties: retired, cause: cause(tc, pick), reason: text(tc).into() },
     }
 }
 

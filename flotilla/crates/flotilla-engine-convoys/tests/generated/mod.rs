@@ -160,7 +160,7 @@ fn a_convoy(n: usize) -> Resource<Convoy> {
     let state = match (open(n), unretired(n)) {
         (true, _) => ConvoyState::Open { retired_duties: Default::default() },
         (_, true) => ConvoyState::Delivered { retired_duties: Default::default(), disposition: "merged".into() },
-        _ => ConvoyState::Retired,
+        _ => ConvoyState::Retired { cause: None },
     };
     let spec = ConvoySpec {
         launch_of: format!("convoy-{n:032x}").into(),

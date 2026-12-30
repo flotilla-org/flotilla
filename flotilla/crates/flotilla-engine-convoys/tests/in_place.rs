@@ -135,13 +135,13 @@ fn a_home_holds_its_live_vessels_and_those_ended_of_a_convoy_not_over() {
         ("no vessel", open(), vec![], false),
         ("live", open(), vec![at("c-work#1", HERE, realised())], true),
         ("live, its convoy over", delivered(), vec![at("c-work#1", HERE, realised())], true),
-        ("live, its convoy retired", ConvoyState::Retired, vec![at("c-work#1", HERE, LifecycleState::requested())], true),
+        ("live, its convoy retired", ConvoyState::Retired { cause: None }, vec![at("c-work#1", HERE, LifecycleState::requested())], true),
         ("live elsewhere", open(), vec![at("c-work#1", THERE, realised())], false),
         ("released", open(), vec![at("c-work#1", HERE, gone(Ending::Released))], false),
         ("ended, unreleased", open(), vec![at("c-work#1", HERE, lost())], true),
         ("ended elsewhere", open(), vec![at("c-work#1", THERE, lost())], false),
         ("ended, its convoy delivered", delivered(), vec![at("c-work#1", HERE, lost())], false),
-        ("ended, its convoy retired", ConvoyState::Retired, vec![at("c-work#1", HERE, lost())], false),
+        ("ended, its convoy retired", ConvoyState::Retired { cause: None }, vec![at("c-work#1", HERE, lost())], false),
         (
             "ended, then replaced and released",
             open(),
@@ -182,7 +182,7 @@ fn a_failed_vessel_holds_until_its_works_make_the_convoy_over() {
 // it holds its home, and no other. So does a vessel that ended, of a convoy whose state does not read.
 #[test]
 fn what_does_not_read_holds() {
-    let c = [("c#1", HERE, a_convoy(ConvoyState::Retired))];
+    let c = [("c#1", HERE, a_convoy(ConvoyState::Retired { cause: None }))];
     let released = |home| [("c-work#1", home, a_vessel(("c#1", HERE), "work", 1, gone(Ending::Released)))];
     let later = Cell::Text("zz");
     assert!(held_here(&held(&c, &released(HERE)).later("vessel", "c-work#1", "state", later), false));
@@ -205,7 +205,7 @@ fn is_over(held: &TwoHomes, name: &str, home: &str) -> Result<Option<Over>, Read
 fn a_convoy_is_over_as_its_state_says_until_something_of_it_failed() {
     let abandoned =
         ConvoyState::Abandoned { retired_duties: Default::default(), cause: AbandonCause::Operator, reason: "not wanted".into() };
-    for state in [delivered(), abandoned, ConvoyState::Retired] {
+    for state in [delivered(), abandoned, ConvoyState::Retired { cause: None }] {
         let held = held(&[("c#1", HERE, a_convoy(state))], &[("c-work#1", HERE, a_vessel(("c#1", HERE), "work", 1, gave_up()))]);
         assert_eq!(is_over(&held, "c#1", HERE), Ok(Some(Over::Ended)));
         assert_eq!(is_over(&held, "c#1", THERE), Ok(None));
@@ -255,7 +255,7 @@ fn a_listing_tells_every_convoy_not_retired() {
         ("open#1", THERE, a_convoy(open())),
         ("b#1", HERE, a_convoy(delivered())),
         ("a#1", HERE, a_convoy(open())),
-        ("gone#1", HERE, a_convoy(ConvoyState::Retired)),
+        ("gone#1", HERE, a_convoy(ConvoyState::Retired { cause: None })),
         ("unread#1", HERE, a_convoy(open())),
     ];
     let held = held(&all, &[]).later("convoy", "unread#1", "state", Cell::Text("zz"));
@@ -311,7 +311,7 @@ fn convoys_are_named_by_what_their_state_says() {
         ("over#1", HERE, a_convoy(delivered())),
         ("left#1", HERE, a_convoy(abandoned(AbandonCause::Operator))),
         ("lost#1", THERE, a_convoy(abandoned(AbandonCause::Failed))),
-        ("gone#1", HERE, a_convoy(ConvoyState::Retired)),
+        ("gone#1", HERE, a_convoy(ConvoyState::Retired { cause: None })),
         ("unread#1", HERE, a_convoy(delivered())),
     ];
     let project = all[0].2.spec().project.clone();
