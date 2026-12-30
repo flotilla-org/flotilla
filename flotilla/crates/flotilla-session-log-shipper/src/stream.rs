@@ -261,7 +261,7 @@ impl Stream {
 
     async fn put(&self, generation: u64, seq: u64, header: &Header, body: Vec<u8>) -> Result<Put, ShipError> {
         let options = PutOptions { mode: PutMode::Create, ..PutOptions::default() };
-        let payload = PutPayload::from_iter([Bytes::from(header.encode(&[])), Bytes::from(body)]);
+        let payload = PutPayload::from_iter([Bytes::from(header.encode()), Bytes::from(body)]);
         match self.store.put_opts(&path(&self.key.chunk(generation, seq))?, payload, options).await {
             Ok(_) => Ok(Put::Done),
             Err(object_store::Error::AlreadyExists { .. }) => Ok(Put::Taken),

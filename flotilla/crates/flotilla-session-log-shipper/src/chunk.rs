@@ -29,10 +29,10 @@ pub(crate) struct Header {
 }
 
 impl Header {
-    pub(crate) fn encode(&self, body: &[u8]) -> Vec<u8> {
+    /// The header line a stored object starts with, before its body.
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut object = serde_json::to_vec(self).expect("a header encodes");
         object.push(b'\n');
-        object.extend_from_slice(body);
         object
     }
 
