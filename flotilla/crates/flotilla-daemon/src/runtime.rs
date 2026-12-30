@@ -499,7 +499,12 @@ impl DaemonRuntime {
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
                 caller("artifact uploads"),
-                crate::artifact::run_upload_records(daemon.resource_reads().listed(), options.namespace.clone(), Arc::clone(&blob_store)),
+                crate::artifact::run_upload_records(
+                    daemon.artifact_records(),
+                    daemon.resource_reads().keyed(),
+                    options.namespace.clone(),
+                    Arc::clone(&blob_store),
+                ),
             )),
             tokio::spawn(attributed(
                 caller("artifact gc"),
@@ -1652,9 +1657,8 @@ fn spawn_convoy_controller(
             .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
-                daemon.lifecycle_reads(),
-                surface.listed(),
-                surface.listed(),
+                surface.keyed(),
+                surface.keyed(),
                 &namespace_string,
             ));
             let home = Arc::clone(daemon.engine_convoys());

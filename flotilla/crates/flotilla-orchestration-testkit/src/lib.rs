@@ -15,6 +15,7 @@ use flotilla_resources::{
     ResourceObject, WorkflowTemplate,
 };
 use flotilla_store::kind_ports::ApplyMeta;
+use flotilla_store::{PreparedSnapshotGarbageCollector, PreparedSnapshots};
 use std::{sync::Arc, time::Duration};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,8 +144,9 @@ async fn assert_independent_placement_snapshots(replica_before_admission: bool) 
     // A remote reference may still be in flight when the first origin releases
     // its convoy. The second admission must retain its own frozen placement.
     let first_convoy = generations(&first).remove(0);
-    flotilla_store::PreparedSnapshotGarbageCollector::new(first.lifecycle_reads(), first_reads.listed(), first_reads.listed(), "flotilla")
-        .collect(&first_convoy.launch.name)
+    let snapshots = PreparedSnapshots::of(first_convoy.launch.admission.as_ref().expect("started"));
+    PreparedSnapshotGarbageCollector::new(first_reads.keyed(), first_reads.keyed(), "flotilla")
+        .release(&first_convoy.launch.name, &snapshots)
         .await
         .expect("collect first origin snapshots");
     let second_convoy = generations(&second).remove(0);

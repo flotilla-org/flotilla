@@ -386,6 +386,10 @@ where
         }
     }
 
+    fn vanished(&self, name: &str) {
+        self.provider.forget(name);
+    }
+
     fn followed(&self) -> Vec<KindCode> {
         vec![ENVIRONMENT, VESSEL, ARTIFACT, CONVOY]
     }
