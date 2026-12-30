@@ -8,22 +8,24 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use std::future::Future;
 
 use flotilla_address::Address;
-use futures::StreamExt as _;
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_engine_messages::{
     inbox_view::{waiting_on, InboxView},
     records::MessageRecords,
+    sweep::OpenMessages,
 };
 use flotilla_engine_messages_testkit::{designate_fleet, party};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::Intent;
+use flotilla_resources::ReadWatchEvent;
 use flotilla_resources::{engine_records::KindRecords as _, Clock, MessageRelation};
 use flotilla_schema::Timestamp;
-use flotilla_resources::ReadWatchEvent;
+use flotilla_schema_sqlite_testkit::steps::{count_steps, steps_of};
 use flotilla_state_machines::{machines::message::Deliver, Transport};
 use flotilla_store::kind_ports::KindListed as _;
 use flotilla_store::load_metrics::{measure, measure_now, ReadCounts};
 use flotilla_store_testkit::PausedClock;
+use futures::StreamExt as _;
 use std::sync::{Arc, RwLock};
 
 const NAMESPACE: &str = "flotilla";
@@ -195,4 +197,42 @@ async fn told_of_one_beside(held: usize) -> u64 {
 #[tokio::test(start_paused = true)]
 async fn a_watch_reads_the_message_a_change_is_of_alone() {
     assert_eq!((told_of_one_beside(3).await, told_of_one_beside(SETTLED).await), (1, 1));
+}
+
+/// The steps SQLite took to read what one more receipt wrote, by a session that has `had` receipts.
+async fn steps_of_a_receipt_after(had: usize) -> u64 {
+    let clock = Arc::new(PausedClock::start());
+    let home = EngineHome::open_with("home-a", NAMESPACE, Arc::clone(&clock) as Arc<dyn Clock>);
+    designate_fleet(home.reads(), NAMESPACE).await;
+    let primitives = home.messages.primitives();
+    let inbox: Address = "project:flotilla/role:coder".parse().expect("inbox");
+    let session =
+        primitives.register("session-coder", agent_session_request(), Timestamp::from_datetime(&clock.now())).await.expect("register");
+    primitives.inbox().bind(inbox.clone(), session.clone()).await.expect("bind");
+    let mut open = OpenMessages::default();
+    let mut steps = 0;
+    for n in 0..=had {
+        let name = format!("message-{n}");
+        primitives.admit(&name, &intent(BUSY, &name)).await.expect("admit");
+        let (id, _) = primitives.locate_in(&inbox, &name).expect("locate").expect("admitted");
+        home.views_caught_up().await;
+        open.refresh(primitives).expect("the pending message is read");
+        primitives.inbox().receive(&session, &id, Transport::Turn).await.expect("receipt");
+        home.views_caught_up().await;
+        let (read, took) = steps_of(|| open.refresh(primitives));
+        read.expect("the receipt is read");
+        steps = took;
+        primitives.inbox().deliver(&id, Deliver { receiver: session.clone(), transport: Transport::Turn }).await.expect("deliver");
+    }
+    steps
+}
+
+// Behaviour: delivery's index of the open messages reads what a receipt wrote, and none of the
+// receipts its receiver had before.
+#[tokio::test(start_paused = true)]
+async fn a_receipt_is_read_without_those_its_receiver_had_before() {
+    count_steps();
+    let few = steps_of_a_receipt_after(5).await;
+    assert!(few > 0, "the receipt is read from the log");
+    assert_eq!(steps_of_a_receipt_after(SETTLED).await, few);
 }

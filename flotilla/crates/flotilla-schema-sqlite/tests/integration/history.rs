@@ -19,9 +19,10 @@ use flotilla_state_machines::{
 use hegel::TestCase;
 
 use crate::fixtures::{
-    addr, agent_session, engine, message, origin, registry, restarted, store,
-    synthetic::{DossierEdge, DossierEvent, DossierState},
+    addr, agent_session, engine, message, origin, registry, restarted,
     steps::{count_steps, steps_of},
+    store,
+    synthetic::{DossierEdge, DossierEvent, DossierState},
     AgentSession, Dossier, Fixture, GateRead, Message, Payload, Pick, Referral, Resource, LOCAL,
 };
 

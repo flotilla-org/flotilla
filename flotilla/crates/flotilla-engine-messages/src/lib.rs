@@ -2618,7 +2618,12 @@ impl MessagePrimitives {
     }
 
     /// The message `home` stores as `full`, its whole address, as [`Self::verb_listing`] shows it.
-    pub(crate) fn verb_get_at(&self, namespace: &str, full: &str, home: &str) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
+    pub(crate) fn verb_get_at(
+        &self,
+        namespace: &str,
+        full: &str,
+        home: &str,
+    ) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         let found = read.found::<Resource<Message>>(full, home).map_err(|error| ResourceError::other(error.to_string()))?;
         found.map(|found| self.stored_read(&read, namespace, &found)).transpose()

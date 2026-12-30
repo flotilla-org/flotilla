@@ -12,7 +12,6 @@ use flotilla_crew::{
 use flotilla_engine_convoys_testkit::{agent, convoy, single_agent, EngineConvoysHome, EngineHome, KeyedGets};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_read_surface::ResourceReads;
-use flotilla_store::load_metrics::{attributed, CallerReads};
 use flotilla_resources::{
     account_access::AccountRecords,
     address::{artifact_address, record_name},
@@ -25,6 +24,7 @@ use flotilla_resources::{
     vessel_records::{environment_vessels, EnvironmentVessel},
     Artifact, ArtifactSpec, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement,
 };
+use flotilla_store::load_metrics::{attributed, CallerReads};
 
 use crate::common::meta;
 use flotilla_provisioning::engine::artifacts::EngineArtifactChanges;

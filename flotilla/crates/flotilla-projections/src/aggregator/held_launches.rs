@@ -111,9 +111,11 @@ impl HeldLaunches {
     fn choose(&mut self, key: &LaunchKey) {
         let (home, checkout) = (&key.0, LaunchName::launch_of(&key.1));
         let numbered = (home.clone(), format!("{checkout}#"));
-        let launches = self.launches.get_key_value(&(home.clone(), checkout.to_owned())).into_iter().chain(
-            self.launches.range(&numbered..).take_while(|((at, name), _)| at == home && name.starts_with(&numbered.1)),
-        );
+        let launches = self
+            .launches
+            .get_key_value(&(home.clone(), checkout.to_owned()))
+            .into_iter()
+            .chain(self.launches.range(&numbered..).take_while(|((at, name), _)| at == home && name.starts_with(&numbered.1)));
         let mut latest: Option<&CheckoutLaunch> = None;
         self.adopted.remove(key);
         for (key, launch) in launches {
