@@ -406,7 +406,7 @@ enum Expectation {
     Present,
 }
 
-/// Publishes one heartbeat, and answers the adapters it stopped expecting.
+/// Publishes one heartbeat, and answers the adapters an acceptance dropped.
 async fn beat(
     daemon: &Arc<InProcessDaemon>,
     namespace: &str,
@@ -446,7 +446,8 @@ async fn beat(
         Expectation::Kept => assess_agent_adapter_capabilities(host.status.as_ref(), current, health, &profile.display_name),
         Expectation::Present => AgentAdapterCapabilityAssessment { baseline: current.clone(), regression: None },
     };
-    let mut dropped = host.status.as_ref().and_then(expected_adapters).unwrap_or_default();
+    let before = host.status.as_ref().filter(|_| expectation == Expectation::Present);
+    let mut dropped = before.and_then(expected_adapters).unwrap_or_default();
     dropped.retain(|adapter| !adapter_assessment.baseline.contains(adapter));
     if let Some(condition) = adapter_assessment.regression {
         runtime_health.report_capability_regression(condition);

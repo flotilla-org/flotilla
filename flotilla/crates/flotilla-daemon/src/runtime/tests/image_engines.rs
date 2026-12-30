@@ -190,18 +190,17 @@ async fn image_check(daemon: &Arc<InProcessDaemon>, told: impl Fn(&ImageBuildRep
     let answer = wait_for_command_result(&mut events, id).await;
     let CommandValue::ImageCheck(report) = answer else { panic!("no image check report: {answer:?}") };
     let name = report.build.clone().unwrap_or_else(|| panic!("a build: {report:?}")).name;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3600);
-    loop {
+    let last = Mutex::new(None);
+    wait_until_with_timeout(Duration::from_secs(3600), || async {
         let query = Command::builder().action(CommandAction::QueryImageBuild { name: name.clone() }).build();
-        let CommandValue::ImageBuild(build) = daemon.execute_query(query, uuid::Uuid::new_v4()).await.expect("query") else {
-            panic!("no build report")
-        };
-        if told(&build) {
-            return *build;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "last: {build:?}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+        let answer = daemon.execute_query(query, uuid::Uuid::new_v4()).await.expect("query");
+        let CommandValue::ImageBuild(build) = answer else { panic!("no build report: {answer:?}") };
+        let done = told(&build);
+        *last.lock().expect("last") = Some(*build);
+        done
+    })
+    .await;
+    last.into_inner().expect("last").expect("a build report")
 }
 
 // Behaviour: on a host whose rootless engine is chosen by the account's Docker context
