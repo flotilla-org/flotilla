@@ -4,6 +4,8 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value as Json};
 use support::*;
 use wheelhouse_core::lifecycle::{Outcome, CLOSE_FINISHED_AFTER_MS};
@@ -23,6 +25,8 @@ struct Host {
     open: Vec<(String, WorkspaceId)>,
     shown: Option<WorkspaceId>,
     now: u64,
+    /// The state each retired crew's record is read to have, where it can be.
+    recorded: BTreeMap<String, &'static str>,
 }
 
 impl Host {
@@ -33,7 +37,7 @@ impl Host {
         fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
         fleet.rows("convoys", names.iter().map(|name| convoy(name, "wheelhouse", name, "Active")).collect());
         fleet.read();
-        let mut host = Host { fleet, open: vec![], shown: None, now: NOON };
+        let mut host = Host { fleet, open: vec![], shown: None, now: NOON, recorded: BTreeMap::new() };
         for name in names {
             host.open(name);
         }
@@ -79,6 +83,7 @@ impl Host {
 
     /// It failed, for `why`; the fleet lists it still.
     fn fail(&mut self, name: &str, why: &str) {
+        self.recorded.insert(name.to_owned(), "Failed");
         let mut row = convoy(name, "wheelhouse", name, "Failed");
         row["status.message"] = json!(why);
         self.fleet.upsert("convoys", json!([name]), row);
@@ -105,7 +110,12 @@ impl Host {
                     self.open.retain(|(_, open)| open != workspace);
                 }
                 HostEffect::ShowWorkspace { workspace } => self.shown = Some(*workspace),
-                HostEffect::Say { .. } | HostEffect::ReadOutcome { .. } => {}
+                HostEffect::ReadOutcome { request_id, entity } => {
+                    if let Some(state) = self.recorded.iter().find(|(name, _)| self.crew(name) == *entity).map(|(_, state)| *state) {
+                        self.fleet.sidebar.complete_outcome(*request_id, Some(state));
+                    }
+                }
+                HostEffect::Say { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -410,17 +420,18 @@ fn a_failed_crew_being_shown_stays_until_another_is_shown() {
 /// What a person put in it, or a pin, keeps it as any finished crew's is kept.
 #[test]
 fn a_failed_crew_with_something_of_the_persons_waits_as_any_finished_one() {
-    let mut host = Host::new(&["alpha", "beta", "gamma"]);
+    let mut host = Host::new(&["alpha", "beta", "gamma", "delta"]);
     let spec = ViewSpec { content: Content::Local(LocalRecipe::Url { url: "wheelhouse:text".into() }), presentation: None, role: None };
     host.fleet.sidebar.set_slot(host.workspace("beta"), "u:1", spec, RebindPolicy::Replace).unwrap();
     let pin = host.pin("gamma");
-    for name in ["beta", "gamma"] {
+    host.fleet.sidebar.dispatch(Action::SetWorkspaceMood { workspace: host.workspace("delta"), mood: Some("dusk".into()) }).unwrap();
+    for name in ["beta", "gamma", "delta"] {
         host.fail(name, "GitHub refused an access token");
         host.retire(name);
         host.follow();
     }
     let failed = Some(Outcome::Failed);
-    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "beta", failed), (1, "gamma", failed)]));
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "beta", failed), (1, "delta", failed), (1, "gamma", failed)]));
     assert!(host.open_after(CLOSE_FINISHED_AFTER_MS - 1, "beta"));
     assert!(!host.open_after(1, "beta"));
     host.fleet.sidebar.remove_local(&pin);
@@ -438,8 +449,54 @@ fn a_failed_crew_that_had_an_agent_waits_as_any_finished_one() {
     host.fleet.rows("agent_session", vec![]);
     host.retire("beta");
     host.follow();
+    // The host closes the agent's view, and lets its slot go.
+    let workspace = host.workspace("beta");
+    let departed = host.fleet.sidebar.overlay(workspace).unwrap().departed;
+    assert!(!departed.is_empty());
+    for key in departed.keys() {
+        host.fleet.sidebar.release_slot_previous(workspace, key).unwrap();
+    }
     assert!(host.open_after(CLOSE_FINISHED_AFTER_MS - 1, "beta"));
     assert!(!host.open_after(1, "beta"));
+}
+
+/// Its record says so, where its rows went without saying.
+#[test]
+fn a_crew_that_failed_unseen_goes_when_it_has_nothing_to_open() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.recorded.insert("beta".into(), "Failed");
+    host.retire("beta");
+    assert!(!host.open_after(0, "beta"));
+}
+
+/// The last its rows said was that it failed, but it was run again since.
+#[test]
+fn a_failed_crew_that_landed_unseen_says_it_landed() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.fail("beta", "GitHub refused an access token");
+    host.recorded.insert("beta".into(), "Landed");
+    host.retire("beta");
+    assert!(host.open_after(0, "beta"));
+    assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Landed))]));
+}
+
+/// A pin says which of the crews with one name it is of.
+#[test]
+fn a_pin_to_one_of_two_crews_with_one_name_has_its_number() {
+    let mut host = Host::new(&["alpha"]);
+    let attempts = ["g%231", "g%232"].map(|name| convoy(name, "wheelhouse", "governor", "Active"));
+    for (name, row) in ["g%231", "g%232"].iter().zip(attempts) {
+        host.fleet.upsert("convoys", json!([name]), row);
+    }
+    let pin = host.pin("g%232");
+    // Pins are drawn in a group.
+    let group = EntityRef::new(LOCAL_PROVIDER, ".group", "g");
+    let refs = |entity: EntityRef| MetadataValue::EntityRefs([entity].into());
+    let section = EntityRef::new(LOCAL_PROVIDER, ".section", "s");
+    host.fleet.sidebar.set_local(group.clone(), [(".section".to_owned(), refs(section))].into()).unwrap();
+    let edges = [(".group".to_owned(), refs(group)), (".target".to_owned(), refs(host.crew("g%232")))].into();
+    host.fleet.sidebar.set_local(pin.clone(), edges).unwrap();
+    assert_eq!(find(&host.fleet.sidebar, &pin.kind, "governor #2").expect("the pin's row").entity, pin);
 }
 
 /// Silence from a fleet out of reach is no word that the crew has gone.

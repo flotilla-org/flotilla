@@ -727,7 +727,7 @@ impl SurfaceSnapshot {
             next: FastHashMap::with_capacity_and_hasher(prior.len(), Default::default()),
             prior,
             prefixes: FastHashMap::default(),
-            shared: FastHashSet::default(),
+            shared: crews_sharing_a_name(sections),
         };
         let root = model.template_config.effective_variables.iter().find(|variables| variables.node == NodeKey::Root);
         for region in sections {
@@ -739,7 +739,6 @@ impl SurfaceSnapshot {
                 snapshot.diagnostics.push(format!("region {}: {error}", definition.name));
             }
             resolver.prefixes = repository_prefixes(&region.entities);
-            resolver.shared = crews_sharing_a_name(&region.entities);
             let placed = region.entities.iter().filter(|entity| entity.placement.is_some());
             let role = if holds_sections(placed) { Role::Container } else { Role::Section };
             let nodes = region.entities.iter().filter_map(|entity| resolver.node(entity, definition, Seat::top(role))).collect();
@@ -818,7 +817,7 @@ struct Resolver<'a> {
     next: FastHashMap<*const EvaluatedPlacement, SurfaceMemo>,
     /// How the region shows each repository (`repository_prefixes`).
     prefixes: FastHashMap<String, String>,
-    /// The region's crews another of their project has the name of
+    /// The crews another of their project has the name of
     /// (`crews_sharing_a_name`).
     shared: FastHashSet<EntityRef>,
 }
@@ -841,9 +840,9 @@ impl Resolver<'_> {
         let has_url = (self.cx.has_url)(&entity.entity);
         let dismissible = (self.cx.dismissible)(&entity.entity);
         let close = (self.cx.close)(&entity.entity, &state);
-        let subject_label = match self.shared.contains(&entity.entity) {
-            true => Some(numbered_label(entity)),
-            false => subject_label(entity, &self.prefixes),
+        let subject_label = match crew_presented(entity).filter(|crew| self.shared.contains(*crew)) {
+            Some(crew) => Some(numbered_label(&entity.label, crew)),
+            None => subject_label(entity, &self.prefixes),
         };
         // A reference leads to its subject's home, which is on the line.
         let open_line =
@@ -911,18 +910,29 @@ impl Resolver<'_> {
     }
 }
 
-/// The crews of a region that another crew of the same project shares its
-/// name with, such as the attempts at one standing role.
-fn crews_sharing_a_name(entities: &[Rc<EvaluatedPlacement>]) -> FastHashSet<EntityRef> {
+/// The crew a placement presents: itself, or the target of a pin.
+fn crew_presented(entity: &EvaluatedPlacement) -> Option<&EntityRef> {
+    let presented = match entity.entity.kind.as_str() {
+        system::REF => match entity.metadata.get(system::TARGET)? {
+            MetadataValue::EntityRefs(targets) => targets.first()?,
+            _ => return None,
+        },
+        _ => &entity.entity,
+    };
+    (presented.kind == KIND_CONVOY).then_some(presented)
+}
+
+/// The crews shown that another crew of the same project shares its name
+/// with, such as the attempts at one standing role.
+fn crews_sharing_a_name(sections: &[EvaluatedSection]) -> FastHashSet<EntityRef> {
     /// The first crew met by each provider, project and name.
     type Named<'a> = FastHashMap<(&'a str, &'a str, &'a str), &'a EntityRef>;
     fn collect<'a>(entities: &'a [Rc<EvaluatedPlacement>], named: &mut Named<'a>, shared: &mut FastHashSet<EntityRef>) {
         for entity in entities {
-            let crew = &entity.entity;
-            if crew.kind == KIND_CONVOY {
+            if let Some(crew) = crew_presented(entity) {
                 let project = crew.id.rsplit_once('/').map_or("", |(project, _)| project);
                 let first = *named.entry((&crew.provider, project, &entity.label)).or_insert(crew);
-                // A reference shows the crew itself again.
+                // A reference or a pin shows the crew itself again.
                 if first != crew {
                     shared.extend([first.clone(), crew.clone()]);
                 }
@@ -930,21 +940,23 @@ fn crews_sharing_a_name(entities: &[Rc<EvaluatedPlacement>]) -> FastHashSet<Enti
             collect(&entity.children, named, shared);
         }
     }
-    let mut shared = FastHashSet::default();
-    collect(entities, &mut Named::default(), &mut shared);
+    let (mut named, mut shared) = (Named::default(), FastHashSet::default());
+    for section in sections {
+        collect(&section.entities, &mut named, &mut shared);
+    }
     shared
 }
 
 /// A crew's label with what tells it from others of its name: the number of
 /// its launch, which its address ends in (`…/convoy:<name>%23<n>`), or else
 /// the name its address gives it.
-fn numbered_label(crew: &EvaluatedPlacement) -> String {
-    let name = crew.entity.id.rsplit('/').next().unwrap_or_default();
+fn numbered_label(label: &str, crew: &EntityRef) -> String {
+    let name = crew.id.rsplit('/').next().unwrap_or_default();
     let name = name.split_once(':').map_or(name, |(_, name)| name);
-    let number = name.rsplit_once("%23").or_else(|| name.rsplit_once('#')).map(|(_, number)| number);
+    let number = name.rsplit_once("%23").map(|(_, number)| number);
     match number.filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())) {
-        Some(number) => format!("{} #{number}", crew.label),
-        None => format!("{} {name}", crew.label),
+        Some(number) => format!("{label} #{number}"),
+        None => format!("{label} {name}"),
     }
 }
 
@@ -1166,9 +1178,9 @@ fn resolve_node(
         loop_key: PlacementLoopKey { region: region.name.clone(), parent: entity.parent.clone(), binding: entity.binding.clone() },
         key,
         entity: entity.entity.clone(),
-        label: match entity.entity.kind.as_str() {
-            KIND_CONVOY => subject_label.unwrap_or(&entity.label).to_owned(),
-            _ => entity.label.clone(),
+        label: match crew_presented(entity) {
+            Some(_) => subject_label.unwrap_or(&entity.label).to_owned(),
+            None => entity.label.clone(),
         },
         form,
         facts,

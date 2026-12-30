@@ -185,8 +185,9 @@ illustrative. They show the shape, not the final grammar.
     - A crew that failed can be run again while its fleet lists it, so it
       hasn't finished: it stays in the list. Its row says Failed, and why,
       in its fleet's words (#997). Once its fleet drops it, it has finished
-      as Failed. If its workspace then holds nothing but its own empty page,
+      as Failed. If its workspace never held more than its own empty page,
       it closes at once rather than after 4 hours, with the same exceptions.
+      One that had an agent, or that the person changed, waits.
     - Crews of one project with the same name, such as the attempts at a
       standing role, are told apart by the number of their launch:
       "governor #5973".

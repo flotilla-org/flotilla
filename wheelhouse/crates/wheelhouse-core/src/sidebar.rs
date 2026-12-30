@@ -25,7 +25,10 @@ use crate::{
     locals::{Edit, Locals},
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
-    presentation::{system, PlacementNode, PresentationState, SurfaceSnapshot, FINISHED_KIND, SUMMARY_KIND, UNPLACED_WORKSPACES_SECTION},
+    presentation::{
+        system, PlacementNode, PresentationState, SurfaceSnapshot, FINISHED_KIND, KEY_CONVOY_MESSAGE, SUMMARY_KIND,
+        UNPLACED_WORKSPACES_SECTION,
+    },
     profile,
     records::{recordable, DashboardRecord, DashboardState, RecordName, SubjectRecord},
     row_drop::{self, RowPlace},
@@ -629,9 +632,10 @@ impl Sidebar {
     pub fn configure(&mut self, config_kdl: &str) -> Result<(), String> {
         let templates = parse_template_config_kdl(config_kdl).map_err(|e| e.to_string())?;
         self.state.set_template_catalog(Some(TemplateConfigCatalog::with_bundled_defaults(templates)));
-        self.placement_keys = self.state.recorded_fact_keys();
-        // How a finished crew ended, which its row says after a restart.
-        self.placement_keys.insert(KEY_SUBJECT_STATE.to_owned());
+        self.placement_keys = self.state.placement_fact_keys();
+        // How a finished crew ended, and why one failed, which its row says
+        // after a restart.
+        self.placement_keys.extend([KEY_SUBJECT_STATE, KEY_CONVOY_MESSAGE].map(str::to_owned));
         self.invalidate();
         self.follow_sidebar_declarations();
         // Workspace templates may have changed every workspace's slots and

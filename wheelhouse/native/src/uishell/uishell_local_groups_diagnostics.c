@@ -490,10 +490,12 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     // (#1000).
     WM_Event space = {.kind = WM_EventKind_Press, .window = ws->os, .key = WM_Key_Space};
     B32 bound = str8_match(cfg_command_from_menu_or_binding(arena, rd_state->key_map, &space), str8_lit("accept"), 0);
+    B32 saved_text_edit = rd_state->text_edit_mode;
     rd_state->text_edit_mode = 0;
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
     GroupsCheck(bound && !uishell_route_command_activation(arena, ws, &space, 0, !rd_state->text_edit_mode),
                 "Space types in the name field rather than accepting the name");
+    rd_state->text_edit_mode = saved_text_edit;
     // A name wider than the field scrolls to the cursor (#285).
     MemorySet(state->rename_text, 'w', 200); state->rename_size = 200;
     state->rename_cursor = state->rename_mark = txt_pt(1, 201);

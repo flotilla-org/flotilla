@@ -4320,12 +4320,9 @@ impl ControllerState {
         (catalog.loop_bindings(), catalog.display_variables().iter().map(|variable| variable.name.clone()).collect())
     }
 
-    /// Fact keys subject records keep: those placement reads, and why a crew
-    /// failed, which its row says for as long as it shows.
-    pub(crate) fn recorded_fact_keys(&self) -> BTreeSet<String> {
-        let mut keys = self.template_catalog.as_ref().map(|catalog| catalog.placement_fact_keys()).unwrap_or_default();
-        keys.insert(KEY_CONVOY_MESSAGE.to_owned());
-        keys
+    /// Fact keys placement reads, for subject records.
+    pub(crate) fn placement_fact_keys(&self) -> BTreeSet<String> {
+        self.template_catalog.as_ref().map(|catalog| catalog.placement_fact_keys()).unwrap_or_default()
     }
 
     /// Display variables a record keeps: declared ones that persist, and any
@@ -5119,7 +5116,8 @@ impl ControllerState {
     /// Note the state a finished crew's provider keeps it in, which its rows
     /// no longer say. Returns whether it says how the crew ended.
     pub(crate) fn note_ended_state(&mut self, crew: &EntityRef, state: &str) -> bool {
-        if !ENDED_STATES.iter().any(|ended| state.eq_ignore_ascii_case(ended)) {
+        // One that failed and is no longer listed ended so.
+        if !ENDED_STATES.iter().chain(&["failed"]).any(|ended| state.eq_ignore_ascii_case(ended)) {
             return false;
         }
         let entry =
