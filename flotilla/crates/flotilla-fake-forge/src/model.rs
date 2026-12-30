@@ -70,7 +70,7 @@ impl StateFilter {
         }
     }
 
-    fn admits(self, state: ItemState) -> bool {
+    pub(crate) fn admits(self, state: ItemState) -> bool {
         match self {
             Self::Open => state == ItemState::Open,
             Self::Closed => state == ItemState::Closed,
