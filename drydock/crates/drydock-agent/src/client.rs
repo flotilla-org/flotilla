@@ -514,8 +514,8 @@ impl Client {
     /// resolve only in THIS vessel's registry; no path, host or port supplied
     /// by the guest is dialled.
     fn follow(&self) {
-        let (link, targets) = (self.link.clone(), self.targets.clone());
-        self.follower.get_or_init(|| tokio::spawn(follow(link, targets)).abort_handle());
+        let (link, targets, closed) = (self.link.clone(), self.targets.clone(), self.closed.clone());
+        self.follower.get_or_init(|| tokio::spawn(follow(link, targets, closed)).abort_handle());
     }
     fn set_expected(&mut self, expected: String) {
         self.link.compatible = self.hello.fingerprint == expected;
@@ -1088,10 +1088,12 @@ impl Client {
     }
 }
 
-/// Follow the agent's events for as long as the client lives, claiming each
+/// Follow the agent's events until the connection to it ends, claiming each
 /// outward connection whose forward has a registered host endpoint. A
-/// connection with none is left for the agent to close at its deadline.
-async fn follow(link: Control, targets: Arc<Targets>) {
+/// connection with none is left for the agent to close at its deadline. An
+/// ended connection never comes back: whoever still holds its client, nothing
+/// more is asked of the agent.
+async fn follow(link: Control, targets: Arc<Targets>, mut closed: tokio::sync::watch::Receiver<bool>) {
     use tokio::io::AsyncBufReadExt;
     let mut cursor: Option<String> = None;
     let mut streams = JoinSet::new();
@@ -1158,8 +1160,14 @@ async fn follow(link: Control, targets: Arc<Targets>) {
             }
             Err(error) => tracing::warn!(%error, "agent events unavailable"),
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::select! {
+            biased;
+            _ = closed.wait_for(|closed| *closed) => break,
+            () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+        }
     }
+    // The outward connections pass on what had already arrived for them.
+    while streams.join_next().await.is_some() {}
 }
 /// Splice a claimed outward connection to the forward's host endpoint. A
 /// destination that cannot be reached closes the connection at once rather
@@ -1365,6 +1373,42 @@ impl ExecOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A vessel's agent is gone while a call elsewhere still holds its client. Its
+    // events are asked for no more: the ended connection answers nothing again.
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_connection_is_followed_no_more_however_long_its_client_is_held() {
+        use axum::routing::get;
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let events = asked.clone();
+        let hello = Hello {
+            fingerprint: "test".into(),
+            features: vec![],
+            platform: None,
+            boot_id: "boot".into(),
+            probation: false,
+            versions: None,
+        };
+        let router = axum::Router::new().route("/hello", get(|| async move { axum::Json(hello) })).route(
+            "/events",
+            get(|| async move {
+                events.notify_one();
+                axum::body::Body::from_stream(futures_util::stream::pending::<io::Result<Bytes>>())
+            }),
+        );
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let agent = tokio::spawn(link::serve(Box::new(far), router));
+        let client = Client::connect(Box::new(near), "test").await.unwrap();
+        client.register_shared_host_endpoint("api".into(), Endpoint::Tcp(([127, 0, 0, 1], 9).into())).unwrap();
+        asked.notified().await;
+        assert!(!client.follower.get().unwrap().is_finished());
+
+        agent.abort();
+        client.closed().await;
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        assert!(client.follower.get().unwrap().is_finished(), "a gone agent is still asked for its events");
+    }
+
     // HTTP-body boundary fake: truncate a valid stream at every drawn byte.
     // Only a stream containing a complete exit frame may end successfully.
     #[hegel::test]
