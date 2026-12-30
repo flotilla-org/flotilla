@@ -250,7 +250,7 @@ impl Entered {
         if !left.cost.starts_over && left.held != left.began {
             // By the difference: another thread may be in the span too.
             let now = |held: u64| Some(held.saturating_add(left.held).saturating_sub(left.began));
-            let _ = left.cost.held.fetch_update(Ordering::Relaxed, Ordering::Relaxed, now);
+            let _ = left.cost.held.try_update(Ordering::Relaxed, Ordering::Relaxed, now);
         }
         drop(left);
         if let Some(innermost) = self.spans.last() {
