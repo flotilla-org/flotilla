@@ -61,17 +61,20 @@ impl Sidebar {
             });
             entry.record.finished.follow(&mut self.clock, |finished| finished.idle_since_ms = idle_since);
             let (Some(crew), Some(since)) = (crew, idle_since) else { continue };
+            if self.state.outcome_unread(&crew) && self.finished.asked.insert(crew.clone()) {
+                let request_id = self.request_id();
+                self.pending.insert(request_id, Pending::Outcome(crew.clone()));
+                effects.push(HostEffect::ReadOutcome { request_id, entity: crew.clone() });
+            }
             let held = shown == Some(id) || self.kept_open(id, subject, &crew, &pinned).is_some();
-            let at = since.saturating_add(lifecycle::CLOSE_FINISHED_AFTER_MS);
+            let at = match self.nothing_to_open(id, subject, &crew) {
+                true => unix_ms,
+                false => since.saturating_add(lifecycle::CLOSE_FINISHED_AFTER_MS),
+            };
             if !held && at <= unix_ms {
                 due.push(id);
             } else if !held {
                 closes_at = Some(closes_at.map_or(at, |next| next.min(at)));
-            }
-            if self.state.outcome_unread(&crew) && self.finished.asked.insert(crew.clone()) {
-                let request_id = self.request_id();
-                self.pending.insert(request_id, Pending::Outcome(crew.clone()));
-                effects.push(HostEffect::ReadOutcome { request_id, entity: crew });
             }
         }
         effects.extend(self.close_finished(&due));
@@ -94,6 +97,8 @@ impl Sidebar {
             return;
         }
         let Some(Pending::Outcome(crew)) = self.pending.remove(&request_id) else { return };
+        // Its workspace may have waited for this to close.
+        self.finished.followed = None;
         if state.is_some_and(|state| self.state.note_ended_state(&crew, state)) {
             self.invalidate();
             self.refresh_workspace_records();
@@ -157,6 +162,17 @@ impl Sidebar {
         } else {
             None
         }
+    }
+
+    /// Whether the workspace `id` is of a crew that failed for good and holds
+    /// nothing, so that there is nothing to go back to: it closes at once
+    /// (wheelhouse#997), or once its fleet has said how it ended, as it may
+    /// have been run again unseen.
+    fn nothing_to_open(&self, id: WorkspaceId, subject: Option<&EntityRef>, crew: &EntityRef) -> bool {
+        subject == Some(crew)
+            && !self.pending.values().any(|pending| matches!(pending, Pending::Outcome(asked) if asked == crew))
+            && self.state.crew_failed_for_good(crew)
+            && self.workspaces.get(&id).is_some_and(|entry| entry.record.holds_nothing())
     }
 
     /// The crew a workspace of `subject` is of, if it has finished.

@@ -213,7 +213,7 @@ const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 /// A project's kind: what a local workspace's `flotilla.project` names.
 const KIND_PROJECT: &str = "project";
 /// A crew's kind.
-const KIND_CONVOY: &str = "convoy";
+pub(crate) const KIND_CONVOY: &str = "convoy";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
 use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON};
@@ -1034,8 +1034,8 @@ enum SubjectLifecycle {
 /// The states that say a subject is over.
 const ENDED_STATES: [&str; 5] = ["landed", "abandoned", "cancelled", "ended", "retired"];
 
-/// How the crew `facts` are of ended, if it is a crew that has: `Finished`
-/// where its last state doesn't say.
+/// How the crew `facts` are of ended or failed, if it is a crew that has:
+/// `Finished` where its last state doesn't say.
 pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
     let text = |key: &str| match facts.get(key) {
         Some(MetadataValue::Text(text)) => Some(&**text),
@@ -1055,6 +1055,8 @@ pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
         Some(Outcome::Landed)
     } else if said("abandoned") {
         Some(Outcome::Abandoned)
+    } else if said("failed") {
+        Some(Outcome::Failed)
     } else {
         let ended = matches!(facts.get(KEY_PRESENTATION_ENDED), Some(MetadataValue::Bool(true)));
         (ended || ENDED_STATES.iter().any(|state| said(state))).then_some(Outcome::Finished)
@@ -5095,6 +5097,14 @@ impl ControllerState {
         self.ended_subjects.contains(crew) || stated_lifecycle(crew, &self.last_facts(crew)) == SubjectLifecycle::Ended
     }
 
+    /// Whether `crew` failed, by its provider's last word, and its provider,
+    /// which is connected, no longer lists it: it can't be run again.
+    pub(crate) fn crew_failed_for_good(&self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew)
+            && !self.metadata.is_stale(&crew.provider)
+            && metadata_entry_text(&self.last_facts(crew), KEY_SUBJECT_STATE).is_some_and(|state| state.eq_ignore_ascii_case("failed"))
+    }
+
     /// Whether `crew` ended in a way its last state doesn't say, so that
     /// its provider is to be asked.
     pub(crate) fn outcome_unread(&self, crew: &EntityRef) -> bool {
@@ -5106,7 +5116,8 @@ impl ControllerState {
     /// Note the state a finished crew's provider keeps it in, which its rows
     /// no longer say. Returns whether it says how the crew ended.
     pub(crate) fn note_ended_state(&mut self, crew: &EntityRef, state: &str) -> bool {
-        if !ENDED_STATES.iter().any(|ended| state.eq_ignore_ascii_case(ended)) {
+        // One that failed and is no longer listed ended so.
+        if !ENDED_STATES.iter().chain(&["failed"]).any(|ended| state.eq_ignore_ascii_case(ended)) {
             return false;
         }
         let entry =
