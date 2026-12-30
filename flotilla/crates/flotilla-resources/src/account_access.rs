@@ -198,6 +198,23 @@ pub struct ProvisionPlan {
     pub update_mode: UpdateMode,
 }
 
+/// A header a captured place's proxy writes a credential in, on requests to one destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InjectedHeader {
+    /// `host:port`.
+    pub destination: String,
+    pub name: &'static str,
+    pub form: HeaderForm,
+}
+
+/// How the material becomes the header's value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeaderForm {
+    Bearer,
+    Basic { username: String },
+    Raw,
+}
+
 /// What was last delivered at the place: the epoch and material generation, never the material.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct Delivered {
@@ -215,9 +232,6 @@ pub struct AccountProvisionSpec {
     pub binding: Ref<AccountBindingSpec>,
     /// Where the agent loop runs: the Environment resource the harness launches in.
     pub place: String,
-    /// The environment kind the plan was resolved for (`docker`, `ssh-host`, …), as named
-    /// by the environment provider.
-    pub environment_kind: String,
     pub plan: ProvisionPlan,
     /// The requester's material directory at the place, which the plan delivers into. Before
     /// #4012 this was the requester's home itself; either way it is where the copy lies.

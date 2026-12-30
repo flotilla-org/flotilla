@@ -1,5 +1,5 @@
 //! Account access at admission (#3907): requirements resolve through grants into authorized
-//! alternatives per requester, a registered plan is checked per candidate environment kind, and
+//! alternatives per requester, each candidate placement is checked for a credential it can use, and
 //! one credential is selected per requester and stored as its binding.
 //!
 //! The contract is #3879 (matching), #3881 (plans), #3882 (bindings; selection amended by #3884
@@ -11,7 +11,7 @@ use std::{
 };
 
 use flotilla_agent::{
-    account_access::{AccountDeclarations, AccountProvisioners, EnvironmentKind},
+    account_access::{AccountDeclarations, AccountProvisioners},
     adapter::{harness_binary, is_harness_binary, AgentRequirement},
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
@@ -36,7 +36,7 @@ use flotilla_resources::account_usage::{Readings, UsageReadings};
 use crate::account_pace::{self, AccountPace};
 use crate::agent_draw::AccountsFor;
 use crate::random::RandomSource;
-use crate::support::{authoritative_placement_host, is_ssh_host, placement_target_host};
+use crate::support::{authoritative_placement_host, placement_target_host};
 use flotilla_protocol::decisions::AccountWorking;
 
 /// The requester an alternative set belongs to: one agent crew of one vessel.
@@ -151,30 +151,6 @@ pub struct AccountAccessReads {
 
 /// Who pinned a binding chosen from `convoy start --account`.
 pub const CONVOY_START_PIN: &str = "convoy start --account";
-
-/// The candidate environment kind a fulfilment kind resolves to on its target host.
-pub fn placement_environment_kind(spec: &FulfilmentKindSpec, host: Option<&ResourceObject<ResourceHost>>) -> EnvironmentKind {
-    EnvironmentKind::of_realisation(&spec.realisation, host.is_some_and(is_ssh_host))
-}
-
-/// The reason a candidate environment kind is refused: some requester's access has no plan
-/// there (#3881). The kind drops out of placement with this reason.
-pub fn plan_refusal(
-    declarations: &AccountDeclarations,
-    workflow: &WorkflowTemplateSpec,
-    kind: EnvironmentKind,
-) -> Result<Option<String>, String> {
-    let provisioners = AccountProvisioners::seeded();
-    for requester in requesters(declarations, workflow)? {
-        let provisioner = provisioners
-            .for_access(&requester.access)
-            .ok_or_else(|| format!("no registered implementation supplies `{}` for role `{}`", requester.access, requester.role))?;
-        if let Err(reason) = provisioner.plan(kind) {
-            return Ok(Some(format!("role `{}` needs `{}`: {reason}", requester.role, requester.access)));
-        }
-    }
-    Ok(None)
-}
 
 /// The requesters in a workflow whose items declare account access.
 fn requesters(declarations: &AccountDeclarations, workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
@@ -327,20 +303,16 @@ async fn resolve_alternatives(
     Ok(resolved)
 }
 
-/// Check alternatives against one placement: the kind must have a plan for every requirement
-/// (#3881), and every candidate the placement host does not hold is excluded with its reason.
+/// Check alternatives against one placement: every candidate the placement host does not hold is
+/// excluded with its reason.
 /// A requester left with no usable candidate refuses the placement.
 pub fn check_placement(
     alternatives: &mut [RequesterAlternatives],
-    kind: EnvironmentKind,
     host_label: &str,
     held: Option<&BTreeSet<String>>,
     binaries: &BinarySite<'_>,
 ) -> Result<(), String> {
-    let provisioners = AccountProvisioners::seeded();
     for alternative in alternatives.iter_mut() {
-        let provisioner = provisioners.for_access(&alternative.requester.access).expect("resolved alternatives have an implementation");
-        provisioner.plan(kind)?;
         if let Some(held) = held {
             for name in alternative.candidates.keys() {
                 if !held.contains(name.0.as_str()) {
@@ -450,12 +422,11 @@ async fn check_at_host(
     placement_name: &str,
 ) -> Result<(), String> {
     let host = authoritative_placement_host(&*reads.hosts, namespace, target, placement_name).await.ok();
-    let kind = placement_environment_kind(spec, host.as_ref());
     let status = host.as_ref().and_then(|host| host.status.as_ref());
     let held = status.and_then(|status| status.held_credentials().ok());
     let site =
         BinarySite::new(spec, &target.display_name, placement_name, status.and_then(|status| status.fulfilment_facts.get(placement_name)));
-    check_placement(alternatives, kind, &target.display_name, held.as_ref(), &site)
+    check_placement(alternatives, &target.display_name, held.as_ref(), &site)
 }
 
 /// A selected credential and how it was chosen.
@@ -1204,14 +1175,10 @@ mod tests {
         }
     }
 
-    fn check(
-        kind: EnvironmentKind,
-        spec: &FulfilmentKindSpec,
-        facts: Option<&FulfilmentFacts>,
-    ) -> (Result<(), String>, RequesterAlternatives) {
+    fn check(spec: &FulfilmentKindSpec, facts: Option<&FulfilmentFacts>) -> (Result<(), String>, RequesterAlternatives) {
         let mut set = [needing_claude()];
         let site = BinarySite::new(spec, "b5", "docker-crew", facts);
-        let result = check_placement(&mut set, kind, "b5", None, &site);
+        let result = check_placement(&mut set, "b5", None, &site);
         let [set] = set;
         (result, set)
     }
@@ -1240,7 +1207,7 @@ mod tests {
     // host has; the image's probe finding it places the crew.
     #[test]
     fn a_docker_crew_is_placed_when_its_image_has_the_required_binary() {
-        let (result, set) = check(EnvironmentKind::Docker, &docker_spec(), Some(&facts(&["claude-code"], Some(true))));
+        let (result, set) = check(&docker_spec(), Some(&facts(&["claude-code"], Some(true))));
         result.expect("placed");
         assert!(set.exclusions.is_empty());
     }
@@ -1249,7 +1216,7 @@ mod tests {
     // probe does not find the binary, and the refusal names the host as the side checked.
     #[test]
     fn a_host_direct_crew_is_refused_without_the_binary_on_the_host() {
-        let (result, set) = check(EnvironmentKind::HostDirect, &direct_spec(), Some(&facts(&[], None)));
+        let (result, set) = check(&direct_spec(), Some(&facts(&[], None)));
         let error = result.expect_err("refused");
         assert!(error.contains("required binary `claude` is absent on host `b5` (host-direct placement `docker-crew`)"), "{error}");
         assert!(set.exclusions.values().next().expect("excluded").contains("on host `b5`"));
@@ -1258,7 +1225,7 @@ mod tests {
     // Behaviour (#4950): an image without the binary refuses, naming the image side.
     #[test]
     fn a_docker_crew_is_refused_when_its_image_lacks_the_binary() {
-        let (result, _) = check(EnvironmentKind::Docker, &docker_spec(), Some(&facts(&["codex"], Some(true))));
+        let (result, _) = check(&docker_spec(), Some(&facts(&["codex"], Some(true))));
         assert!(result.expect_err("refused").contains("absent in the vessel image (placement `docker-crew`), not on host `b5`"));
     }
 
@@ -1266,20 +1233,20 @@ mod tests {
     // binary no probe looks for) are unknown: neither refused nor confirmed.
     #[test]
     fn unobserved_contents_are_unknown_and_not_refused() {
-        check(EnvironmentKind::Docker, &docker_spec(), None).0.expect("no facts");
-        check(EnvironmentKind::Docker, &docker_spec(), Some(&facts(&[], Some(false)))).0.expect("image not present");
+        check(&docker_spec(), None).0.expect("no facts");
+        check(&docker_spec(), Some(&facts(&[], Some(false)))).0.expect("image not present");
         let unchecked = FulfilmentFacts { image: Some("crew:1".to_string().into()), ..Default::default() };
-        check(EnvironmentKind::Docker, &docker_spec(), Some(&unchecked)).0.expect("image presence unknown");
+        check(&docker_spec(), Some(&unchecked)).0.expect("image presence unknown");
         let mut set = [needing_claude()];
         set[0].candidates.values_mut().for_each(|candidate| candidate.binaries = BTreeSet::from(["jq".to_string()]));
         // Capacity-only facts, as discovery publishes for a composed Docker kind, and for a
         // host-direct kind whose probe failed.
         let capacity_only = FulfilmentFacts { free_vessel_slots: Some(3), ..Default::default() };
-        check(EnvironmentKind::Docker, &composed_docker_spec(), Some(&capacity_only)).0.expect("composed kind");
-        check(EnvironmentKind::HostDirect, &direct_spec(), Some(&capacity_only)).0.expect("failed probe");
+        check(&composed_docker_spec(), Some(&capacity_only)).0.expect("composed kind");
+        check(&direct_spec(), Some(&capacity_only)).0.expect("failed probe");
         let observed = facts(&["codex"], Some(true));
         let site = BinarySite::new(&docker_spec(), "b5", "docker-crew", Some(&observed));
-        check_placement(&mut set, EnvironmentKind::Docker, "b5", None, &site).expect("unprobed binary");
+        check_placement(&mut set, "b5", None, &site).expect("unprobed binary");
     }
 
     // Behaviour (#3884): a fixed seed repeats its draw, the draw ranges over every usable
