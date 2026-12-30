@@ -32,7 +32,7 @@ use tokio::{net::UnixListener, task::JoinHandle};
 use super::super::DaemonServer;
 use super::{launch_of, ok_response, place_crew, place_crew_in, read_session_message, test_config_store, PlacedCrew};
 use crate::server::environment_sockets::EnvironmentSocketService;
-use crate::testkits::engine::current_launch;
+use crate::testkits::engine::{admit_convoy, current_launch};
 use flotilla_discovery_testkit::fake_discovery;
 
 /// Where the vessel's daemon forward leads: the per-vessel environment socket
@@ -686,11 +686,11 @@ async fn a_crew_reads_every_table_and_an_unknown_caller_none() {
 async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
     let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN, SECOND]).await;
     let foreign = place_crew_in(&fixture.daemon, "elsewhere", FOREIGN, "other").await;
-    // Both failed: the one whose vessel still holds it is in the table, and the other left it at once.
+    // Both failed: the one whose vessel still holds it is in the table, and the other leaves it.
     let (failing, _) = super::crew_session(&fixture.daemon, &fixture.environment, "failing").await;
     let spec = flotilla_resources::ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("other".into()).build();
     let gone = flotilla_engine_convoys_testkit::convoy("gone", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-    let gone = crate::testkits::engine::admit_convoy(&fixture.daemon, gone).await;
+    let gone = admit_convoy(&fixture.daemon, gone).await;
     let reason = "unable to access 'https://crew:made-up@forge.example/team/app/': 403";
     for convoy in [&failing, &gone] {
         let launch = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), convoy).expect("the convoy").launch;
@@ -702,6 +702,10 @@ async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
     projects.create("flotilla", &project, spec).await.expect("the crew's project");
     let own = launch_of(&fixture.daemon, OWN.session);
     let claims = [("FLOTILLA_CREW_ID", own.as_str())];
+    let named = format!("metadata.name == \"{gone}\"");
+    while !rows_where(&fixture.guest, &claims, "convoys", &named).await.is_empty() {
+        tokio::task::yield_now().await;
+    }
     let seat = Seat { convoy: current_launch(&fixture.daemon, OWN.convoy), project: Some("flotilla".into()) };
     let list = Ask::every_convoy().from(&seat).expect("the list");
     let answered = Ask::every_convoy().value(call(&fixture.guest, &claims, &list).await.expect("listed"));

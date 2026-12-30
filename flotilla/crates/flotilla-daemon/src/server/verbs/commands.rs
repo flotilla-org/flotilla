@@ -22,6 +22,7 @@ use futures::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use super::invoke::{Homes, NotRun};
+use crate::server::tables::login::cleared;
 use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 /// This host's crew operations and reads, where the verb route runs the verb. Two verbs may still
@@ -49,7 +50,7 @@ impl RoutedCommands {
 /// `fleet` as a crew is served it: a URL's login is in none of its texts, as in no table's.
 fn without_logins(fleet: &FleetListResponse) -> Result<FleetListResponse, String> {
     let fleet = serde_json::to_value(fleet).map_err(|error| error.to_string())?;
-    serde_json::from_value(crate::server::tables::login::cleared(&fleet)).map_err(|error| error.to_string())
+    serde_json::from_value(cleared(&fleet)).map_err(|error| error.to_string())
 }
 
 #[async_trait]

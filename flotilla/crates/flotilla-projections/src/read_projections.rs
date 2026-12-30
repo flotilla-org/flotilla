@@ -1,5 +1,6 @@
 //! Read-side query projections over resource state and explicit runtime inputs.
 
+use crate::aggregator::convoy_phase;
 use crate::ports::EnvironmentSummaries;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -1169,14 +1170,47 @@ impl ReadProjections<'_> {
         Ok(fleet)
     }
 
-    /// The rows of the whole fleet's list that are of a convoy the `convoys` table lists, and nothing
-    /// else of the fleet: what a crew, which reads that table, is shown.
+    /// Every convoy the `convoys` table lists, by the rows the whole fleet's list has of it, and nothing
+    /// else of the fleet: what a crew, which reads that table, is shown. One the list has no row of yet,
+    /// as its views have not caught up or do not know its host, is shown as its records read.
     pub async fn every_convoy(&self, namespace: &str) -> Result<FleetListResponse, String> {
         let mut fleet = self.fleet_request(namespace, None, None, None).await?;
         let listed = convoy_reads::listed(self.lifecycles)?;
-        let mut tabled: BTreeSet<&str> = listed.convoys.iter().map(ConvoyRead::name).collect();
-        tabled.extend(listed.unreadable.iter().map(|launch| launch.name.as_str()));
-        fleet.rows.retain(|row| row.convoy_ref.as_deref().is_some_and(|convoy| tabled.contains(convoy)));
+        let mut unshown = BTreeMap::new();
+        for launch in listed.unreadable {
+            unshown.insert(launch.name, (launch.home, launch.project, launch.role, format!("unreadable: {}", launch.reason)));
+        }
+        for convoy in convoy_reads::one_of_each(listed.convoys) {
+            let phase = convoy_phase(convoy.phase);
+            let state = convoy.message().map_or_else(|| phase.to_string(), |message| format!("{phase}: {message}"));
+            let role = convoy.role().to_owned();
+            unshown.insert(convoy.launch.name, (convoy.launch.home, convoy.launch.project, Some(role), state));
+        }
+        let mut shown = BTreeSet::new();
+        fleet.rows.retain(|row| {
+            let tabled = row.convoy_ref.as_ref().filter(|convoy| unshown.contains_key(*convoy));
+            tabled.is_some_and(|convoy| {
+                shown.insert(convoy.clone());
+                true
+            })
+        });
+        unshown.retain(|convoy, _| !shown.contains(convoy));
+        for (name, (home, project, role, state)) in unshown {
+            let host = self.host_registry.host_name_for_node(&NodeId::new(home.clone())).await;
+            let role = role.unwrap_or_else(|| name.clone());
+            fleet.rows.push(
+                FleetListRow::builder()
+                    .convoy(format!("{role} @ {project}"))
+                    .convoy_ref(name)
+                    .vessel("-")
+                    .crew("-")
+                    .crew_state(state)
+                    .host(if home == self.node_id.as_str() { self.host_name.clone() } else { host.unwrap_or_else(|| HostName::new(&home)) })
+                    .namespace(namespace)
+                    .staleness(FleetStaleness::Local)
+                    .build(),
+            );
+        }
         fleet.declaration_attention.clear();
         fleet.replicas.clear();
         Ok(fleet)
