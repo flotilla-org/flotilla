@@ -2,10 +2,11 @@
 
 use std::{borrow::Borrow, fmt, ops::Deref, sync::Arc};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A shared, immutable string: cloning it shares it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, HeapBytes)]
 pub struct Text(Arc<str>);
 
 impl Text {

@@ -66,7 +66,7 @@ fn declared_policy(
         .map(|source| source.borrow())
         .find(|source| source.object.metadata.name == project)
         .and_then(|source| source.object.spec.supervision.clone());
-    workflow_policy.or(project_policy).unwrap_or_else(|| {
+    workflow_policy.or(project_policy).map(SupervisionTarget::declared).unwrap_or_else(|| {
         vec![
             SupervisionTarget::ConvoyCrew { vessel: String::new(), role: "bosun".into() },
             SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
@@ -283,7 +283,7 @@ impl super::LeafSubscriptionTable {
         let messages = self.message_primitives();
         let project = convoy.launch.project.as_str();
         let seat = super::Party::Seat { project: project.to_owned(), convoy: convoy.name().to_owned(), role: role.to_owned() };
-        let person = super::Party::operator(&convoy.launch.dispatching_principal(namespace).name);
+        let person = super::Party::operator(convoy.launch.dispatcher_name());
         let mut senders = BTreeSet::new();
         for party in [seat, person] {
             senders.insert(party.inbox(messages.as_ref(), namespace, project).await?);

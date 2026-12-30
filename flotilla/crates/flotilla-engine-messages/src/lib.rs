@@ -2058,9 +2058,9 @@ impl MessagePrimitives {
         }
         if let Some(project) = inbox.get(AddressKind::Project) {
             let declared = self.keyed_reads().project(namespace, project).await.map_err(|error| error.to_string())?;
-            let principal = declared.as_ref().and_then(|project| project.spec.role_definitions.get(inbox.name())?.principal.as_deref());
+            let principal = declared.as_ref().and_then(|project| project.spec.role_definitions.get(inbox.name())?.holder());
             if let Some(principal) = principal {
-                return Ok(Some(principal.strip_prefix("principal:").unwrap_or(principal).to_owned()));
+                return Ok(Some(principal.strip_prefix("principal:").unwrap_or(&principal).to_owned()));
             }
         }
         Ok(self.roles(namespace).await?.person_role_of(inbox).map(str::to_owned))

@@ -11,6 +11,7 @@ license = "Apache-2.0 OR MIT"
 [dependencies]
 flotilla-address = {workspace = true}
 flotilla-schema = {workspace = true}
+rigging-alloc = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 strum = {workspace = true, features = ["derive", "std"]}
 

@@ -24,12 +24,15 @@ mod unix {
     use std::{
         io::Write,
         path::{Path, PathBuf},
+        time::Duration,
     };
 
     use clap::Parser;
     use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
+    use flotilla_daemon::load_only::{self, LoadOnly};
     use flotilla_daemon::store_inspection::{rehearse_move, RecordName, StoreInspection};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
+    use rigging_alloc::held;
     use rigging_sqlite::file;
 
     use crate::validate::{self, ValidateArgs};
@@ -70,6 +73,16 @@ mod unix {
         #[arg(long, value_name = "BYTES", num_args = 0..=1, require_equals = true,
             default_missing_value = flotilla_tracing::pprof::EVERY.to_string())]
         record_allocations: Option<u64>,
+
+        /// Load a copy of a host's state directory and serve reads of it, to see what it holds in
+        /// memory: starts nothing, runs no command, reaches no host and writes nothing there. It
+        /// reads no configuration, and serves on a socket of its own unless --socket names one
+        #[arg(long, value_name = "STATE_DIRECTORY", conflicts_with_all = ["config_dir", "state_dir", "http_listen", "check_config"])]
+        load_only: Option<PathBuf>,
+
+        /// The home (node id) whose state --load-only loads, where the store does not say
+        #[arg(long, value_name = "NODE_ID", requires = "load_only")]
+        home: Option<String>,
 
         #[command(subcommand)]
         command: Option<Command>,
@@ -184,7 +197,9 @@ mod unix {
         if let Some(every) = cli.record_allocations {
             flotilla_tracing::pprof::start(every, chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
         }
-        daemon_runtime()?.block_on(async_main(cli))
+        // Its threads, timer and I/O driver; not its tasks.
+        let (runtime, _held) = held::made("async runtime", daemon_runtime);
+        runtime?.block_on(async_main(cli))
     }
 
     /// Reports a refusal as `flotilla` reports its errors, whole and over several lines: a roll's
@@ -226,6 +241,14 @@ mod unix {
                 return Ok(());
             }
             None => {}
+        }
+        if let Some(state_dir) = cli.load_only {
+            // 0 is no timeout, as for a daemon that runs.
+            let timeout = Duration::from_secs(if cli.timeout == 0 { u64::MAX } else { cli.timeout });
+            return load_only::run(LoadOnly { state_dir, home: cli.home, socket: cli.socket, timeout }, |socket, home| {
+                println!("Loaded as home {home}, and nothing started. Read it with `flotilla --socket {} memory`.", socket.display());
+            })
+            .await;
         }
         let config_dir = cli.config_dir();
         let state_dir = cli.state_dir();

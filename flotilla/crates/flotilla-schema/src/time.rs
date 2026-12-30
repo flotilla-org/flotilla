@@ -3,13 +3,14 @@
 use std::fmt;
 
 use chrono::{DateTime, Utc};
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 /// Microseconds since the Unix epoch, the unit every stored time uses.
 ///
 /// The state-machine engine takes every time from its caller as a `Timestamp` and never reads a
 /// clock, so a replay is deterministic; its models count from zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct Timestamp(pub i64);
 

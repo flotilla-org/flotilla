@@ -9,7 +9,7 @@ use flotilla_address::Address;
 use crate::{
     code::Code,
     codec::{DecodeError, Decoder, EncodeError, Encoder},
-    descriptor::{ColumnType, TableSet},
+    descriptor::{ColumnType, TableSet, MAY_LACK},
     history::Labelled,
     layout::Layout,
     state::StateDelta,
@@ -410,6 +410,42 @@ impl<T: Column> Columns for Option<T> {
 }
 
 impl<T: Column> Column for Option<T> {}
+
+/// A field every build so far writes and a later one no longer has. Its column stays as it is
+/// declared, required, so its table's SQL does not change; a row lacking it reads as absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MayLack<T>(pub Option<T>);
+
+impl<T: Column> Columns for MayLack<T> {
+    const TABLES: usize = T::TABLES;
+    const COLUMNS: usize = {
+        assert!(T::COLUMNS == 1, "a field that may be lacking is one column");
+        1
+    };
+
+    fn layout(layout: &mut Layout, name: &str, required: bool) {
+        T::layout(layout, name, required);
+        layout.property(MAY_LACK, true.into());
+    }
+
+    fn encode(&self, e: &mut Encoder) -> Result<(), EncodeError> {
+        self.0.encode(e)
+    }
+
+    fn encode_absent(e: &mut Encoder) -> Result<(), EncodeError> {
+        T::encode_absent(e)
+    }
+
+    fn decode(d: &mut Decoder) -> Result<Option<Self>, DecodeError> {
+        T::decode(d).map(|value| Some(MayLack(value)))
+    }
+
+    fn decode_absent(d: &mut Decoder) -> Result<(), DecodeError> {
+        T::decode_absent(d)
+    }
+}
+
+impl<T: Column> Column for MayLack<T> {}
 
 #[cfg(test)]
 mod tests {

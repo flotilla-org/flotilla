@@ -297,6 +297,12 @@ impl HeapBytes for Arc<str> {
     }
 }
 
+impl<T: HeapBytes> HeapBytes for Arc<[T]> {
+    fn heap_bytes(&self) -> usize {
+        shared(size_of_val::<[T]>(self), align_of::<T>()) + contents(self.iter())
+    }
+}
+
 /// Counted whole: for the part that owns it, and for no other.
 impl<T: HeapBytes> HeapBytes for Arc<T> {
     fn heap_bytes(&self) -> usize {

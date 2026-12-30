@@ -16,6 +16,7 @@
 use std::collections::BTreeSet;
 
 use flotilla_schema::{Address, Described, Part, Reach, Stored, Text, Timestamp};
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -413,7 +414,7 @@ pub struct Identify {
 /// `parent` on a subagent's run names a child thread the same way, so a child thread, a seat's
 /// session and a convoy are linked by one shape. Absent when a person or an ensure started it.
 /// Set at creation and never changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
 pub struct StartedBy {
     /// The starting thread's harness, as its `StreamKey` names it, interned (domain `hn`).
     #[store(intern = "hn")]

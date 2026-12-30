@@ -90,6 +90,19 @@ pub enum SupervisionTarget {
     Address { address: String },
 }
 
+impl SupervisionTarget {
+    /// The supervision a workflow or a project declares, each person spelled `principal:<name>`
+    /// ([`crate::charter_person`]).
+    pub fn declared(mut targets: Vec<SupervisionTarget>) -> Vec<SupervisionTarget> {
+        for target in &mut targets {
+            if let SupervisionTarget::Address { address } = target {
+                *address = crate::charter_person(address).into_owned();
+            }
+        }
+        targets
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct StallNudgePolicy {
     /// Maximum nudges for one unmet actor obligation (the historical field name is retained).

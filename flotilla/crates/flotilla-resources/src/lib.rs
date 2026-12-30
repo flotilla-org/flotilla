@@ -233,7 +233,7 @@ pub use message::{
     MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, REPLY_KIND, STALL_KIND,
 };
 pub use message_inbox::{
-    convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
+    charter_person, convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
     parse_crew_role_address, parse_topic_address, qualify_message_address, validate_message_address, MessageAddressContext,
     ROLE_ADDRESS_ANNOTATION,
 };

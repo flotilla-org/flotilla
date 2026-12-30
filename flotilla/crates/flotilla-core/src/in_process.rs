@@ -1039,6 +1039,15 @@ pub struct ComposedEngine {
 /// Opens the decided store once the daemon's identity is resolved; the composition root supplies it.
 pub type EngineOpener = Box<dyn FnOnce(EngineIdentity) -> futures::future::BoxFuture<'static, Result<ComposedEngine, String>> + Send>;
 
+/// What a daemon is composed for.
+enum Purpose {
+    Run,
+    /// To be read as `home`'s: its node key is not read, and nothing that writes on its own starts.
+    Load {
+        home: NodeId,
+    },
+}
+
 /// The project a command admits a convoy of, and the repositories its standing role selects.
 struct AwaitedBranches {
     namespace: String,
@@ -1345,7 +1354,22 @@ impl InProcessDaemon {
         clock: Arc<dyn Clock>,
         engine: EngineOpener,
     ) -> Result<Arc<Self>, String> {
-        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine);
+        let composed = Self::compose(repo_paths, config, discovery, host_name, clock, engine, Purpose::Run);
+        flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
+    }
+
+    /// Composes a daemon of `home` to be read and not run, starting none of what writes on its own.
+    /// It reaches and writes only what it is given: `discovery`'s runner and HTTP client, `config`'s
+    /// directories and the store `engine` opens ([`decided::loader`]).
+    pub async fn load(
+        config: Arc<ConfigStore>,
+        discovery: DiscoveryRuntime,
+        host_name: HostName,
+        clock: Arc<dyn Clock>,
+        engine: EngineOpener,
+        home: NodeId,
+    ) -> Result<Arc<Self>, String> {
+        let composed = Self::compose(Vec::new(), config, discovery, host_name, clock, engine, Purpose::Load { home });
         flotilla_store::load_metrics::inherit_or(DAEMON_STARTUP, composed).await
     }
 
@@ -1357,6 +1381,7 @@ impl InProcessDaemon {
         host_name: HostName,
         clock: Arc<dyn Clock>,
         engine: EngineOpener,
+        purpose: Purpose,
     ) -> Result<Arc<Self>, String> {
         use flotilla_discovery::DiscoveryResult;
 
@@ -1375,9 +1400,12 @@ impl InProcessDaemon {
         let config_machine_id = daemon_config.machine_id.as_deref();
         let local_environment_state_dir =
             resolve_local_environment_state_dir(config.state_dir().as_path(), config_machine_id, &*discovery.runner).await;
-        let local_node_id = resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
-            .await
-            .expect("failed to resolve local node id");
+        let local_node_id = match &purpose {
+            Purpose::Run => resolve_local_node_id(config.base_path().as_path(), config_machine_id, &*discovery.runner)
+                .await
+                .expect("failed to resolve local node id"),
+            Purpose::Load { home } => home.clone(),
+        };
         event_source.runs_at(local_node_id.clone(), host_name.to_string());
         let discovered_checkouts = DiscoveredCheckouts::default();
         let default_branch_lookups = DefaultBranchLookups::default();
@@ -1800,16 +1828,18 @@ impl InProcessDaemon {
         // The planners' wakes hear each Host change as it lands.
         let hosts = Arc::clone(&engine.hosts);
         drop(hosts.follow()?);
-        // This home retires its ended convoys as their holds release,
-        drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
-        // and its ended sessions as theirs release.
         let fleet_homes = tokio::sync::watch::Sender::new(None);
-        drop(flotilla_engine_convoys::session_retire::follow(
-            Arc::clone(messages.sessions()),
-            Arc::clone(&engine.service),
-            Arc::clone(&clock),
-            fleet_homes.subscribe(),
-        )?);
+        if let Purpose::Run = purpose {
+            // This home retires its ended convoys as their holds release,
+            drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
+            // and its ended sessions as theirs release.
+            drop(flotilla_engine_convoys::session_retire::follow(
+                Arc::clone(messages.sessions()),
+                Arc::clone(&engine.service),
+                Arc::clone(&clock),
+                fleet_homes.subscribe(),
+            )?);
+        }
         let convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown> = Arc::new(CrewTeardown(Arc::clone(&crew)));
         let convoy_ensures = flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler::builder()
             .teardown(Arc::clone(&convoy_teardown))

@@ -54,7 +54,7 @@ spec:
                   type: object
                   additionalProperties:
                     type: object
-                    required: [action, token, requested_by]
+                    required: [action, token]
                     properties:
                       action:
                         type: string

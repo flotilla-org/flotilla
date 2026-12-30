@@ -357,11 +357,12 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
         }
     }
     if !spec.linked().contains(&place) {
-        let link = Link { subject: place.clone(), source: LinkSource::Claim, by: by.clone(), authority: Ref::new(authority.as_str()) };
+        let link =
+            Link { subject: place.clone(), source: LinkSource::Claim, by: Some(by.clone()), authority: Ref::new(authority.as_str()) };
         candidates.push((link.into(), yes(&authority), now));
     }
     if let Some(linked) = spec.linked().into_iter().next() {
-        let unlink = Unlink { subject: linked.clone(), by: by.clone(), authority: Ref::new(authority.as_str()) };
+        let unlink = Unlink { subject: linked.clone(), by: Some(by.clone()), authority: Ref::new(authority.as_str()) };
         candidates.push((unlink.into(), yes(&authority), now));
     }
     if let Some(duty) = spec.holding(convoy.state().retired()).into_iter().next() {
@@ -369,11 +370,11 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     }
     // A rename always changes the title: to `word`, or away when it already holds it.
     let title = if spec.title.as_deref() == Some(word.as_str()) { String::new() } else { word.to_string() };
-    candidates.push((Rename { title, by: by.clone(), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
+    candidates.push((Rename { title, by: Some(by.clone()), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     if spec.started() {
         candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
     }
-    let abandon = Abandon { by: by.clone(), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
+    let abandon = Abandon { by: Some(by.clone()), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
     candidates.push((abandon.into(), yes(&authority), now));
     candidates.push((Retire { holds: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     candidates

@@ -274,7 +274,7 @@ impl MessagePrimitives {
         let held = declared
             .into_iter()
             .flat_map(|declared| declared.spec.role_definitions)
-            .filter(|(_, definition)| definition.principal.as_deref() == Some(principal))
+            .filter(|(_, definition)| definition.holder().as_deref() == Some(principal))
             .map(|(role, _)| role)
             .collect();
         roles.principal_role(principal, project, held)
@@ -306,7 +306,7 @@ impl MessagePrimitives {
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let principal = match fact {
             Fact::Stalled { person: Some(person), .. } => person.clone(),
-            _ => format!("principal:{}", convoy.convoy.launch.dispatching_principal(namespace).name),
+            _ => format!("principal:{}", convoy.convoy.launch.dispatcher_name()),
         };
         let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.convoy.launch.project)).await?;
         let cause = match fact {

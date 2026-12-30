@@ -3,6 +3,7 @@ use flotilla_resources::*;
 // Live subscription routing. Role names carry no routing semantics: local
 // presence, inherited shape, ancestry and subscription priority determine reach.
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -121,7 +122,7 @@ fn topic_candidates_from_declarations(
                 {
                     continue;
                 }
-                let address = definition.principal.as_deref().map_or_else(|| format!("{name}/{role}"), str::to_owned);
+                let address = definition.holder().map_or_else(|| format!("{name}/{role}"), Cow::into_owned);
                 let holder = match receivers {
                     ReceiverPresence::Current(receivers) if definition.principal.is_none() => receivers.resolve(&address)?,
                     _ => None,
