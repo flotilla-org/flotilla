@@ -688,7 +688,7 @@ async fn a_crew_lists_the_convoys_it_reads_in_the_table() {
     let reason = "unable to access 'https://crew:made-up@forge.example/team/app/': 403";
     for convoy in [&failing, &gone] {
         let launch = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), convoy).expect("the convoy").launch;
-        fixture.daemon.convoy_engine_path().fail(&launch, "operator", reason).await.expect("fail it");
+        fixture.daemon.convoy_engine_path().fail(&launch, reason).await.expect("fail it");
     }
     let project = flotilla_resources::InputMeta::builder().name("flotilla".into()).build();
     let projects = fixture.daemon.resource_reads().keyed::<flotilla_resources::Project>();

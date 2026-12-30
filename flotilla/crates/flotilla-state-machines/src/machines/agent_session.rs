@@ -478,7 +478,8 @@ impl Machine for AgentSession {
             title: "Agent sessions",
             holds: "Every agent at work or once at work: its role, its convoy, and whether it is busy.",
         },
-        Described::Link { table: "agent_session", fields: &[("started_by_session", "address")] },
+        // The session that asked for this one: a person's address finds none.
+        Described::Link { table: "agent_session", fields: &[("made_by", "address")] },
         // The convoy subject table is the resource view, keyed by the launch's name.
         Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
         Described::Role { column: "role", role: "caption" },

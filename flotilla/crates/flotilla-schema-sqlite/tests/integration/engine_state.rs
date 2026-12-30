@@ -549,7 +549,8 @@ fn a_part_written_a_record_at_a_time_is_the_document_whole() {
 // the part, naming the record; so does a part that ends with fewer records than it said.
 #[test]
 fn a_record_that_would_not_read_back_the_same_refuses_the_part() {
-    let record = |n: &str| SnapshotRecord { n: n.into(), s: 1, c: None, w: None, r: vec![vec![vec![Value::Int(1)]]], u: false };
+    let record =
+        |n: &str| SnapshotRecord { n: n.into(), s: 1, c: None, m: By::Nobody, w: None, r: vec![vec![vec![Value::Int(1)]]], u: false };
     let mut parts: Vec<SnapshotPart> = Vec::new();
     let mut part = PartWriter::begin(&mut parts, "k9", &[], std::iter::empty(), 3).expect("begin");
     part.record(&record("same"), Ok).expect("the same");

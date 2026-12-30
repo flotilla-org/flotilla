@@ -1,6 +1,6 @@
 //! Who asked for a change, and who made a record (#5696).
 
-use flotilla_schema::{by::asked, By, Kind, KindRegistry, NewChange, Timestamp};
+use flotilla_schema::{by::asked, read::HeldRecord, By, Kind, KindRegistry, NewChange, RecordName, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreOptions};
 
 use crate::fixtures::{carry, registry, store_at, sync, Dossier};
@@ -46,6 +46,14 @@ fn a_record_keeps_who_made_it() {
         ("own", (By::Nobody, By::Nobody)),
         ("unknown", (By::NotKnown, By::NotKnown)),
     ];
+    // As it was before its edit, which a table's follower is told changes against.
+    let read = home.read().expect("read");
+    let edited = RecordName { kind: Dossier::CODE, name: "edited", home: "home" };
+    let created = read.entries_of("home", &[Dossier::CODE], 0, 100).expect("log")[0].position;
+    let rebuilt = read.rebuilt(edited, created).expect("rebuilds").expect("its entries say");
+    assert_eq!(rebuilt.held().expect("held").made_by().expect("reads"), By::person("ada"));
+    drop(read);
+
     let check = |store: &mut Store, how: &str| {
         for (name, by) in &expected {
             assert_eq!(who(store, "home", name), *by, "{name} {how}");
