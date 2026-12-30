@@ -153,7 +153,7 @@ struct InFlight {
     /// The same, for a harness whose transcript has only the prompts taken up: evidence beside its
     /// hooks, which say what waits.
     shown: Option<Arc<TypedPrompt>>,
-    /// Whether an earlier daemon typed it, or may have, and `shown` says whether it may still wait: what
+    /// Whether an earlier daemon typed it, as the pool says, and `shown` says whether it may still wait: what
     /// that daemon heard of the agent is lost, so nothing else it did since is evidence.
     before: bool,
     /// Whether its feeder's thread showed the run it was given as, for a feeder: then nothing else
@@ -1228,7 +1228,7 @@ impl MessageDelivery {
     pub(super) async fn settle_turns(&mut self) {
         self.collect_turns(true).await;
         self.confirm_held_turns().await;
-        // The next daemon could not tell a waiting turn from one never typed, and would type it again.
+        // The next daemon could not tell whether a waiting turn was dropped since.
         // One a transcript tells of it reads there.
         let (waiting, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turns)
             .into_iter()
@@ -2504,7 +2504,7 @@ async fn typed_together(
         for last in (first..doubted.len()).rev() {
             let turn = &doubted[first..=last];
             let members: Vec<_> = turn.iter().map(|index| names[*index].clone()).collect();
-            if pool.accepted(session, &turn_key(&members)).await?.is_some() {
+            if pool.accepted(session, &turn_key(&members)).await? {
                 return Ok(Some(turn.to_vec()));
             }
         }
@@ -2517,8 +2517,8 @@ async fn typed_together(
 /// restart, is not typed twice. One typed so long ago that its hold has run out was judged lost;
 /// it is retyped under a key naming when it was first accepted, unless its harness records its
 /// prompts and the transcript cannot be read or holds this one, or, having only those taken up, has a
-/// turn under way that this one may wait behind. Either way the repeat is logged at
-/// info, naming the turn's `messages` and the session, since the pool itself writes nothing for it.
+/// turn under way that this one may wait behind. One such a transcript follows is retyped only once
+/// this daemon has held it too. Either way the repeat is logged at info, naming the turn's `messages` and the session, since the pool itself writes nothing for it.
 pub(super) async fn type_turn(
     pool: &dyn flotilla_terminal::TerminalPool,
     drafts: &flotilla_terminal::drafts::ComposerDrafts,

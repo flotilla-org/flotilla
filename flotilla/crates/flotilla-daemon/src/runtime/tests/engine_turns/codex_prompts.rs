@@ -169,6 +169,22 @@ async fn a_message_not_typed_yet_is_not_received_by_an_equal_ones_prompt() {
     assert_eq!(received(&crew, ["typed", "untyped"]).await, [true, false]);
 }
 
+// Both of the same text were typed, and wait: each prompt is one's alone.
+#[tokio::test(start_paused = true)]
+async fn equal_messages_that_wait_are_each_received_by_their_own_prompt() {
+    let mut crew = codex("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("first", "Waiting message 1.").await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.send("second", "Waiting message 1.").await;
+    crew.kill_daemon().await;
+    crew.start_daemon().await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.play_through("UserMessage").await;
+    assert_eq!(received(&crew, ["first", "second"]).await, [true, false]);
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
 // Codex was killed in the middle of a turn, whose end it never wrote; its next launch resumed the
 // thread, and idles.
 #[tokio::test(start_paused = true)]

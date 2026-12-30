@@ -379,7 +379,8 @@ struct Judged {
     prompt: Seen,
     /// The turns with the same text typed before it, in that order, each as its own reading has it.
     /// Claude Code takes equal prompts up in the order they were typed, so each take-up counts for the
-    /// first that can have it. None are needed where the pool says when it took the prompt.
+    /// first that can have it, as with Codex. Claude Code's need none where the pool says when it took
+    /// the prompt.
     earlier: Vec<Seen>,
 }
 
@@ -584,6 +585,13 @@ impl TypedPrompt {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading::default();
         reading.judged.prompt.taken_at = Some(at);
+        if !self.alone {
+            // Read anew from when each was typed, as this one is.
+            for earlier in self.earlier.iter().filter_map(Weak::upgrade) {
+                let taken_at = earlier.reading.lock().await.judged.prompt.taken_at;
+                reading.judged.earlier.extend(taken_at.map(|at| Seen { taken_at: Some(at), ..Seen::default() }));
+            }
+        }
         match self.catch_up(&mut reading).await {
             Ok(read) => {
                 self.absent.store(!read, Ordering::SeqCst);
