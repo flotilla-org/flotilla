@@ -137,6 +137,7 @@ impl Provider for RemoteProvider {
             feed: ports.feed.then_some(self),
             streams: ports.streams.then_some(self),
             mounts: self.declaration.capabilities.attaches_running().then_some(self),
+            journal: ports.journal.then_some(self),
         }
     }
     async fn prepare(&self, request: PrepareRequest, c: &Credentials) -> Result<Prepared> {
@@ -208,6 +209,12 @@ impl VendorEvents for RemoteProvider {
 impl VendorFeed for RemoteProvider {
     async fn open(&self, c: &Credentials) -> Result<ByteStream> {
         self.host(c).feed(self.name()).await.map_err(error)
+    }
+}
+#[async_trait]
+impl Journal for RemoteProvider {
+    async fn oomd_kill(&self, ended: &EndedUnit, c: &Credentials) -> Result<Option<String>> {
+        self.host(c).oomd_kill(self.name(), ended).await.map_err(error)
     }
 }
 #[async_trait]

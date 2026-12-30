@@ -367,6 +367,19 @@ async fn a_vessels_memory_and_its_kill_for_it_are_explained(kind: &str) {
     daemon.wait_row("its vessel Lost", "vessel", "", |row| text(row, "ending") == "Lost").await;
     let ended = explained(&daemon, &convoy).await.and_then(|observed| observed.ending()).unwrap_or_default();
     assert!(ended.contains("memory") && ended.contains("exit code 137"), "{ended}");
+
+    // #5669: its crew comes back in a new launch, and the convoy says when and why it stopped, from
+    // the record, so a restarted daemon says it too.
+    daemon.wait_convoy("its crew relaunched", |_| daemon.counts().sessions_launched == 2).await;
+    let daemon = daemon.restart().await;
+    let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.clone() };
+    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("no explanation of {convoy}") };
+    let [loss] = explanation.vessel_losses.as_slice() else { panic!("one loss: {:?}", explanation.vessel_losses) };
+    let reason = loss.reason.as_deref().unwrap_or_default();
+    assert_eq!(loss.vessel, "coder");
+    assert!(reason.starts_with(&format!("environment {name} ")) || reason.starts_with("Docker container "), "{reason}");
+    assert!(reason.contains("memory") && reason.contains("exit code 137") && !reason.contains("cloud sandbox"), "{reason}");
+    assert!(loss.relaunched_at.is_some_and(|at| at > loss.lost_at), "{loss:?}");
 }
 
 // Abandoning a convoy loses no work and pushes nothing (#5106): commits its crew never pushed are

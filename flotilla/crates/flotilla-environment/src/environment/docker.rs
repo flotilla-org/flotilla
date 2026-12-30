@@ -1066,9 +1066,9 @@ fn classify_inspection(inspect: &DockerInspection, oomd: &str, kernel: &str) -> 
     let code = inspect.state.exit_code;
     let signal = (129..=192).contains(&code).then_some(code - 128);
     let scope = format!("docker-{}.scope", inspect.id);
-    // Match the systemd-oomd format recorded on feta (Docker 27, systemd/cgroup v2).
-    // Other journal formats remain unknown unless they provide this kill evidence.
-    let oomd_kill = oomd.lines().find(|line| line.contains(&scope) && line.contains("Marked ") && line.contains(" for killing"));
+    // systemd-oomd has written both "Killed <cgroup> due to …" and "Marked <cgroup> for killing due
+    // to …" (recorded on feta: Docker 27, systemd/cgroup v2). Any other line is no evidence.
+    let oomd_kill = oomd.lines().find(|line| line.contains(&scope) && (line.contains(": Killed ") || line.contains(": Marked ")));
     let kernel_kill =
         kernel.lines().find(|line| line.contains(&inspect.id) && (line.contains("oom-kill:") || line.contains("Killed process")));
     let (cause, evidence) = if inspect.state.oom_killed {
@@ -1427,6 +1427,11 @@ mod seam_tests {
         let fixtures = [
             (include_str!("fixtures/cgroup-oomkilled.json"), "", GoneCause::MemoryLimitReached),
             (include_str!("fixtures/oomd-exit137.json"), include_str!("fixtures/oomd-journal.txt"), GoneCause::HostOutOfMemory),
+            (
+                include_str!("fixtures/oomd-exit137.json"),
+                "Oct 05 11:13:10 feta systemd-oomd[1155]: Killed /system.slice/docker-dbb8a5519c4d1f0529c9ac380b9e61b51b75275359dc2e282a61370deab3a12d.scope due to memory pressure for /system.slice being 60.51% > 50.00% for > 20s with reclaim activity",
+                GoneCause::HostOutOfMemory,
+            ),
             (include_str!("fixtures/oomd-exit137.json"), "", GoneCause::BackingExited { code: 137 }),
             (include_str!("fixtures/nonzero-exit3.json"), "", GoneCause::BackingExited { code: 3 }),
             (include_str!("fixtures/normal-stop.json"), "", GoneCause::GuestPoweredOff),

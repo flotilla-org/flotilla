@@ -29,6 +29,9 @@ the slice's `MemoryMax` or the host's RAM is below the per-crew ceiling.
    `MemoryMax` must print a byte count, not `infinity`. `systemd-oomd` must be
    running for `ManagedOOMMemoryPressure=kill` to act
    (`systemctl is-active systemd-oomd`).
+   For a crew it killed to say so, the user that reads this host's journal, the
+   one `flotillad` or drydock runs as here, must be in the `systemd-journal`
+   group (`usermod -aG systemd-journal <user>`, then a new session).
 
 3. Add the table to the daemon's `~/.config/flotilla/daemon.toml` and restart
    `flotillad`:

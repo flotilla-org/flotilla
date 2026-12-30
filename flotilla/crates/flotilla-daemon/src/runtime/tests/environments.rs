@@ -851,10 +851,10 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
     assert_eq!(
         observed,
         [
-            lost("b-gone", "cloud sandbox gone: LifetimeCapReached"),
-            lost("d-gone-unexplained", "cloud sandbox gone: its provider stated no cause"),
-            lost("e-stopped-unexplained", "cloud sandbox stopped and resume is unavailable: its provider stated no cause"),
-            lost("g-halted-unexplained", "cloud sandbox stopped and resume is unavailable: its provider stated no cause"),
+            lost("b-gone", "environment b-gone is gone: LifetimeCapReached"),
+            lost("d-gone-unexplained", "environment d-gone-unexplained is gone: its provider stated no cause"),
+            lost("e-stopped-unexplained", "environment e-stopped-unexplained stopped: its provider stated no cause"),
+            lost("g-halted-unexplained", "environment g-halted-unexplained stopped: its provider stated no cause"),
         ]
     );
     for name in ["a-unknown", "c-stale", "f-suspended", SUSPENDED_DURING_THE_LOOK] {

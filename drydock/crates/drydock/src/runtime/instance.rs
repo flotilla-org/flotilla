@@ -101,6 +101,7 @@ pub(super) enum Gate {
     Stream,
     Mounts,
     Feed,
+    Journal,
 }
 impl Gate {
     pub(super) fn name(self) -> &'static str {
@@ -124,6 +125,7 @@ impl Gate {
             Self::Stream => "stream",
             Self::Mounts => "mounts",
             Self::Feed => "feed",
+            Self::Journal => "journal",
         }
     }
     /// Calls whose interruption can leave vendor side effects.
@@ -150,7 +152,7 @@ impl Gate {
             Self::Export => c.export,
             Self::Exec => c.fallback_runner,
             // The port itself is the declaration.
-            Self::Files | Self::PushAccess | Self::Feed => true,
+            Self::Files | Self::PushAccess | Self::Feed | Self::Journal => true,
             Self::Usage => c.usage,
             Self::Quota => c.quota,
             Self::Stream => !c.carries.is_empty(),

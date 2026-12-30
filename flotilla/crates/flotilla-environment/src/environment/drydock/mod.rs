@@ -565,12 +565,25 @@ fn destroyed(result: Result<(), ApiError>) -> Result<(), String> {
         result => result.map_err(api_error),
     }
 }
-/// What the engine states of `backing`'s resources, unstated figures left absent.
-fn resource_observation(backing: &str, resources: &wire::Resources) -> flotilla_protocol::EnvironmentRuntimeObservation {
+/// What the engine states of `backing`'s resources, unstated figures left absent. `at` is when it
+/// came to its state.
+fn resource_observation(backing: &str, resources: &wire::Resources, at: Option<&str>) -> flotilla_protocol::EnvironmentRuntimeObservation {
     let memory_limits = resources
         .memory_limit_bytes
         .zip(resources.swap_limit_bytes)
         .map(|(memory_bytes, swap_bytes)| flotilla_protocol::EnvironmentMemoryLimits { memory_bytes, swap_bytes });
+    let exit_code = resources.exit_code.and_then(|code| i32::try_from(code).ok());
+    let oomd_kill = resources.oomd_kill.as_ref().zip(exit_code).zip(at).map(|((evidence, exit_code), at)| {
+        flotilla_protocol::EnvironmentTermination::builder()
+            .exit_code(exit_code)
+            .maybe_signal((129..=192).contains(&exit_code).then_some(exit_code - 128))
+            // The engine's own word, which counts only the kernel's kills.
+            .oom_killed(false)
+            .cause(flotilla_protocol::EnvironmentExitCause::HostOomd)
+            .finished_at(at.to_owned())
+            .evidence(evidence.clone())
+            .build()
+    });
     flotilla_protocol::EnvironmentRuntimeObservation {
         configured_limits: resources
             .cpu_shares
@@ -582,7 +595,7 @@ fn resource_observation(backing: &str, resources: &wire::Resources) -> flotilla_
         memory_limits,
         memory_usage_bytes: resources.memory_bytes,
         memory_observed_at: resources.memory_bytes.map(|_| flotilla_resources::clock::now().to_rfc3339()),
-        termination: None,
+        termination: oomd_kill,
         out_of_memory: resources.out_of_memory,
         exit_code: resources.exit_code,
     }
@@ -701,7 +714,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let mut runtime = None;
         if let Some(Ok(environment)) = &inspected {
             match &environment.resources {
-                Some(resources) => runtime = Some(resource_observation(&self.backing, resources)),
+                Some(resources) => runtime = Some(resource_observation(&self.backing, resources, environment.timestamp.as_deref())),
                 None if environment.state == wire::Observation::Running => self.states_resources.store(false, Ordering::Release),
                 None => {}
             }

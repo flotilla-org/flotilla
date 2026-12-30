@@ -107,6 +107,12 @@ pub trait ProviderApi: Send + Sync {
     async fn feed(&self, _provider: &str) -> Result<ByteStream, Error> {
         Err(ProtocolError::not_found("unknown route").into())
     }
+    /// Host only: whether systemd-oomd killed a unit on the provider's machine,
+    /// in its journal's words, through the provider's journal port. drydockd
+    /// states it in an inspect and does not serve this.
+    async fn oomd_kill(&self, _provider: &str, _ended: &EndedUnit) -> Result<Option<String>, Error> {
+        Err(ProtocolError::not_found("unknown route").into())
+    }
     /// The same API, using `credential` instead of any held one for each call.
     fn with_credential(&self, credential: Secret) -> Arc<dyn ProviderApi>;
     /// Server only: replace the held credential.
@@ -302,6 +308,9 @@ impl ProviderApi for Client {
     async fn feed(&self, provider: &str) -> Result<ByteStream, Error> {
         self.open_feed(provider).await
     }
+    async fn oomd_kill(&self, provider: &str, ended: &EndedUnit) -> Result<Option<String>, Error> {
+        self.call(Method::POST, &["v1", "providers", provider, "oomd-kill"], Some(ended)).await
+    }
     async fn put_provider(&self, provider: &str, carry: &Carry) -> Result<Provisioned<ProviderDeclaration>, ProvisionError> {
         let request = self.request(Method::PUT, &["v1", "providers", provider])?.json(carry);
         // There is no declaration to read yet: a carry may wait for its parent to
@@ -449,6 +458,7 @@ fn routes() -> OpenApiRouter<Surface> {
         .routes(routes!(push_access))
         .routes(routes!(event))
         .routes(routes!(feed))
+        .routes(routes!(oomd_kill))
         .routes(routes!(suspend))
         .routes(routes!(pause))
         .routes(routes!(resume))
@@ -955,6 +965,14 @@ async fn feed(State(s): State<Surface>, Api(api): Api, ApiPath(p): ApiPath<Strin
     let on = upgrade(&mut request, "drydock-stream").map_err(|refusal| refusal.0)?;
     let stream = api.feed(&p).await?;
     Ok(switch(on, "drydock-stream", stream, s.stopping))
+}
+#[utoipa::path(post, tag = "host", path = "/v1/providers/{provider}/oomd-kill",
+params(("provider" = String, Path, description = "Opaque provider")),
+request_body = EndedUnit,
+responses((status = 200, description = "The machine's journal's words that systemd-oomd killed the unit; null when it says no such thing", body = Option<String>), ErrorResponses)
+)]
+async fn oomd_kill(Api(api): Api, ApiPath(p): ApiPath<String>, ApiJson(ended): ApiJson<EndedUnit>) -> ApiResult<Json<Option<String>>> {
+    Ok(Json(api.oomd_kill(&p, &ended).await?))
 }
 
 #[derive(Deserialize)]

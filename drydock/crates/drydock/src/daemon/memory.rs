@@ -9,6 +9,11 @@
 //! provision under way holds its own until its environment can be listed.
 use super::*;
 
+/// How long an inspect waits for a machine's journal.
+const JOURNAL: Duration = Duration::from_secs(10);
+/// How long after a kill the journal may still be without it.
+const SETTLED: chrono::TimeDelta = chrono::TimeDelta::seconds(2);
+
 #[derive(Default)]
 pub(super) struct Machines {
     /// Held while a machine's environments are read and a provision's memory
@@ -75,6 +80,39 @@ impl Daemon {
     /// The instance nearest the machine whose quota states its memory.
     fn machine_of<'a>(&'a self, provider: &'a str, statuses: &[crate::HostStatus]) -> Option<&'a str> {
         self.ancestry(provider).into_iter().rfind(|name| self.declared(name, statuses).capabilities.machine_memory)
+    }
+    /// `row`, saying so where its machine's journal says systemd-oomd killed
+    /// it: no engine knows of that. The journal is read by the instance
+    /// nearest the machine, as drydockd whoever asks.
+    pub(super) async fn killed(&self, provider: &str, mut row: Environment) -> Environment {
+        let (Some(resources), Some(at)) = (&mut row.resources, &row.timestamp) else { return row };
+        let Some(unit) = resources.killed_unit.clone() else { return row };
+        let statuses = self.statuses();
+        let Some(reader) = self.ancestry(provider).into_iter().rfind(|name| self.declared(name, &statuses).ports.journal) else {
+            return row;
+        };
+        let ended = EndedUnit { unit, at: at.clone() };
+        let read = async {
+            let own = Self::from_inner(self.inner.clone()).runtime(reader)?;
+            let said = own.oomd_kill(reader, &ended).await?;
+            if said.is_some() || chrono::Utc::now() - ended.at.instant() > SETTLED {
+                return Ok::<_, Error>(said);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            own.oomd_kill(reader, &ended).await
+        };
+        match tokio::time::timeout(JOURNAL, read).await {
+            Ok(Ok(Some(said))) => {
+                resources.out_of_memory = Some(true);
+                resources.oomd_kill = Some(said);
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => tracing::warn!(%provider, %reader, unit = %ended.unit, %error, "why a unit was killed could not be read"),
+            Err(_) => {
+                tracing::warn!(%provider, %reader, unit = %ended.unit, "the journal did not say within {JOURNAL:?} why a unit was killed")
+            }
+        }
+        row
     }
     /// The memory of the machine `provider`'s environments run on, read from
     /// the instance nearest it.

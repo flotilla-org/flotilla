@@ -19,7 +19,12 @@ use drydockd::Drydock;
 use engine::Engine;
 use futures::StreamExt;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tender_support::{eventually, private_dir};
 use tokio::sync::Semaphore;
 
@@ -61,6 +66,7 @@ async fn a_crew_runs_as_its_instance_says_and_reports_its_memory() {
         slice: Some("crews.slice".into()),
         out_of_memory: None,
         exit_code: None,
+        ..Default::default()
     };
     for (state, killed, code) in [
         (json!({"Status": "running"}), None, None),
@@ -80,6 +86,65 @@ async fn a_crew_runs_as_its_instance_says_and_reports_its_memory() {
     assert!(make(&drydock.local(), "crew", json!([])).await.is_none());
     let limits = Resources { memory_limit_bytes: Some(3 * GIB), swap_limit_bytes: Some(0), ..Default::default() };
     assert_eq!(drydock.local().inspect("engine", "c0").await.unwrap().resources, Some(limits));
+}
+
+/// A `journalctl` that says `said` of the unit `docker-c0.scope`, from the second time it is asked.
+fn journalctl(dir: &Path, said: &str) -> PathBuf {
+    let program = dir.join("journalctl");
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' UNIT=docker-c0.scope '*) ;; *) exit 1;; esac\n\
+         if [ -e '{asked}' ]; then echo '{said}'; else : > '{asked}'; fi\n",
+        asked = dir.join("asked").display()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+// #5669: systemd-oomd kills a container without its engine knowing why, so
+// inspect says what the journal of the engine's machine does, though it is
+// written a moment after the kill. That machine is this one, or the parent's,
+// which is asked in the engine's place. Another container's kill is not this one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crew_killed_by_systemd_oomd_says_so() {
+    let killed = |unit: &str| format!("Killed /crews.slice/{unit} due to memory pressure for /crews.slice being 60.51% > 50.00%");
+    for (on_a_parent, unit) in [(false, "docker-c0.scope"), (true, "docker-c0.scope"), (false, "docker-c1.scope")] {
+        let engine = Engine::default();
+        let dir = private_dir();
+        let socket = dir.path().join("engine.sock");
+        engine.serve(&socket);
+        let program = journalctl(dir.path(), &killed(unit));
+        // Each module's own reader is given only where it is the one to be asked.
+        let (box_reader, engine_reader) = if on_a_parent { (Some(program.clone()), None) } else { (None, Some(program.clone())) };
+        let modules: drydock_host::module::Registry = [
+            (
+                "local".to_owned(),
+                Arc::new(drydock_host::local::LocalModule { journalctl: box_reader }) as Arc<dyn drydock_host::module::Module>,
+            ),
+            ("docker_engine".to_owned(), Arc::new(drydock_host::docker_engine::DockerEngineModule { journalctl: engine_reader })),
+        ]
+        .into();
+        let config = if on_a_parent {
+            format!(
+                "[providers.box]\nmodule='local'\nsettings={{root='{}', agent='{}'}}\n\
+                 [providers.engine]\nmodule='docker_engine'\nparent={{instance='box', endpoint={{unix='{}'}}}}\n",
+                dir.path().join("box").display(),
+                program.display(),
+                socket.display()
+            )
+        } else {
+            format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n", socket.display())
+        };
+        let drydock = Drydock::start_with(&config, None, modules).await;
+        assert!(make(&drydock.local(), "crew", json!([])).await.is_none());
+        let ended = json!({"Status": "exited", "OOMKilled": false, "ExitCode": 137, "FinishedAt": chrono::Utc::now().to_rfc3339()});
+        engine.becomes(0, ended);
+        let stated = drydock.local().inspect("engine", "c0").await.unwrap().resources.unwrap();
+        let expected = (unit == "docker-c0.scope").then(|| killed(unit));
+        assert_eq!(stated.killed_unit.as_deref(), Some("docker-c0.scope"));
+        assert_eq!((stated.out_of_memory, stated.exit_code), (Some(expected.is_some()), Some(137)), "on a parent: {on_a_parent}");
+        assert_eq!(stated.oomd_kill, expected);
+    }
 }
 
 // #5158: an engine whose cgroup driver is not systemd has no slices, so an

@@ -200,6 +200,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         cascade: None,
         features: Vec::new(),
         launches: Vec::new(),
+        vessel_losses: Vec::new(),
         environment_observations: Default::default(),
         stalls: Vec::new(),
         namespace: "flotilla".into(),
@@ -454,6 +455,29 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     assert!(!output.contains("decision-ledger artifact not found"));
 }
 
+// #5669: a crew stopped with its container and running again says when and why.
+#[test]
+fn convoy_explanation_says_when_and_why_a_vessel_stopped_and_was_relaunched() {
+    let explained = |relaunched_at: Option<&str>| {
+        let explanation: ConvoyExplanation = serde_json::from_value(serde_json::json!({
+            "namespace": "flotilla", "convoy": "c", "phase": "Active", "evidence_ttl_seconds": 30, "change_request_stale_after_seconds": 30,
+            "checkouts": [], "change_requests": [], "subscriptions": [], "crew_deliveries": [], "decision_ledgers": [],
+            "settlement": {"mode": "claim_exit", "satisfied": false, "unmet": []},
+            "vessel_losses": [{"vessel": "work", "launch": "c-work#1", "lost_at": "2026-12-22T10:00:05Z",
+                "reason": "environment env-c-work#1 stopped: killed: out of memory (systemd-oomd on its host); exit code 137; signal 9",
+                "relaunched_at": relaunched_at}],
+        }))
+        .expect("an explanation");
+        format_convoy_explanation_human(&explanation)
+    };
+    let why = "environment env-c-work#1 stopped: killed: out of memory (systemd-oomd on its host); exit code 137; signal 9\n";
+    let again = "Vessel work stopped at 2026-12-22T10:00:05+00:00 and was relaunched at 2026-12-22T10:00:35+00:00: ";
+    let output = explained(Some("2026-12-22T10:00:35Z"));
+    assert!(output.contains(&format!("{again}{why}")), "{output}");
+    let output = explained(None);
+    assert!(output.contains(&format!("Vessel work stopped at 2026-12-22T10:00:05+00:00: {why}")), "{output}");
+}
+
 #[test]
 fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
@@ -473,6 +497,7 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
             flotilla_protocol::ExplainedFeature { name: "frontier".into(), source: "dispatcher".into() },
         ],
         launches: Vec::new(),
+        vessel_losses: Vec::new(),
         environment_observations: Default::default(),
         namespace: "flotilla".into(),
         convoy: "reserved-only".into(),
