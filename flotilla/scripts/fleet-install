@@ -44,8 +44,6 @@ readonly FOLLOW_ETAG="$FLEET_ROOT/.follow-etag"
 # A canary runner's own record of the `from` channel: the sequence whose generation it last probed.
 readonly CANARY_STATE="$FLEET_ROOT/canary.json"
 readonly CANARY_ETAG="$FLEET_ROOT/.canary-etag"
-# The pin of a generation that passed its canary while following was held, so `to` is still to move.
-readonly CANARY_HELD="$FLEET_ROOT/.canary-held"
 readonly TRUSTED_APPLE_TEAM_ID="973L4GV58R"
 readonly FLEET_INSTALL_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -n "${FLEET_GENERATION_VALIDATOR:-}" ]]; then
@@ -539,11 +537,11 @@ run_after_install() {
 # never activated, and its own canary run; a pass moves the `to` channel to the same generations,
 # a failure leaves it where it is. Either result is posted. With `again`, the generation is probed
 # although this host probed it before, held or not. Sets CANARY_PASSED once `to` has moved. A hold
-# placed while the follower's canary runs keeps `to` where it is; the pass is kept, and moves `to`
-# once the hold is gone.
+# placed while the follower's canary runs keeps `to` where it is, and the canary runs again once
+# the hold is gone.
 canary_step() {
   local from="$FOLLOW_CANARY_FROM" to="$FOLLOW_CANARY_TO" file="$WORK_DIR/canary-channel.json" response etag position recorded
-  local again="${1:-}" known_etag="$CANARY_ETAG" pin held_pin=""
+  local again="${1:-}" known_etag="$CANARY_ETAG"
   CANARY_PASSED=0
   [[ -z "$again" ]] || known_etag=""
   if ! response="$(fetch_channel "$from" "$file" "$known_etag")"; then
@@ -560,27 +558,20 @@ canary_step() {
   fi
   position="$(channel_position "$CANARY_STATE" "$from" "$CHANNEL_SEQUENCE")" || die "cannot read $CANARY_STATE"
   read -r position recorded <<<"$position"
-  pin="$from $CHANNEL_SEQUENCE $CHANNEL_GENERATION $CHANNEL_MANIFEST_SHA256"
-  [[ ! -f "$CANARY_HELD" ]] || held_pin="$(<"$CANARY_HELD")"
   if [[ "$position" != newer && ! ( -n "$again" && "$position" == same ) ]]; then
     printf '%s\n' "$etag" >"$CANARY_ETAG"
     return 0
   fi
   local log="$WORK_DIR/canary.log" body="$WORK_DIR/canary-status.txt" host result=0
   host="$(hostname -s)"
-  if [[ -z "$again" && "$held_pin" == "$pin" ]]; then
-    printf 'fleet-install: generation %s passed its canary before following was held; moving channel %s\n' "$CHANNEL_GENERATION" "$to"
-  else
-    printf 'fleet-install: channel %s sequence %s names %s; running its canary\n' "$from" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION"
-    "$FLEET_INSTALL_SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" __canary_pinned \
-      "$CHANNEL_GENERATION" "$CHANNEL_MANIFEST_SHA256" "$from" "$CHANNEL_SEQUENCE" 7<&- </dev/null 2>&1 | tee "$log" || result=$?
-  fi
+  printf 'fleet-install: channel %s sequence %s names %s; running its canary\n' "$from" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION"
+  "$FLEET_INSTALL_SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" __canary_pinned \
+    "$CHANNEL_GENERATION" "$CHANNEL_MANIFEST_SHA256" "$from" "$CHANNEL_SEQUENCE" 7<&- </dev/null 2>&1 | tee "$log" || result=$?
   if was_stopped "$result"; then
     printf 'fleet-install: the canary of generation %s was stopped (exit %s); channel %s was not moved\n' "$CHANNEL_GENERATION" "$result" "$to" >&2
     return 0
   fi
   if ((!result)) && [[ -z "$again" ]] && following_is_held; then
-    printf '%s\n' "$pin" >"$CANARY_HELD"
     printf 'fleet-install: generation %s passed its canary, but following is held (%s); channel %s was not moved\n' \
       "$CHANNEL_GENERATION" "$FOLLOW_HOLD_FILE" "$to"
     return 0
@@ -607,7 +598,6 @@ canary_step() {
   fi
   record_channel "$CANARY_STATE" "$from" "$CHANNEL_SEQUENCE"
   printf '%s\n' "$etag" >"$CANARY_ETAG"
-  rm -f -- "$CANARY_HELD"
   post_follow_status "fleet-canary $host" "$body"
 }
 

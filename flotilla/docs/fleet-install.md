@@ -669,9 +669,8 @@ stages that generation without activating it and runs the generation's own
 naming the same generations at its next sequence, with the deploy key (one that
 can push only to `lab/fleet-channels`) and the pinned host keys; every host
 following `to`, the runner included, then installs it. On a failure `to` stays
-put. It stays put too when the hold file appeared while the canary ran: the pass
-is kept, and once released the runner moves `to` without probing again. Either
-result is posted to `fleet-status` as `fleet-canary <host>`, a failure as
+put. It stays put too when the hold file appeared while the canary ran; once
+released, the runner probes that generation again. Either result is posted to `fleet-status` as `fleet-canary <host>`, a failure as
 `UNHEALTHY` with the tail of the log. Hosts installing a generation run no canary. The runner needs the existing package reader token, Docker setup
 (including registry authentication), and enough memory for the regular
 contained-crew policy.

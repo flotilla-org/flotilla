@@ -152,9 +152,7 @@ class FollowTests(unittest.TestCase):
     def stop_followers(self):
         for follower in self.followers:
             if follower.poll() is None:
-                if os.getpgid(follower.pid) == follower.pid:
-                    os.killpg(follower.pid, signal.SIGKILL)
-                follower.kill()
+                os.killpg(follower.pid, signal.SIGKILL)
                 follower.wait()
 
     def environment(self, darwin=False, **extra):
@@ -441,7 +439,7 @@ class FollowTests(unittest.TestCase):
         self.assertIn(f"channel dev sequence 1 names {GENERATION_ONE}", output)
         self.assertEqual(self.current(), GENERATION_ONE)
         follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(), stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True)
+                                    stderr=subprocess.STDOUT, text=True, start_new_session=True)
         self.followers.append(follower)
         lines = queue.Queue()
         threading.Thread(target=lambda: [lines.put(line) for line in follower.stdout], daemon=True).start()
@@ -503,7 +501,7 @@ class FollowTests(unittest.TestCase):
         return (self.current(), self.systemctl_log.read_text(), (self.fleet_root / "channel.json").read_text(),
                 {unit.name: unit.read_text() for unit in units.glob("*.service")})
 
-    def test_hold_placed_during_the_canary_leaves_the_channel_and_a_release_carries_on_from_the_pass(self):
+    def test_hold_placed_during_the_canary_leaves_the_channel_and_a_release_carries_on(self):
         self.install_from_channel(1, GENERATION_ONE)
         committed_dev = self.canary_runner()
         # `dev` names a new generation too: the held step must not go on to install it.
@@ -526,7 +524,7 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(title, f"fleet-canary {HOST}")
         self.assertIn("passed its canary; channel dev moved to sequence 2", body)
         self.assertEqual(committed_dev(), {**self.stand_in.candidate, "channel": "dev", "sequence": 2})
-        self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 1)
+        self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 2)
         title, body = self.post()
         self.assertEqual(title, f"fleet-install {HOST}")
         self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2", body)
