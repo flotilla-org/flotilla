@@ -243,6 +243,14 @@ async fn an_earlier_builds_backlog_shrinks_to_what_still_stands() {
     inbox_holds(&fleet, 0).await;
 }
 
+/// The day after which a message to an inbox no session holds is dropped. All but its last ten
+/// minutes pass at once, as nothing but the daemon's timers happens in them; the hour in which
+/// the messages are dropped passes as it would.
+pub(crate) async fn a_day_unheld() {
+    tokio::time::advance(Duration::from_secs(24 * 60 * 60 - 10 * 60)).await;
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+}
+
 // Behaviour: a person hears once of a seat no message reaches, however many are dropped: the last
 // one's receiver, sender and first line, and why it was dropped. The convoy's end withdraws it.
 #[tokio::test(start_paused = true)]
@@ -265,7 +273,7 @@ async fn an_unreached_receiver_is_one_message_saying_what_was_not_delivered() {
         assert!(!matches!(applied, CommandValue::Error { .. }), "{name}: {applied:?}");
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
-    tokio::time::sleep(Duration::from_secs(25 * 60 * 60)).await;
+    a_day_unheld().await;
     let letters: Vec<_> = inbox(&fleet).await.into_iter().filter(|item| item.body.contains("undeliverable")).collect();
     let [letter] = letters.as_slice() else { panic!("one message about the seat: {letters:#?}") };
     for says in [format!("To: {seat}"), "From: fleet:lab/role:standing".into(), "no session held".into(), "Read the second part.".into()] {
