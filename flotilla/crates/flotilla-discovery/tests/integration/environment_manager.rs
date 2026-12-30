@@ -9,7 +9,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, PrepareOpts, PreparedEnvironment, ProvisionOpts,
-    ProvisionedEnvironment, ProvisionedMount, ProvisionedMountMode,
+    ProvisionedEnvironment, ProvisionedMount, ProvisionedMountMode, VesselError,
 };
 use flotilla_protocol::{EnvironmentId, EnvironmentInfo, EnvironmentStatus, ImageId};
 use tokio::sync::Notify;
@@ -60,7 +60,7 @@ impl ProvisionedEnvironment for MockProvisionedEnvironment {
         flotilla_environment::environment::ProviderObservation::new(flotilla_environment::environment::ObservationState::Running)
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         if let Some((entered, release)) = &self.env_vars_gate {
             entered.notify_one();
             release.notified().await;

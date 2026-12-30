@@ -329,6 +329,7 @@ pub(super) async fn reconcile_provisioned_environment(
         Ok(agent) => (Some(agent), None),
         Err(reason) => {
             // Before it is registered: a launch that finds it registered finds its agent silent.
+            let reason = reason.to_string();
             state.agent_silent(&env_id, &reason);
             (None, Some(reason))
         }
@@ -460,7 +461,7 @@ async fn judge_cloud_environment(
                     match handle.reach_agent().await {
                         Ok(_) => state.agent_answers(&id),
                         Err(reason) => {
-                            state.agent_silent(&id, &reason);
+                            state.agent_silent(&id, &reason.to_string());
                             warn!(environment = %environment.name, %reason, "environment's agent does not answer; will retry");
                         }
                     }

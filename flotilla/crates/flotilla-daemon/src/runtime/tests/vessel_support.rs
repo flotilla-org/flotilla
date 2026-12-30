@@ -7,7 +7,7 @@ use super::*;
 use super::ssh_host_vessels::{HostRefusal, SshHostVessels, VesselAgents, VesselHandle, VesselPaths};
 use crate::server::environment_sockets::{EnvironmentSocketRegistry, EnvironmentSocketService};
 use flotilla_discovery::DiscoveryRuntime;
-use flotilla_environment::environment::{vessel_ops::RunnerVesselAgent, EntryKind, EnvironmentTool, VesselAgent};
+use flotilla_environment::environment::{vessel_ops::RunnerVesselAgent, EntryKind, EnvironmentTool, VesselAgent, VesselError};
 
 /// What the controller did to one vessel's agent.
 #[derive(Clone, Debug, Default)]
@@ -141,61 +141,61 @@ impl VesselAgent for RunnerVessel {
         self.runner.clone()
     }
     // The vessel's file facilities run on the host runner, as the real agent runs them there.
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         RunnerVesselAgent(self.runner.clone()).writable_base().await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         RunnerVesselAgent(self.runner.clone()).stat(path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         RunnerVesselAgent(self.runner.clone()).create_dir(path, mode).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         RunnerVesselAgent(self.runner.clone()).read(path, limit).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         RunnerVesselAgent(self.runner.clone()).write(path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         RunnerVesselAgent(self.runner.clone()).symlink(path, target).await
     }
     // This process-boundary fake models a Linux amd64 host whose agent store records what
     // arrived, never reaching the network.
-    async fn architecture(&self) -> Result<String, String> {
+    async fn architecture(&self) -> Result<String, VesselError> {
         Ok("amd64".into())
     }
-    async fn fetch_artifact(&self, sha256: &str, urls: &[String], _: flotilla_resources::PinUnpack) -> Result<(), String> {
-        self.arrive(sha256, ArtifactArrival::Fetched(urls.to_vec()))
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], _: flotilla_resources::PinUnpack) -> Result<(), VesselError> {
+        Ok(self.arrive(sha256, ArtifactArrival::Fetched(urls.to_vec()))?)
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: flotilla_resources::PinUnpack) -> Result<(), String> {
+    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: flotilla_resources::PinUnpack) -> Result<(), VesselError> {
         let files = match unpack {
             flotilla_resources::PinUnpack::TarGz => archive_files(&fs::read(file).map_err(|error| error.to_string())?),
             _ => Vec::new(),
         };
-        self.arrive(sha256, ArtifactArrival::Pushed(files))
+        Ok(self.arrive(sha256, ArtifactArrival::Pushed(files))?)
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
         let host = RunnerVesselAgent(self.runner.clone());
         host.create_dir(path.parent().ok_or("a link needs a directory")?, 0o755).await?;
         if !self.store.lock().expect("store").entries.contains(sha256) {
-            return Err(format!("no stored artifact {sha256}; fetch it first"));
+            return Err(format!("no stored artifact {sha256}; fetch it first").into());
         }
         let entry = store_entry(&self.root, sha256);
         host.symlink(path, &if member.as_os_str().is_empty() { entry } else { entry.join(member) }).await?;
         self.store.lock().expect("store").uses.insert(path.into(), (sha256.into(), self.agent.clone()));
         Ok(())
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         Ok(self.store.lock().expect("store").entries.contains(sha256))
     }
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         Ok(())
     }
-    async fn push_tools(&self, _tools: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, _tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         self.record(|vessel| vessel.tool_pushes += 1);
         Ok(())
     }
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.record(|vessel| vessel.attach_forwards.push(guest.into()));
         Ok(self.agent.join("attach.sock"))
     }

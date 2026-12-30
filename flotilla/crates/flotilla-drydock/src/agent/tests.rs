@@ -8,11 +8,11 @@ use drydock_protocol::Platform;
 use drydock_transport::{ByteStream, MemoryDialer};
 use flotilla_environment::environment::{
     agent::{
-        client::{AgentClient, Configuration, Endpoint, OutwardForward},
+        client::{AgentClient, Configuration, Endpoint, FileOptions, OutwardForward},
         AgentConnector, AgentRunner, UnixAgentConnector,
     },
     runner::CONTAINED_WRITABLE_CONFIG_BASE,
-    EnvironmentTool, VesselAgent,
+    EnvironmentTool, VesselAgent, VesselError,
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_resources::PinUnpack;
@@ -29,8 +29,8 @@ use tokio::{
 };
 
 /// A connected client, as flotilla's handle holds one.
-fn client(connected: io::Result<Client>) -> Result<Arc<dyn AgentClient>, String> {
-    connected.map(|client| Arc::new(DrydockClient(client)) as Arc<dyn AgentClient>).map_err(|e| e.to_string())
+fn client(connected: io::Result<Client>) -> Result<Arc<dyn AgentClient>, VesselError> {
+    Ok(Arc::new(DrydockClient(connected?)))
 }
 
 /// Real drydock agent and client, with only their byte transport in memory.
@@ -97,7 +97,7 @@ impl Drop for MemoryAgent {
 }
 #[async_trait]
 impl AgentConnector for MemoryAgent {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         client(self.drydock().await)
     }
 }
@@ -286,7 +286,7 @@ impl SshAgent {
 }
 #[async_trait]
 impl AgentConnector for SshAgent {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         client(self.drydock().await)
     }
 }
@@ -469,7 +469,7 @@ async fn artifacts_cross_the_agent_by_digest(agent: Arc<dyn TestAgent>) {
     vessel.push_artifact(&sha256, &local, PinUnpack::File).await.unwrap();
     vessel.link_artifact(&link, &sha256, Path::new("")).await.unwrap();
     assert_eq!(std::fs::read(&link).unwrap(), b"pinned harness");
-    assert!(vessel.push_artifact(&sha256, &local, PinUnpack::TarXz).await.unwrap_err().contains("tar.xz"));
+    assert!(vessel.push_artifact(&sha256, &local, PinUnpack::TarXz).await.unwrap_err().to_string().contains("tar.xz"));
 }
 
 // #4088: the store answers for one entry by its exact digest: held once stored, and a
@@ -799,7 +799,7 @@ async fn cwd_is_absolute_and_default_file_mode_is_private(memory: Arc<dyn TestAg
 struct ReplaceableConnector(Mutex<Arc<MemoryAgent>>);
 #[async_trait]
 impl AgentConnector for ReplaceableConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         self.0.lock().await.clone().connect().await
     }
 }
@@ -813,7 +813,7 @@ async fn a_stopped_agent_is_unready_with_why() {
     runner.ready().await.unwrap();
     memory.stop();
     let error = VesselAgent::ready(&runner).await.expect_err("a stopped agent is not ready");
-    assert!(error.contains("configuration tag") && error.contains("reconnecting"), "{error}");
+    assert!(error.to_string().contains("configuration tag") && error.to_string().contains("reconnecting"), "{error}");
 }
 
 // A transport failure during add_host_forward must remove the bound listener;
@@ -856,7 +856,7 @@ async fn connector_caches_generation_bytes_after_first_read() {
     );
     assert!(connector.connect().await.is_err());
     std::fs::remove_file(file).unwrap();
-    assert!(!connector.connect().await.err().unwrap().contains("read current drydock agent"));
+    assert!(!connector.connect().await.err().unwrap().to_string().contains("read current drydock agent"));
 }
 
 // #3792: a guest forward is how a crew reaches its daemon. Guest connections
@@ -899,7 +899,7 @@ async fn outward_forward_reaches_host_endpoint_across_reconnects(agent: Arc<dyn 
     // A closed handle never connects again (teardown, #3792).
     runner.close().await;
     assert!(runner.is_closed());
-    assert!(VesselAgent::ready(&runner).await.unwrap_err().contains("closed"));
+    assert!(VesselAgent::ready(&runner).await.unwrap_err().to_string().contains("closed"));
     assert!(runner.run("true", &[], Path::new("/"), &ChannelLabel::Default).await.is_err());
 }
 
@@ -957,13 +957,13 @@ impl HoldingConnector {
 }
 #[async_trait]
 impl AgentConnector for HoldingConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
         let open = || async {
             let held = Arc::new(std::sync::Mutex::new(Held::default()));
             self.streams.lock().unwrap().push(held.clone());
             Ok(Box::new(HeldStream { inner: self.agent.open().await?, held }) as ByteStream)
         };
-        client(connect_current(open, &Platform::current(), &self.agent.current, Duration::from_secs(5)).await)
+        Ok(client(connect_current(open, &Platform::current(), &self.agent.current, Duration::from_secs(5)).await)?)
     }
 }
 
@@ -1221,6 +1221,23 @@ async fn refused_outward_forward_releases_its_endpoint(agent: Arc<dyn TestAgent>
     runner.add_outward_forward("flotilla-daemon", &guest, &endpoint).await.unwrap();
     UnixStream::connect(&guest).await.unwrap();
     assert_eq!(agent.starts(), 1, "the refusal did not need a new client");
+}
+
+// #5672: what the agent refuses is an answer, whatever its kind; a link that is lost gives none.
+#[tokio::test]
+async fn a_lost_link_is_no_answer_and_a_refusal_is_one() {
+    let agent = MemoryAgent::new(false);
+    let directory = tempfile::Builder::new().prefix("fra-").tempdir_in("/tmp").unwrap();
+    let file = directory.path().join("file");
+    std::fs::write(&file, b"held").unwrap();
+    let client = agent.connect().await.unwrap();
+    let options = FileOptions::default();
+    let make = || client.create_dir(&file, &options);
+    let refused = VesselError::from(make().await.unwrap_err());
+    assert!(matches!(refused, VesselError::Refused(_)), "{refused:?}");
+    agent.stop();
+    let lost = VesselError::from(make().await.unwrap_err());
+    assert!(matches!(lost, VesselError::Unanswered(_)), "{lost:?}");
 }
 
 // A socket that is not there yet, or refusing, is a vessel still starting;

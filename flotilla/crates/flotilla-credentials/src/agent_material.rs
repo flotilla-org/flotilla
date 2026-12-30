@@ -9,7 +9,7 @@ use flotilla_environment::environment::runner::CONTAINED_CODEX_HOME;
 use flotilla_environment::environment::runner::{CONTAINED_CODEX_AUTH_FILE, HARNESS_AUTH_FILES};
 use flotilla_environment::environment::ProvisionedMount;
 use flotilla_environment::environment::ProvisionedMountMode;
-use flotilla_environment::environment::{EntryKind, VesselAgent};
+use flotilla_environment::environment::{EntryKind, VesselAgent, VesselError};
 use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
@@ -99,7 +99,7 @@ impl HarnessLogin {
     /// credentials are linked, never copied. A central copy replaces whatever `auth.json`
     /// the home held, a link included, atomically and read-only.
     pub async fn deliver(&self, home: &Path, agent: &dyn VesselAgent) -> Result<(), String> {
-        let failed = |error: String| format!("deliver harness login into {}: {error}", home.display());
+        let failed = |error: VesselError| format!("deliver harness login into {}: {error}", home.display());
         let base = match self {
             Self::Delivered(base) => base,
             Self::Central(copy) => return agent.write(&home.join(CODEX_AUTH_FILE), copy.clone(), CODEX_AUTH_MODE).await.map_err(failed),

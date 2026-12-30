@@ -20,7 +20,7 @@ use flotilla_protocol::{EnvironmentId, ImageId};
 
 use super::{
     docker_vessels::DockerVessels, runner::DockerEnvironmentRunner, EnvironmentBacking, EnvironmentHandle, EnvironmentProvider,
-    ProvisionedEnvironment, ProvisionedMount,
+    ProvisionedEnvironment, ProvisionedMount, VesselError,
 };
 #[cfg(any(unix, test))]
 use super::{
@@ -462,7 +462,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 .await?;
             if let Err(error) = handle.reach_agent().await {
                 let _ = self.inner.destroy(handle.backing_id()).await;
-                return Err(super::EnvironmentProvisionError::Failed(error));
+                return Err(super::EnvironmentProvisionError::Failed(error.to_string()));
             }
             Ok(handle)
         }
@@ -851,8 +851,8 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
         }
     }
 
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
-        self.inner.env_vars(&self.container_name).await
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
+        Ok(self.inner.env_vars(&self.container_name).await?)
     }
 
     fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -865,7 +865,7 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
         }
         Arc::new(super::vessel_ops::UnavailableAgent(format!("container {} has no live vessel agent", self.container_name)))
     }
-    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, String> {
+    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, VesselError> {
         #[cfg(unix)]
         if let Some(directory) = &self.agent.directory {
             self.inner.agent_for(&self.id, &self.backing_id, directory, &self.agent).await?;
@@ -1677,7 +1677,7 @@ impl DockerEnvironmentProviderInner {
                             Ok(_) => {
                                 let restored = match Self::supervise_agent(inner.runner.as_ref(), &backing).await {
                                     Ok(_) => super::VesselAgent::ready(&watched).await,
-                                    Err(error) => Err(format!("restart the vessel agent: {error}")),
+                                    Err(error) => Err(format!("restart the vessel agent: {error}").into()),
                                 };
                                 match restored {
                                     // No receiver is no one to tell.
@@ -2232,7 +2232,7 @@ mod adoption_tests {
     struct Unreachable;
     #[async_trait]
     impl AgentConnector for Unreachable {
-        async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+        async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
             Err("agent unreachable".into())
         }
     }
@@ -2364,7 +2364,7 @@ mod adoption_tests {
     }
     #[async_trait]
     impl AgentConnector for GatedConnector {
-        async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+        async fn connect(&self) -> Result<Arc<dyn AgentClient>, VesselError> {
             self.entered.notify_one();
             std::future::pending().await
         }

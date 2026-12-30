@@ -35,7 +35,7 @@ use flotilla_agent::{
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_credentials::crew_git_identity_environment;
 use flotilla_crew::crew_capabilities::CardSeat;
-use flotilla_environment::environment::VesselAgent;
+use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
 use flotilla_provider_runtime::execution_context::BoundLayer;
@@ -239,7 +239,7 @@ impl Place {
     async fn conversations(&self) -> Result<PathBuf, String> {
         match &self.at {
             At::Host { .. } => Ok(self.socket()),
-            At::Vessel(agent) => agent.fearnought_socket(&self.socket()).await,
+            At::Vessel(agent) => Ok(agent.fearnought_socket(&self.socket()).await?),
         }
     }
 
@@ -355,6 +355,12 @@ enum ControlError {
 impl From<String> for ControlError {
     fn from(error: String) -> Self {
         Self::Failed(error)
+    }
+}
+
+impl From<VesselError> for ControlError {
+    fn from(error: VesselError) -> Self {
+        Self::Failed(error.into())
     }
 }
 
