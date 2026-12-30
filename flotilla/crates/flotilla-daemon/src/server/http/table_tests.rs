@@ -1596,6 +1596,24 @@ async fn watched_rows(router: &Router, table: &str) -> String {
     }
 }
 
+// Behaviour (wheelhouse#1007): a project's served row says how to open it, by a command whose
+// address `flotilla view` reads as that project's view.
+#[tokio::test(start_paused = true)]
+async fn a_projects_row_opens_its_view() {
+    let (reads, store) = engine_reads();
+    seed(&reads, "alpha", "yes").await;
+    let projects = described(&router(reads, &store), "projects").await;
+    let row = projects.row_key(&[Wire::Text("alpha".into())]).expect("the project's row");
+    let facets = projects.row_facets(row);
+    let [open] = facets.as_slice() else { panic!("one way to open a project: {facets:?}") };
+    assert!(open.reachable);
+    let binnacle_described::Opening::Command(argv) = &open.opening else { panic!("a command: {open:?}") };
+    let [program, verb, address] = argv.as_slice() else { panic!("{argv:?}") };
+    assert_eq!((program.as_str(), verb.as_str()), ("flotilla", "view"));
+    let view = address.parse::<flotilla_protocol::ViewAddress>().expect("an address `flotilla view` takes");
+    assert_eq!(view, flotilla_protocol::ViewAddress::Project { namespace: "flotilla".into(), name: "alpha".into() });
+}
+
 // Behaviour (#4521 acceptance): a rows read that names no namespace filters by none, so a
 // resource view served in a non-default namespace and an engine table both hold their seeded rows,
 // listed and watched; naming a namespace still filters the resource view.
