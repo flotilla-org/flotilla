@@ -3,12 +3,13 @@
 //! carries the stream itself, by whatever way it has.
 use std::time::Duration;
 
-use binnacle_described::{jitter, Backoff};
+use binnacle_described::{address_kind, decoded, jitter, Backoff};
 use serde::Serialize;
 use serde_json::Value;
 use tsify::Tsify;
 use wasm_bindgen::prelude::*;
-use wheelhouse_tables::{Crew, Member, Reply, Sending};
+use wheelhouse_core::lifecycle::Outcome;
+use wheelhouse_tables::{Convoy, Crew, CrewRead, Member, Reply, Sending, StateRead, Ticket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Tsify)]
 #[serde(rename_all = "kebab-case")]
@@ -113,6 +114,31 @@ enum Kind {
     Other,
 }
 
+/// What is still to be read of a crew that nothing lists.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unread {
+    /// How the convoy at this address ended.
+    Outcome(String),
+    /// Who worked in this one.
+    Crew(Convoy),
+}
+
+/// How far a crew that nothing lists has been read.
+enum Reading {
+    Next(Unread),
+    Asked(Ticket),
+    Read,
+}
+
+/// What such a crew left.
+#[derive(Default)]
+struct Left {
+    convoy: Option<Convoy>,
+    /// The state it is kept in, if it is kept.
+    state: Option<String>,
+    crew: Option<Crew>,
+}
+
 pub struct Conversation {
     /// The convoy or session the user opened.
     address: String,
@@ -123,6 +149,10 @@ pub struct Conversation {
     title: String,
     /// Every table that would list it has come.
     known: bool,
+    /// They have, and none does.
+    unlisted: bool,
+    reading: Reading,
+    left: Left,
     stream: Option<Stream>,
     /// The stream last asked for.
     number: u64,
@@ -139,6 +169,9 @@ impl Conversation {
             crew: None,
             title: String::new(),
             known: false,
+            unlisted: false,
+            reading: first_read(address),
+            left: Left { convoy: Convoy::of_session(address), ..Left::default() },
             stream: None,
             number: streams,
             backoff: Backoff::default(),
@@ -146,8 +179,55 @@ impl Conversation {
         }
     }
 
+    /// This one, opened from `last`: what that had read of the same crew
+    /// still holds.
+    pub fn after(mut self, last: Option<Conversation>) -> Conversation {
+        if let Some(last) = last.filter(|last| last.left.convoy.is_some() && last.left.convoy == self.left.convoy) {
+            (self.title, self.left) = (last.title, last.left);
+        }
+        self
+    }
+
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    /// What to read next, under `ticket`, of a crew that nothing lists.
+    pub fn unread(&mut self, ticket: Ticket) -> Option<Unread> {
+        if !self.unlisted {
+            return None;
+        }
+        let Reading::Next(unread) = &self.reading else { return None };
+        let unread = unread.clone();
+        self.reading = Reading::Asked(ticket);
+        Some(unread)
+    }
+
+    /// Takes in how the convoy ended.
+    pub fn outcome(&mut self, read: StateRead) {
+        if !matches!(self.reading, Reading::Asked(ticket) if ticket == read.ticket) {
+            return;
+        }
+        if let Some(title) = read.title {
+            self.title = title;
+        }
+        (self.left.state, self.left.convoy) = (read.state, read.convoy);
+        let convoy = self.left.convoy.clone().filter(|_| self.came_to().is_some());
+        self.reading = convoy.map_or(Reading::Read, |convoy| Reading::Next(Unread::Crew(convoy)));
+    }
+
+    /// Takes in who worked in it.
+    pub fn worked(&mut self, read: CrewRead, now: Duration) {
+        if matches!(self.reading, Reading::Asked(ticket) if ticket == read.ticket) {
+            self.reading = Reading::Read;
+            self.left.crew = Some(read.crew);
+            self.staffed(None, true, now);
+        }
+    }
+
+    /// How the crew ended, once that is read.
+    fn came_to(&self) -> Option<Outcome> {
+        Outcome::of(self.left.state.as_deref()?)
     }
 
     /// Where messages to the one shown go.
@@ -158,6 +238,7 @@ impl Conversation {
     /// Takes in who is in the crew now.
     pub fn staffed(&mut self, crew: Option<Crew>, known: bool, now: Duration) {
         self.known |= known;
+        self.unlisted = known && crew.is_none();
         // Until every table has come the newest may be yet to.
         let shown = match &crew {
             Some(Crew { session: Some(session), .. }) => Some(session),
@@ -169,9 +250,9 @@ impl Conversation {
         };
         // A finished convoy leaves the tables with its sessions, but what was
         // saved of them is still served.
-        let unlisted = (known && crew.is_none()).then(|| match &self.stream {
+        let unlisted = self.unlisted.then(|| match &self.stream {
             Some(stream) => Some(Member { running: false, ..stream.session.clone() }),
-            None => Member::unlisted(&self.address),
+            None => Member::unlisted(&self.address).or_else(|| self.left.crew.as_ref()?.newest.clone()),
         });
         let unlisted = unlisted.flatten();
         if let Some(shown) = shown.or(unlisted.as_ref()) {
@@ -190,6 +271,9 @@ impl Conversation {
         }
         if let Some(crew) = &crew {
             self.title.clone_from(&crew.title);
+            // Once it leaves the tables it is read as it then is.
+            self.reading = first_read(&self.address);
+            (self.left.state, self.left.crew) = (None, None);
         }
         self.crew = crew;
     }
@@ -291,9 +375,10 @@ impl Conversation {
     pub fn view(&self, reply: Option<Reply>) -> ConversationView {
         let (follows, says) = self.standing();
         let session = self.stream.as_ref().map(|stream| &stream.session);
-        let sessions = self.crew.iter().flat_map(|crew| &crew.sessions);
+        let crew = self.crew.as_ref().or(self.left.crew.as_ref());
+        let sessions = crew.iter().flat_map(|crew| &crew.sessions);
         ConversationView {
-            title: self.title.clone(),
+            title: self.title(),
             session: session.map(|session| session.address.clone()),
             role: session.map(|session| session.label.clone()).unwrap_or_default(),
             crew: sessions
@@ -310,12 +395,41 @@ impl Conversation {
         }
     }
 
+    /// The convoy's title, or its name where nothing gives one.
+    fn title(&self) -> String {
+        if !self.title.is_empty() || !self.known || self.crew.is_some() {
+            return self.title.clone();
+        }
+        let name = self.address.split('/').find_map(|segment| segment.strip_prefix("convoy:")).and_then(decoded);
+        name.unwrap_or_default()
+    }
+
+    /// Says that what is shown has finished, and how where that was read.
+    fn finished(&self, what: &str) -> String {
+        match self.came_to() {
+            Some(Outcome::Landed) => format!("{what} has finished. The crew's work landed."),
+            Some(Outcome::Abandoned) => format!("{what} has finished. The crew's work was abandoned."),
+            Some(Outcome::Failed) => format!("{what} has finished. The crew failed."),
+            _ => format!("{what} has finished."),
+        }
+    }
+
     fn standing(&self) -> (Follows, String) {
         let Some(stream) = &self.stream else {
-            return match (self.known, &self.crew) {
-                (false, _) => (Follows::Connecting, "Connecting…".to_owned()),
-                (true, Some(_)) => (Follows::Nobody, "Nobody has worked on this yet.".to_owned()),
-                (true, None) => (Follows::Nobody, format!("Nothing lists {}.", self.address)),
+            let says = |follows, says: &str| (follows, says.to_owned());
+            return match (&self.crew, &self.reading) {
+                _ if !self.known => says(Follows::Connecting, "Connecting…"),
+                (Some(_), _) => says(Follows::Nobody, "Nobody has worked on this yet."),
+                (None, Reading::Next(_) | Reading::Asked(_)) => says(Follows::Connecting, "Looking for this crew…"),
+                (None, Reading::Read) if self.came_to().is_some() => {
+                    (Follows::Finished, format!("{} Its conversation can't be found from here.", self.finished("This crew")))
+                }
+                (None, Reading::Read) if self.left.state.is_some() => {
+                    says(Follows::Nobody, "This crew hasn't finished, but it isn't listed here, so its conversation can't be shown.")
+                }
+                (None, Reading::Read) => {
+                    says(Follows::Nobody, "This crew isn't listed any more. It may have finished some time ago, or the link may be wrong.")
+                }
             };
         };
         match (&stream.phase, &stream.lost) {
@@ -324,15 +438,23 @@ impl Conversation {
             }
             (Phase::Refused, lost) => (Follows::Refused, says(lost.as_ref(), "This conversation can't be read")),
             // Its last event says that its end may be missing.
-            (Phase::CutShort, _) => (Follows::Finished, "This session has finished.".to_owned()),
-            (Phase::Done, _) | (Phase::Open(_), _) if !stream.session.running => {
-                (Follows::Finished, "This session has finished.".to_owned())
-            }
+            (Phase::CutShort, _) => (Follows::Finished, self.finished("This session")),
+            (Phase::Done, _) | (Phase::Open(_), _) if !stream.session.running => (Follows::Finished, self.finished("This session")),
             (Phase::Done, _) | (Phase::Open(_), _) => (Follows::Live, String::new()),
             (_, None) => (Follows::Connecting, "Connecting…".to_owned()),
             (_, lost @ Some(Lost { kind: Kind::NothingYet, .. })) => (Follows::NothingYet, says(lost.as_ref(), "No conversation yet")),
             (_, lost) => (Follows::Lost, says(lost.as_ref(), "Reconnecting")),
         }
+    }
+}
+
+/// A session's address says which convoy it is of, but not where that one's
+/// row is.
+fn first_read(address: &str) -> Reading {
+    match Convoy::of_session(address) {
+        Some(convoy) => Reading::Next(Unread::Crew(convoy)),
+        None if address_kind(address) == Some("convoy") => Reading::Next(Unread::Outcome(address.to_owned())),
+        None => Reading::Read,
     }
 }
 
@@ -594,5 +716,69 @@ mod tests {
         assert_eq!(open.view(None).follows, Follows::Finished);
         open.ended(stream, None, "", AT);
         assert_eq!((open.view(None).follows, open.due()), (Follows::Finished, None));
+    }
+
+    /// What is asked for of a convoy nothing lists, answered with `state`.
+    fn left(state: Option<&str>) -> Conversation {
+        let mut open = Conversation::open("project:p/convoy:c", 0, 1);
+        let ticket = Ticket { window: 0, request: 7 };
+        open.staffed(None, false, AT);
+        assert_eq!(open.unread(ticket), None, "its row may be on its way");
+        open.staffed(None, true, AT);
+        assert_eq!(open.unread(ticket), Some(Unread::Outcome("project:p/convoy:c".into())));
+        assert_eq!((open.unread(ticket), open.view(None).follows), (None, Follows::Connecting));
+        let convoy = state.map(|_| Convoy { home: "h".into(), name: "c".into() });
+        let read = StateRead { ticket, state: state.map(str::to_owned), title: state.map(|_| "Berths".into()), convoy };
+        open.outcome(StateRead { ticket: Ticket { window: 0, request: 6 }, ..read.clone() });
+        assert_eq!(open.view(None).follows, Follows::Connecting, "another crew's answer counts for nothing");
+        open.outcome(read);
+        open
+    }
+
+    #[test]
+    fn a_crew_whose_conversation_is_not_found_says_what_is_known_of_it() {
+        let crew = Crew { title: String::new(), session: None, newest: None, sessions: vec![] };
+        let ticket = Ticket { window: 0, request: 8 };
+        for (state, title, follows, says) in [
+            (
+                Some("Abandoned"),
+                "Berths",
+                Follows::Finished,
+                "This crew has finished. The crew's work was abandoned. Its conversation can't be found from here.",
+            ),
+            (
+                Some("Failed"),
+                "Berths",
+                Follows::Finished,
+                "This crew has finished. The crew failed. Its conversation can't be found from here.",
+            ),
+            (
+                Some("Active"),
+                "Berths",
+                Follows::Nobody,
+                "This crew hasn't finished, but it isn't listed here, so its conversation can't be shown.",
+            ),
+            (None, "c", Follows::Nobody, "This crew isn't listed any more. It may have finished some time ago, or the link may be wrong."),
+        ] {
+            let mut open = left(state);
+            let asked = open.unread(ticket);
+            assert_eq!(asked.is_some(), follows == Follows::Finished);
+            open.worked(CrewRead { ticket, crew: crew.clone() }, AT);
+            let view = open.view(None);
+            assert_eq!((view.title.as_str(), view.follows, view.says.as_str()), (title, follows, says));
+        }
+    }
+
+    #[test]
+    fn a_crew_listed_again_is_no_longer_what_it_left() {
+        let mut open = left(Some("Landed"));
+        let coder = member("coder", 1, true);
+        open.staffed(crew(&coder, &[&coder]), true, AT);
+        let (stream, _) = followed(&mut open, AT);
+        open.opened(stream, AT);
+        assert_eq!(open.view(None).follows, Follows::Live);
+        open.staffed(None, true, AT);
+        assert_eq!(open.view(None).says, "This session has finished.");
+        assert!(open.unread(Ticket { window: 0, request: 9 }).is_some(), "it is asked for again");
     }
 }

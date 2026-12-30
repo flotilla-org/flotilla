@@ -38,12 +38,17 @@ pub(super) fn is_place(seq: u64) -> bool {
 }
 
 /// The conversation as it is passed on, the prompt being read held until it is whole.
-#[derive(Default)]
 struct Passing {
+    /// Where the crew's brief is kept.
+    brief: String,
     prompt: Option<(TextMessageStart, TextMessageContent)>,
 }
 
 impl Passing {
+    fn new(brief: &str) -> Passing {
+        Passing { brief: brief.to_owned(), prompt: None }
+    }
+
     fn take(&mut self, mut event: Event) -> Vec<Event> {
         match (&mut self.prompt, &event) {
             (Some((start, text)), Event::TextMessageContent(content)) if content.message_id == start.message_id => {
@@ -77,7 +82,7 @@ impl Passing {
         let spread = is_place(start.seq);
         let most = if spread && end.is_some() { MOST } else { 1 };
         let mut events = Vec::new();
-        for (start, content) in messages(&start, &text, most) {
+        for (start, content) in messages(&start, &text, Some(&self.brief), most) {
             let ends = end.map(|end| TextMessageEnd { message_id: start.message_id.clone(), ..end.clone() });
             events.extend([Event::TextMessageStart(start), Event::TextMessageContent(content)]);
             events.extend(ends.map(Event::TextMessageEnd));
@@ -96,10 +101,11 @@ impl Passing {
 }
 
 /// Thread `thread` followed: after the event at place `after` where its server can go on from it, else
-/// from a snapshot. With the number the server's events go on from, and each event's own.
+/// from a snapshot. Its crew's brief is kept at `brief`. With the number the server's events go on from, and each event's own.
 pub(super) async fn watch(
     socket: &Path,
     thread: &str,
+    brief: &str,
     after: Option<u64>,
 ) -> Result<(Hello, u64, impl Stream<Item = Result<(u64, Vec<Event>), String>> + Send + use<>), String> {
     // A reader partway through a prompt is given it from its start, less what it has.
@@ -129,7 +135,7 @@ pub(super) async fn watch(
     hello.capabilities = Some(Default::default());
     hello.snapshot = hello.snapshot.map(|snapshot| Snapshot { oldest_seq: place(snapshot.oldest_seq), ..snapshot });
     let had = after.filter(|_| hello.snapshot.is_none()).unwrap_or(0);
-    let mut passing = Passing::default();
+    let mut passing = Passing::new(brief);
     let events = events.map(move |event| {
         let event = event?;
         let seq = number(&event);
@@ -150,12 +156,12 @@ pub(super) async fn watch(
 }
 
 /// Up to `limit` items before the event at place `before`.
-pub(super) async fn page(socket: &Path, thread: &str, before: u64, limit: u32) -> Result<Page, String> {
+pub(super) async fn page(socket: &Path, thread: &str, brief: &str, before: u64, limit: u32) -> Result<Page, String> {
     let (event, within) = event_at(before);
     // One within a prompt is given what of the prompt comes before it.
     let asked = if within == 0 { event } else { event.saturating_add(3) };
     let page: Page = fearnought::page_of(socket, thread, asked, limit).await?;
-    let mut passing = Passing::default();
+    let mut passing = Passing::new(brief);
     let mut events: Vec<Event> = page.events.into_iter().flat_map(|event| passing.take(event)).collect();
     events.extend(passing.release(None));
     events.retain(|event| event.seq() < before);
@@ -213,7 +219,7 @@ mod tests {
             }
         }
         let read = |from: usize| {
-            let mut passing = Passing::default();
+            let mut passing = Passing::new("brief.md");
             thread[from..].iter().cloned().flat_map(|event| passing.take(event)).collect::<Vec<_>>()
         };
         let whole = read(0);

@@ -37,7 +37,7 @@ pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use replies::{Replies, Reply, Sending};
 pub use runs::{Answer, Ticket};
 pub use selecting::Item;
-pub use states::StateRead;
+pub use states::{Convoy, CrewRead, StateRead};
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;

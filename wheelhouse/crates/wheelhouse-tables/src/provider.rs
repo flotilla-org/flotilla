@@ -23,7 +23,7 @@ use wheelhouse_core::MetadataPatch;
 
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
 use crate::runs::{Answer, Runs, Ticket};
-use crate::states::{StateRead, States};
+use crate::states::{Convoy, CrewRead, StateRead, States, LAUNCHES};
 use crate::subjects::{Crew, Subject, Subjects, TableId, SOURCE};
 use crate::{Link, Random};
 
@@ -392,6 +392,19 @@ impl Provider {
     /// The states read since the last call.
     pub fn states(&mut self) -> Vec<StateRead> {
         self.states.take()
+    }
+
+    /// Reads who worked in `convoy`, which is no longer listed, from the
+    /// launches of its sessions: those stay in their table. What it finds is
+    /// one of [`Provider::crews`], under `ticket`.
+    pub fn read_crew(&mut self, ticket: Ticket, convoy: &Convoy) {
+        let served = self.subjects.tables().any(|(_, table)| table == LAUNCHES);
+        self.states.start_crew(ticket, convoy, served, &mut self.port);
+    }
+
+    /// The crews read since the last call.
+    pub fn crews(&mut self) -> Vec<CrewRead> {
+        self.states.take_crews()
     }
 
     /// Ends every run still waiting, as the provider is about to stop: what

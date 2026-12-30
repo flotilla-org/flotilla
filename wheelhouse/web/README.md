@@ -15,8 +15,11 @@ Opening a convoy or one of its sessions shows its conversation, with a box
 that sends `message.send` to whom it is with. Which session a convoy opens,
 how its stream stands and when it is tried again are
 `crates/wheelhouse-wasm/src/conversation.rs`'s; `src/streams.ts` alone knows
-the route the events come by (flotilla-org/flotilla#5623). It opens no
-workspaces yet, so any other subject shows its row in the table.
+the route the events come by (flotilla-org/flotilla#5623). A link to a crew
+that has finished and left the lists opens its conversation too: its convoy's
+row, read by its address, says how it ended, and the `terminal_session` table
+who was in it. It opens no workspaces yet, so any other subject shows its row
+in the table.
 
 Needs Rust with the `wasm32-unknown-unknown` target, `wasm-pack`, Node and pnpm.
 
