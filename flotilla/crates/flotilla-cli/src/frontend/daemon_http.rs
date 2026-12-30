@@ -61,7 +61,7 @@ pub async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: 
 
 /// The header saying which crew of a vessel asks, from this process's environment; none for a user.
 pub fn crew_claims_header() -> Option<(&'static str, String)> {
-    let claims = flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok());
+    let claims = super::verbs::claims();
     (!claims.is_empty()).then(|| (flotilla_protocol::CREW_CLAIMS_HEADER, serde_json::json!(claims).to_string()))
 }
 
