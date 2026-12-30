@@ -111,6 +111,41 @@ async fn messages_still_waiting_as_the_next_daemon_starts_are_each_typed_once() 
     }
 }
 
+// One was typed and waits, and one of the same text was sent while no daemon ran: the prompt is the
+// first's alone.
+#[tokio::test(start_paused = true)]
+async fn a_message_not_typed_yet_is_not_received_by_an_equal_ones_prompt() {
+    let mut crew = codex("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("typed", "Waiting message 1.").await;
+    crew.kill_daemon().await;
+    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Waiting message 1.").await;
+    crew.start_daemon().await;
+    crew.play_through("UserMessage").await;
+    assert_eq!(received(&crew, ["typed", "untyped"]).await, [true, false]);
+    crew.play_through("task_complete").await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    assert_eq!(crew.typed().await.len(), 2, "the second is typed once the turn is over");
+}
+
+// Codex was killed in the middle of a turn, whose end it never wrote; its next launch resumed the
+// thread, and idles.
+#[tokio::test(start_paused = true)]
+async fn a_turn_an_earlier_launch_never_ended_holds_nothing_back() {
+    let mut crew = codex("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    let first = crew.crew.launch.clone();
+    crew.end(&first).await;
+    tokio::time::sleep(HOLD).await;
+    crew.relaunch();
+    crew.settle().await;
+    crew.kill_daemon().await;
+    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+    crew.start_daemon().await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    assert_eq!(crew.typed().await.len(), 1);
+}
+
 // The hook that said the turn was over was lost, so the crew's record has it working still.
 #[tokio::test(start_paused = true)]
 async fn a_message_dropped_behind_a_turn_that_ended_unheard_is_typed_again() {

@@ -338,10 +338,10 @@ pub trait SessionLog: Send + Sync {
     fn prompt(&self, _line: &[u8]) -> Option<PromptRecord> {
         None
     }
-    /// Whether a turn is under way after one finished `line` of the transcript, where that says: what
-    /// tells whether a prompt may still wait, for a harness that records only those
+    /// Whether a turn is under way after one finished `line` of the transcript, where that says, and
+    /// when it was written: what tells whether a prompt may still wait, for a harness that records only those
     /// [taken up](SessionLogs::records_taken_up).
-    fn turn_under_way(&self, _line: &[u8]) -> Option<bool> {
+    fn turn_under_way(&self, _line: &[u8]) -> Option<(bool, Option<DateTime<Utc>>)> {
         None
     }
     /// The files a resume of `thread` needs back under the harness home, by their names there.

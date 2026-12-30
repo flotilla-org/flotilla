@@ -25,10 +25,14 @@ use futures::StreamExt;
 use tokio::task::JoinHandle;
 use tracing::{debug, Instrument};
 
+use super::primitives::CLOCKS_APART;
 use super::session_logs::{stream_key, transcript_source, CrewLaunch, Source, Waiting, NO_LOG};
 use super::state::ControllerRuntimeState;
 
 const READ_BYTES: usize = 1 << 20;
+
+/// How long after a turn ends its agent may yet begin the next with what waited behind it.
+pub(super) const WAITING_TAKEN_UP_WITHIN: chrono::TimeDelta = chrono::TimeDelta::seconds(10);
 
 /// Where a typed prompt stands, as its launch's transcript says so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +49,7 @@ pub(super) struct Transcript {
     state: Arc<ControllerRuntimeState>,
     launch: CrewLaunch,
     agent_session: String,
+    requested_at: DateTime<Utc>,
     /// Whether it tells all that became of a prompt, not only that it was taken up.
     whole: bool,
 }
@@ -55,8 +60,8 @@ struct Reading {
     file: Option<ReadFile>,
     /// Where each transcript already there is read from; any other, from its start.
     from: BTreeMap<String, u64>,
-    /// Whether a turn is under way, as far as it is read.
-    busy: bool,
+    /// The last line read that says whether a turn is under way: what it says, and when it was written.
+    turn: Option<(bool, Option<DateTime<Utc>>)>,
 }
 
 struct ReadFile {
@@ -96,7 +101,7 @@ impl Reading {
         let lines: Vec<u8> = file.unfinished.drain(..finished).collect();
         file.line += finished as u64;
         for line in lines.split(|byte| *byte == b'\n') {
-            self.busy = launch.log().turn_under_way(line).unwrap_or(self.busy);
+            self.turn = launch.log().turn_under_way(line).or(self.turn);
             if let Some(record) = launch.log().prompt(line) {
                 see(record);
             }
@@ -110,8 +115,15 @@ impl Transcript {
     fn of(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Option<Result<Self, Waiting>> {
         let adapter = &launch.agent()?.adapter;
         let logs = flotilla_protocol::agent_choice::session_logs(adapter).filter(|logs| logs.records_taken_up())?;
+        let requested_at = launch.requested_at;
         let (whole, agent_session) = (logs.records_prompts(), launch.agent_session.clone()?);
-        Some(CrewLaunch::as_latest(&launch.clone().into()).map(|launch| Self { state: Arc::clone(state), launch, agent_session, whole }))
+        Some(CrewLaunch::as_latest(&launch.clone().into()).map(|launch| Self {
+            state: Arc::clone(state),
+            launch,
+            agent_session,
+            requested_at,
+            whole,
+        }))
     }
 
     /// Which of `texts` the prompt of `record` holds, framed as they are now or as an earlier daemon
@@ -124,6 +136,12 @@ impl Transcript {
         let spellings: Vec<_> = texts.iter().map(|text| [lines(text), lines(&without_endings(text))]).collect();
         let held = held_in(record.text.as_deref()?, &spellings.iter().map(|spellings| &spellings[..]).collect::<Vec<_>>());
         (!held.is_empty()).then_some(held)
+    }
+
+    /// Whether `reading` says that a turn is under way. One begun before the launch was requested is an
+    /// earlier launch's of the same thread, whose end was never written.
+    fn busy(&self, reading: &Reading) -> bool {
+        reading.turn.is_some_and(|(under_way, at)| under_way && at.is_none_or(|at| at >= self.requested_at - CLOCKS_APART))
     }
 
     /// Adds to `taken` those of `messages`, each its text and when it was sent, that `record` says were
@@ -281,7 +299,7 @@ pub(super) async fn typings(
 pub(super) struct SoFar {
     /// These, by their indexes, were taken up.
     pub(super) taken: BTreeSet<usize>,
-    /// A turn is under way: any of the rest may wait behind it.
+    /// A turn is under way, or has just ended: any of the rest may wait behind it.
     pub(super) busy: bool,
 }
 
@@ -299,7 +317,9 @@ pub(super) async fn taken_up_so_far(
     }
     let mut reading = Reading::default();
     transcript.catch_up(&mut reading, &mut |record| transcript.credit(&record, messages, &mut so_far.taken)).await?;
-    so_far.busy = reading.busy;
+    let now = state.daemon.clock().now();
+    let just_ended = reading.turn.and_then(|(_, at)| at).is_some_and(|at| (now - at).abs() < WAITING_TAKEN_UP_WITHIN);
+    so_far.busy = transcript.busy(&reading) || just_ended;
     Ok(so_far)
 }
 
@@ -593,6 +613,20 @@ impl TypedPrompt {
         }
     }
 
+    /// The turn may have been typed since it was sent `at` a time before: reads what the transcript says
+    /// of it. Of equal turns that may have been, each take-up counts for the first.
+    pub(super) async fn sent_before(&self, at: DateTime<Utc>) {
+        let mut reading = self.reading.lock().await;
+        *reading = PromptReading::default();
+        reading.judged.prompt.taken_at = Some(Some(at));
+        for earlier in self.earlier.iter().filter_map(Weak::upgrade) {
+            reading.judged.earlier.push(earlier.reading.lock().await.judged.prompt.clone());
+        }
+        if let Err(error) = self.catch_up(&mut reading).await {
+            debug!(%error, "whether a message sent before was taken up could not be read");
+        }
+    }
+
     /// Follows the transcript of the thread the session now names, unless it is followed already.
     pub(super) fn follow(self: &Arc<Self>) {
         let Ok(transcript) = &self.transcript else { return };
@@ -657,7 +691,8 @@ impl TypedPrompt {
 
     /// Notes whether a turn is under way as `reading` has it, and wakes delivery where that changes.
     fn note_busy(&self, reading: &Reading) {
-        if self.busy.swap(reading.busy, Ordering::SeqCst) != reading.busy {
+        let busy = self.transcript.as_ref().is_ok_and(|transcript| transcript.busy(reading));
+        if self.busy.swap(busy, Ordering::SeqCst) != busy {
             (self.wake)();
         }
     }

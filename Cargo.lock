@@ -3343,6 +3343,7 @@ dependencies = [
 name = "flotilla-connector-codex"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "conversation-events",
  "flotilla-agent-connector",
  "flotilla-build-features",

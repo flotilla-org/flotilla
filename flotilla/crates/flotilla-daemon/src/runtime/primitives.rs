@@ -76,7 +76,9 @@ use super::{
     session_logs::{LogEnd, Shipments},
     state::ControllerRuntimeState,
     terminal::{submit, submit_and_confirm, EngineTurn, PendingTerminalDelivery, TerminalControllerRuntime},
-    typed_prompt::{taken_up, taken_up_so_far, typings, unconfirmable, unfollowed, unrecorded, Standing, TypedPrompt, Typings},
+    typed_prompt::{
+        taken_up, taken_up_so_far, typings, unconfirmable, unfollowed, unrecorded, Standing, TypedPrompt, Typings, WAITING_TAKEN_UP_WITHIN,
+    },
 };
 
 /// The wait before retrying a failed pass, or reopening a failed watch.
@@ -1303,7 +1305,9 @@ impl MessageDelivery {
                     // Codex starts its next turn with what waited a moment after it ends one.
                     match waits {
                         true => self.held.hold_open(turn.names()),
-                        false => self.held.hold(turn.names(), tokio::time::Instant::now() + WAITING_TAKEN_UP_WITHIN),
+                        false => {
+                            self.held.hold(turn.names(), tokio::time::Instant::now() + WAITING_TAKEN_UP_WITHIN.to_std().expect("positive"))
+                        }
                     }
                     turn.waiting = waits;
                 }
@@ -2265,10 +2269,14 @@ impl MessageDelivery {
     /// Holds each of `behind`, which session `name`'s agent may have waiting, as a turn of its own until
     /// its transcript shows it taken up, or the turn under way over without it.
     async fn hold_behind(&mut self, name: &str, behind: Vec<(MessageRef, String, chrono::DateTime<Utc>)>) -> Result<(), String> {
+        if behind.is_empty() {
+            return Ok(());
+        }
         for (message, text, sent) in behind {
             let Some(Holder { launch: HeldLaunch::Terminal { launch, .. }, consumer, .. }) = self.holders.get(name) else { break };
-            let Some(shown) = TypedPrompt::new(&self.state, launch, &text, std::iter::empty(), self.evidence_wake()) else { break };
-            shown.typed_before(Some(sent)).await;
+            let held = self.held_turns.iter().filter(|turn| turn.consumer.id == consumer.id).filter_map(|turn| turn.shown.as_ref());
+            let Some(shown) = TypedPrompt::new(&self.state, launch, &text, held, self.evidence_wake()) else { break };
+            shown.sent_before(sent).await;
             let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&consumer.id, None)?;
             let facts = self.state.daemon.crew_progress();
             let typed = facts.typed(&consumer.id, &[&text, &flotilla_messaging::without_endings(&text)]);
@@ -2286,7 +2294,8 @@ impl MessageDelivery {
                 taken: None,
             });
         }
-        self.watch_evidence();
+        // The next pass follows them, and looks again at whether the turn is over.
+        (self.evidence_wake())();
         Ok(())
     }
 
@@ -2449,7 +2458,7 @@ struct Offer {
 
 /// How far apart the clocks may be that say when a message was sent, a launch requested and a daemon
 /// started: each may be another host's, or the same one's before it was set.
-const CLOCKS_APART: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
+pub(super) const CLOCKS_APART: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
 
 /// Why a turn that an older server's agent may have waits.
 const OLDER_SERVER: &str = "its Fearnought server is an older one, which cannot say whether the agent was given them already: they are \
@@ -2524,9 +2533,6 @@ pub(super) struct Typed<'a> {
     /// Whether this daemon held it until its hold ran out: the pool's own time for it is later.
     pub(super) hold_over: bool,
 }
-
-/// How long after a turn ends its agent may yet begin the next with what waited behind it.
-const WAITING_TAKEN_UP_WITHIN: Duration = Duration::from_secs(10);
 
 /// When the hold of a turn held from now runs out.
 fn hold_from_now() -> tokio::time::Instant {

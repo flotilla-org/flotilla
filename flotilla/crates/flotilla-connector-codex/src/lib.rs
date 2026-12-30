@@ -5,6 +5,7 @@ mod conversation;
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{
     log_set, push_turn, Conversation, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole,
     MemoryTree, PromptFate, PromptRecord, Replacement, SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
@@ -173,13 +174,14 @@ impl SessionLog for Rollouts {
         Some(PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: Some(text), at })
     }
 
-    fn turn_under_way(&self, line: &[u8]) -> Option<bool> {
+    fn turn_under_way(&self, line: &[u8]) -> Option<(bool, Option<DateTime<Utc>>)> {
         let line: serde_json::Value = serde_json::from_slice(line).ok()?;
-        match line["payload"]["type"].as_str().filter(|_| line["type"] == "event_msg")? {
-            "task_started" => Some(true),
-            "task_complete" | "turn_aborted" => Some(false),
-            _ => None,
-        }
+        let under_way = match line["payload"]["type"].as_str().filter(|_| line["type"] == "event_msg")? {
+            "task_started" => true,
+            "task_complete" | "turn_aborted" => false,
+            _ => return None,
+        };
+        Some((under_way, line["timestamp"].as_str().and_then(|at| at.parse().ok())))
     }
 
     fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
