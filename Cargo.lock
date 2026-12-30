@@ -5354,6 +5354,7 @@ dependencies = [
  "flotilla-cli",
  "flotilla-client",
  "flotilla-daemon-api",
+ "flotilla-daemon-testkit",
  "flotilla-presentation",
  "flotilla-presentation-bake",
  "ratatui",

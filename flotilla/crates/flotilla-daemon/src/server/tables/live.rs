@@ -6,18 +6,22 @@
 //! difference is sent. A record a row joins is a write that concerns the row. Where the log, or what the
 //! store keeps of replaced records, does not reach back, the client gets `resync` and the rows again.
 //!
+//! A kind's log is followed by position as well: the entries written since are its new rows, and those
+//! of a record archived since are gone.
+//!
 //! A resource kind's table is followed by position too: each record its logs name is read, and sent as
 //! it is now or as gone, whether or not that differs from what the client holds.
 //!
 //! A table whose changes name no record is computed again at each change by its owner, and its watch
 //! holds each row's key and digest to say what differs ([`Held::Digests`]).
 use super::{
-    decided::{off_runtime, Changed, From, Since, State},
+    decided::{off_runtime, Changed, From, Logged as Entry, Since, State},
     encode::{Carrier, Sent, BATCH},
     read::{Found, Judged, Opening, Reading, Rows, Said, Told},
     row::{Cells, Contribution},
     Failure, Query, Resume, Summary, TableSource, Tally, Weigh, PROGRESS,
 };
+use flotilla_engine_store::store::LogSince;
 use flotilla_protocol::table::Message;
 use flotilla_resources::engine_records::{LogPosition, Since as Logged};
 use futures::{stream::BoxStream, StreamExt};
@@ -40,6 +44,8 @@ const STEP: usize = 256;
 enum Held {
     /// Its position in each home's log.
     Positions(BTreeMap<String, u64>),
+    /// A kind's log, by its position in each home's, and whether more is known to follow.
+    Log { at: BTreeMap<String, u64>, behind: bool },
     /// A resource kind's position in the logs, which name its changed records and not what they were:
     /// where the query asks for a summary, what each row in its scope adds to it, by its key.
     Named(LogPosition, Tree<Box<[u8]>, Contribution>),
@@ -161,8 +167,9 @@ pub(super) async fn woken_by(
     let opened = off_runtime(move || -> Result<(Opening, Option<Box<Live>>), Failure> {
         let mut digests = BTreeMap::new();
         let mut counted = Tree::default();
-        let positions = match &reading.rows {
-            Rows::Held(state) => Some(state.positions()),
+        let placed = match &reading.rows {
+            Rows::Held(state) => Some(Held::Positions(state.positions())),
+            Rows::Logged(read) => Some(Held::Log { at: read.positions.clone(), behind: false }),
             _ => None,
         };
         let mut digest = |row: &dyn Cells, judged: Judged| {
@@ -177,7 +184,7 @@ pub(super) async fn woken_by(
             }
             Ok(())
         };
-        let each: Option<Told<'_>> = match (query.watch && positions.is_none(), &log) {
+        let each: Option<Told<'_>> = match (query.watch && placed.is_none(), &log) {
             (true, None) => Some(&mut digest),
             (true, Some(_)) if query.summarised() => Some(&mut count),
             _ => None,
@@ -192,8 +199,8 @@ pub(super) async fn woken_by(
                 carrier: carrier.clone(),
                 incarnation: incarnation.clone(),
                 sequence,
-                held: match (positions, log) {
-                    (Some(positions), _) => Held::Positions(positions),
+                held: match (placed, log) {
+                    (Some(placed), _) => placed,
                     (None, Some(at)) => Held::Named(at, counted),
                     (None, None) => Held::Digests(digests),
                 },
@@ -258,7 +265,7 @@ impl Flow {
             if live.done {
                 return None;
             }
-            let moved = match live.catching.is_some() {
+            let moved = match live.catching.is_some() || matches!(live.held, Held::Log { behind: true, .. }) {
                 true => Ok(()),
                 false => match live.woken().await {
                     Some(woken) => woken,
@@ -358,7 +365,7 @@ impl Live {
     /// Reads what changed, or goes on with what a wake found, into the messages to send.
     async fn follow(self: Box<Self>) -> (Box<Self>, Result<(), Lost>) {
         let mut live = self;
-        if let Held::Positions(_) = live.held {
+        if let Held::Positions(_) | Held::Log { .. } = live.held {
             let stepped = tokio::task::spawn_blocking(move || {
                 let told = super::decided::within_routes(|| live.step());
                 (live, told)
@@ -376,6 +383,11 @@ impl Live {
 
     /// Tells some of what the store's log says changed. Blocking.
     fn step(&mut self) -> Result<(), Lost> {
+        if let Held::Log { at, .. } = &self.held {
+            let service = self.source.service().expect("a log of the store");
+            let read = service.with_reader(|store| store.log_since(self.source.name(), at, self.query.filter.as_ref()));
+            return self.logged(read.map_err(|error| error.to_string())?);
+        }
         let Held::Positions(at) = &mut self.held else { return Ok(()) };
         if self.catching.is_none() {
             let service = self.source.service().expect("a table of the store");
@@ -412,6 +424,27 @@ impl Live {
         }
         self.catching = Some(catching);
         Ok(())
+    }
+
+    /// Tells a page of what a kind's logs say was written.
+    fn logged(&mut self, since: LogSince) -> Result<(), Lost> {
+        let (rows, gone, at, behind) = match since {
+            LogSince::Expired(reason) => return Err(Lost::Again(reason)),
+            LogSince::Changed { rows, gone, positions, more } => (rows, gone, positions, more),
+        };
+        let (query, carrier, shape) = (&self.query, &self.carrier, &*self.query.shape);
+        let sequence = at.values().sum();
+        for row in &rows {
+            let row = Entry { row, shape };
+            self.pending.push_back(carrier.upsert(&carrier.key(shape, &row)?, &carrier.row(query, &row)?, sequence)?);
+        }
+        let gone = gone.iter().map(|row| carrier.key(shape, &Entry { row, shape })).collect::<Result<Vec<_>, _>>()?;
+        let same = sequence == self.sequence;
+        self.held = Held::Log { at, behind };
+        match same {
+            true => Ok(()),
+            false => self.finish(sequence, None, gone, !rows.is_empty()),
+        }
     }
 
     /// Tells what became of the rows of one record since the position.

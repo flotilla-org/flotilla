@@ -147,18 +147,16 @@ async fn document(tables: &impl Verbs, path: &str) -> Result<Value, CallError> {
 /// One page of rows, as the rows route streamed it.
 struct Page {
     rows: Vec<Row>,
-    more: bool,
     cursor: Option<String>,
 }
 
 impl Page {
     fn new(messages: Vec<Value>) -> Result<Self, CallError> {
-        let mut page = Self { rows: Vec::new(), more: false, cursor: None };
+        let mut page = Self { rows: Vec::new(), cursor: None };
         for message in messages {
             match serde_json::from_value(message).map_err(|error| CallError(format!("a table message does not read: {error}")))? {
-                Message::Rows { rows, partial, cursor, .. } => {
+                Message::Rows { rows, cursor, .. } => {
                     page.rows.extend(rows);
-                    page.more = partial;
                     page.cursor = cursor;
                 }
                 Message::Resync { reason } => {
@@ -201,9 +199,6 @@ impl Page {
             answer["more"] = json!(true);
             answer["next"] = json!("call again with this `cursor` and the same `where` and `sort`");
             answer["cursor"] = json!(cursor);
-        } else if self.more && table.ends_with(".log") {
-            answer["more"] = json!(true);
-            answer["next"] = json!("a log has no cursor: read on with a `where` past the last row, by its `home` and `sequence`");
         }
         answer
     }

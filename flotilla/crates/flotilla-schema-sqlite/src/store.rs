@@ -38,6 +38,7 @@ use crate::{
     },
     sql::KindSql,
     stream::{self, CommitListener, HeardListener, Watermark},
+    table_read::{self, LogOrder, LogSince, Positions, TableRead},
     SharedOptions, SqliteLog, StoreOptions,
 };
 
@@ -146,24 +147,37 @@ impl Store {
         self.core.carriers.write().unwrap_or_else(PoisonError::into_inner).receipts.insert(kind, needed);
     }
 
-    /// Read the log projection `name` (`<root>.log`) of every home this store holds, with `filter`
-    /// applied, up to `limit` entries in each home's order. The filter is checked against the
-    /// projection's readable description ([`flotilla_schema::Table::filterable`]). The sequence is
-    /// every home's summed. It reads the logs' entries of the kind from the first, a page at a time.
+    /// Reads up to `limit` rows of the log projection `name` (`<root>.log`) of every home this store
+    /// holds, in `order`, from the start or from an earlier read's [`TableRead::next`]. The filter is
+    /// checked against the projection's readable description ([`flotilla_schema::Table::filterable`]).
+    /// Entries past the page are read only to find a page's worth `filter` keeps.
     pub fn log_read(
         &self,
         name: &str,
+        order: LogOrder,
+        from: Option<&Positions>,
         filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
         limit: usize,
-    ) -> Result<crate::TableRead, StoreError> {
+    ) -> Result<TableRead, StoreError> {
         let state = self.core.published();
-        crate::table_read::read_log(&View::of(&self.core, &state), &self.core.kinds, name, filter, limit)
+        table_read::read_log(&View::of(&self.core, &state), &self.core.kinds, name, order, from, filter, limit)
+    }
+
+    /// What was written to the log projection `name` after the positions `at`, a page at a time.
+    pub fn log_since(
+        &self,
+        name: &str,
+        at: &Positions,
+        filter: Option<&rigging_condition::Checked<rigging_condition::Condition>>,
+    ) -> Result<LogSince, StoreError> {
+        let state = self.core.published();
+        table_read::log_since(&View::of(&self.core, &state), &self.core.kinds, name, at, filter)
     }
 
     /// Counts of observed state transitions, scoped to one registered kind and home.
     pub fn observed_edges(&self, kind: &str, home: Option<&str>, name: Option<&str>) -> Result<Vec<(String, String, u64)>, StoreError> {
         let state = self.core.published();
-        crate::table_read::observed(&View::of(&self.core, &state), &self.core.kinds, kind, home, name)
+        table_read::observed(&View::of(&self.core, &state), &self.core.kinds, kind, home, name)
     }
 
     /// How each log this store holds was started: from which snapshot, and through where.
@@ -372,7 +386,7 @@ impl<'a> View<'a> {
         self.state.through(home)
     }
 
-    fn resume_floor(&self, home: &str) -> Result<u64, StoreError> {
+    pub(crate) fn resume_floor(&self, home: &str) -> Result<u64, StoreError> {
         Ok(self.log()?.info(home)?.map_or(0, |info| info.floor.saturating_sub(1)))
     }
 

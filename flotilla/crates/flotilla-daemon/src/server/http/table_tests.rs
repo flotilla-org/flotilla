@@ -12,6 +12,7 @@ use axum::{
 use binnacle_described::{decode_json_line, DescribedSource, Endpoint, Listing, Opening, Relation, Scope, Wire};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_engine_messages_testkit::agent_session_request;
+use flotilla_engine_store::store::LogOrder;
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
@@ -486,7 +487,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .unwrap();
     service
         .with_store(|store| {
-            let bounded = store.log_read("table_sample.log", None, 1)?;
+            let bounded = store.log_read("table_sample.log", LogOrder::Oldest, None, None, 1)?;
             assert_eq!(bounded.rows.len(), 1, "SQL must apply the log limit before materializing rows");
             let fields = bounded.descriptor.filterable();
             let check =
@@ -495,9 +496,9 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
                 assert!(check(text).is_err(), "{text}");
             }
             let null_edge = check("!has(edge)").unwrap();
-            assert_eq!(store.log_read("table_sample.log", Some(&null_edge), 1)?.rows.len(), 1);
-            assert!(store.log_read("table_sample.log", None, 0).is_err());
-            assert!(store.log_read("table_sample.log", None, 10_002).is_err());
+            assert_eq!(store.log_read("table_sample.log", LogOrder::Oldest, None, Some(&null_edge), 1)?.rows.len(), 1);
+            assert!(store.log_read("table_sample.log", LogOrder::Oldest, None, None, 0).is_err());
+            assert!(store.log_read("table_sample.log", LogOrder::Oldest, None, None, 10_001).is_err());
             Ok(())
         })
         .unwrap();
@@ -540,8 +541,13 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         let child = messages(&router, "/tables/table_sample_tags/rows", cbor).await;
         assert!(child.iter().any(|message| matches!(message,Message::Rows{rows,..} if rows.len()==2&&rows[0]["value"]=="tag")));
         let log = messages(&router, "/tables/table_sample.log/rows?limit=1", cbor).await;
-        assert!(log.iter().any(|message| matches!(message, Message::Rows { rows, partial: true, cursor: None, .. } if rows.len() == 1)));
+        assert!(log.iter().any(|message| matches!(message, Message::Rows { rows, partial: true, cursor: Some(_), .. } if rows.len() == 1)));
         assert!(log.iter().any(|message| matches!(message,Message::Rows{rows,..} if rows[0]["cause"]=="Create")));
+        // Counting a log would read all of it: a client that asks for counts is sent the page without.
+        let counted = messages(&router, "/tables/table_sample.log/rows?limit=1&count=exact&values=cause", cbor).await;
+        assert_eq!(counted, log);
+        let lost = messages(&router, "/tables/table_sample.log/rows?limit=1&cursor=anything", cbor).await;
+        assert!(matches!(&lost[0], Message::Resync { .. }) && lost[1..] == log[..], "{lost:?}");
     }
     for cbor in [false, true] {
         let labels = condition(r#"metadata.labels["group"] == "match""#);
@@ -555,10 +561,6 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .chain(
             [
                 ("/tables/table_sample/rows?sort=bytes", "unsupported_sort"),
-                ("/tables/table_sample.log/rows?watch", "unsupported_watch"),
-                ("/tables/table_sample.log/rows?count=exact", "unsupported_log_paging"),
-                ("/tables/table_sample.log/rows?values=cause", "unsupported_log_paging"),
-                ("/tables/table_sample.log/rows?cursor=anything", "unsupported_log_paging"),
                 ("/tables/table_sample.log/rows?offset=1", "unsupported_log_paging"),
                 ("/tables/table_sample.log/rows?sort=-sequence", "unsupported_log_paging"),
             ]
