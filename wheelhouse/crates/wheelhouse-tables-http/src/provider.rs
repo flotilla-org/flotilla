@@ -56,7 +56,8 @@ impl ServedProvider {
     }
 
     /// The table a `flotilla:` link names, read here: `None` for any other
-    /// link, and until flotillad has said who is reading.
+    /// link, and until flotillad has said who is reading
+    /// and what it lists.
     pub fn link(&self, link: &str) -> Option<ServedLink> {
         self.provider.link(link).map(|link| ServedLink { endpoint: self.endpoint.clone(), link })
     }

@@ -486,6 +486,7 @@ uishell_dispatch_file_command(String8 name)
 internal void uishell_rt_toggle_source(RD_ViewAddress view);
 internal void uishell_rt_open_thread(RD_ViewAddress view, String8 thread);
 internal void uishell_follow_beside(RD_ViewAddress view);
+internal void uishell_table_open_workspace(CFG_Node *window, String8 link);
 internal void uishell_inbox_open(CFG_Node *window, String8 address, String8 name, String8 item);
 
 internal B32
@@ -543,10 +544,14 @@ uishell_dispatch_viewer_command(String8 name)
   }
   else if(str8_match(name, str8_lit("open_table"), 0))
   {
-    UIShell_RegsScope(.string = str8_lit("table"), .expr = uishell_regs()->expr)
+    UIShell_RegsScope(.string = str8_lit("table"), .expr = uishell_regs()->string)
     {
       uishell_push_cmd_current(str8_lit("build_tab"));
     }
+  }
+  else if(str8_match(name, str8_lit("open_table_workspace"), 0))
+  {
+    uishell_table_open_workspace(cfg_node_from_id(uishell_regs()->window), uishell_regs()->string);
   }
   else if(str8_match(name, str8_lit("open_inbox"), 0))
   {

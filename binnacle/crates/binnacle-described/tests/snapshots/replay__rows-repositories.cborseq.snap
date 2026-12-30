@@ -3,7 +3,7 @@ source: crates/binnacle-described/tests/replay.rs
 expression: picture(&mut scenario)
 ---
 rows 15 (of Some(15)), columns 11, synced true, partial false, count None, mismatches 0
-Name | Namespace | metadata.resourceVersion | Created | Deleted | metadata.labels | metadata.annotations | Phase | Conditions | Spec | Status
+Name | Namespace | Metadata resource versio | Created | Deleted | Metadata labels | Metadata annotations | Phase | Conditions | Spec | Status
 18bgq9qrinlfemovt24qr753 | flotilla | 27160 | 2026-07-28 19:04 | ∅ | {"flotilla.work/managed- | {"flotilla.work/last-app | ∅ | ∅ | {"forge":{"repository":" | {"default_branch":"main"
 308ku1mv2qf78844kmd82he9 | flotilla | 27276 | 2026-09-16 21:44 | ∅ | {} | {} | ∅ | ∅ | {"forge":{"repository":" | {"checkouts_by_host":{"d
 7fnn840ge3ls64p4pud0jkpa | flotilla | 27278 | 2026-10-02 17:12 | ∅ | {} | {} | ∅ | ∅ | {"forge":{"repository":" | {"checkouts_by_host":{"d

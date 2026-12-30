@@ -25,6 +25,8 @@ pub enum RowKind {
     File,
     /// Something to say about the rows after it.
     Notice,
+    /// A table a server lists.
+    Table,
 }
 
 /// How a row's value is shown and changed.
@@ -184,6 +186,21 @@ impl List {
         if matches(&self.query, item.label) {
             self.push(kind, item);
         }
+    }
+
+    /// Lists a table if the query matches its label or what it holds, those
+    /// of its owner's that match by label first.
+    pub fn table(&mut self, item: Item) {
+        let labelled = matches(&self.query, item.label);
+        if !labelled && !matches(&self.query, item.about) {
+            return;
+        }
+        self.push(RowKind::Table, item);
+        let before = &self.rows[..self.rows.len() - 1];
+        let passed =
+            |row: &&Row| labelled && row.kind == RowKind::Table && row.owner == item.owner && !matches(&self.query, self.text(&row.label));
+        let at = before.len() - before.iter().rev().take_while(passed).count();
+        self.rows[at..].rotate_right(1);
     }
 
     /// Lists a file or folder if `needle`, the part of the query that isn't

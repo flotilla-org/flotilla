@@ -46,7 +46,7 @@ use std::{
     fmt,
 };
 
-use flotilla_schema::{Address, Cause, Cbor, CodeEnum, Event, EventError, Frozen, KindCode, KindSpec, Stored, Text, Timestamp};
+use flotilla_schema::{Address, Cause, Cbor, CodeEnum, Described, Event, EventError, Frozen, KindCode, KindSpec, Stored, Text, Timestamp};
 use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
@@ -658,6 +658,10 @@ pub struct Message;
 
 impl Machine for Message {
     const NAME: &'static str = "Message";
+    const DESCRIBED: &'static [Described] = &[Described::Titled {
+        title: "Messages",
+        holds: "Every message sent to a crew member, a session or a person, and what became of it.",
+    }];
     type Request = MessageSpec;
     type Spec = MessageSpec;
     type State = MessageState;

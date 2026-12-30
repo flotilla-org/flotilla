@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use flotilla_resources::{ProjectSpec, ProjectStatus};
-use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, Frozen, Kind, KindRegistry, RegistryError, Stored, Text, Timestamp};
 
 /// One repository of a project, by its key: the host of its charter store, if it has one.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -43,6 +43,17 @@ pub struct ProjectDefinition {
     /// the repository's root; none for the root's own, and for a Project no declaration declares.
     /// A record written before #4792 holds none: every declaration was the root's.
     pub declaration_directory: Option<Text>,
+}
+
+impl ProjectDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Project records",
+            holds: "What is recorded of each project: its definition, its parent and where it was declared.",
+        },
+        Described::Link { table: "project", fields: &[("parent", "resource.name")] },
+    ];
 }
 
 impl ProjectDefinition {
@@ -93,6 +104,17 @@ pub struct ProjectOpsRecord {
     pub entries: Option<EntriesReadiness>,
 }
 
+impl ProjectOpsRecord {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Project setup",
+            holds: "Whether each project was set up from its declaration, and what went wrong if not.",
+        },
+        Described::Link { table: "project", fields: &[("resource.name", "resource.name")] },
+    ];
+}
+
 /// The operational entries' readiness project operations last observed.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct EntriesReadiness {
@@ -124,7 +146,14 @@ impl ProjectOpsRecord {
 /// Registers Project `pj` and ProjectOps `po` into `registry`. Both are plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ProjectDefinition>()?;
+    registry.describe_kind::<ProjectDefinition>(ProjectDefinition::DESCRIBED);
+    registry.describe(
+        ProjectDefinition::CODE,
+        "project_repositories",
+        &[Described::Link { table: "repository", fields: &[("key", "resource.name")] }],
+    );
     registry.register::<ProjectOpsRecord>()?;
+    registry.describe_kind::<ProjectOpsRecord>(ProjectOpsRecord::DESCRIBED);
     Ok(())
 }
 

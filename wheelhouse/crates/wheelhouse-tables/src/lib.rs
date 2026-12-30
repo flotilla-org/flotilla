@@ -13,6 +13,7 @@ mod described;
 mod feed;
 pub mod inbox;
 mod items;
+mod linked;
 mod list;
 mod menu;
 mod opens;
@@ -27,8 +28,9 @@ mod subjects;
 mod summary;
 
 pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
-pub use described::{first_layout, row_at, Link};
+pub use described::{row_at, Link};
 pub use feed::{Fed, Feed};
+pub use linked::Offer;
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
 pub use port::{refusal, Ask, Came, Reads, Refused, Slot};

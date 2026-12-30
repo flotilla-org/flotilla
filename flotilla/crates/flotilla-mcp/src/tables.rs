@@ -119,7 +119,7 @@ pub async fn read(tables: &impl Verbs, arguments: &Map<String, Value>) -> Result
     let request = Request::new(arguments)?;
     let Some(table) = &request.table else {
         if arguments.is_empty() {
-            return document(tables, "/tables").await;
+            return document(tables, "/tables").await.map(named);
         }
         return Err(CallError("`table` is required with any other argument: the table to read".into()));
     };
@@ -142,6 +142,15 @@ pub async fn read(tables: &impl Verbs, arguments: &Map<String, Value>) -> Result
 
 async fn document(tables: &impl Verbs, path: &str) -> Result<Value, CallError> {
     tables.read(path).await.map_err(CallError)?.pop().ok_or_else(|| CallError(format!("the daemon answered {path} with nothing")))
+}
+
+/// The listing `listed` with what each table is called and holds, and no more: with their links it
+/// is longer than an answer may be, and a table's description gives those.
+fn named(mut listed: Value) -> Value {
+    for table in listed["tables"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        table.retain(|field, _| matches!(field.as_str(), "name" | "title" | "description"));
+    }
+    listed
 }
 
 /// One page of rows, as the rows route streamed it.
@@ -201,5 +210,24 @@ impl Page {
             answer["cursor"] = json!(cursor);
         }
         answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::named;
+
+    // Behaviour (#577): the listing an agent reads says what each table is called and holds, and
+    // leaves out the links, which would take it past [`super::ANSWER_LIMIT`].
+    #[test]
+    fn a_listing_names_each_table_without_its_links() {
+        let table = json!({"name": "host", "title": "Hosts", "description": "The machines.", "kind": "Host", "link": "/tables/host", "foreignKeys": []});
+        let kinds = json!([{"kind": "Host", "root": "host", "tables": ["host"]}]);
+        assert_eq!(
+            named(json!({"kinds": kinds, "tables": [table]})),
+            json!({"kinds": kinds, "tables": [{"name": "host", "title": "Hosts", "description": "The machines."}]})
+        );
     }
 }

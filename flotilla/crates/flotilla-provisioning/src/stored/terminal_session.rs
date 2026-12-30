@@ -39,6 +39,8 @@ impl LifecycleKind for TerminalSessionKind {
         TerminalSessionRequest { launch, agent_session, ..request }
     }
     const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Terminal sessions", holds: "Each terminal an agent or a tool runs in, and how to open it." },
+        Described::Link { table: "vessel", fields: &[("vessel", "resource.name")] },
         Described::FacetOf("agent_session"),
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "source_adapter", role: "badge" },

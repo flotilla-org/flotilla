@@ -974,6 +974,11 @@ pub(crate) fn description() -> TableSet {
     table.name = INBOX.to_owned();
     table.declare_subject(Some(AddressKind::Message.token()), "address");
     table.described.extend([
+        Described::Titled {
+            title: "Inbox",
+            holds: "The messages to and from people and crews: what waits for an answer, and what is done.",
+        },
+        Described::Link { table: "inbox", fields: &[("in_reply_to", "address")] },
         Described::Role { column: "title", role: "caption" },
         Described::Role { column: "place", role: "place" },
         Described::Role { column: "body", role: "body" },

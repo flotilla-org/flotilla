@@ -46,7 +46,7 @@ fn router(reads: ResourceReads, store: &EngineStore) -> Router {
         .into_router()
 }
 /// The router over `daemon`, as its listeners serve it.
-fn served(daemon: &Arc<InProcessDaemon>) -> Router {
+pub(super) fn served(daemon: &Arc<InProcessDaemon>) -> Router {
     HttpRouter::for_daemon(Arc::clone(daemon), Arc::new(LoginStore::new(paused_clock())), ListenerOrigin::default()).into_router()
 }
 /// The router over `reads` and a daemon composed over `service`, whose memory holds its convoy

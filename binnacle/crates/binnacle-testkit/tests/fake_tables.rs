@@ -151,7 +151,10 @@ fn a_description_and_the_listing_are_shaped_as_recorded() {
     let listing: Json = serde_json::from_slice(&listing.body).unwrap();
     assert_eq!(
         listing,
-        json!({"kinds": [{"kind": "Host", "root": "hosts", "tables": ["hosts"]}]})
+        json!({
+            "kinds": [{"kind": "Host", "root": "hosts", "tables": ["hosts"]}],
+            "tables": [{"name": "hosts", "foreignKeys": []}],
+        })
     );
 }
 

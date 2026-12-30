@@ -130,6 +130,13 @@ pub struct Table {
 /// reference's relation to the row it names, or a way the row opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Described {
+    /// What the table is called, and in a line what it holds: for a person choosing one. A table
+    /// that says neither is called by a heading made from its name ([`Table::title`]).
+    Titled { title: &'static str, holds: &'static str },
+    /// The row names a row of `table` that is not its parent. Each of `fields` is a column here and
+    /// the one there that holds its value; a row lacking one names none. A reference column needs no
+    /// mark: it says whose record it names itself.
+    Link { table: &'static str, fields: &'static [(&'static str, &'static str)] },
     /// The column takes `role`, such as a card's `caption` or `badge`.
     Role { column: &'static str, role: &'static str },
     /// The reference column names the row's parent: the `table` row whose `key` holds the
@@ -358,6 +365,26 @@ impl Table {
     pub fn parent_key(&self) -> &[ColumnDef] {
         &self.key[..self.key.len() - self.own_key]
     }
+
+    /// What its [`Described::Titled`] mark says it is called and holds.
+    pub fn titled(&self) -> Option<(&'static str, &'static str)> {
+        self.described.iter().find_map(|mark| match *mark {
+            Described::Titled { title, holds } => Some((title, holds)),
+            _ => None,
+        })
+    }
+
+    /// What it is called, as declared or by its name's words.
+    pub fn title(&self) -> String {
+        self.titled().map_or_else(|| heading(&self.name), |(title, _)| title.to_owned())
+    }
+}
+
+/// The words of `name`, the first capitalised: `host_observation` is called `Host observation`.
+pub(crate) fn heading(name: &str) -> String {
+    let words = name.split(['_', '.']).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// The property marking a required column that reads as absent where a row lacks it.

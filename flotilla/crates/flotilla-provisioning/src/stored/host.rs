@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::SAME_RECORD;
 use flotilla_protocol::provider::{CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderReadiness};
 use flotilla_resources::{
     ConditionValue, FulfilmentFacts, HostCondition, HostConnection, HostSpec, ImageBuildCapacity, ImageBuildReservation,
 };
-use flotilla_schema::{KindCode, KindRegistry, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, Kind, KindCode, KindRegistry, RegistryError, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
@@ -52,6 +53,14 @@ pub struct HostRecord {
     /// Units its leases may hold together, by capability.
     #[store(child)]
     pub units: BTreeMap<Text, u32>,
+}
+
+impl HostRecord {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Hosts", holds: "The machines that can run work, how each is reached and how much it may run." },
+        Described::Link { table: "host", fields: &[("connection_owning_daemon", "resource.name")] },
+    ];
 }
 
 impl HostRecord {
@@ -351,10 +360,28 @@ pub struct HostObservation {
     pub facts: BTreeMap<Text, Facts>,
 }
 
+impl HostObservation {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Host status",
+            holds: "What was last seen of each host: its health, its tools and the credentials it holds.",
+        },
+        Described::Link { table: "host", fields: SAME_RECORD },
+    ];
+}
+
 /// Registers Host (`ho`) and HostObservation (`ob`) into `registry`: plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<HostRecord>()?;
+    registry.describe_kind::<HostRecord>(HostRecord::DESCRIBED);
     registry.register::<HostObservation>()?;
+    registry.describe_kind::<HostObservation>(HostObservation::DESCRIBED);
+    registry.describe(
+        HostObservation::CODE,
+        "host_observation_held_credentials",
+        &[Described::Link { table: "credential_spec", fields: &[("value", "resource.name")] }],
+    );
     // Shim `retire-host-observation-tender-instance`: an older store still holds the retired
     // column; opening rebuilds the table without it. Retires when no store holds it.
     registry.retire_columns(KindCode::new("ob"), "host_observation", &["tender_instance"]);

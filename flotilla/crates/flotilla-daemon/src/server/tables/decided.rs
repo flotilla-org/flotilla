@@ -76,6 +76,9 @@ fn unreadable_description() -> TableSet {
     layout.column("created_at", ColumnType::Timestamp, false);
     let mut set = layout.finish();
     set.kind = "Unreadable".into();
+    set.tables[0]
+        .described
+        .push(Described::Titled { title: "Unreadable records", holds: "The stored records this version cannot read, and why." });
     set
 }
 

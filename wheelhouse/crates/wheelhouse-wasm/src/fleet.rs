@@ -14,9 +14,7 @@ use tsify::Tsify;
 use wheelhouse_core::sidebar::Workspace;
 use wheelhouse_core::state::KEY_DISPLAY_LABEL;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, Sidebar, WorkspaceId};
-use wheelhouse_tables::{
-    first_layout, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket,
-};
+use wheelhouse_tables::{inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket};
 
 use crate::conversation::{Conversation, ConversationView, Follow, Unread};
 use crate::hub::{Hub, Reader};
@@ -384,7 +382,7 @@ impl Fleet {
         self.hub.send(ROWS, feed, now);
         rows.behind = feed.behind() || feed.unread().is_some();
         rows.says = feed.status(source).or_else(|| Some(format!("Part of the table couldn't be read: {}", feed.unread()?)));
-        (stands && !std::mem::replace(&mut rows.laid_out, stands)).then(|| first_layout(source))
+        (stands && !std::mem::replace(&mut rows.laid_out, stands)).then(|| source.default_layout())
     }
 
     /// Runs the fleet's `verb` on the subject the sidebar's `request` is for.

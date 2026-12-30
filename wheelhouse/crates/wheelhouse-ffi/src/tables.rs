@@ -211,7 +211,7 @@ pub extern "C" fn wheelhouse_table_name(index: usize) -> Text {
 }
 
 /// Writes what a tab over the table name names says (a described table's
-/// table name, not its link; a canned table's own name) to out, at most cap
+/// name as words, not its link; a canned table's own name) to out, at most cap
 /// bytes and cut at a character boundary, and returns how many it wrote:
 /// zero for text that isn't UTF-8, or a NULL out.
 #[no_mangle]

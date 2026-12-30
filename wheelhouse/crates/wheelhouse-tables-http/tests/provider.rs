@@ -16,6 +16,7 @@ use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Running, Step};
 use serde_json::Value as Json;
 use support::*;
 use wheelhouse_core::Sidebar;
+use wheelhouse_tables::Offer;
 use wheelhouse_tables_http::ServedProvider;
 
 /// The project, its convoy and the convoy's running session.
@@ -146,4 +147,40 @@ fn a_listing_not_served_leaves_the_provider_unconnected() {
     assert_eq!(edge.listings(), 1, "it was asked for");
     assert!(edge.provider.poll().is_empty());
     assert!(!edge.provider.connected());
+}
+
+/// The tables to choose from are the listing's own, by title: those linked
+/// to one that is open come first, and say so, whatever they are called.
+#[test]
+fn the_tables_offered_are_those_listed_the_linked_first() {
+    let schema = |json: Json| Schema::from_json(&json).unwrap();
+    let field = |name: &str| serde_json::json!([{"name": name, "type": "string"}]);
+    let berths = serde_json::json!({
+        "fields": field("quay"),
+        "primaryKey": ["quay"],
+        "foreignKeys": [{"fields": ["quay"], "reference": {"resource": "quays", "fields": ["code"]}}],
+    });
+    let mut edge = Edge::serve("offers", |fake| {
+        fake.table(FakeTable::new("berths", schema(berths)))
+            .table(FakeTable::new("quays", schema(serde_json::json!({"fields": field("code")}))).saying("All quays", "Where ships tie up."))
+    });
+    assert!(edge.provider.link("flotilla:/tables/quays").is_none(), "nothing is known yet");
+    edge.until("the listing", |e| e.provider.listing().is_some());
+    let said = |offers: Vec<Offer>| offers.into_iter().map(|o| (o.title, o.about)).collect::<Vec<_>>();
+    let offers = edge.provider.offers("", &[]);
+    assert_eq!(offers[0].link, "flotilla:/tables/agent_session?namespace=flotilla");
+    let titles = ["Agent session", "All quays", "Berths", "Convoys", "Projects", "Terminal session"];
+    assert_eq!(said(offers).into_iter().map(|(title, _)| title).collect::<Vec<_>>(), titles);
+    let open = ["flotilla:/tables/quays?namespace=flotilla", "records"];
+    let beside = said(edge.provider.offers("", &open));
+    assert_eq!(beside[0], ("Berths".into(), "Linked to All quays".into()));
+    assert_eq!(beside[2], ("All quays".into(), "Where ships tie up.".into()));
+    // The same table of another subscription is another table.
+    assert_eq!(said(edge.provider.offers("0198", &open))[0].0, "Agent session");
+    assert_eq!(edge.provider.offers("0198", &[])[0].link, "flotilla:0198/tables/agent_session?namespace=flotilla");
+    assert_eq!(edge.provider.title(open[0]), Some("All quays"));
+    let listings = edge.provider.listings();
+    edge.provider.retry();
+    edge.until("the listing again", |e| e.listings() >= 2 && e.provider.connected());
+    assert_eq!(edge.provider.listings(), listings, "it lists the same");
 }

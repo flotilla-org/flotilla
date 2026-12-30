@@ -4,7 +4,7 @@ expression: "frames[0]"
 ---
 
 
-Phase     Name      │   Started│      CPUs│      Load│note      │Host      │Spec      │
+Phase     Name      │   Started│      CPUs│      Load│Note      │Host      │Spec      │
 ▾ (null)  ∅          ∅          ∅          ∅          ∅          ∅          ∅                      █
     2     bravo      ∅                   2      1.25% ∅          feta       {}                     █
     3     juliet     ∅          ∅          ∅          ∅          ∅          {}                     █
