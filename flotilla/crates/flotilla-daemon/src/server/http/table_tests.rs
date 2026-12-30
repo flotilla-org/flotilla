@@ -307,7 +307,7 @@ async fn in_memory_filters_page_fully_and_read_null_cells_as_absent() {
     assert_eq!(names(&missing).len(), 5);
 }
 
-// Table reads inherit the exact user-caller gate of the resource routes.
+// Table reads inherit the user-caller gate of the resource routes, for all but a resolved crew.
 #[tokio::test(start_paused = true)]
 async fn tables_do_not_bypass_resource_caller_access() {
     let (reads, store) = engine_reads();
@@ -316,11 +316,15 @@ async fn tables_do_not_bypass_resource_caller_access() {
     for path in ["/tables", "/tables/projects", "/tables/projects/rows?namespace=test", "/apis/flotilla.work/v1/namespaces/test/projects"] {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
         assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
-        request
-            .extensions_mut()
-            .insert(CallerAuth::Environment { environment: flotilla_protocol::EnvironmentId::new("env-work"), peer: None });
-        assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+        let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: "test".into(), session_name: "crew".into() };
+        for caller in [
+            CallerAuth::Environment { environment: flotilla_protocol::EnvironmentId::new("env-work"), peer: None },
+            CallerAuth::Hook { terminal, generation: "1".into() },
+        ] {
+            let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(caller);
+            assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
     }
 }
 

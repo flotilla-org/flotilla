@@ -214,8 +214,9 @@ An answer holds at most 48 KiB of rows, so wide rows make a page shorter than it
 `more` is false on the last page. A row longer than an answer is an error naming its widest columns; leave
 them out of `columns`.
 
-The routes accept the user, and refuse a crew in a vessel (#4345): its call is `isError` with the
-daemon's refusal.
+The routes accept the user, and a crew, which reads every table and every row the user does,
+another project's included (#4345). A caller in a vessel that no one crew there answers for is
+refused, as `isError` with the daemon's refusal.
 
 ## Context
 

@@ -13,7 +13,7 @@ use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_verbs::SubjectTable;
 use rigging_alloc::held::HeapBytes;
 use serde_json::Value;
-use std::{cmp::Ordering, collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, collections::VecDeque, sync::Arc};
 
 /// A table's rows as of one moment, wherever they are.
 pub(super) enum Rows {
@@ -44,14 +44,14 @@ impl Document<'_> {
 }
 
 impl Cells for Document<'_> {
-    fn field(&self, at: usize) -> Result<Field<'_>, String> {
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
         let name = self.shape.name(at);
         if let Some(subject) = self.subject.filter(|subject| name == super::ADDRESS || subject.parent == Some(name)) {
             let address = (subject.address)(&|path: &str| self.at(path)?.as_str().map(str::to_owned));
             let address = if name == super::ADDRESS { address } else { address.and_then(|address| address.parent()) };
             return Ok(address.map_or(Field::Null, |address| Field::Text(address.as_str().to_owned().into())));
         }
-        Ok(self.at(name).map_or(Field::Null, Field::Json))
+        Ok(self.at(name).map_or(Field::Null, |value| Field::Json(Cow::Borrowed(value))))
     }
 }
 
@@ -112,7 +112,7 @@ impl Reading {
 
 /// `row` as one map of its columns: for a verb, which acts on one row.
 pub(super) fn whole(shape: &Shape, row: &dyn Cells) -> Result<Row, String> {
-    (0..shape.len()).map(|at| Ok((shape.name(at).to_owned(), row.field(at)?.value()?))).collect()
+    (0..shape.len()).map(|at| Ok((shape.name(at).to_owned(), row.held(at)?.value()?))).collect()
 }
 
 /// What a query makes of one row.
