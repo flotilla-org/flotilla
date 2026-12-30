@@ -10,9 +10,24 @@ use std::{
 
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_resources::{ConditionValue, HostCondition};
-use flotilla_terminal::generation::{BuildAssessment, GenerationTurnover, IncomingBuild, RollReport, SettledTarget, TurnoverEnvironment};
+use flotilla_terminal::generation::{
+    BuildAssessment, GenerationTurnover, IncomingBuild, RollReport, SettledTarget, Turnover, TurnoverEnvironment,
+};
+use futures::StreamExt;
 
 use crate::environment_manager::{EnvironmentManager, ManagedEnvironmentKind};
+
+/// How many environments are turned over at once: each is sent the incoming build from memory.
+const TURNOVERS_AT_ONCE: usize = 8;
+
+/// What became of one environment's turnover.
+enum Outcome {
+    Turned(Turnover),
+    /// Its vessel was released, so nothing is left to hand over.
+    Released,
+    /// It was removed without a release: its backing vanished.
+    Lost,
+}
 
 /// A terminal pool by the name its sessions record, with its turnover if it offers one.
 #[derive(Clone)]
@@ -35,6 +50,8 @@ pub struct RecordedSessions {
     pub running: Vec<RecordedSession>,
     /// Diagnostics for sessions whose local environment is not registered, by pool.
     pub unavailable: Vec<(String, String)>,
+    /// Vessels released already, their environments no longer registered, by pool.
+    pub released: Vec<(String, String)>,
     /// Inventory failures that apply to every pool.
     pub errors: Vec<String>,
 }
@@ -48,11 +65,18 @@ pub struct AdvanceRequest<'a> {
     pub tools_root: &'a Path,
     pub sessions: &'a RecordedSessions,
     pub previous: Option<&'a RollReport>,
+    /// Whether the records say an environment is released, though it may still be registered while
+    /// its backing is taken down.
+    pub released: &'a (dyn Fn(&EnvironmentId) -> bool + Send + Sync),
 }
 
 pub struct GenerationTurnovers<'a> {
     environments: &'a EnvironmentManager,
     pools: &'a [PoolTurnover],
+}
+
+fn released_line(vessel: &str) -> String {
+    format!("{vessel}: vessel gone, released during the turnover")
 }
 
 impl<'a> GenerationTurnovers<'a> {
@@ -84,14 +108,14 @@ impl<'a> GenerationTurnovers<'a> {
                 endpoints.entry(session.environment.clone()).or_default().push(endpoint.clone());
             }
         }
-        let mut errors: Vec<_> =
+        let errors: Vec<_> =
             sessions.unavailable.iter().filter(|(unavailable, _)| unavailable == pool).map(|(_, message)| message.clone()).collect();
         let mut environments = Vec::new();
         for (id, state) in self.environments.managed_environments() {
             let local = self.local(&state);
-            let (bag, contained) = match state {
-                ManagedEnvironmentKind::Direct(state) => (state.env_bag, false),
-                ManagedEnvironmentKind::Provisioned(state) => (state.env_bag, true),
+            let (bag, runner, contained) = match state {
+                ManagedEnvironmentKind::Direct(state) => (state.env_bag, state.runner, false),
+                ManagedEnvironmentKind::Provisioned(state) => (state.env_bag, state.handle.runner(), true),
             };
             if !local
                 || (!facility.declared(&bag)
@@ -100,10 +124,6 @@ impl<'a> GenerationTurnovers<'a> {
             {
                 continue;
             }
-            let Some(runner) = self.environments.environment_runner(&id) else {
-                errors.push(format!("{pool} runner unavailable for {id}"));
-                continue;
-            };
             environments.push(
                 TurnoverEnvironment::builder()
                     .id(id.to_string())
@@ -137,6 +157,31 @@ impl<'a> GenerationTurnovers<'a> {
             .collect()
     }
 
+    /// Turns one environment over, until it is removed whatever its commands wait for.
+    async fn turn_over(
+        &self,
+        facility: &dyn GenerationTurnover,
+        environment: &TurnoverEnvironment,
+        incoming: &IncomingBuild,
+        released: &(dyn Fn(&EnvironmentId) -> bool + Send + Sync),
+    ) -> Outcome {
+        let id = EnvironmentId::new(&environment.id);
+        if released(&id) {
+            return Outcome::Released;
+        }
+        let turnover = tokio::select! {
+            biased;
+            () = self.environments.removed(&id) => return if released(&id) { Outcome::Released } else { Outcome::Lost },
+            turnover = facility.advance(std::slice::from_ref(environment), incoming) => turnover,
+        };
+        // Its commands can fail as its backing is taken down, before it is removed.
+        let failed = !turnover.errors.is_empty() || turnover.attempts.iter().any(|attempt| attempt.error.is_some());
+        if failed && released(&id) {
+            return Outcome::Released;
+        }
+        Outcome::Turned(turnover)
+    }
+
     /// Hand every local environment's live sessions to the installed generation.
     pub async fn advance(&self, request: AdvanceRequest<'_>) -> RollReport {
         let mut errors = request.sessions.errors.clone();
@@ -152,12 +197,54 @@ impl<'a> GenerationTurnovers<'a> {
         let incoming = IncomingBuild { generation: request.generation.to_string(), installed: request.incoming.to_path_buf(), guest };
         let mut report =
             RollReport::builder().host(request.host).generation(request.generation.to_string()).attempts(vec![]).errors(errors).build();
+        let offered = |pool: &str| self.pools.iter().any(|offering| offering.pool == pool && offering.facility.is_some());
+        let released: BTreeSet<_> =
+            request.sessions.released.iter().filter(|(pool, _)| offered(pool)).map(|(_, vessel)| released_line(vessel)).collect();
+        report.information.extend(released);
         let mut settled = Vec::new();
-        for (facility, environments) in plans {
-            let turnover = facility.advance(&environments, &incoming).await;
+        // Side by side, so an environment that does not answer holds up none of the others, and
+        // reported in the order they were listed.
+        let turnovers: Vec<_> = plans
+            .into_iter()
+            .flat_map(|(facility, environments)| environments.into_iter().map(move |environment| (facility, environment)))
+            .enumerate()
+            .map(|(index, (facility, environment))| {
+                let incoming = &incoming;
+                async move {
+                    let outcome = self.turn_over(facility.as_ref(), &environment, incoming, request.released).await;
+                    // The runner goes with this future: it can hold the environment's agent client.
+                    (index, environment.id, environment.vessels, outcome)
+                }
+            })
+            .collect();
+        let mut turned: Vec<_> = futures::stream::iter(turnovers).buffer_unordered(TURNOVERS_AT_ONCE).collect().await;
+        turned.sort_by_key(|(index, ..)| *index);
+        let mut gone = BTreeSet::new();
+        for (_, id, vessels, outcome) in turned {
+            let label = if vessels.is_empty() { id.clone() } else { vessels.join(", ") };
+            let turnover = match outcome {
+                Outcome::Turned(turnover) => turnover,
+                Outcome::Released => {
+                    if gone.insert(id) {
+                        report.information.push(released_line(&label));
+                    }
+                    continue;
+                }
+                Outcome::Lost => {
+                    if gone.insert(id) {
+                        report.errors.push(format!("{label}: vessel lost during the turnover"));
+                    }
+                    continue;
+                }
+            };
             report.attempts.extend(turnover.attempts);
             settled.extend(turnover.settled);
-            report.errors.extend(turnover.errors);
+            for error in turnover.errors {
+                // What is wrong with the incoming build is said once, not per environment.
+                if !report.errors.contains(&error) {
+                    report.errors.push(error);
+                }
+            }
             report.information.extend(turnover.information);
         }
         report.information.extend(self.skipped(request.sessions));
@@ -165,7 +252,13 @@ impl<'a> GenerationTurnovers<'a> {
         // previous failed attempt until a retry actually addresses that target,
         // or finds nothing there to hand over.
         if let Some(previous) = request.previous {
-            let registered = self.environments.managed_environments().into_iter().map(|(id, _)| id.to_string()).collect();
+            let registered = self
+                .environments
+                .managed_environments()
+                .into_iter()
+                .map(|(id, _)| id.to_string())
+                .filter(|id| !gone.contains(id))
+                .collect();
             retain_unattempted_failures(previous, &mut report, &registered, &settled);
         }
         #[cfg(target_os = "linux")]
