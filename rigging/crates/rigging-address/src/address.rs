@@ -69,10 +69,10 @@ impl Address {
         self.qualified_with(subject, &Open)
     }
 
-    /// [`Address::qualified`] under `grammar`, in the qualifier it writes.
+    /// [`Address::qualified`] under `grammar`.
     pub fn qualified_with<G: Grammar>(&self, subject: &str, grammar: &G) -> Result<Self, G::Error> {
         let subject = grammar.held_subject(subject).unwrap_or_else(|| subject.to_owned());
-        self.clone().qualify(grammar.qualifier(), subject, grammar)
+        self.clone().qualify(Qualifier::About, subject, grammar)
     }
 
     /// Parses canonical text under `grammar`. Any other spelling is refused, but for a qualifier

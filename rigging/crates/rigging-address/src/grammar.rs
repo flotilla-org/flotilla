@@ -8,11 +8,6 @@ use crate::{Address, Error, Kind, Qualifier};
 pub trait Grammar {
     type Error: From<Error>;
 
-    /// The qualifier this grammar writes.
-    fn qualifier(&self) -> Qualifier {
-        Qualifier::About
-    }
-
     /// The qualifier an address read with `read` at its end is held with, so that a publisher
     /// changing from one spelling to the other reads both as one address.
     fn held_as(&self, read: Qualifier) -> Qualifier {
