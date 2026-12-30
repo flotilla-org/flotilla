@@ -6,7 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use flotilla_observation::forge_observation::{source_owner, ForgeReadRequest, ForgeReads};
 use flotilla_protocol::{
     issue_query::{IssueQuery, IssueResultPage},
-    Issue, IssueRef, IssueSource, IssueState, NodeId,
+    Issue, IssueRef, IssueSource, IssueState,
 };
 use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE};
 use flotilla_resources::{ConditionValue, HostCondition, HostSpec, HostStatus};

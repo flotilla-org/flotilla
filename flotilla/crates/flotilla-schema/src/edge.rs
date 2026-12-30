@@ -162,10 +162,12 @@ pub struct HistoryOf<O, R> {
     owner: PhantomData<fn() -> (O, R)>,
 }
 
+type MapRow<O, K, V> = fn() -> (O, K, V);
+
 /// A map field of rows of `O`, a `V` under each `K`: read in place, and written only by a spec edit.
 pub struct MapOf<O, K, V> {
     table: usize,
-    owner: PhantomData<fn() -> (O, K, V)>,
+    owner: PhantomData<MapRow<O, K, V>>,
 }
 
 impl<O, K, V> MapOf<O, K, V> {

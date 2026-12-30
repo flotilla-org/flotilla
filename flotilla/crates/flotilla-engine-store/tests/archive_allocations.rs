@@ -51,7 +51,7 @@ fn archived(records: usize) -> (Arc<StoreHandle>, Archiver) {
         ..MessageSpec::new(sender.clone(), inbox(), Relation::System, MessageBody::text("a standing-inbox notice").expect("body"))
     };
     for n in 0..records {
-        messages.create(&name(n), spec.clone(), &world, Timestamp(1)).expect("create");
+        messages.create(name(n), spec.clone(), &world, Timestamp(1)).expect("create");
         messages.apply(&name(n), DropMessage { reason: DropReason::Undeliverable }, &world, Timestamp(50)).expect("drop");
     }
     let awaited = AwaitingReplySpec {

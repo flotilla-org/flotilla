@@ -89,6 +89,6 @@ fn matching_a_path_allocates_only_its_thread() {
         println!("{path}: {made:?}");
         assert_eq!(found.is_some_and(|(thread, role)| thread.as_str() == THREAD && role == LogRole::Transcript), matches);
         let thread = if matches { (1, THREAD.len() as u64) } else { (0, 0) };
-        assert_eq!((made.allocations as u64, made.allocated_bytes as u64), thread, "{path}");
+        assert_eq!((made.allocations, made.allocated_bytes), thread, "{path}");
     }
 }
