@@ -65,9 +65,7 @@ async fn a_woken_controller_decides_from_what_woke_it() {
     };
     assert_eq!(daemon.execute(fail).await, CommandValue::Ok);
     let written = tokio::time::Instant::now();
-    let ended = daemon
-        .wait_convoy("ended by its controller", |found: &ConvoyRead| found.launch.name == convoy && found.finished_at().is_some())
-        .await;
+    let ended = daemon.wait_convoy_named(&convoy, "ended by its controller", |found: &ConvoyRead| found.finished_at().is_some()).await;
     assert!(written.elapsed() < Duration::from_secs(1), "the controller ended the convoy only {:?} after the write", written.elapsed());
     let status = ended;
     assert_eq!(status.phase, ConvoyPhase::Failed);
@@ -116,7 +114,7 @@ async fn concurrent_writes_of_one_kind_refuse_the_moved_one_then_both_land() {
             .filter(|linked| linked.subject.kind == SubjectKind::Issue)
             .map(|linked| linked.subject.id.as_str())
             .collect();
-        found.launch.name == convoy && issues.contains(&"4701") && issues.contains(&"4702")
+        issues.contains(&"4701") && issues.contains(&"4702")
     };
-    daemon.wait_convoy("both links", linked).await;
+    daemon.wait_convoy_named(&convoy, "both links", linked).await;
 }

@@ -218,9 +218,7 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
         let generation = daemon.wait_convoy("a governor admitted here", |convoy: &ConvoyRead| ensured_from(convoy, &ensure)).await;
         let name = generation.launch.name;
         daemon
-            .wait_convoy("the governor Active", |convoy: &ConvoyRead| {
-                convoy.launch.name == name && convoy.phase == flotilla_resources::ConvoyPhase::Active
-            })
+            .wait_convoy_named(&name, "the governor Active", |convoy: &ConvoyRead| convoy.phase == flotilla_resources::ConvoyPhase::Active)
             .await;
         admitted.push((name, daemon.home()));
     }

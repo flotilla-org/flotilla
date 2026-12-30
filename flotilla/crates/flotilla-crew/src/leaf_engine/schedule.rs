@@ -73,8 +73,8 @@ pub(super) struct StallSchedule {
     retry: Option<DateTime<Utc>>,
     /// The convoys another home's silence left unjudged, by that home.
     unheard: HashMap<String, HashSet<String>>,
-    /// The charter notifications are to be reconciled again.
-    charter: bool,
+    /// Whose crews are to be told of their project's charter again.
+    charter: Charter,
     /// The convoys judged since the schedule began.
     seen: HashSet<String>,
     /// The ended convoys judged since they ended.
@@ -95,7 +95,7 @@ impl Default for StallSchedule {
             session_due: HashMap::new(),
             retry: None,
             unheard: HashMap::new(),
-            charter: true,
+            charter: Charter::Everyone,
             seen: HashSet::new(),
             ended_judged: HashSet::new(),
         }
@@ -136,9 +136,9 @@ impl StallSchedule {
         self.every_changed = true;
     }
 
-    /// The charter notifications' inputs changed.
-    pub(super) fn charter_changed(&mut self) {
-        self.charter = true;
+    /// What the charter notifications of convoy `name`'s crew follow changed, or any crew's for `None`.
+    pub(super) fn charter_changed(&mut self, name: Option<&str>) {
+        self.charter.extend(name.map_or(Charter::Everyone, |name| Charter::Of(HashSet::from([name.to_owned()]))));
     }
 
     /// Home `origin` was heard from: its sessions' readings are read again, and the convoys its
@@ -220,7 +220,7 @@ impl StallSchedule {
             self.ended_judged.remove(name);
         }
         self.changed.extend(pass.judged);
-        self.charter |= pass.charter;
+        self.charter.extend(pass.charter);
     }
 
     /// Puts back convoy `name` of `pass`, which was not judged, for the next pass.
@@ -301,6 +301,26 @@ impl StallSchedule {
     }
 }
 
+/// Whose crews are told of their project's charter.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) enum Charter {
+    #[default]
+    Nobody,
+    /// The crews of these convoys.
+    Of(HashSet<String>),
+    Everyone,
+}
+
+impl Charter {
+    fn extend(&mut self, more: Self) {
+        match (&mut *self, more) {
+            (Self::Of(names), Self::Of(more)) => names.extend(more),
+            (Self::Everyone, _) | (_, Self::Nobody) => {}
+            (_, more) => *self = more,
+        }
+    }
+}
+
 /// What one pass judges.
 #[derive(Debug, Default)]
 pub(super) struct Pass {
@@ -310,8 +330,8 @@ pub(super) struct Pass {
     pub(super) first: HashSet<String>,
     /// Those of them ended and judged for the first time since they ended.
     ended: HashSet<String>,
-    /// Whether the charter notifications are reconciled.
-    pub(super) charter: bool,
+    /// Whose crews are told of their project's charter.
+    pub(super) charter: Charter,
     /// Whether the namespace's own steps are retried.
     pub(super) retry: bool,
 }
@@ -319,7 +339,7 @@ pub(super) struct Pass {
 impl Pass {
     /// Whether the pass has anything to do.
     pub(super) fn is_empty(&self) -> bool {
-        self.judged.is_empty() && !self.charter && !self.retry
+        self.judged.is_empty() && self.charter == Charter::Nobody && !self.retry
     }
 }
 
@@ -338,6 +358,27 @@ mod tests {
 
     fn session(name: &str) -> SessionKey {
         (name.to_owned(), None)
+    }
+
+    // The first pass tells every crew of its charter; after it, those of the convoys that changed,
+    // and every crew again when a change names none. A pass put back tells whom it was to.
+    #[test]
+    fn a_pass_tells_the_charter_to_the_crews_that_changed() {
+        let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
+        let held = names(&["a", "b", "c"]);
+        let mut schedule = StallSchedule::default();
+        assert_eq!(schedule.take(&live(&held), now).charter, Charter::Everyone);
+        assert_eq!(schedule.take(&live(&held), now).charter, Charter::Nobody);
+        schedule.charter_changed(Some("a"));
+        schedule.charter_changed(Some("b"));
+        let pass = schedule.take(&live(&held), now);
+        assert_eq!(pass.charter, Charter::Of(names(&["a", "b"])));
+        schedule.charter_changed(Some("c"));
+        schedule.put_back(pass);
+        assert_eq!(schedule.take(&live(&held), now).charter, Charter::Of(names(&["a", "b", "c"])));
+        schedule.charter_changed(None);
+        schedule.charter_changed(Some("a"));
+        assert_eq!(schedule.take(&live(&held), now).charter, Charter::Everyone);
     }
 
     #[test]

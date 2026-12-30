@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use rigging_alloc::{CountingAllocator, Counts, process, set_inside, thread as counted};
+use rigging_alloc::{CountingAllocator, Counts, Stretch, most_held, process, set_inside, start_stretch, thread as counted};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -114,4 +114,28 @@ fn threads_without_a_slot_are_counted_outside() {
     assert!(without >= (THREADS - 1024) as u64, "{without} threads had no slot");
     assert_eq!(after.inside.since(&before.inside).allocated_bytes, (THREADS as u64 - without) * EACH);
     assert!(after.outside.since(&before.outside).allocated_bytes >= without * EACH);
+}
+
+#[test]
+fn a_stretch_keeps_the_most_it_held_at_once() {
+    let _alone = alone();
+    let earlier = std::hint::black_box(vec![1_u8; 5000]);
+    start_stretch(true, 0);
+    let first = std::hint::black_box(vec![1_u8; 1000]);
+    let second = std::hint::black_box(vec![1_u8; 700]);
+    drop(first);
+    let third = std::hint::black_box(vec![1_u8; 200]);
+    assert!(most_held().inside >= 1700, "while the thread is still in it");
+    assert_eq!(start_stretch(true, 900), Stretch { held: 900, most_held: 1700 });
+    drop((second, third, earlier));
+    let fourth = std::hint::black_box(vec![1_u8; 600]);
+    assert_eq!(start_stretch(false, 0), Stretch { held: 600, most_held: 900 }, "from 900, and never below zero");
+    drop(fourth);
+    assert_eq!(most_held().inside, 0, "no thread is inside");
+
+    let outside = most_held().outside;
+    let large = outside as usize + (1 << 20);
+    drop(std::hint::black_box(vec![1_u8; large]));
+    start_stretch(false, 0);
+    assert!(most_held().outside >= large as u64, "kept after its stretch");
 }

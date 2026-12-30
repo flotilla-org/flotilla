@@ -1586,14 +1586,21 @@ add up to the last one, the whole process. Two rows belong to no operation:
 - **in spans running now** is what is allocated and not given to an operation yet: that happens
   each time a span is entered or left.
 
+**Most held** is the most one run of the operation held at once, of what it allocated itself and had
+not freed. It is what decides how much memory the allocator keeps, and it does not add up. A run
+that hands memory to another operation or thread counts it until the run ends, so this can read
+high. What a run still holds at its end passes to the operation it ran in. A named scope, which may
+be a loop as long as the daemon's life, starts over each time a thread enters it, and work outside
+any span each time it leaves one.
+
 `/metrics` has the same figures, to rank operations over a day:
 
 ```promql
 topk(20, increase(flotilla_allocated_bytes_total[1d]))
 ```
 
-`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total` and
-`flotilla_operation_runs_total` have the same `operation` label.
+`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total`,
+`flotilla_operation_runs_total` and `flotilla_operation_most_held_bytes` have the same `operation` label.
 
 An exported span carries `alloc.bytes` and `alloc.count`, with the spans under it, and
 `alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,

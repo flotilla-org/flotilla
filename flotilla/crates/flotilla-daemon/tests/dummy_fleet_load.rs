@@ -32,7 +32,8 @@
 //! clients follow every home's queries and, every 15 s, read its `FLOTILLA_LOAD_TABLES`
 //! (comma separated), and the process's memory is printed: in use, freed but held, resident.
 //! `FLOTILLA_LOAD_ALLOCATIONS=1` runs under the subscriber `flotillad` installs, its log thrown
-//! away, and prints what each operation allocated, as `flotilla allocations` does.
+//! away, and prints what each operation allocated and the most it held at once, as `flotilla
+//! allocations` does.
 //!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the

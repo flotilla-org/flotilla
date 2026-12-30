@@ -363,7 +363,7 @@ impl Resumable {
         grant_a_credential(&daemon).await;
         let seat = if way == "tui" {
             let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-            daemon.wait_convoy("a stalled crew", |read| read.launch.name == convoy && read.stalled().is_some()).await;
+            daemon.wait_convoy_named(&convoy, "a stalled crew", |read| read.stalled().is_some()).await;
             let ours = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
             let session = daemon.wait_row("the coder's session", "agent_session", "", ours).await;
             Seat { convoy, vessel: text(&session, "vessel").to_owned(), session: text(&session, "resource.name").to_owned() }
