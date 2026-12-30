@@ -1,19 +1,29 @@
 # Host supervision and CLI
 
 `drydock` embeds `drydock-client` and owns host lifetime and credential resolution.
-It has no desired-state database. Dropping a `HostHandle` cancels supervision and
-terminates its managed process through rigging's command runner. External hosts
-remain running. Managed commands receive `--unix SOCKET`; commands that use a
+It has no desired-state database. A managed host is a helper of this process
+(`rigging_process::helper`): dropping its `HostHandle` cancels supervision and ends
+the host and what it started, and so does the end of this process, even killed
+outright. `HostHandle::stop` and `Daemon::stop` also wait for that end. External
+hosts remain running. Managed commands receive `--unix SOCKET`; commands that use a
 different flag convention can provide a wrapper.
 
-`Supervisor` injects a `CommandRunner`, `ToolDetector` and `CredentialSource`.
+`Supervisor` injects a `ToolDetector` and `CredentialSource`.
 `runtime: "node"` or `"uv"` requests detection; Rust hosts need no runtime.
 A missing tool or incompatible hello remains visible for every configured instance
 through `HostHandle::instances()`. `status` is a watch receiver with the handshake,
 declarations and generation. `ready()` waits for host initialization; inspect
 individual instance readiness before placement. `ready()` waits through missing
 runtimes and retains the last readiness cause in a distinct timeout error;
-terminal credential errors also retain their readiness cause. Restart delay defaults to 100 ms.
+terminal credential errors also retain their readiness cause.
+
+A managed host that ends is started again after 100 ms, doubling to 30 s; a run of
+30 s resets the wait. Until it answers again, its readiness says how it ended and
+the last it wrote. A required host that ends while drydockd starts fails that start
+with the same words. What a host writes goes to this process's log (`tracing`, at
+`info`). In all of these, the string settings and the credentials it is configured
+with are masked.
+
 The runtime directory must be private and owned by the current user. A per-name
 OS lock prevents two supervisors from taking the same socket.
 

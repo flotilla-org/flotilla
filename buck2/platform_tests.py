@@ -90,6 +90,8 @@ PLATFORMS = {
             ("//rigging:rigging-process-test-running", []),
             # A helper program and what it started end with its owner.
             ("//rigging:rigging-process-test-helper", []),
+            # drydockd's hosts and what they started, ended with it.
+            ("//drydock:drydock-test-hosts", []),
             # What becomes of an ending thread's counters.
             "rigging-alloc",
             # SQLite's files, locks and permissions.
@@ -123,6 +125,8 @@ PLATFORMS = {
             "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types", "rigging-alloc",
             # A helper program and what it started end with its owner: a job object.
             ("//rigging:rigging-process-test-helper", []),
+            # drydockd's hosts and what they started, ended with it.
+            ("//drydock:drydock-test-hosts", []),
             # SQLite's files, locks and permissions.
             ("//rigging:rigging-sqlite-test-suite", []),
             ("//rigging:rigging-sqlite-test-file", []),

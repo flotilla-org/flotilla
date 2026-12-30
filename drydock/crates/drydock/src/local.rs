@@ -19,41 +19,6 @@ pub fn companion_beside(name: &str, override_var: &str, current_exe: impl FnOnce
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     rigging_process::resolve_sibling_binary(&file, override_var, &rigging_process::ProcessEnvVars, current_exe, |p| p.is_file())
 }
-/// Puts this process in a job that ends every process in it when its last
-/// handle closes, which is when this process ends, however it ends. The
-/// processes it starts join the job, so drydockd's hosts end with it, as
-/// Linux's parent-death signal ends them there; a new drydockd then finds
-/// their pipes free. Hyper-V VMs run in HCS's worker processes, not in the
-/// job, so they outlive the host and the next one adopts them.
-#[cfg(windows)]
-pub fn children_end_with_this_process() -> std::io::Result<()> {
-    use windows_sys::Win32::System::{
-        JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-        },
-        Threading::GetCurrentProcess,
-    };
-    // SAFETY: an unnamed job with default security; its handle is never
-    // closed, so the job lasts exactly as long as this process.
-    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if job.is_null() {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: a zeroed limit structure is valid; only the flag is set.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-    // SAFETY: `limits` is the structure this information class names, of its own size.
-    if unsafe { SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: the pseudo-handle of this process, and the job made above.
-    if unsafe { AssignProcessToJobObject(job, GetCurrentProcess()) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
 /// Create `path`, and refuse one that is not private to this user. Windows
 /// has no mode bits or owner uid to check: there the directory is only
 /// created, and the API's pipe, which only this account can open, protects it.

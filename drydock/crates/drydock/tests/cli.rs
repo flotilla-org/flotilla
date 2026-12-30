@@ -495,7 +495,9 @@ async fn optional_discovery_failure_is_isolated_and_required_failure_is_reported
     .unwrap();
     assert!(matches!(daemon.providers()[0].readiness, Readiness::Ready));
     let row = daemon.providers().into_iter().find(|p| p.provider == "python").unwrap();
-    assert!(matches!(row.readiness, Readiness::MissingTool { reason } if reason.contains("optional host unavailable")));
+    assert!(
+        matches!(row.readiness, Readiness::MissingTool { reason } if reason.contains("optional host unavailable: host exited with exit status: 1"))
+    );
     assert!(matches!(
         ProviderApi::list(daemon.as_ref(), "python").await,
         Err(drydock::client::Error::NotReady(Readiness::MissingTool { .. }))
@@ -504,7 +506,7 @@ async fn optional_discovery_failure_is_isolated_and_required_failure_is_reported
     assert_eq!(ProviderApi::list(daemon.as_ref(), "demo").await.unwrap(), vec![environment]);
     let required_run = dir.path().join("required");
     let error = Daemon::start(config, &required_run, required_run.join("keys"), vec![broken(false)]).await.err().unwrap();
-    assert!(error.contains("host exited during discovery"));
+    assert_eq!(error, "host python: host exited with exit status: 1 during discovery");
     drop(daemon);
     task.abort();
 }

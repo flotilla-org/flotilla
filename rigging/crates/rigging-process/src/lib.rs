@@ -166,19 +166,6 @@ impl CommandOutput {
     }
 }
 
-/// Handle to a supervised long-lived command spawned by a [`CommandRunner`].
-#[async_trait]
-pub trait CommandProcess: Send + Sync {
-    /// Return the exit status when the command has exited, without waiting.
-    fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, String>;
-
-    /// Request termination of the command.
-    async fn kill(&mut self) -> Result<(), String>;
-
-    /// Wait for the command to exit.
-    async fn wait(&mut self) -> Result<std::process::ExitStatus, String>;
-}
-
 #[async_trait]
 pub trait CommandRunner: Send + Sync {
     /// Directory below a preferred runtime base; projects may supply their own namespace.
@@ -245,23 +232,6 @@ pub trait CommandRunner: Send + Sync {
         _env: &[(&str, &str)],
     ) -> Result<CommandOutput, String> {
         Err("command runner does not support a command environment".to_string())
-    }
-
-    /// Spawn a supervised command that is expected to outlive this call.
-    ///
-    /// Implementations should ensure dropping the returned handle terminates
-    /// the command so cancellation cannot orphan a child process. On Linux,
-    /// `ProcessRunner` also ends it when the calling thread dies (see
-    /// [`dies_with_parent`]): call from a runtime worker, not a blocking or
-    /// short-lived thread.
-    async fn spawn_long_lived(
-        &self,
-        _cmd: &str,
-        _args: &[&str],
-        _cwd: &Path,
-        _label: &ChannelLabel,
-    ) -> Result<Box<dyn CommandProcess>, String> {
-        Err("command runner does not support long-lived processes".to_string())
     }
 
     /// Start a command and read its stdout line by line as it arrives, for a
@@ -616,25 +586,6 @@ impl Drop for GracefulTermination {
     }
 }
 
-struct TokioCommandProcess {
-    child: tokio::process::Child,
-}
-
-#[async_trait]
-impl CommandProcess for TokioCommandProcess {
-    fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
-        self.child.try_wait().map_err(|error| error.to_string())
-    }
-
-    async fn kill(&mut self) -> Result<(), String> {
-        self.child.kill().await.map_err(|error| error.to_string())
-    }
-
-    async fn wait(&mut self) -> Result<std::process::ExitStatus, String> {
-        self.child.wait().await.map_err(|error| error.to_string())
-    }
-}
-
 #[async_trait]
 impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
     fn scratch_namespace(&self) -> &str {
@@ -854,25 +805,6 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             joined.map_err(|e| e.to_string())?.map(|bytes| String::from_utf8_lossy(&bytes).to_string()).map_err(|e| e.to_string())
         };
         Ok(CommandOutput { stdout: collect(stdout.await)?, stderr: collect(stderr.await)?, exit_code: status.code() })
-    }
-
-    async fn spawn_long_lived(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        _label: &ChannelLabel,
-    ) -> Result<Box<dyn CommandProcess>, String> {
-        let mut command = self.checked_command(cmd, args, cwd).await?;
-        command
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(target_os = "linux")]
-        dies_with_parent(&mut command);
-        let child = command.spawn().map_err(|error| spawn_error(error, cwd))?;
-        Ok(Box::new(TokioCommandProcess { child }))
     }
 
     async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
@@ -1096,7 +1028,6 @@ mod tests {
                 runner.run_with_input("cargo", &[], cwd, &label, Cow::Borrowed(b"")).await.err(),
                 runner.run_to_file("cargo", &[], cwd, &root.path().join("out")).await.err(),
                 runner.run_from_file("cargo", &[], cwd, &file).await.err(),
-                runner.spawn_long_lived("cargo", &[], cwd, &label).await.err(),
                 runner.stream_lines("cargo", &[], cwd, &label).await.err(),
             ];
             for refusal in refusals {
@@ -1377,7 +1308,7 @@ mod guard_tests {
     }
 
     // Every spawn seam consults the same consumer policy, including deadlines,
-    // streaming input/output, long-lived processes and existence probes.
+    // streaming input/output and existence probes.
     #[tokio::test]
     async fn every_process_spawn_obeys_the_guard() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1391,13 +1322,12 @@ mod guard_tests {
         assert_eq!(runner.run_with_timeout(cmd, &[], cwd, &label, timeout).await.unwrap_err(), "policy refusal");
         assert_eq!(runner.run_output(cmd, &[], cwd, &label).await.err().unwrap(), "policy refusal");
         assert_eq!(runner.run_output_with_grace(cmd, &[], cwd, &label, timeout).await.err().unwrap(), "policy refusal");
-        assert_eq!(runner.spawn_long_lived(cmd, &[], cwd, &label).await.err().unwrap(), "policy refusal");
         assert_eq!(runner.run_with_input(cmd, &[], cwd, &label, Cow::Borrowed(b"secret")).await.unwrap_err(), "policy refusal");
         let path = cwd.join("file");
         assert_eq!(runner.run_to_file(cmd, &[], cwd, &path).await.unwrap_err(), "policy refusal");
         assert_eq!(runner.run_from_file(cmd, &[], cwd, &path).await.unwrap_err(), "policy refusal");
         assert!(!runner.exists(cmd, &[]).await);
-        assert_eq!(calls.load(Ordering::SeqCst), 9);
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
         assert!(!path.exists());
         assert_eq!(runner.writable_scratch_base(Some(cwd), &path).await.unwrap(), path);
         assert_eq!(runner.scratch_namespace(), "consumer");

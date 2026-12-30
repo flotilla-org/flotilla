@@ -8,9 +8,11 @@
 use crate::{
     api::{ConfigUpdate, ProviderApi},
     config::Config,
-    daemon::HostOption,
+    daemon::{HostOption, Opened, open_host},
+    program::Masker,
 };
 use drydock_protocol::*;
+use rigging_process::helper::Helper;
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
 
@@ -38,14 +40,13 @@ pub enum Verdict {
 /// is a private directory for the hosts' sockets.
 pub async fn validate(config: &Config, run: &Path, options: Vec<HostOption>) -> Result<Report, String> {
     crate::local::private_dir(run)?;
+    let masker = Masker::of(config).await;
     let mut verdicts = BTreeMap::new();
     let mut unchecked: BTreeMap<&String, &crate::config::Provider> = config.providers.iter().collect();
     let scratch = uuid::Uuid::new_v4().simple().to_string();
     for (i, option) in options.iter().enumerate() {
         let socket = crate::local::endpoint(run, &format!("validate-{i}"));
-        let mut child = None;
-        let opened = crate::daemon::open_host(option, &socket, &mut child).await;
-        let (host, hello) = match opened {
+        let Opened { client: host, hello, program } = match open_host(option, &socket, &masker).await {
             Ok(opened) => opened,
             Err(_) if option.optional => continue,
             Err(error) => return Err(format!("host {}: {error}", option.name)),
@@ -54,7 +55,7 @@ pub async fn validate(config: &Config, run: &Path, options: Vec<HostOption>) -> 
         let mine: BTreeMap<_, _> = unchecked.iter().filter(|(_, p)| loads(p)).map(|(name, p)| ((*name).clone(), *p)).collect();
         unchecked.retain(|_, p| !loads(p));
         if mine.is_empty() {
-            stop(child).await;
+            stop(program).await;
             continue;
         }
         // Each provider under a name of its own, added by merge patch to an
@@ -75,18 +76,18 @@ pub async fn validate(config: &Config, run: &Path, options: Vec<HostOption>) -> 
         };
         let runtime = crate::runtime::Runtime::new(crate::runtime::remote::registry(host.clone(), &hello));
         let kept = Default::default();
-        let document = if child.is_some() { crate::Document::Owned { kept: &kept } } else { crate::Document::Shared };
+        let document = if program.is_some() { crate::Document::Owned { kept: &kept } } else { crate::Document::Shared };
         let result = match crate::configure_each(&host, &runtime, &configuration, document).await {
             Ok(refused) => runtime.providers().await.map(|declarations| (refused, declarations)).map_err(|e| e.to_string()),
             Err(error) => Err(error.to_string()),
         };
         runtime.stop();
-        if child.is_none() {
+        if program.is_none() {
             let removed: serde_json::Map<_, _> =
                 configuration.providers.keys().map(|name| (name.clone(), serde_json::Value::Null)).collect();
             let _ = host.configure(ConfigUpdate::MergePatch(serde_json::json!({ "providers": removed }))).await;
         }
-        stop(child).await;
+        stop(program).await;
         let (refused, declarations) = result.map_err(|error| format!("host {}: {error}", option.name))?;
         for name in mine.keys() {
             let verdict = match refused.get(&named(name)) {
@@ -105,9 +106,8 @@ pub async fn validate(config: &Config, run: &Path, options: Vec<HostOption>) -> 
     }
     Ok(Report { valid: verdicts.values().all(|v| *v == Verdict::Valid), providers: verdicts })
 }
-async fn stop(child: Option<tokio::process::Child>) {
-    if let Some(mut child) = child {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+async fn stop(program: Option<Helper>) {
+    if let Some(program) = program {
+        program.stop().await;
     }
 }

@@ -1,5 +1,5 @@
 //! Managed host lifecycle, injected runtime detection, and credential refresh.
-//! Dropping a HostHandle cancels supervision and terminates its managed child.
+//! Dropping a HostHandle cancels supervision and ends its managed host, with what that started.
 pub mod agent;
 pub mod api;
 pub mod config;
@@ -9,6 +9,7 @@ pub mod daemon;
 pub mod exposures;
 pub mod launch;
 pub mod local;
+mod program;
 pub mod runtime;
 pub mod shell;
 pub mod staging;
@@ -18,7 +19,8 @@ use client::Client;
 use credentials::*;
 pub use drydock_client as client;
 use drydock_protocol::*;
-use rigging_process::{ChannelLabel, CommandRunner};
+use program::Masker;
+use rigging_process::helper::{Helper, Restart, Run, Runs, State};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -28,7 +30,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::sync::watch;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -208,16 +210,23 @@ pub struct HostHandle {
     instances: Vec<String>,
     /// Instances carried while the host runs, configured again after it restarts.
     carried: Carried,
-    task: JoinHandle<()>,
+    /// Ends supervision, which holds the host's status until its program has ended.
+    stop: watch::Sender<bool>,
 }
 type Carried = Arc<std::sync::Mutex<BTreeMap<String, ProviderConfiguration>>>;
 impl Drop for HostHandle {
     fn drop(&mut self) {
-        self.task.abort();
+        self.stop.send_replace(true);
         self.client.stop();
     }
 }
 impl HostHandle {
+    /// End supervision, and return once a managed host and what it started have ended.
+    pub async fn stop(&self) {
+        self.stop.send_replace(true);
+        let mut status = self.status.clone();
+        while status.changed().await.is_ok() {}
+    }
     /// Configure `name` on the host, now and after each restart.
     pub async fn carry(&self, name: &str, configuration: ProviderConfiguration) -> Result<(), client::Error> {
         let patch = serde_json::json!({ "providers": { name: &configuration } });
@@ -272,16 +281,13 @@ impl HostHandle {
         .map_err(|_| client::Error::ReadinessTimeout(self.status.borrow().readiness.clone()))?
     }
 }
-/// The flag a managed host is given its Local Endpoint with: a Unix
-/// socket, or on Windows a named pipe.
-pub(crate) const HOST_ENDPOINT_FLAG: &str = if cfg!(unix) { "--unix" } else { "--pipe" };
 #[derive(Clone)]
 pub struct Supervisor {
     pub runtime_directory: PathBuf,
-    pub runner: Arc<dyn CommandRunner>,
     pub detector: Arc<dyn ToolDetector>,
     pub credentials: Arc<dyn CredentialSource>,
     pub refresh_interval: Duration,
+    /// The wait before a managed host that ended is started again; it doubles to 30 s.
     pub restart_delay: Duration,
     pub request_timeout: Duration,
     /// Where each host's runtime keeps what outlives a restart, such as relay cursors.
@@ -291,7 +297,6 @@ impl Supervisor {
     pub fn new(runtime_directory: PathBuf, credentials: Arc<dyn CredentialSource>) -> Self {
         Self {
             runtime_directory,
-            runner: Arc::new(rigging_process::ProcessCommandRunner),
             detector: Arc::new(PathDetector),
             credentials,
             refresh_interval: Duration::from_secs(1),
@@ -364,18 +369,27 @@ impl Supervisor {
         let instances = spec.configuration.providers.keys().cloned().collect();
         let carried = Carried::default();
         let held = carried.clone();
-        let task = tokio::spawn(async move {
+        let (stop, mut stopped) = watch::channel(false);
+        tokio::spawn(async move {
             let _lease = lease;
-            supervisor.run(spec, held, socket, host_client, policy, status).await;
+            let mut program = None;
+            tokio::select! {
+                _ = stopped.wait_for(|stopped| *stopped) => {}
+                () = supervisor.run(spec, held, socket, host_client, policy, &status, &mut program) => {}
+            }
+            // The name and the socket stay this host's until its program has ended.
+            if let Some((helper, _)) = program {
+                helper.stop().await;
+            }
         });
-        Ok(HostHandle { client: public_client, host: client, status: receiver, instances, carried, task })
+        Ok(HostHandle { client: public_client, host: client, status: receiver, instances, carried, stop })
     }
     async fn refresh(
         &self,
         spec: &HostSpec,
         client: &runtime::Runtime,
         previous: &mut BTreeMap<String, Secret>,
-        masker: &mut DiagnosticMasker,
+        masker: &Masker,
         refused: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, Readiness>, client::Error> {
         let mut unavailable = BTreeMap::new();
@@ -410,6 +424,63 @@ impl Supervisor {
         }
         Ok(unavailable)
     }
+    /// Start a managed host's program once its runtime is installed.
+    async fn program(
+        &self,
+        spec: &HostSpec,
+        socket: &Path,
+        masker: &Masker,
+        status: &watch::Sender<HostStatus>,
+    ) -> Result<Option<(Helper, Runs)>, String> {
+        let HostConnection::Managed { command, .. } = &spec.connection else { return Ok(None) };
+        while let Some(missing) = self.missing_runtime(spec).await {
+            status.send_replace(HostStatus::new(missing, 0));
+            tokio::time::sleep(self.restart_delay).await;
+        }
+        masker.remember_credentials(&*self.credentials, spec.credentials.values()).await;
+        let restart = Restart { first: self.restart_delay, when: |_| true };
+        program::start(&spec.name, command, socket, Some(&self.runtime_directory), Some(restart), masker).map(Some)
+    }
+    async fn missing_runtime(&self, spec: &HostSpec) -> Option<Readiness> {
+        let HostConnection::Managed { runtime: Some(runtime), .. } = &spec.connection else { return None };
+        (!self.detector.available(runtime).await).then(|| Readiness::MissingTool { reason: format!("missing tool: {runtime}") })
+    }
+    /// The next run of a managed host's program. Until there is one, `failed` and the status say
+    /// how the last ended.
+    async fn next_run(
+        &self,
+        spec: &HostSpec,
+        (helper, runs): &mut (Helper, Runs),
+        masker: &Masker,
+        mut failed: impl FnMut(Readiness),
+    ) -> Run {
+        let mut program = helper.status();
+        // Each end is told once: an end the last run's reader saw may be this one's already.
+        program.mark_changed();
+        loop {
+            tokio::select! {
+                biased;
+                Some(Ok(run)) = runs.next() => {
+                    masker.remember_credentials(&*self.credentials, spec.credentials.values()).await;
+                    return run;
+                }
+                Ok(()) = program.changed() => {
+                    let ended = match &program.borrow_and_update().state {
+                        State::Waiting(ended, _) => ended.clone(),
+                        _ => continue,
+                    };
+                    masker.remember_credentials(&*self.credentials, spec.credentials.values()).await;
+                    failed(match self.missing_runtime(spec).await {
+                        Some(missing) => missing,
+                        None => Readiness::Unknown { reason: program::reason(&ended, "; restarting", masker) },
+                    });
+                }
+                // It is stopped, and so is this.
+                else => std::future::pending().await,
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         spec: HostSpec,
@@ -417,62 +488,39 @@ impl Supervisor {
         socket: PathBuf,
         raw_client: Client,
         client: runtime::Runtime,
-        status: watch::Sender<HostStatus>,
+        status: &watch::Sender<HostStatus>,
+        program: &mut Option<(Helper, Runs)>,
     ) {
-        let mut masker = DiagnosticMasker::default();
-        // Settings are not diagnostics. Mask string values even if a host
-        // mistakenly includes them in its readiness reason.
-        fn remember_settings(value: &serde_json::Value, masker: &mut DiagnosticMasker) {
-            match value {
-                serde_json::Value::String(s) => masker.remember(s),
-                serde_json::Value::Array(a) => {
-                    for v in a {
-                        remember_settings(v, masker);
-                    }
-                }
-                serde_json::Value::Object(o) => {
-                    for v in o.values() {
-                        remember_settings(v, masker);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for provider in spec.configuration.providers.values() {
-            for value in provider.settings.values() {
-                remember_settings(value, &mut masker);
-            }
-        }
+        let masker = Masker::default();
+        spec.configuration.providers.values().for_each(|provider| masker.remember_settings(provider));
         let mut generation = 0;
-        loop {
-            let mut child = None;
-            if let HostConnection::Managed { command, runtime } = &spec.connection {
-                if let Some(runtime) = runtime
-                    && !self.detector.available(runtime).await
-                {
-                    status.send_replace(HostStatus::new(Readiness::MissingTool { reason: format!("missing tool: {runtime}") }, generation));
-                    tokio::time::sleep(self.restart_delay).await;
-                    continue;
-                }
-                #[cfg(unix)]
-                let _ = tokio::fs::remove_file(&socket).await;
-                let executable = command[0].as_str();
-                let mut args = command[1..].to_vec();
-                args.extend([HOST_ENDPOINT_FLAG.to_owned(), socket.to_string_lossy().into_owned()]);
-                let refs: Vec<_> = args.iter().map(String::as_str).collect();
-                match self
-                    .runner
-                    .spawn_long_lived(executable, &refs, &self.runtime_directory, &ChannelLabel::Extra("drydock".into(), spec.name.clone()))
-                    .await
-                {
-                    Ok(process) => child = Some(process),
-                    Err(_) => {
-                        status.send_replace(HostStatus::new(Readiness::Unknown { reason: "host spawn failed".into() }, generation));
-                        tokio::time::sleep(self.restart_delay).await;
-                        continue;
-                    }
-                }
+        match self.program(&spec, &socket, &masker, status).await {
+            Ok(started) => *program = started,
+            Err(reason) => {
+                status.send_replace(HostStatus::new(Readiness::Unknown { reason }, generation));
+                return std::future::pending().await;
             }
+        }
+        // How the last run ended: a host that has not answered since still says that.
+        let mut failure = None;
+        loop {
+            let run = match program {
+                Some(program) => {
+                    let failed = |readiness: Readiness| {
+                        failure = Some(readiness.clone());
+                        status.send_replace(HostStatus::new(readiness, generation));
+                    };
+                    Some(self.next_run(&spec, program, &masker, failed).await)
+                }
+                None => None,
+            };
+            let over = async {
+                match &run {
+                    Some(run) => run.over().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::pin!(over);
             let mut initialized = false;
             let mut previous = BTreeMap::new();
             // Refused providers, with their reasons, and those the host took.
@@ -482,11 +530,6 @@ impl Supervisor {
             loop {
                 let mut configuration = spec.configuration.clone();
                 configuration.providers.extend(carried.lock().unwrap().clone());
-                if let Some(child) = &mut child
-                    && !matches!(child.try_wait(), Ok(None))
-                {
-                    break;
-                }
                 let result = async {
                     let raw_hello = raw_client.hello().await?;
                     // A host that lost its providers, for example by restarting,
@@ -516,7 +559,7 @@ impl Supervisor {
                             previous.remove(&provider.provider);
                         }
                     }
-                    let mut unavailable = self.refresh(&spec, &client, &mut previous, &mut masker, &refused).await?;
+                    let mut unavailable = self.refresh(&spec, &client, &mut previous, &masker, &refused).await?;
                     let mut providers = client.providers().await?;
                     for provider in &mut providers {
                         match &mut provider.readiness {
@@ -537,6 +580,10 @@ impl Supervisor {
                 .await;
                 let readiness = match result {
                     Ok((loadable_modules, providers, refused)) => {
+                        failure = None;
+                        if let Some(run) = &run {
+                            run.ready();
+                        }
                         status.send_replace(HostStatus { readiness: Readiness::Ready, loadable_modules, providers, refused, generation });
                         None
                     }
@@ -558,25 +605,27 @@ impl Supervisor {
                         client::Error::Protocol(ProtocolError::CredentialRejected { .. }) => {
                             Some(Readiness::MissingCredential { reason: "missing credential".into() })
                         }
-                        _ => Some(Readiness::Unknown { reason: "host unavailable".into() }),
+                        _ => Some(failure.clone().unwrap_or(Readiness::Unknown { reason: "host unavailable".into() })),
                     },
                 };
                 if let Some(readiness) = readiness {
                     status.send_replace(HostStatus::new(readiness.clone(), generation));
                     // A transient credential failure must not reconfigure a live
                     // host: doing so could discard a module's in-memory state.
-                    if matches!(readiness, Readiness::Unknown { .. }) {
+                    if matches!(readiness, Readiness::Unknown { .. } | Readiness::MissingTool { .. }) {
                         initialized = false;
                         previous.clear();
                     }
                 }
                 tokio::select! {
+                    biased;
+                    () = &mut over => break,
                     _ = tokio::time::sleep(if initialized { self.refresh_interval } else { self.restart_delay }) => {},
                     changed = changes.changed() => { if changed.is_err() { tokio::time::sleep(self.refresh_interval).await; } },
                 }
             }
-            status.send_replace(HostStatus::new(Readiness::Unknown { reason: "host exited; restarting".into() }, generation));
-            tokio::time::sleep(self.restart_delay).await;
+            let readiness = failure.clone().unwrap_or(Readiness::Unknown { reason: "host exited; restarting".into() });
+            status.send_replace(HostStatus::new(readiness, generation));
         }
     }
 }
@@ -648,7 +697,7 @@ mod tests {
                 status,
                 instances: vec![],
                 carried: Default::default(),
-                task: tokio::spawn(std::future::pending()),
+                stop: watch::channel(false).0,
             };
             let error = handle.ready(Duration::from_secs(1)).await.unwrap_err();
             match (readiness, error) {

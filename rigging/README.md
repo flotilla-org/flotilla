@@ -98,7 +98,7 @@ path. Lookup uses only the directory returned by that probe, not both locations.
 `ProcessCommandRunner` executes local processes without project policy. A consumer
 that needs a pre-spawn check constructs `ProcessRunner::new(guard)` with a
 `CommandGuard`. The guard runs before every subprocess spawn, including streams,
-existence probes, deadlines and long-lived commands. Flotilla keeps its Git
+existence probes and deadlines. Flotilla keeps its Git
 configuration guard and helper/atomic-write shell scripts in its own runtime
 crate. The guard can supply the consumer's runtime-directory namespace; the
 unconfigured runner uses `rigging`.
