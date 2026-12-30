@@ -2,7 +2,7 @@
 //! against the served description. The SQLite source translates a condition to SQL; resource and
 //! derived sources evaluate it over each row, after pushing what the store indexes down.
 use super::{bad, Failure, KEY};
-use flotilla_schema::{where_operators, ColumnType, Filterable, Table};
+use flotilla_schema::{respell, where_operators, ColumnType, Filterable, Table, ADDRESS_DOMAIN};
 use flotilla_store::StoreQuery;
 use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Operand, Path, Relop, Type, Value as Cell, Variable};
 use serde_json::{json, Value};
@@ -90,7 +90,12 @@ pub(crate) fn parse(params: &[(String, String)], table: &Table, fields: &Filtera
         params
             .iter()
             .filter(|(name, _)| name == parameter)
-            .map(|(_, text)| Condition::parse_lenient(text).map_err(|error| bad("invalid_filter", format!("{parameter} {text}: {error}"))))
+            .map(|(_, text)| {
+                let mut term =
+                    Condition::parse_lenient(text).map_err(|error| bad("invalid_filter", format!("{parameter} {text}: {error}")))?;
+                respell_conditions(&mut term, table, fields);
+                Ok(term)
+            })
             .collect()
     };
     let (scope, clauses) = (terms("scope")?, terms("where")?);
@@ -113,6 +118,32 @@ pub(crate) fn parse(params: &[(String, String)], table: &Table, fields: &Filtera
             .collect::<Result<_, Failure>>()?,
         bindings,
     })
+}
+
+/// Puts the spelling rows hold in place of each literal compared with a column of conditions, a
+/// string to `where`: an address literal is read by [`Filterable`]'s schema.
+pub(super) fn respell_conditions(condition: &mut Condition, table: &Table, fields: &Filterable) {
+    let holds_conditions = |field: &Field| {
+        let name = fields.column(&field.path);
+        let column = table.key.iter().chain(&table.columns).find(|column| Some(column.name.as_str()) == name);
+        column.is_some_and(|column| !column.address && column.ty == ColumnType::Interned(ADDRESS_DOMAIN))
+    };
+    let operands = match condition {
+        Condition::And(terms) | Condition::Or(terms) => {
+            return terms.iter_mut().for_each(|term| respell_conditions(term, table, fields));
+        }
+        Condition::Not(term) => return respell_conditions(term, table, fields),
+        Condition::Compare { field, operand, .. } if holds_conditions(field) => std::slice::from_mut(operand),
+        Condition::In { field, list } if holds_conditions(field) => list.as_mut_slice(),
+        _ => return,
+    };
+    for operand in operands {
+        if let Operand::Literal(Literal::String(text)) = operand {
+            if let Some(spelled) = respell(text) {
+                *text = spelled;
+            }
+        }
+    }
 }
 
 /// The one column `condition` mentions; `None` when it mentions none, several, or a form this

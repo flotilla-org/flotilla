@@ -8,6 +8,7 @@ pub(crate) mod retention;
 
 use async_trait::async_trait;
 use chrono::Duration;
+use flotilla_address::held_subject;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_protocol::CallerCrew;
 use flotilla_resources::unreadable;
@@ -291,10 +292,11 @@ impl ArtifactService<'_> {
         retention_days: &BTreeMap<String, u64>,
     ) -> Result<(String, ArtifactSpec), String> {
         let producer = self.caller_session(crews, caller)?.role().to_owned();
-        if input.kind.is_empty() || input.subject.is_empty() || input.media_type.is_empty() {
+        let subject = held_subject(&input.subject).unwrap_or(input.subject);
+        if input.kind.is_empty() || subject.is_empty() || input.media_type.is_empty() {
             return Err("artifact kind, subject, and media type must be nonempty".into());
         }
-        if input.kind == "decision-ledger" && input.subject != caller.convoy {
+        if input.kind == "decision-ledger" && subject != caller.convoy {
             return Err("decision ledger subject must be its convoy".into());
         }
         if input.summary.values().any(|value| !value.is_string() && !value.is_number() && !value.is_boolean()) {
@@ -311,7 +313,7 @@ impl ArtifactService<'_> {
                 }
             }
         }
-        let name = artifact_slot_record_name(&caller.convoy, &producer, &input.kind, &input.subject)?;
+        let name = artifact_slot_record_name(&caller.convoy, &producer, &input.kind, &subject)?;
         let prior = match self.artifacts.get_read(self.namespace, &name).await {
             Ok(prior) => Some(prior.object),
             Err(ResourceError::NotFound { .. }) => None,
@@ -333,7 +335,7 @@ impl ArtifactService<'_> {
             .convoy(caller.convoy.clone())
             .producer(producer)
             .kind(input.kind)
-            .subject(input.subject)
+            .subject(subject)
             .summary(input.summary)
             .digest(digest.as_str().to_string())
             .size(size)
@@ -368,6 +370,8 @@ impl ArtifactService<'_> {
         kind: Option<&str>,
         subject: Option<&str>,
     ) -> Result<Vec<ResourceObject<Artifact>>, String> {
+        let held = subject.and_then(held_subject);
+        let subject = held.as_deref().or(subject);
         let mut items = self
             .artifacts
             .listed(self.namespace)
@@ -697,6 +701,17 @@ mod tests {
         assert_eq!(second.metadata.name, first.metadata.name);
         assert_eq!(service.list(Some(convoy), Some("review-round"), Some("head-1")).await.expect("list").len(), 1);
         assert_eq!(service.get(&second.metadata.name).await.expect("get latest"), b"two");
+        // An artifact about an artifact is one slot, however its subject is spelled.
+        let subjects = ["of", "about"].map(|qualifier| format!("convoy:c/role:coder/artifact:report/{qualifier}:x"));
+        let mut slots = std::collections::BTreeSet::new();
+        for subject in &subjects {
+            let put = service.put(reads, &caller, input(subject, BTreeMap::new(), b"on a report"), &retention).await.expect("put");
+            assert_eq!(put.spec.subject, subjects[0]);
+            slots.insert(put.metadata.name);
+            assert_eq!(service.list(Some(convoy), Some("review-round"), Some(subject)).await.expect("list").len(), 1, "{subject}");
+        }
+        assert_eq!(slots.len(), 1, "{slots:?}");
+        artifacts.delete(namespace, slots.first().expect("a slot")).await.expect("delete");
         let remote_home = EngineHome::open_in("remote", namespace);
         let (remote_name, remote_spec) = service
             .prepare_put(reads, &caller, input("head-2", BTreeMap::new(), b"remote"), &retention)

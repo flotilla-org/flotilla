@@ -2,7 +2,10 @@
 //! the later one with a column, a list and a state the earlier one lacks, and a kind only the
 //! later build registers.
 
-use flotilla_schema::{Kind, KindRegistry, MayLack, State, Timestamp, Unknown};
+use flotilla_schema::{
+    engine::{Batch, Entry, EntryLog, PageLimit},
+    Event, Kind, KindRegistry, MayLack, State, Timestamp, Unknown,
+};
 use flotilla_schema_sqlite::{
     moving::{copy, MoveError},
     stream::{self, Follower, Service},
@@ -616,14 +619,10 @@ fn a_closed_kinds_snapshot_holding_an_undeclared_field_installs_unread() {
     assert!(matches!(&refused, Err(StoreError::Unread { name, .. }) if name == "gated"), "{refused:?}");
 }
 
-// Behaviour (rigging#93; shim `address-about-qualifier`): a submission, a turn about an artifact
-// with a delivery condition on it, and the record of its awaited reply, which this build writes
-// ending `of:`, arrive from a later build ending `about:`. Each reads as what this build writes,
-// the index finds the one about the artifact by its `of:`, and it is so again from the log and
-// from a snapshot. The log keeps the entries as they were sent.
-#[test]
-fn an_about_from_a_later_build_is_the_of_this_one_writes() {
-    let report = "convoy:c/role:coder/artifact:report/of:project%3Ap";
+/// A store of home `far` holding what names one artifact: a submission of it, a turn about it with a
+/// delivery condition on it, and the record of the turn's awaited reply. With the artifact's address.
+fn naming_an_artifact() -> (Store, flotilla_schema::Address) {
+    let report = "convoy:c/role:coder/artifact:report/about:project%3Ap";
     let address: flotilla_schema::Address = report.parse().expect("the report");
     let sample = convoy::sample();
     let mut spec = sample.spec().clone();
@@ -651,16 +650,33 @@ fn an_about_from_a_later_build_is_the_of_this_one_writes() {
     };
     let awaited: Resource<AwaitingReply> = resource(awaited, State::new(AwaitingReplyState::Open, Timestamp(1)));
 
-    let mut far = Store::in_memory("far", registry()).expect("the later home");
+    let mut far = Store::in_memory("far", registry()).expect("a home");
     let mut write = far.write().expect("write");
     write.insert("submitted", &submitted, &origin()).expect("convoy");
     write.insert("turn", &turn, &origin()).expect("message");
     write.insert("awaited", &awaited, &origin()).expect("awaiting reply");
     write.commit().expect("commit");
-    let written = far.read().expect("read").changes_since("far", 0, 10).expect("log");
-    assert!(!format!("{written:?}").contains("/about:"), "this build writes `of:`");
-    let sent: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/of:", "/about:"))).collect();
-    assert!(!format!("{sent:?}").contains("/of:"));
+    (far, address)
+}
+
+/// The log of `store`'s home, its entries as an earlier build wrote them: each artifact's address
+/// ends `of:`.
+fn written_before(store: &mut Store) -> Vec<Event> {
+    let written = store.read().expect("read").changes_since("far", 0, 10).expect("log");
+    assert!(!format!("{written:?}").contains("/of:"), "this build writes `about:`");
+    let before: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/about:", "/of:"))).collect();
+    assert!(!format!("{before:?}").contains("/about:"));
+    before
+}
+
+// Behaviour (rigging#93; shim `address-of-qualifier`): records naming an artifact arrive from a
+// home on an earlier build, ending `of:`. Each reads as what this build writes, the index finds
+// the one about the artifact by its `about:`, and it is so again from the log and from a snapshot.
+// The log keeps the entries as they were sent.
+#[test]
+fn an_of_from_an_earlier_build_is_the_about_this_one_writes() {
+    let (mut far, address) = naming_an_artifact();
+    let sent = written_before(&mut far);
 
     let directory = tempfile::tempdir().expect("a directory");
     let path = directory.path().join("near");
@@ -685,6 +701,57 @@ fn an_about_from_a_later_build_is_the_of_this_one_writes() {
     near.snapshot_now().expect("a snapshot");
     drop(near);
     check(&mut Store::open(&path, "near", registry()).expect("from a snapshot"));
+}
+
+// Behaviour (rigging#93; shim `address-of-qualifier`): a home's own log, written by the build
+// before, is read and changed by this one. The change writes `about:` and only what it changes, the
+// index still finds one record, and the log replayed whole, old entries and new, gives the same.
+#[test]
+fn a_home_changes_what_it_wrote_before_about() {
+    let (mut written, address) = naming_an_artifact();
+    let before = written_before(&mut written);
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("far");
+    let earlier = Store::open(&path, "far", registry()).expect("the home's store");
+    let page = written.log().read("far", 1, PageLimit::default()).expect("entries");
+    let mut old = before.iter();
+    let entries = page.entries.into_iter().map(|logged| match logged.entry {
+        Entry::Event(_) => Entry::Event(old.next().expect("as it was written").clone()),
+        entry => entry,
+    });
+    earlier.log().append(Batch { log: "far".into(), expected: 1, term: u64::MAX, entries: entries.collect() }).expect("appended");
+    drop(earlier);
+
+    let mut home = Store::open(&path, "far", registry()).expect("this build's first start");
+    let mut read = home.read().expect("read");
+    let id = read.resolve(Resource::<Message>::CODE, "turn", "far").expect("resolve").expect("stored");
+    let turn = read.load::<Resource<Message>>(id).expect("load").expect("present");
+    let mut spec = turn.value.spec().clone();
+    spec.references.push(MessageReference { address: address.clone(), revision: "def".into(), subject: false });
+    let changed = turn.value.clone().with_spec(spec);
+    let mut write = home.write().expect("write");
+    write.update(&turn, &changed, &origin()).expect("the turn changes");
+    write.commit().expect("commit");
+
+    let log = home.read().expect("read").changes_since("far", 0, 10).expect("log");
+    let (kept, new) = log.split_at(before.len());
+    assert_eq!(kept, before);
+    let [new] = new else { panic!("one change: {new:?}") };
+    let text = format!("{:?}", new.effect);
+    assert!(text.matches("/about:").count() == 1 && !text.contains("/of:"), "{text}");
+
+    let check = |home: &mut Store| {
+        assert_eq!(load::<Resource<Message>>(home, "turn", "far").spec(), changed.spec());
+        let mut read = home.read().expect("read");
+        assert_eq!(read.page(&AwaitingReplySpec::open_by_subject(&address), None, 10).expect("page").ids.len(), 1);
+    };
+    check(&mut home);
+    drop(home);
+    let mut home = Store::open(&path, "far", registry()).expect("from the log");
+    check(&mut home);
+    home.snapshot_now().expect("a snapshot");
+    drop(home);
+    check(&mut Store::open(&path, "far", registry()).expect("from a snapshot"));
 }
 
 /// A gate whose later build keeps a datum on a state the earlier build knows without it.

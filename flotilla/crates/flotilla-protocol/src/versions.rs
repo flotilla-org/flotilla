@@ -78,15 +78,6 @@ pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
         .map_err(|refusal| refusal.to_string())
 }
 
-/// The version of [`Interface::Hosts`] from which a host serves
-/// [`CommandAction::CrewStart`](crate::CommandAction::CrewStart).
-pub const HOSTS_START_CREW: u32 = 24;
-
-/// The versions of [`Interface::Hosts`] and [`Interface::Vessel`] from which a side reads an
-/// artifact's address ending `about:<subject>` as well as `of:<subject>`.
-pub const HOSTS_READ_ABOUT: u32 = 25;
-pub const VESSEL_READS_ABOUT: u32 = 23;
-
 /// An interface between builds. Each declares its range here, and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -107,8 +98,10 @@ impl Interface {
     pub const fn range(self) -> VersionRange {
         match self {
             Interface::ClientSocket => VersionRange::new(23, 23),
-            Interface::Hosts => VersionRange::new(23, HOSTS_READ_ABOUT),
-            Interface::Vessel => VersionRange::new(22, VESSEL_READS_ABOUT),
+            // The first versions whose builds read an artifact's address ending `about:<subject>`,
+            // which this build writes.
+            Interface::Hosts => VersionRange::new(25, 25),
+            Interface::Vessel => VersionRange::new(23, 23),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }
     }
@@ -205,15 +198,17 @@ mod tests {
         assert_eq!(Interface::Hosts.stated_in("client=22-22"), None);
     }
 
-    // A build that reads `about:` still links with the ones before it, which stated these ranges.
+    // A build that writes `about:` links with the first that reads it, and refuses the ones
+    // before, which would not read an address it sent: the ranges are those each build stated.
     #[test]
-    fn the_builds_before_about_was_read_are_agreed_with() {
-        for (interface, before, reads) in [
-            (Interface::Hosts, VersionRange::new(23, 24), HOSTS_READ_ABOUT),
-            (Interface::Vessel, VersionRange::new(22, 22), VESSEL_READS_ABOUT),
+    fn a_build_that_cannot_read_about_is_refused() {
+        for (interface, first_to_read, before) in [
+            (Interface::Hosts, VersionRange::new(23, 25), VersionRange::new(23, 24)),
+            (Interface::Vessel, VersionRange::new(22, 23), VersionRange::new(22, 22)),
         ] {
-            assert_eq!(interface.agree(before, "this build", "the one before"), Ok(before.current));
-            assert_eq!(interface.agree(interface.range(), "this build", "another"), Ok(reads));
+            assert_eq!(interface.agree(first_to_read, "this build", "the first to read it"), Ok(first_to_read.current));
+            let refusal = interface.agree(before, "this build", "the one before").expect_err("too old").to_string();
+            assert!(refusal.ends_with("the one before is too old"), "{refusal}");
         }
     }
 }

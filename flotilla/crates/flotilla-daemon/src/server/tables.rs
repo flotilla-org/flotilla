@@ -26,7 +26,7 @@ use flotilla_engine_store::store::{LogOrder, Positions as LogPositions};
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::engine_records::{LogPosition, Since};
-use flotilla_schema::{ColumnType, Described, Layout, Table, TableSet};
+use flotilla_schema::{respell, ColumnType, Described, Layout, Table, TableSet, ADDRESS_DOMAIN};
 use flotilla_store::{keyed_table::KeyedTable, replica::ORIGIN_ROOT_ANNOTATION, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
@@ -34,6 +34,7 @@ pub(crate) use position::Positions;
 pub(crate) use query::QueryFeed;
 use read::{whole, Document, Reading, Rows};
 use rigging_alloc::held::{Claim, HeapBytes};
+use rigging_condition::{Checked, Condition};
 pub(crate) use row::Shape;
 use row::{Cells, SortValue};
 use serde::{Deserialize, Serialize};
@@ -206,9 +207,9 @@ pub(crate) struct Query {
     /// The namespace a resource kind's table reads; absent, every namespace.
     pub(crate) namespace: Option<String>,
     /// Every `scope` and `where`, conjoined and checked against the description.
-    pub(crate) filter: Option<rigging_condition::Checked<rigging_condition::Condition>>,
+    pub(crate) filter: Option<Checked<Condition>>,
     /// Every `scope`, conjoined: the rows a count's `total` counts.
-    scope: Option<rigging_condition::Checked<rigging_condition::Condition>>,
+    scope: Option<Checked<Condition>>,
     /// Each `where` apart, for the distinct values of the fields they mention.
     clauses: Vec<filter::Clause>,
     /// Each `bind.<variable>`'s value, by variable.
@@ -447,7 +448,9 @@ impl Query {
     fn opened(&self) -> Result<Option<Cursor>, String> {
         let Some(cursor) = &self.cursor else { return Ok(None) };
         let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| "invalid cursor")?;
-        let cursor: Cursor = flotilla_cbor::from_slice(&bytes, &Default::default()).map_err(|_| "invalid cursor")?;
+        let mut cursor: Cursor = flotilla_cbor::from_slice(&bytes, &Default::default()).map_err(|_| "invalid cursor")?;
+        // Shim `address-of-qualifier`: a view open across the update holds what the build before gave it.
+        self.respell(&mut cursor);
         if cursor.version != CURSOR_VERSION
             || cursor.table != self.shape.table.name
             || cursor.namespace != self.namespace
@@ -458,6 +461,26 @@ impl Query {
             return Err("cursor does not describe this query".into());
         }
         Ok(Some(cursor))
+    }
+    /// Puts the spelling this build gives an address in place of any other in `cursor`, in its
+    /// condition and in the row it continues after.
+    fn respell(&self, cursor: &mut Cursor) {
+        if let Some(filter) = &mut cursor.filter {
+            let read = Condition::parse_lenient(filter).ok().and_then(|mut condition| {
+                filter::respell_conditions(&mut condition, &self.shape.table, &self.shape.fields);
+                Checked::new(condition, self.shape.fields.schema()).ok()
+            });
+            if let Some(read) = read {
+                *filter = read.to_string();
+            }
+        }
+        for (value, (at, _)) in cursor.values.iter_mut().zip(&self.sort) {
+            if let (Value::String(text), ColumnType::Interned(ADDRESS_DOMAIN)) = (value, &self.shape.column(usize::from(*at)).ty) {
+                if let Some(spelled) = respell(text) {
+                    *text = spelled;
+                }
+            }
+        }
     }
     /// The sort values its cursor continues after.
     fn continued(&self) -> Result<Option<Vec<Value>>, String> {

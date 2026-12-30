@@ -45,30 +45,30 @@ fn renormalise(address: Address, forges: &dyn ForgeLookup) -> Result<Address, Er
     if address.get(Kind::Forge).is_none_or(|forge| forge_by_id(forges, forge).is_none()) {
         return Ok(address);
     }
-    rebuild(address.segments().iter().map(|segment| (segment.kind(), segment.value().to_string())).collect(), address.of(), forges)
+    rebuild(address.segments().iter().map(|segment| (segment.kind(), segment.value().to_string())).collect(), address.about(), forges)
 }
 
 fn resolve_segments(input: &str, forges: &dyn ForgeLookup) -> Result<Address, Error> {
     let mut segments = Vec::new();
-    let mut of = None;
+    let mut about = None;
     for raw in input.split('/') {
         let (token, encoded) = raw.split_once(':').ok_or_else(|| rigging_address::Error::MalformedSegment(raw.to_string()))?;
         let value = decode_lenient(encoded)?;
-        if of.is_some() {
-            return Err(Error::OfNotLast);
+        if about.is_some() {
+            return Err(Error::AboutNotLast);
         }
         if Qualifier::read(token).is_some() {
-            of = Some(value);
+            about = Some(value);
         } else {
             segments.push((token.to_ascii_lowercase().parse::<Kind>()?, value));
         }
     }
-    rebuild(segments, of.as_deref(), forges)
+    rebuild(segments, about.as_deref(), forges)
 }
 
 /// Builds an address from decoded segments, resolving a forge segment by id
 /// and then by host, and applying the forge's case rule to the repository.
-fn rebuild(segments: Vec<(Kind, String)>, of: Option<&str>, forges: &dyn ForgeLookup) -> Result<Address, Error> {
+fn rebuild(segments: Vec<(Kind, String)>, about: Option<&str>, forges: &dyn ForgeLookup) -> Result<Address, Error> {
     let mut iter = segments.into_iter();
     let (kind, value) = iter.next().ok_or(Error::Empty)?;
     let mut address = if kind == Kind::Usage {
@@ -90,9 +90,9 @@ fn rebuild(segments: Vec<(Kind, String)>, of: Option<&str>, forges: &dyn ForgeLo
     for (kind, value) in iter {
         address = address.child(kind, &value)?;
     }
-    match of {
+    match about {
         Some(subject) => {
-            let role = address.parent().filter(|_| address.kind() == Kind::Artifact).ok_or(Error::OfNotAfterArtifact)?;
+            let role = address.parent().filter(|_| address.kind() == Kind::Artifact).ok_or(Error::AboutNotAfterArtifact)?;
             role.artifact(address.name(), subject)
         }
         None if address.kind() == Kind::Artifact => Err(Error::ArtifactWithoutSubject),

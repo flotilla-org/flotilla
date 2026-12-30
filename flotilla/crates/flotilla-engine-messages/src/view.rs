@@ -170,7 +170,7 @@ pub fn condition_leaf(condition: &Condition, work: impl FnOnce(&str, &str) -> Re
                     convoy: convoy.to_owned(),
                     producer: producer.to_owned(),
                     kind: address.name().to_owned(),
-                    subject: address.of().unwrap_or_default().to_owned(),
+                    subject: address.about().unwrap_or_default().to_owned(),
                 },
                 path,
             )

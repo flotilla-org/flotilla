@@ -32,7 +32,7 @@ pub fn record_name(address: &Address) -> Option<String> {
             let convoy = address.get(Kind::Convoy)?;
             let role = address.get(Kind::Role)?;
             let mut hash = Sha256::new();
-            for component in [convoy, role, address.name(), address.of()?] {
+            for component in [convoy, role, address.name(), address.about()?] {
                 hash.update((component.len() as u64).to_be_bytes());
                 hash.update(component.as_bytes());
             }
