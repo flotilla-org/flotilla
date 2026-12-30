@@ -1,9 +1,10 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
-use flotilla_schema_sqlite::{stream::Service, SharedOptions, StoreOptions, WalPolicy};
+use flotilla_schema_sqlite::{stream::Service, SharedOptions, StoreOptions, WalPolicy, WalReading};
 
 use crate::fixtures::{addr, message, origin, registry};
 
@@ -37,13 +38,26 @@ fn burst(service: &Service, prefix: &str, count: usize) {
         .expect("burst");
 }
 
+/// [`burst`] of enough to fill the log by itself: its checkpoint runs beside the writer, and is
+/// waited for.
+fn bulk(service: &Service, prefix: &str, count: usize) {
+    let ran = |wal: WalReading| wal.complete + wal.starved;
+    let before = ran(service.wal());
+    burst(service, prefix, count);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while ran(service.wal()) == before {
+        assert!(Instant::now() < deadline, "the burst was never checkpointed: {:?}", service.wal());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 // A burst leaves the log far past its limit; the writer checkpoints it whole, and the next
 // commit restarts the log and gives the file back down to the limit.
 #[test]
 fn the_log_shrinks_to_its_limit_once_a_burst_is_checkpointed() {
     let dir = tempfile::tempdir().expect("dir");
     let (service, wal) = open(dir.path());
-    burst(&service, "burst", 3000);
+    bulk(&service, "burst", 3000);
     assert!(log_bytes(&wal) > 4 * LIMIT, "the burst grew the log to {} bytes", log_bytes(&wal));
     let reading = service.wal();
     assert!(reading.complete >= 1, "{reading:?}");
@@ -67,7 +81,7 @@ fn a_held_reader_starves_checkpoints_until_it_ends() {
     let before = service.wal();
 
     for round in 0..4 {
-        burst(&service, &format!("held-{round}"), 1000);
+        bulk(&service, &format!("held-{round}"), 1000);
     }
     let starved = service.wal();
     assert_eq!(starved.starved - before.starved, 4, "{starved:?}");

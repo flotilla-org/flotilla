@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flotilla_schema::{
-    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, History, Started, What},
+    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, History, LogError, Started, What},
     KindRegistry, Timestamp,
 };
 use flotilla_schema_sqlite::{MemoryState, SqliteLog, Store};
@@ -121,6 +121,36 @@ fn a_start_falls_back_to_the_snapshot_before_a_damaged_one(tc: TestCase) {
     let (engine, started) = open(Arc::new(temp.open()), Box::new(MemoryState::new(&registry())), u64::MAX);
     assert_eq!((started[0].snapshot, started[0].refused.len()), (None, 2), "{started:?}");
     assert_eq!(held(&mut *engine.into_state(), LOCAL), expected);
+}
+
+// Behaviour: a snapshot whose stored bytes are not the ones it was drafted from is refused before
+// anything older goes: the snapshots before it, and every entry, are still there to start from.
+#[test]
+fn a_snapshot_stored_wrongly_leaves_the_ones_before_it() {
+    let mut source = store();
+    for n in 0..9 {
+        let mut write = source.write().expect("write");
+        write.insert(&format!("m{n}"), &message::sample(), &origin()).expect("insert");
+        write.commit().expect("commit");
+    }
+    let entries = entries_of(&mut source, LOCAL);
+    let temp = TempLog::new();
+    let taken = two_snapshots(&temp, &entries[..12]);
+    assert_eq!(taken.len(), 2);
+    let raw = temp.raw();
+    let spoil = "CREATE TRIGGER spoil AFTER INSERT ON snapshot_part BEGIN
+        UPDATE snapshot_part SET digest = zeroblob(32) WHERE rowid = new.rowid; END";
+    raw.execute_batch(spoil).expect("a store that spoils what it is given");
+    let (engine, _) = open(Arc::new(temp.open()), Box::new(MemoryState::new(&registry())), u64::MAX);
+    engine.commit(rest(&entries, 12)).expect("commit");
+    let refused = engine.snapshot(LOCAL);
+    assert!(matches!(&refused, Err(DurableError::Log(LogError::Snapshot { .. }))), "{refused:?}");
+    let kept: Vec<u64> = engine.log().snapshots(LOCAL).expect("snapshots").iter().map(|info| info.position).collect();
+    assert!(taken.iter().all(|position| kept.contains(position)), "{taken:?} are among {kept:?}");
+    drop(engine);
+    let (engine, started) = open(Arc::new(temp.open()), Box::new(MemoryState::new(&registry())), u64::MAX);
+    assert_eq!(started[0].snapshot, Some(taken[1]), "{started:?}");
+    assert_eq!(held(&mut *engine.into_state(), LOCAL), full_replay(&entries).0);
 }
 
 /// `entries` moved to log `name`.

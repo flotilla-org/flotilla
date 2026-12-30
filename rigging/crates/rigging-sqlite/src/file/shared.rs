@@ -6,7 +6,7 @@
 //!
 //! Reads run on connections of their own, each one short transaction that has ended by the time it
 //! returns, so nothing a reader does between two of them keeps a checkpoint from completing. The
-//! writer runs the checkpoints ([`WalPolicy`]).
+//! writer runs the checkpoints ([`WalPolicy`]), but for a bulk commit's, which runs beside it.
 
 use std::{
     path::{Path, PathBuf},
@@ -22,8 +22,14 @@ use std::{
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    Options, WalCheckpoints, WalPolicy, checkpoints::Checkpointer, connect, copy::UpgradeCopy, remove_if_old, settle, statement::Open,
-    statement::error, version,
+    Options, WalCheckpoints, WalPolicy,
+    checkpoints::{Aside, Checkpointer},
+    connect,
+    copy::UpgradeCopy,
+    remove_if_old, settle,
+    statement::Open,
+    statement::error,
+    version,
 };
 use crate::{Error, Read, Store, Write};
 
@@ -102,6 +108,7 @@ pub struct Shared<J: Jobs> {
     readers: Readers,
     counts: Arc<Counts>,
     checkpoints: Arc<WalCheckpoints>,
+    aside: Arc<Aside>,
 }
 
 /// Holds the writer between commits until dropped: jobs sent meanwhile wait, and are taken together
@@ -131,8 +138,8 @@ impl<J: Jobs> Shared<J> {
             let open = Open::begin(&conn, false)?;
             start(&Read(&open))?
         };
-        let checkpointer = Checkpointer::own(&conn, options.wal).map_err(error)?;
-        let checkpoints = checkpointer.checkpoints();
+        let checkpointer = Checkpointer::own(&conn, path.to_owned(), options.wal).map_err(error)?;
+        let (checkpoints, aside) = (checkpointer.checkpoints(), checkpointer.aside());
         let counts = Arc::new(Counts::default());
         let (sender, receiver) = mpsc::channel();
         let group = options.group.max(1);
@@ -151,6 +158,7 @@ impl<J: Jobs> Shared<J> {
             readers: Readers { path: path.to_owned(), inspected: None, idle: Mutex::default(), keep: options.readers },
             counts,
             checkpoints,
+            aside,
         })
     }
 
@@ -180,7 +188,10 @@ impl<J: Jobs> Shared<J> {
     /// Holds the writer between two commits: for a copy of the file as this process's death would
     /// leave it.
     pub fn hold(&self) -> Held<'_> {
-        Held { _hold: self.counts.hold.lock().unwrap_or_else(PoisonError::into_inner) }
+        let hold = self.counts.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        // The writer begins no other while it is held.
+        self.aside.wait();
+        Held { _hold: hold }
     }
 
     pub fn reading(&self) -> Reading {
