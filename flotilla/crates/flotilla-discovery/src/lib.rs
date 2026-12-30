@@ -1081,6 +1081,7 @@ mod harness_tests {
             [
                 Harness { adapter: "claude-code", binary: "claude", account_access: Some("claude:subscription") },
                 Harness { adapter: "codex", binary: "codex", account_access: None },
+                Harness { adapter: "opencode", binary: "opencode", account_access: Some("opencode:go") },
                 Harness { adapter: "contributed", binary: "contributed-crew", account_access: Some("contributed:account") },
             ]
         );

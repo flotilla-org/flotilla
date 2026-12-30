@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, CrewBriefTemplateResolver};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
-use flotilla_agent_connector::{valid_token, ChosenSegments};
+use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
 use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
 use flotilla_change_request::ChangeRequestTracker;
@@ -5106,8 +5106,8 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
             return Err(format!("agent adapter `{adapter}` may only contain alphanumerics, `.`, `_`, and `-`"));
         }
         if let Some(model) = &choice.model {
-            if !valid_token(model) {
-                return Err(format!("agent model `{model}` may only contain alphanumerics, `.`, `_`, and `-`"));
+            if !valid_model(model) {
+                return Err(format!("agent model `{model}` may only contain alphanumerics, `.`, `_`, `-`, and `/` between them"));
             }
         }
         if choice.adapter.is_none() && choice.model.is_none() {

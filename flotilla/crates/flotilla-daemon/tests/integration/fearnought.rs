@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{binaries, control_socket, older_fearnought, OneSocket, ProbeAnswer, CLAUDE},
+    fearnought::{binaries, control_socket, older_fearnought, opencode_starts, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -974,6 +974,71 @@ async fn a_feeder_crew_at_its_accounts_limit_moves_to_another_account() {
         })
         .await;
     assert_eq!((text(&idle, "thread_id"), text(&idle, "stop_notice")), (fed.thread.as_str(), ""), "it carries on: {idle:?}");
+}
+
+/// Declares `name`, a key for `service` whose text is `sk-test-key`, granted to the fleet's project,
+/// and waits until the host holds it.
+async fn declare_service_key(daemon: &TestDaemon, name: &'static str, service: &str) {
+    use flotilla_resources::{CredentialGrant, CredentialSpec, Host, ResourceObject};
+    let key = daemon.config_dir().join(format!("{name}.key"));
+    std::fs::write(&key, "sk-test-key\n").expect("a placeholder key");
+    let spec = serde_json::json!({
+        "consumer": { "adapter": "agent-service-key", "service": service, "account": "ops@example.invalid" },
+        "lifecycle": "static",
+        "source": { "kind": "file", "path": key },
+    });
+    daemon.apply::<CredentialSpec>(name, serde_json::from_value(spec).expect("credential")).await;
+    let grant = serde_json::json!({ "credentials": [name], "selector": { "projects": [FLEET_PROJECT] } });
+    daemon.apply::<CredentialGrant>(name, serde_json::from_value(grant).expect("grant")).await;
+    let holds = |host: &ResourceObject<Host>| {
+        let held = host.status.as_ref().and_then(|status| status.held_credentials().ok()).unwrap_or_default();
+        held.contains(name)
+    };
+    daemon.wait("the host holds the key", holds).await;
+}
+
+// Behaviour (#5758): an OpenCode crew runs on a declared key for its own service, and on nothing
+// else: without one its start is refused, another service's key is not one, and with it the feeder
+// is given the key in a file and a home of the crew's own. Ended and started again on the same
+// host, it continues its session.
+#[tokio::test(start_paused = true)]
+async fn an_opencode_crew_runs_on_its_declared_key_and_resumes_its_session() {
+    use crate::dummy_accounts::account;
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).opencode(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let choice = "coding=opencode:opencode-go/kimi-k3";
+    let refused = |answer: CommandValue| match answer {
+        CommandValue::Error { message } => assert!(message.contains("opencode:go"), "{message}"),
+        answer => panic!("no key: {answer:?}"),
+    };
+    refused(start(&daemon, "keyless", &kind, choice).await);
+    declare_service_key(&daemon, "another-key", "another-service").await;
+    refused(start(&daemon, "mismatched", &kind, choice).await);
+
+    declare_service_key(&daemon, "go-key", "opencode-go").await;
+    let fed = Fed::start_as(&daemon, "keyed", &kind, choice).await;
+    assert_eq!((account(&daemon, &fed.convoy).await.as_str(), fed.thread.as_str()), ("go-key", "ses_new"));
+    let feeders = ask(&control_socket(&fed.socket), reqwest::Method::GET, "/feeders", None).await;
+    assert!(!feeders.to_string().contains("sk-test-key"), "the key is in no argument: {feeders}");
+
+    let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
+        text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != fed.session
+    });
+    let (relaunched, ()) = tokio::join!(relaunched, stop_feeder(&fed.socket, &fed.feeder));
+    let launch = text(&relaunched, "resource.name").to_owned();
+    let resumed = daemon
+        .wait_row("the relaunch's session identified", "agent_session", "", |row| {
+            text(row, "resource.name") == launch && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    assert_eq!(text(&resumed, "thread_id"), fed.thread);
+
+    let starts = std::fs::read_to_string(opencode_starts(daemon.config_dir().parent().expect("the host's directory"))).expect("its starts");
+    let starts: Vec<_> = starts.lines().map(|start| start.split_once(' ').expect("a key and a home")).collect();
+    let [first, second] = starts[..] else { panic!("two starts: {starts:?}") };
+    assert_eq!(first, second, "the same key and home");
+    assert_eq!(first.0, "sk-test-key");
+    assert!(first.1.contains("/agent-homes/requesters/") && first.1.ends_with("/coder/opencode"), "a home of its own: {}", first.1);
 }
 
 // Behaviour (#5523): a feeder crew's forge credential stays delivered while it runs, across a

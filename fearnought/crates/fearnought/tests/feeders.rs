@@ -180,6 +180,45 @@ fn the_claude_sdk_feeder_is_given_a_repeated_prompt_once() {
     offered_again(&start(&["--session", thread]), thread, "resumed");
 }
 
+/// The ACP feeder on its scripted harness, which keeps its session's prompts in `home`.
+fn acp_feeder(home: &Path, thread: &[&str]) -> Served {
+    let acp = feeders().join("acp");
+    create_dir_all(home).unwrap();
+    let entry = home.join("plain.json");
+    let command = json!(["node", acp.join("scripted-harness.mjs"), "--load", home.join("prompts")]);
+    write(&entry, json!({"name": "Plain", "command": command}).to_string()).unwrap();
+    let (feeder, home) = (acp.join("acp-feeder.mjs"), home.to_str().unwrap());
+    let named = ["node", feeder.to_str().unwrap(), "--harness", entry.to_str().unwrap(), "--home", home];
+    Served::start(&[line(&[&named[..], thread].concat())], &[])
+}
+
+// Behaviour (#5561): as the Codex feeder's, for a harness that names prompts by ids of its own.
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_acp_feeder_is_given_a_repeated_prompt_once() {
+    let home = Removed(temp_dir().join(format!("fn-acp-once-{}", id())));
+    let _ = remove_dir_all(&home.0);
+    offered_again(&acp_feeder(&home.0, &["--new"]), "ses_plain", "after");
+    offered_again(&acp_feeder(&home.0, &["--thread", "ses_plain"]), "ses_plain", "resumed");
+}
+
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_acp_feeder_serves_through_the_client() {
+    let home = Removed(temp_dir().join(format!("fn-acp-client-{}", id())));
+    let _ = remove_dir_all(&home.0);
+    let served = acp_feeder(&home.0, &["--new"]);
+    served.until("/threads", "the thread", |v| v[0]["threadId"] == "ses_plain");
+    let endpoint = served.endpoint();
+    let mut watcher = Watcher::open(&endpoint, "ses_plain");
+    assert_eq!(prompt(&endpoint, "ses_plain", "hello"), PostStatus::Accepted);
+    watcher.until_event("the echo", is_text("echo: hello"));
+    assert!(hello_of(&watcher).capabilities.unwrap().input);
+    assert_eq!(prompt(&endpoint, "ses_plain", "ask"), PostStatus::Accepted);
+    let won = first_answer_wins(&served, "ses_plain", [json!({"decision": "yes"}), json!({"decision": "no"})]);
+    watcher.until_event("the harness's answer", is_text(["answered: yes", "answered: no"][won]));
+}
+
 /// The scripted app-server, and where it listens.
 fn codex_app_server() -> (Killed, String) {
     let mut app = Command::new("node").arg(feeders().join("codex/fake-app-server.mjs")).stdout(Stdio::piped()).spawn().expect("node");

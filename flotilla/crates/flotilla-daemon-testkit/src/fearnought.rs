@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 const TEST_FEEDER: &str = "fearnought-test-feeder";
 const SDK_FEEDER: &str = "fearnought-claude-sdk-feeder";
+const ACP_FEEDER: &str = "fearnought-acp-feeder";
 /// Where the host has Claude Code.
 pub const CLAUDE: &str = "/usr/bin/claude";
 
@@ -75,6 +76,8 @@ pub struct OnPath {
     pub late: bool,
     /// Claude Code's feeder, where a test runs one.
     pub claude_feeder: Option<PathBuf>,
+    /// OpenCode's feeder, where a test runs one.
+    pub opencode_feeder: Option<PathBuf>,
     /// The server there, where it is not the built one.
     pub server: Option<PathBuf>,
 }
@@ -84,8 +87,10 @@ impl HostDetector for OnPath {
     async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
         let built = |name: &str| binaries().iter().find(|(built, _)| built == name).map(|(_, path)| path.clone());
         let claude = |name: &str| self.claude_feeder.clone().filter(|_| name == SDK_FEEDER);
+        let opencode = |name: &str| self.opencode_feeder.clone().filter(|_| name == ACP_FEEDER);
         let server = |name: &str| self.server.clone().filter(|_| name == FEARNOUGHT);
-        let stand_in = |name| server(name).or_else(|| built(name)).or_else(|| claude(name)).unwrap_or_else(test_feeder);
+        let stand_in =
+            |name| server(name).or_else(|| built(name)).or_else(|| claude(name)).or_else(|| opencode(name)).unwrap_or_else(test_feeder);
         Ok(FEARNOUGHT_PROGRAMS
             .into_iter()
             .filter(|name| self.feeders || *name == FEARNOUGHT)
@@ -117,6 +122,31 @@ exec '{}' --thread "$thread"
     write_program(&path, &script)
 }
 
+/// Writes in `dir` a stand-in for OpenCode's feeder: the test feeder, on the session its arguments
+/// name or else a new one. It adds the key it was given, and its home, to [`opencode_starts`].
+pub fn opencode_feeder(dir: &Path) -> PathBuf {
+    let path = dir.join(ACP_FEEDER);
+    let script = format!(
+        r#"#!/bin/sh
+thread=ses_new
+for arg; do
+    case "$before" in --thread) thread=$arg ;; --home) home=$arg ;; --key-file) key=$(cat "$arg") || exit ;; esac
+    before=$arg
+done
+echo "$key $home" >> '{}'
+exec '{}' --thread "$thread"
+"#,
+        opencode_starts(dir).display(),
+        test_feeder().display()
+    );
+    write_program(&path, &script)
+}
+
+/// Where the stand-in for OpenCode's feeder in `dir` writes a line for each of its starts.
+pub fn opencode_starts(dir: &Path) -> PathBuf {
+    dir.join("opencode-starts")
+}
+
 /// What the host's PATH probe for a program answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeAnswer {
@@ -136,6 +166,11 @@ pub struct PathProbe {
 impl PathProbe {
     pub fn test_feeder(answer: watch::Receiver<ProbeAnswer>) -> Self {
         Self { program: TEST_FEEDER, path: test_feeder(), answer }
+    }
+
+    /// OpenCode's, there, which no test runs.
+    pub fn opencode() -> Self {
+        Self { program: "opencode", path: "/usr/bin/opencode".into(), answer: watch::channel(ProbeAnswer::Found).1 }
     }
 
     /// Claude Code's, which no test runs.

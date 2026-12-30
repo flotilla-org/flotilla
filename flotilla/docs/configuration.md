@@ -250,7 +250,8 @@ The flag is `--agent [capability=]adapter[:segment]...`, or
 `--agent [capability=]:model` for a model alone, and is repeatable, once per
 capability. Each segment after the harness is one its connector declares,
 recognised by its value: a model, or a session shape. `claude-code` runs `tui`
-(the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
+(the default) or `sdk`, `codex` runs `tui` or `app-server`, and `opencode` runs
+`acp` alone, on a model named with its provider (`opencode:opencode-go/kimi-k3`); so
 `claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
 segment left out takes the connector's default at launch. A shape other than
 `tui` runs the session as a conversation of the vessel's Fearnought server, and
@@ -258,7 +259,8 @@ admission refuses it on a placement whose vessels have no `fearnought`
 (`tool:fearnought`). A composed crew image gets it from the stdlib `fearnought`
 layer. A host's own host-direct kind is granted it while `fearnought` and both
 feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
-host's PATH; the fleet release installs `fearnought` alone. A vessel's server starts
+host's PATH; `opencode` needs `fearnought-acp-feeder` there too, whose absence
+fails its launch. The fleet release installs `fearnought` alone. A vessel's server starts
 before its first feeder and stops after its last, and the socket it serves
 conversations on is published to the account's Tender as
 `agent-view/fearnought` in the vessel's scope, for the
@@ -357,7 +359,8 @@ written in the shape older builds read.
 The draw checks accounts before the model:
 
 1. finds the accounts usable for this start: for each harness that declares
-   account access (Claude Code's `claude:subscription`), the credentials a
+   account access (Claude Code's `claude:subscription`, OpenCode's
+   `opencode:go`), the credentials a
    `CredentialGrant` grants the project and role, less any at a usage limit its
    harness reported that has not reset (on this host's records, or published by
    any host's metrics), and less any under the reserve (see [Account pace and
@@ -739,6 +742,18 @@ reboot clears and the next launch fills again (#4012):
   binding, chosen at admission from the `claude-oauth` credentials its grants
   authorize: the login user's own Claude login is not used, and a launch
   without a binding is refused with that reason.
+- OpenCode runs in its requester's bound home likewise, under `opencode`, with
+  the bound account's key in a file of the requester's material directory, which
+  its feeder reads. The key is an `agent-service-key` credential for the service
+  `opencode-go`:
+
+  ```yaml
+  consumer: { adapter: agent-service-key, service: opencode-go, account: someone@example.com }
+  ```
+
+  A launch without a binding is refused: no OpenCode login or key already on the
+  host is used. A cloud sandbox takes no OpenCode crew. Every host needs a build
+  that knows `agent-service-key` before one is declared.
 - Codex uses `<base>/agent-homes/<environment>/codex`, or a delivered Codex key's
   home. Workspace trust is seeded in that home's `config.toml`, and the host's
   existing Codex login (`auth.json`) is linked into it.
