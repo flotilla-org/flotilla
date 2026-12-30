@@ -459,6 +459,9 @@ async fn a_conversation_that_was_not_saved_ends_for_who_had_it_and_is_refused_to
     }
 }
 
+/// The coder's, as flotilla starts it on it.
+const BRIEF: &str = "Fix it.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.";
+
 // What flotilla delivers is told from what a person types, as Claude Code writes each: a prompt,
 // one it wraps as a paste, and one put into a turn under way.
 #[tokio::test(start_paused = true)]
@@ -477,6 +480,7 @@ async fn a_delivered_message_is_shown_as_its_senders() {
             prompt("typed", "Mine."),
             prompt("peer", "[from aide/aide (peer) · reply expected]\n\nDone."),
             prompt("operator", &paste("[from the operator (supervisor)]\n\nGo on.")),
+            prompt("brief", BRIEF),
             queued,
         ],
     );
@@ -492,6 +496,8 @@ async fn a_delivered_message_is_shown_as_its_senders() {
         });
         (start.expect("a message"), text.expect("its text"))
     };
+    let brief = json!({"kind": "orchestrator", "name": "flotilla", "rule": "brief"});
+    assert_eq!(said("brief"), (json!(["system", brief]), BRIEF.into()));
     assert_eq!(said("typed"), (json!(["user", null]), "Mine.".into()));
     let peer = json!({"kind": "peer", "name": "aide", "address": "aide/aide", "relation": "peer", "expects": "reply"});
     assert_eq!(said("peer"), (json!(["system", peer]), "Done.".into()));
