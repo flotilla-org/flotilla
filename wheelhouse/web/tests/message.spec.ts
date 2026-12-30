@@ -168,7 +168,7 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
     });
 
     test("a message that waits no more says why, and offers no box", async ({ page }) => {
-      const ended = { answered: "it was answered", acknowledged: "it was acknowledged", replaced: "a newer message replaced it", withdrawn: "it was withdrawn" };
+      const ended = { answered: "it was answered", acknowledged: "it was acknowledged", replaced: "a newer message replaced it", withdrawn: "it was withdrawn", received: "nothing more is asked of you", undelivered: "it expired, or couldn't be delivered" };
       const old = message("old", over(null));
       await flotillad(page, tables([...Object.keys(ended).map((how) => message(how, over(how))), old]));
       await talks(page);
@@ -219,6 +219,31 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       await expect(page.getByLabel("Text").first()).toHaveValue("The north one.");
       await expect(answer).toBeDisabled();
       expect(fleet.runs).toHaveLength(1);
+    });
+
+    test("an answer refused while the page is elsewhere is told on return", async ({ page }) => {
+      const fleet = await flotillad(page, tables([message("a")]));
+      await talks(page);
+      await page.goto(link(at("a")));
+      const words = page.getByLabel("Text").first();
+      await words.fill("The north one.");
+      const answer = fleet.hold();
+      fleet.refuse("already answered as another");
+      await page.getByRole("button", { name: "Answer" }).click();
+      await expect.poll(() => fleet.runs).toHaveLength(1);
+      await page.getByRole("button", { name: "Open this conversation" }).click();
+      await expect(page.locator(".letter")).toBeHidden();
+      const told = page.waitForResponse("**/verbs/message.answer");
+      answer();
+      await told;
+      for (const outcome of ["Failed: already answered as another", ""]) {
+        await page.goBack();
+        await expect(page.locator(".stands")).toHaveText("Waiting on you.");
+        await expect(words).toHaveValue("The north one.");
+        await expect(page.locator(".outcome")).toHaveText(outcome);
+        await page.goForward();
+        await expect(page.locator(".letter")).toBeHidden();
+      }
     });
 
     test("what is typed outlives the connection and a look elsewhere", async ({ page }) => {

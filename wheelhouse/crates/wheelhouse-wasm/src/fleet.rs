@@ -294,11 +294,12 @@ impl Fleet {
             if message.table().is_some_and(|table| self.hub.give(reader, table, now)) {
                 message.touch();
             }
-            let view = message.frame(now, date);
+            let open = self.reading && at == last;
+            let view = message.frame(now, date, open);
             if let Some(table) = message.table() {
                 self.hub.send(reader, table, now);
             }
-            if self.reading && at == last {
+            if open {
                 shown = view;
             }
         }
@@ -314,7 +315,7 @@ impl Fleet {
     }
 
     /// Lets go of the messages the page has left, but for those with an act on
-    /// its way: its answer is still to come.
+    /// its way, or that failed unseen.
     fn drop_messages(&mut self, now: Duration) {
         let kept = usize::from(self.reading);
         let mut at = 0;

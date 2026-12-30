@@ -544,8 +544,8 @@ fn a_finished_crews_link_opens_its_conversation() {
     }
 }
 
-// A message the page leaves while its act is on its way is kept until that is
-// answered, and one with nothing on its way is let go.
+// A message the page leaves while its act is on its way is kept until the page
+// has said how that went, and then let go.
 #[test]
 fn a_message_left_with_an_act_on_its_way_is_kept() {
     let mut page = Page::served(Server { admits: true, crewed: true, ..Server::default() });
@@ -564,15 +564,19 @@ fn a_message_left_with_an_act_on_its_way_is_kept() {
     page.fleet.act(view.acts[0].index, &["The north one.".to_owned()]).expect("it is sent");
     frame(&mut page);
     page.fleet.converse(None, page.now);
-    page.fleet.read(MESSAGE, page.now);
-    let again = frame(&mut page).expect("the page shows it afresh");
-    assert!(again.pending, "its answer is still on its way");
-
+    frame(&mut page);
     let call = page.server.called.pop().expect("the answer was posted");
     let body: Json = serde_json::from_slice(call.body.as_ref().unwrap()).unwrap();
     let outcome =
         json!({"invocation": body["invocation"], "outcomes": [{"subject": MESSAGE, "status": "refused", "reason": "already answered"}]});
     page.fleet.hub.calls.answered(call.number, 200, outcome.to_string().into_bytes(), page.now);
-    let view = (0..4).find_map(|_| frame(&mut page).filter(|view| !view.pending)).expect("it says how that went");
-    assert_eq!(view.failed, "already answered");
+    frame(&mut page);
+    page.fleet.read(MESSAGE, page.now);
+    let view = frame(&mut page).expect("the page shows it afresh");
+    assert_eq!((view.failed.as_str(), view.pending), ("already answered", false), "refused while the page was elsewhere");
+
+    page.fleet.converse(None, page.now);
+    page.fleet.read(MESSAGE, page.now);
+    let view = (0..4).find_map(|_| frame(&mut page).filter(|view| view.stands == Stands::Waiting)).expect("the message");
+    assert_eq!(view.failed, "", "told once, it was let go and is read anew");
 }

@@ -64,11 +64,13 @@ pub struct Message {
     /// otherwise for another reason.
     read: Option<u64>,
     view: Option<MessageView>,
+    /// The page has said why its last act failed.
+    told: bool,
 }
 
 impl Message {
     pub fn new(address: &str, reader: Reader) -> Message {
-        Message { address: address.to_owned(), reader, open: None, read: None, view: None }
+        Message { address: address.to_owned(), reader, open: None, read: None, view: None, told: false }
     }
 
     pub fn open(&mut self, link: &Link, utc_offset: i32, random: Random) {
@@ -92,15 +94,19 @@ impl Message {
         self.touch();
     }
 
-    /// An act on it has no answer yet, or failed: it is kept though the page
-    /// has left it.
+    /// An act on it has no answer yet, or failed and the page hasn't said so:
+    /// it is kept though the page has left it.
     pub fn busy(&mut self) -> bool {
-        self.open.as_mut().is_some_and(|(table, grid)| table.acting(grid) != Acting::Idle)
+        self.open.as_mut().is_some_and(|(table, grid)| match table.acting(grid) {
+            Acting::Idle => false,
+            Acting::Pending => true,
+            Acting::Failed(_) => !self.told,
+        })
     }
 
     /// Draws a frame at `now`, at `date`, and gives the view where it reads
-    /// otherwise than the last did.
-    pub fn frame(&mut self, now: Duration, date: Timestamp) -> Option<MessageView> {
+    /// otherwise than the last did. `shown` says whether the page has it open.
+    pub fn frame(&mut self, now: Duration, date: Timestamp, shown: bool) -> Option<MessageView> {
         if let Some((table, grid)) = &mut self.open {
             draw(table, grid, now, date);
             if self.read == Some(table.revision()) {
@@ -108,6 +114,7 @@ impl Message {
             }
         }
         let view = self.read();
+        self.told = shown && !view.failed.is_empty();
         self.read = self.open.as_ref().map(|(table, _)| table.revision());
         (self.view.as_ref() != Some(&view)).then(|| {
             self.view = Some(view.clone());
@@ -126,9 +133,6 @@ impl Message {
     pub fn run(&mut self, act: usize, given: &[String]) -> Result<(), String> {
         self.touch();
         let (table, grid) = self.open.as_mut().ok_or("it hasn't come yet")?;
-        if let ((Stands::Over, says), Some(false)) = (stands(table), table.acts().acts.get(act).map(|act| act.about)) {
-            return Err(says);
-        }
         table.run_act(grid, act, given)
     }
 
@@ -206,6 +210,8 @@ fn stands(table: &Table) -> (Stands, String) {
         (_, Some("acknowledged")) => (Stands::Over, "No longer waiting: it was acknowledged."),
         (_, Some("replaced")) => (Stands::Over, "No longer waiting: a newer message replaced it."),
         (_, Some("withdrawn")) => (Stands::Over, "No longer waiting: it was withdrawn."),
+        (_, Some("received")) => (Stands::Over, "No longer waiting: nothing more is asked of you."),
+        (_, Some("undelivered")) => (Stands::Over, "No longer waiting: it expired, or couldn't be delivered."),
         // An older flotillad doesn't say which.
         _ => (Stands::Over, "No longer waiting: it was answered, acknowledged or replaced."),
     };
