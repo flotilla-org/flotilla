@@ -136,6 +136,9 @@ pub use flotilla_protocol::MessageReference;
 /// message about the stalled seat (#3574 ruling 2, #3587 layer 7).
 pub const STALL_KIND: &str = "stall";
 
+/// The kind of an AwaitingReply record of any other message expecting a reply.
+pub const REPLY_KIND: &str = "reply";
+
 /// The kind of an AwaitingReply record of a question a crew asks the session that started its convoy
 /// (#5459): about the asking seat, beside the seat's stall record.
 pub const QUESTION_KIND: &str = "question";

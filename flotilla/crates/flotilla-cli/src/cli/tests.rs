@@ -982,6 +982,16 @@ fn fleet_root_is_visible_in_project_and_fleet_lists() {
     assert!(output.lines().any(|line| line.contains("flotilla/product") && line.contains("project-map")), "{output}");
 }
 
+#[test]
+fn an_idle_crews_attention_says_what_it_waits_for() {
+    use super::attention_label;
+    use flotilla_protocol::CrewAttention::{Idle, NeedsInput};
+    let checks = Some("checks on team/one!7");
+    assert_eq!(attention_label(Some(Idle), checks), "waiting for checks on team/one!7");
+    assert_eq!(attention_label(Some(NeedsInput), checks), "needs input");
+    assert_eq!((attention_label(Some(Idle), None).as_str(), attention_label(None, None).as_str()), ("idle", "-"));
+}
+
 // Lost backing is shown as recoverable, with its cause in human and JSON output.
 #[test]
 fn crew_list_explains_recoverable_environment_loss() {
