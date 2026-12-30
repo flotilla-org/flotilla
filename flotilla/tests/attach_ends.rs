@@ -356,6 +356,8 @@ async fn an_attach_that_is_connected_ends_when_told_to_with_its_client() {
     let crewed = &Crewed::start().await;
     let scripts = [("obedient", format!("{OPENED}\nexec sleep 600")), ("deaf", deaf())];
     let cases = scripts.iter().flat_map(|(kind, script)| told_each_way().map(move |(input, told)| (kind, script, input, told)));
+    // A closed pipe is the client's to read to its end.
+    let cases = cases.filter(|(.., input, told)| !matches!((input, told), (Input::Pipe, Told::InputClosed)));
     join_all(cases.map(|(kind, script, input, told)| async move {
         let home = home(script);
         let socket = home.path().join("d.sock");
@@ -402,21 +404,26 @@ async fn an_attach_whose_session_ends_leaves_the_terminal_as_it_found_it() {
     assert!(found == terminal.modes(), "the terminal's modes are not as found");
 }
 
-// Behaviour: what was piped in before the pipe closed still reaches the client.
+// Behaviour: what was piped in before the pipe closed still reaches the client, however slowly it
+// reads, and the attach ends as the client does at its end.
 #[tokio::test(start_paused = true)]
 async fn input_piped_in_before_it_closed_reaches_the_client() {
     let crewed = Crewed::start().await;
-    let home = home("cat > \"$HOME/read\"; sleep 0.2; mv \"$HOME/read\" \"$HOME/typed\"");
+    let home = home("cat > \"$HOME/read\"; sleep 1; mv \"$HOME/read\" \"$HOME/typed\"");
     let socket = home.path().join("d.sock");
     let _served = Served::at(socket.clone(), &crewed.daemon);
     let mut attaching = Attaching::start(home.path(), &socket, &crewed.tender(), Input::Pipe, &[&crewed.convoy]);
     std::io::Write::write_all(attaching.child.stdin.as_mut().expect("its input"), b"make test\n").expect("typed");
     drop(attaching.child.stdin.take());
     let started = Instant::now();
-    while attaching.child.try_wait().expect("its status").is_none() {
+    let status = loop {
+        if let Some(status) = attaching.child.try_wait().expect("its status") {
+            break status;
+        }
         assert!(started.elapsed() < SOON, "{}", attaching.said());
         pause().await;
-    }
+    };
+    assert!(status.success(), "{status:?}: {}", attaching.said());
     assert_eq!(std::fs::read_to_string(home.path().join("typed")).expect("the client ran"), "make test\n", "{}", attaching.said());
 }
 

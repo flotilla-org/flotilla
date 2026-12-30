@@ -267,7 +267,6 @@ pub mod told {
             atomic::{AtomicI32, Ordering},
             Mutex, MutexGuard, PoisonError,
         },
-        time::{Duration, Instant},
     };
 
     use tokio::{io::AsyncReadExt, net::UnixStream};
@@ -277,7 +276,7 @@ pub mod told {
     /// The signal received while they are held, and where to say so.
     static RECEIVED: AtomicI32 = AtomicI32::new(0);
     static WAKE: AtomicI32 = AtomicI32::new(-1);
-    /// The handlers are the process's, so signals are held once at a time.
+    /// The handlers are the process's, so signals are held once at a time: while a client is open.
     static HELD: Mutex<()> = Mutex::new(());
 
     extern "C" fn receive(signal: libc::c_int) {
@@ -337,18 +336,20 @@ pub mod told {
         }
     }
 
-    /// How long a client that has read a closed input to its end has to deal with it and end by itself.
-    const READ_OUT: Duration = Duration::from_millis(500);
-
-    /// Resolves once this process's input closes: its terminal went away, or the last writer of its
-    /// pipe or socket did, and what they wrote was read or has waited `unread_kept`. An input with
-    /// no other end, as a file, does not close.
-    pub async fn input_closed(unread_kept: Duration) {
+    /// Resolves once this process's input closes and that leaves nobody to view for: its terminal went
+    /// away, or its pipe or socket closed, empty, with no client open. What a pipe still holds, or an
+    /// open client reads, is the client's, which ends as it reads to its end. An input with no other
+    /// end, as a file, does not close.
+    pub async fn input_closed() {
         let (closed, told) = tokio::sync::oneshot::channel();
         // A thread, since reading the input is the client's alone, and the runtime's own watch
         // refuses some inputs. It goes with the process.
         std::thread::spawn(move || {
-            if hung_up(libc::STDIN_FILENO, unread_kept) {
+            // Asked first: a terminal that went away no longer says it is one.
+            // SAFETY: a plain question of a descriptor.
+            let terminal = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
+            let ends = other_end_closed(libc::STDIN_FILENO) && (terminal || !unread(libc::STDIN_FILENO) && HELD.try_lock().is_ok());
+            if ends {
                 let _ = closed.send(());
             }
         });
@@ -358,21 +359,6 @@ pub mod told {
     }
 
     /// Waits until `input`'s other end closes; false when that cannot be told of it.
-    fn hung_up(input: RawFd, unread_kept: Duration) -> bool {
-        if !other_end_closed(input) {
-            return false;
-        }
-        // SAFETY: a plain question of a descriptor.
-        if unsafe { libc::isatty(input) } == 0 {
-            let closed = Instant::now();
-            while unread(input) && closed.elapsed() < unread_kept {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            std::thread::sleep(READ_OUT);
-        }
-        true
-    }
-
     #[cfg(not(target_vendor = "apple"))]
     fn other_end_closed(input: RawFd) -> bool {
         #[cfg(target_os = "linux")]
@@ -423,7 +409,7 @@ pub mod told {
 /// Windows ends a console's processes with it.
 #[cfg(not(unix))]
 pub mod told {
-    pub async fn input_closed(_unread_kept: std::time::Duration) {
+    pub async fn input_closed() {
         std::future::pending().await
     }
 }
