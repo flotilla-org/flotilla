@@ -210,7 +210,6 @@ impl Shipping {
 
     /// Ships every finished line now, as at a turn's end.
     pub async fn flush(&self) -> Result<u64, ShipError> {
-        self.acted();
         let (reply, answer) = oneshot::channel();
         self.commands.send(Command::Flush(reply)).await.map_err(|_| ShipError::Stopped)?;
         answer.await.map_err(|_| ShipError::Stopped)?
