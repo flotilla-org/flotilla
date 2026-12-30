@@ -1,0 +1,33 @@
+# OpenCode as its native binary (#5758): no npm, whose `opencode-ai` is still
+# 1.x, and no Node. The URLs are the release assets the ACP registry names for
+# 2.7.0 (https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json),
+# and the sha256 values its checksums, confirmed by downloading the amd64
+# archive. Each archive holds the one file `opencode`. They are the glibc
+# builds, since the base is Ubuntu.
+#
+# The feeder starts it as `opencode acp`; a harness bump is a new version of
+# this layer, with the feeder's recordings (fearnought/feeders/acp) made again.
+name: harness-opencode
+version: 2.7.0
+tier: agent_runtime
+provides: [harness:opencode, harness:opencode@2.7.0]
+requires: []
+pins:
+  opencode:
+    version: 2.7.0
+    artifacts:
+      amd64:
+        url: https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-x64.tar.gz
+        sha256: da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60
+        unpack: tar.gz
+      arm64:
+        url: https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-arm64.tar.gz
+        sha256: 15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a
+        unpack: tar.gz
+probe: |
+  set -eu
+  opencode --version | grep -E '(^|[^0-9])2\.7\.0([^0-9.]|$)'
+  test "$(command -v opencode)" = /opt/flotilla/harnesses/opencode/2.7.0/bin/opencode
+  test "$OPENCODE_DISABLE_AUTOUPDATE" = 1
+context_files: []
+build_secrets: []

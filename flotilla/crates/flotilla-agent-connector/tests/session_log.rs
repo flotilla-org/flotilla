@@ -44,9 +44,13 @@ fn key_of(thread: &str) -> StreamKey {
 // separator, a leading `-`.
 #[test]
 fn a_thread_id_is_one_safe_segment() {
-    for refused in ["", "a/b", "-a", "a_b", "a.b", "..", "a b"] {
+    for refused in ["", "a/b", "-a", "a.b", "..", "a b"] {
         assert!(ThreadId::new(refused).is_err(), "{refused:?} was accepted");
     }
+    // OpenCode's (#5758).
+    let stream = key("opencode", "ses_d3de30274ffeXyZ");
+    assert_eq!(stream.prefix(), "sessions/opencode/ses_d3de30274ffeXyZ/");
+    assert_eq!(stream.parse_chunk(&stream.chunk(1, 2)), Some((1, 2)));
     assert!(StreamKey::new("claude/code", ThreadId::new("a").unwrap()).is_err());
 }
 

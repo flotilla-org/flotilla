@@ -2,7 +2,7 @@ use rigging_alloc::held::HeapBytes;
 use std::path::PathBuf;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use flotilla_agent_connector::{valid_token, ChosenSegments};
+use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -1003,8 +1003,8 @@ impl std::str::FromStr for AgentOverride {
             return Err(not_a_name(capability));
         }
         if let Some(model) = choice.strip_prefix(':') {
-            if !valid_token(model) {
-                return Err(not_a_name(model));
+            if !valid_model(model) {
+                return Err(syntax(format!("`{model}` is not a model: models are alphanumerics, `.`, `_`, `-` and `/`")));
             }
             return Ok(Self { capability: capability.to_string(), adapter: None, model: Some(model.to_string()), shape: None });
         }
@@ -2022,6 +2022,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    // Behaviour (#5758): `--agent` takes a model named with its provider, alone or after its
+    // harness, and prints it as written; a `/` is a model's only, and stands between names.
+    #[test]
+    fn an_agent_override_takes_a_model_named_with_its_provider() {
+        for (written, adapter) in [("opencode:opencode-go/kimi-k3", Some("opencode")), ("code=:opencode-go/kimi-k3", None)] {
+            let choice: AgentOverride = written.parse().unwrap_or_else(|error| panic!("{written}: {error}"));
+            assert_eq!((choice.adapter.as_deref(), choice.model.as_deref()), (adapter, Some("opencode-go/kimi-k3")));
+            assert_eq!(choice.to_string().parse(), Ok(choice));
+        }
+        for refused in ["open/code", "a/b=opencode", "opencode:/kimi", "opencode:go/", "opencode:go//kimi", ":go/", "opencode:tui/x y"] {
+            assert!(refused.parse::<AgentOverride>().is_err(), "{refused}");
+        }
+    }
 
     // Formatting glue: every declared stall reason displays its wire/CLI label.
     #[test]

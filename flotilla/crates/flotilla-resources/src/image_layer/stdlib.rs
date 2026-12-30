@@ -209,6 +209,7 @@ mod tests {
                 ("gpu-vulkan", ImageLayerTier::Shared),
                 ("harness-claude-code", ImageLayerTier::AgentRuntime),
                 ("harness-codex", ImageLayerTier::AgentRuntime),
+                ("harness-opencode", ImageLayerTier::AgentRuntime),
                 ("node", ImageLayerTier::Shared),
                 ("postgres", ImageLayerTier::Shared),
                 ("rust", ImageLayerTier::Shared),
@@ -302,13 +303,15 @@ mod tests {
         };
         assert_eq!(
             *stdlib_harness_pins(),
-            BTreeMap::from([("claude-code".to_string(), version("harness-claude-code")), ("codex".to_string(), version("harness-codex"))])
+            BTreeMap::from(
+                ["claude-code", "codex", "opencode"].map(|harness| (harness.to_string(), version(&format!("harness-{harness}"))))
+            )
         );
         let mut doubled = layers.to_vec();
         let mut second = layers.iter().find(|layer| layer.name == "harness-codex").expect("codex layer").clone();
         second.name = "harness-codex-fork".into();
         doubled.push(second);
-        assert_eq!(harness_pins(&doubled).keys().collect::<Vec<_>>(), ["claude-code"]);
+        assert_eq!(harness_pins(&doubled).keys().collect::<Vec<_>>(), ["claude-code", "opencode"]);
     }
 
     // The fearnought layer builds the source this workspace links (#4791): flotilla on its own

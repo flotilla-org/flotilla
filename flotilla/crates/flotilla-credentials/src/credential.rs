@@ -1284,8 +1284,8 @@ impl CredentialStore {
             if never_session_delivered(&spec.consumer) {
                 // Recorded as an intentional absence so it cannot be confused with a
                 // reconstruction gap.
-                if matches!(spec.consumer, CredentialConsumer::ClaudeOauth { .. }) {
-                    tracing::debug!(environment = environment_ref, credential = %name, "subscription credential reaches requesters only through bindings");
+                if matches!(spec.consumer, CredentialConsumer::ClaudeOauth { .. } | CredentialConsumer::AgentServiceKey { .. }) {
+                    tracing::debug!(environment = environment_ref, credential = %name, "account credential reaches requesters only through bindings");
                 }
                 self.record_host_only_reference(environment_ref, name).await;
                 continue;
@@ -2901,7 +2901,9 @@ impl CredentialStore {
                 env.insert("FLOTILLA_REVIEW_STORE_VIRTUAL_HOSTED_STYLE".to_string(), virtual_hosted_style.to_string());
                 env.insert("FLOTILLA_REVIEW_STORE_PREFIX".to_string(), format!("{}/", flotilla_resources::REVIEW_BUNDLE_ROOT));
             }
-            CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. } => {}
+            CredentialConsumer::DockerRegistry { .. }
+            | CredentialConsumer::ClaudeOauth { .. }
+            | CredentialConsumer::AgentServiceKey { .. } => {}
         }
         Ok(AdapterDelivery { env, git_credential })
     }
@@ -2972,10 +2974,13 @@ impl CredentialStore {
 // without replacing existing state. Expected collisions succeed; other IO errors
 // fail the batched find command before the import marker or auth links publish.
 /// Credentials a session's delivery never carries. Registry auth serves host image actions. A
-/// Claude subscription reaches a requester only through its account binding (#3907); a
-/// vessel-wide reference to one, from a workflow admitted before bindings, is left alone.
+/// Claude subscription or an agent service's key reaches a requester only through its account
+/// binding (#3907); a vessel-wide reference to one, from a workflow admitted before bindings, is left alone.
 fn never_session_delivered(consumer: &CredentialConsumer) -> bool {
-    matches!(consumer, CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. })
+    matches!(
+        consumer,
+        CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. } | CredentialConsumer::AgentServiceKey { .. }
+    )
 }
 
 async fn prepare_harness_home(

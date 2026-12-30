@@ -129,6 +129,16 @@ impl BoundAccount {
         }))
     }
 
+    /// The directory name of its home and material beneath the requester's own.
+    pub(super) fn home_name(&self) -> &'static str {
+        self.provisioner.home_name()
+    }
+
+    /// The delivered material's file name within the material directory.
+    pub(super) fn material_file(&self) -> &'static str {
+        self.provisioner.material_file()
+    }
+
     /// The session variables that point the harness at its durable `home` and at the material
     /// in the material directory `dir`.
     pub(super) fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {

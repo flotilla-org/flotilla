@@ -25,6 +25,10 @@ use crate::adapter::Harness;
 
 /// The Claude subscription access (#3884).
 pub const CLAUDE_SUBSCRIPTION: &str = "claude:subscription";
+/// The OpenCode Go plan's access, by its key (#5758).
+pub const OPENCODE_GO: &str = "opencode:go";
+/// The service an OpenCode Go key's declaration names.
+pub const OPENCODE_GO_SERVICE: &str = "opencode-go";
 
 /// The account access each harness the daemon registered declares (#3879 "Requirement, not a
 /// switch"), by item id: the agent adapter that runs it. A harness absent here (Codex in this
@@ -115,6 +119,10 @@ pub trait AccountProvisioner: Send + Sync {
     fn access(&self) -> &'static str;
     /// Whether a declared credential supplies this access, and for which account.
     fn supplies(&self, consumer: &CredentialConsumer) -> Option<SuppliedAccess>;
+    /// The directory name of the requester's home and material for it, beneath the requester's own.
+    fn home_name(&self) -> &'static str;
+    /// The delivered material's file name within the material directory.
+    fn material_file(&self) -> &'static str;
     /// The plan for an environment kind, or the reason there is none.
     fn plan(&self, kind: EnvironmentKind) -> Result<ProvisionPlan, String>;
     /// The session variables that point the harness at its durable `home` and at the material
@@ -134,7 +142,7 @@ pub struct AccountProvisioners {
 
 impl AccountProvisioners {
     pub fn seeded() -> Self {
-        Self { implementations: vec![Arc::new(ClaudeDirect)] }
+        Self { implementations: vec![Arc::new(ClaudeDirect), Arc::new(OpenCodeKey)] }
     }
 
     /// The implementation supplying `access`.
@@ -208,6 +216,14 @@ impl AccountProvisioner for ClaudeDirect {
         }
     }
 
+    fn home_name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn material_file(&self) -> &'static str {
+        CLAUDE_OAUTH_TOKEN_FILE
+    }
+
     fn plan(&self, _: EnvironmentKind) -> Result<ProvisionPlan, String> {
         // Every kind's vessel agent writes the requester's home, a cloud sandbox's
         // through drydock's agent (#3980), so one plan serves them all.
@@ -229,18 +245,102 @@ impl AccountProvisioner for ClaudeDirect {
     }
 
     async fn deliver(&self, dir: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
-        if !Path::new(dir).is_absolute() {
-            return Err(format!("requester material directory `{dir}` is not absolute"));
-        }
         let script = format!("umask 077 && mkdir -p \"$1\" \"$1/{CLAUDE_TMP_DIR}\" && chmod 700 \"$1\" \"$1/{CLAUDE_TMP_DIR}\"");
-        runner.run("sh", &["-c", &script, "flotilla-requester-home", dir], Path::new("/"), &ChannelLabel::Default).await?;
-        let token_file = Path::new(dir).join(CLAUDE_OAUTH_TOKEN_FILE);
-        runner.write_file_with_mode(&token_file, material, 0o600).await
+        deliver_file(&script, dir, CLAUDE_OAUTH_TOKEN_FILE, material, runner).await
     }
 
     async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
-        let token_file = Path::new(dir).join(CLAUDE_OAUTH_TOKEN_FILE).display().to_string();
-        runner.run("rm", &["-f", "--", &token_file], Path::new("/"), &ChannelLabel::Default).await.map(|_| ())
+        remove_file(dir, CLAUDE_OAUTH_TOKEN_FILE, runner).await
+    }
+}
+
+/// Writes `material` to `file` in the requester's material directory `dir`, which `script` makes.
+async fn deliver_file(script: &str, dir: &str, file: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
+    if !Path::new(dir).is_absolute() {
+        return Err(format!("requester material directory `{dir}` is not absolute"));
+    }
+    runner.run("sh", &["-c", script, "flotilla-requester-home", dir], Path::new("/"), &ChannelLabel::Default).await?;
+    runner.write_file_with_mode(&Path::new(dir).join(file), material, 0o600).await
+}
+
+async fn remove_file(dir: &str, file: &str, runner: &dyn CommandRunner) -> Result<(), String> {
+    let file = Path::new(dir).join(file).display().to_string();
+    runner.run("rm", &["-f", "--", &file], Path::new("/"), &ChannelLabel::Default).await.map(|_| ())
+}
+
+/// OpenCode's settings home, which replaces the user's own.
+pub const OPENCODE_CONFIG_DIR_ENV: &str = "OPENCODE_CONFIG_DIR";
+/// The variable naming the requester's delivered key file. The feeder reads the key from it and
+/// passes it to OpenCode alone; the key itself never enters the session's environment.
+pub const OPENCODE_KEY_FILE_ENV: &str = "FLOTILLA_OPENCODE_KEY_FILE";
+/// The key file's name inside the requester's material directory.
+pub const OPENCODE_KEY_FILE: &str = ".flotilla-opencode-key";
+
+/// OpenCode Go access by direct delivery (#5758): the vessel agent writes the account's key into
+/// the requester's material directory, and OpenCode runs in the requester's own home, where its
+/// settings, logins and sessions are.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpenCodeKey;
+
+impl OpenCodeKey {
+    pub const IMPLEMENTATION: &'static str = "opencode-key";
+    pub const MECHANISM: &'static str = "key-file:OPENCODE_CONFIG_DIR";
+}
+
+#[async_trait]
+impl AccountProvisioner for OpenCodeKey {
+    fn implementation(&self) -> &'static str {
+        Self::IMPLEMENTATION
+    }
+
+    fn access(&self) -> &'static str {
+        OPENCODE_GO
+    }
+
+    fn supplies(&self, consumer: &CredentialConsumer) -> Option<SuppliedAccess> {
+        match consumer {
+            CredentialConsumer::AgentServiceKey { service, account } if service.as_str() == OPENCODE_GO_SERVICE => {
+                Some(SuppliedAccess { account: Some(account.to_string()) })
+            }
+            _ => None,
+        }
+    }
+
+    fn home_name(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn material_file(&self) -> &'static str {
+        OPENCODE_KEY_FILE
+    }
+
+    fn plan(&self, kind: EnvironmentKind) -> Result<ProvisionPlan, String> {
+        // A cloud sandbox's account material is put into its requests to Anthropic, never into the
+        // sandbox, and nothing does that for OpenCode's.
+        if kind == EnvironmentKind::CloudSandbox {
+            return Err("an OpenCode Go key is not delivered to a cloud sandbox".to_string());
+        }
+        Ok(ProvisionPlan {
+            implementation: Self::IMPLEMENTATION.into(),
+            effective_access: "account".into(),
+            mechanism: Self::MECHANISM.into(),
+            update_mode: UpdateMode::Push,
+        })
+    }
+
+    fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)> {
+        vec![
+            (OPENCODE_CONFIG_DIR_ENV.to_string(), home.to_string()),
+            (OPENCODE_KEY_FILE_ENV.to_string(), Path::new(dir).join(OPENCODE_KEY_FILE).display().to_string()),
+        ]
+    }
+
+    async fn deliver(&self, dir: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String> {
+        deliver_file("umask 077 && mkdir -p \"$1\" && chmod 700 \"$1\"", dir, OPENCODE_KEY_FILE, material, runner).await
+    }
+
+    async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
+        remove_file(dir, OPENCODE_KEY_FILE, runner).await
     }
 }
 
@@ -279,6 +379,39 @@ mod tests {
         let kinds = [EnvironmentKind::Docker, EnvironmentKind::SshHost, EnvironmentKind::HostDirect, EnvironmentKind::CloudSandbox];
         let plans = kinds.map(|kind| ClaudeDirect.plan(kind).expect("a plan"));
         assert!(plans.iter().all(|plan| *plan == plans[0]), "{plans:?}");
+    }
+
+    // Behaviour (#5758): an agent service's key supplies the access of its own service alone.
+    #[test]
+    fn a_service_key_supplies_only_its_services_access() {
+        let key = |service: &str| CredentialConsumer::AgentServiceKey { service: service.into(), account: "ops@example.com".into() };
+        assert_eq!(OpenCodeKey.supplies(&key(OPENCODE_GO_SERVICE)), Some(SuppliedAccess { account: Some("ops@example.com".into()) }));
+        assert_eq!(ClaudeDirect.supplies(&key(OPENCODE_GO_SERVICE)), None);
+        assert!(!AccountProvisioners::seeded().supplies_any(&key("another-service")));
+    }
+
+    // Behaviour (#5758): OpenCode declares its own access, whose key lands 0600 in the crew's
+    // material, named by a variable, beside a home of its own.
+    #[tokio::test]
+    async fn an_opencode_key_is_delivered_to_the_crews_own_material() {
+        use std::os::unix::fs::PermissionsExt;
+        let declared = AccountDeclarations::of(crate::adapter::PROBED_HARNESSES);
+        let access = declared.access("opencode").expect("OpenCode's access");
+        let provisioner = AccountProvisioners::seeded().for_access(access).cloned().expect("its provisioner");
+        let base = tempfile::tempdir().expect("tempdir");
+        let dir = base.path().join("opencode").display().to_string();
+        let runner = flotilla_provider_runtime::ProcessCommandRunner;
+        provisioner.deliver(&dir, "sk-key", &runner).await.expect("delivered");
+        let environment = BTreeMap::from_iter(provisioner.environment("/homes/opencode", &dir));
+        assert_eq!(environment[OPENCODE_CONFIG_DIR_ENV], "/homes/opencode");
+        let file = Path::new(&environment[OPENCODE_KEY_FILE_ENV]);
+        assert_eq!(std::fs::read_to_string(file).expect("the key"), "sk-key");
+        assert_eq!(std::fs::metadata(file).expect("metadata").permissions().mode() & 0o777, 0o600);
+        assert!(!environment.values().any(|value| value.contains("sk-key")));
+        provisioner.remove(&dir, &runner).await.expect("removed");
+        assert!(!file.exists());
+        assert!(provisioner.plan(EnvironmentKind::Docker).is_ok());
+        assert!(provisioner.plan(EnvironmentKind::CloudSandbox).is_err());
     }
 
     // Review #3910: requesters whose names differ only in characters a path cannot carry get

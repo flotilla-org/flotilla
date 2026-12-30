@@ -1,5 +1,6 @@
 # Fearnought: the Agent View server a vessel runs its crews' conversations on,
-# and the Claude Agent SDK and Codex app-server feeders it starts them with.
+# and the Claude Agent SDK, Codex app-server and Agent Client Protocol
+# (OpenCode's) feeders it starts them with.
 # Built from the source flotilla links: flotilla-org/fearnought at the commit
 # Cargo.lock holds, or in the monorepo tree (#4791) fearnought/ of
 # flotilla-org/flotilla at the tree's last commit touching it. The build writes
@@ -19,6 +20,8 @@ probe: |
   test "$(command -v fearnought)" = /opt/flotilla/fearnought/bin/fearnought
   test "$(command -v fearnought-claude-sdk-feeder)" = /opt/flotilla/fearnought/bin/fearnought-claude-sdk-feeder
   test "$(command -v fearnought-codex-feeder)" = /opt/flotilla/fearnought/bin/fearnought-codex-feeder
+  test "$(command -v fearnought-acp-feeder)" = /opt/flotilla/fearnought/bin/fearnought-acp-feeder
+  test -f /opt/flotilla/fearnought/feeders/acp/harnesses/opencode.json
   test -d /opt/flotilla/fearnought/feeders/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk
   test -z "$(find /opt/flotilla/fearnought/feeders/claude-sdk/node_modules/@anthropic-ai -maxdepth 1 -name 'claude-agent-sdk-*')"
   test -f /opt/flotilla/fearnought/feeders/claude-log/claude-to-events.py

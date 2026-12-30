@@ -23,6 +23,8 @@ pub(super) const HARNESS_PATH: &str = ".flotilla/harness";
 /// The most a controller downloads for one pinned harness: well above Codex's 427 MB
 /// extracted package, so only a wrong or runaway response reaches it.
 const DOWNLOAD_LIMIT: u64 = 2 << 30;
+/// The harness executables whose archive holds nothing but the executable, at its root.
+const ARCHIVED_ALONE: &[&str] = &["opencode"];
 /// How long the controller's download may wait to connect, and between bytes.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -100,10 +102,13 @@ impl StoreDelivery for PinnedHarness {
             }
             other => return Err(format!("a harness cannot be delivered by {other}").into()),
         }
-        // A single file is the executable itself; an archive's entry is the harness tree.
+        // A single file is the executable itself; an archive's entry is the harness tree, or its
+        // `bin` where the archive holds the executable alone.
         let link = match self.unpack {
             PinUnpack::File => Some(RelativePath::new(Path::new("bin").join(self.binary)).expect("a relative executable path")),
-            PinUnpack::TarGz | PinUnpack::TarXz => None,
+            PinUnpack::TarGz | PinUnpack::TarXz => {
+                ARCHIVED_ALONE.contains(&self.binary).then(|| RelativePath::new("bin").expect("a relative path"))
+            }
         };
         Ok(StoreEntry { sha256: ContentDigest::new(&self.sha256), link })
     }
@@ -151,7 +156,7 @@ mod tests {
     // two layers provide, is refused.
     #[test]
     fn adapters_resolve_their_pinned_harness_per_architecture() {
-        for adapter in ["claude-code", "codex"] {
+        for adapter in ["claude-code", "codex", "opencode"] {
             let layers = stdlib_image_layers().expect("stdlib");
             let layer = layers.iter().find(|layer| layer.provides.contains(&format!("harness:{adapter}"))).expect("harness layer");
             let pin = layer.pins.values().next().expect("pin");
@@ -273,6 +278,10 @@ mod tests {
             assert_eq!(entry.link.map_or_else(|| place.to_path_buf(), |entry| entry.under(place)), Path::new(link), "{unpack:?}");
             assert_eq!(harness.executable(Path::new("/home")), Path::new("/home/.flotilla/harness/bin/claude"));
         }
+        let alone =
+            PinnedHarness { binary: "opencode", version: "1".into(), sha256: sha256.clone(), url: url.clone(), unpack: PinUnpack::TarGz };
+        let entry = alone.store(fetch, place, &Store::default()).await.expect("stored");
+        assert_eq!(entry.link.expect("a link").under(place).join("opencode"), alone.executable(Path::new("/home")));
         let refused = PinnedHarness { binary: "claude", version: "1".into(), sha256, url, unpack: PinUnpack::File };
         let error = refused.store(Mechanism::AgentFetch { by: FetchBy::Url }, place, &Store::default()).await.unwrap_err();
         assert!(error.error.contains("cannot be delivered by agent-fetch(url)"), "{error:?}");

@@ -130,8 +130,8 @@ pub(super) async fn deliver_host_account(
 ) -> Result<AccessDelivered, String> {
     let bound = BoundAccount::resolve(state, launch, access).await?;
     let store = state.credential_store.as_ref().ok_or("host-local credential store unavailable for account delivery")?;
-    let home = requester_home(state.host_home_base(), launch.convoy, launch.role, "claude");
-    let dir = requester_material(&store.writable_base(runner).await?, launch.convoy, launch.role, "claude").display().to_string();
+    let home = requester_home(state.host_home_base(), launch.convoy, launch.role, bound.home_name());
+    let dir = requester_material(&store.writable_base(runner).await?, launch.convoy, launch.role, bound.home_name()).display().to_string();
     vessel_ops::create_dir(runner, &home, 0o700).await?;
     bound.deliver(state, launch, &dir, runner).await?;
     Ok(AccessDelivered { environment: bound.environment(&home.display().to_string(), &dir), harness: None })
@@ -212,7 +212,7 @@ async fn deliver_crew(
             &mut needs,
             ACCOUNT,
             bound.digest(),
-            (SECRETS, flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE),
+            (SECRETS, bound.material_file()),
             TreeSources { controller: true, ..TreeSources::default() },
             Delivery::Placed(Arc::new(AccountDelivery {
                 state: state.clone(),
