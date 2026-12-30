@@ -24,6 +24,7 @@ use flotilla_resources::{
     vessel_records::{environment_vessels, EnvironmentVessel},
     Artifact, ArtifactSpec, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement,
 };
+use flotilla_store::load_metrics::{attributed, CallerReads};
 
 use crate::common::meta;
 use flotilla_provisioning::engine::artifacts::EngineArtifactChanges;
@@ -412,8 +413,51 @@ async fn a_brief_queues_only_its_convoys_vessels() {
     assert_eq!(large.len(), 1, "only the brief's convoy's vessel is queued: {large:?}");
     assert_eq!(small_read, 1, "only that convoy's launch is read");
     assert_eq!(large_read, small_read, "the cost does not grow with the other convoys");
-    assert_eq!(small_gets, KeyedGets::default(), "its vessels are found by the convoy they name: no record is got");
+    assert_eq!(small_gets, KeyedGets { convoys: 1, ..KeyedGets::default() }, "the brief's convoy is looked up, and its vessels by it");
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
+}
+
+/// The launches queued, and the vessels looked at, when a brief is written for a convoy not yet
+/// admitted, as admission writes it, with `others` convoys each holding a launch.
+async fn looked_at_by_a_brief_before_its_convoy(others: usize) -> (Vec<String>, u64) {
+    let home = EngineHome::open_in("home", NAMESPACE);
+    let (engine, convoys) = (&home.engine.engine, &home.convoys);
+    for n in 0..others {
+        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
+        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        engine.vessels.request(&launch, "work", "host");
+    }
+    home.views_caught_up().await;
+    let accounts: Arc<dyn AccountRecords> = Arc::clone(&home.engine.ports.accounts);
+    let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(home.service())));
+    let wake = ConvoyVesselWake::new(Arc::clone(convoys.reads()), artifact_changes, accounts);
+    let (sender, mut queued) = tokio::sync::mpsc::channel(256);
+    let caller = Arc::new(CallerReads::named("wake under test"));
+    let waking = tokio::spawn(attributed(Arc::clone(&caller), wake.recheck(NAMESPACE.to_owned(), sender)));
+    // The wake follows from here on: what it was told of the launches made before is read first.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    while queued.try_recv().is_ok() {}
+
+    let vessels = |caller: &CallerReads| caller.snapshot().get("Vessel").map_or(0, |counts| counts.rows);
+    let (gets, before) = (convoys.keyed_gets(), vessels(&caller));
+    publish_brief(&home, "not-yet-admitted#1", "coder").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let looked = vessels(&caller) - before;
+    assert_ne!(convoys.keyed_gets(), gets, "the wake heard the brief");
+    waking.abort();
+    let mut names = Vec::new();
+    while let Ok(name) = queued.try_recv() {
+        names.push(name);
+    }
+    (names, looked)
+}
+
+// Behaviour: a brief written before its convoy is admitted has no vessel waiting for it: none is
+// looked for among the vessels every other convoy holds or has left.
+#[tokio::test(start_paused = true)]
+async fn a_brief_written_before_its_convoy_looks_at_no_vessel() {
+    assert_eq!(looked_at_by_a_brief_before_its_convoy(5).await, (Vec::new(), 0));
+    assert_eq!(looked_at_by_a_brief_before_its_convoy(60).await, (Vec::new(), 0));
 }
 
 /// The open launches read, and the convoy listings and keyed gets the reads made, when one of

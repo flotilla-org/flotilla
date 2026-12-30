@@ -45,7 +45,7 @@ use self::{
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
-    views::{ViewRead, Views},
+    views::{Found, ViewRead, Views},
     StoreLog,
 };
 use flotilla_inbox::{
@@ -2611,20 +2611,44 @@ impl MessagePrimitives {
         let held = match record_name(name) {
             Some(_) => read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose(),
             None => {
+                let mut looked = 0;
                 let named = read.homes().find_map(|home| {
-                    let names = read.names(Resource::<Message>::CODE, "", home);
+                    let names = read.names(Resource::<Message>::CODE, "", home).inspect(|_| looked += 1);
                     // Compared as text first: an address is parsed only where it could match.
                     let named = names.filter(|full| full.ends_with(name) && record_name(full).as_deref() == Some(name));
                     let held =
                         named.filter_map(|full| read.held(Resource::<Message>::CODE, full, home).ok().flatten().map(|held| (full, held)));
                     held.min_by_key(|(_, held)| held.arrival).map(|(full, _)| (full, home))
                 });
+                flotilla_schema::reads::rows(<Resource<Message> as StoredKind>::KIND, looked);
                 named.map_or(Ok(None), |(full, home)| read.found::<Resource<Message>>(full, home))
             }
         };
-        let Some(found) = held.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
+        let found = held.map_err(|error| ResourceError::other(error.to_string()))?;
+        found.map(|found| self.stored_read(&read, namespace, &found)).transpose()
+    }
+
+    /// The message `home` stores as `full`, its whole address, as [`Self::verb_listing`] shows it.
+    pub(crate) fn verb_get_at(
+        &self,
+        namespace: &str,
+        full: &str,
+        home: &str,
+    ) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let found = read.found::<Resource<Message>>(full, home).map_err(|error| ResourceError::other(error.to_string()))?;
+        found.map(|found| self.stored_read(&read, namespace, &found)).transpose()
+    }
+
+    /// `found` as the record the engine stores, with what it waits for.
+    fn stored_read(
+        &self,
+        read: &ViewRead,
+        namespace: &str,
+        found: &Found<Resource<Message>>,
+    ) -> Result<ReadResourceObject<OldMessage>, ResourceError> {
         let object = view::stored_view(&found.value, found.created_at, namespace).map_err(ResourceError::invalid)?;
-        Ok(Some(self.saying_what_it_waits_for(&read, &found.home, found.created_at, &found.value, object)))
+        Ok(self.saying_what_it_waits_for(read, &found.home, found.created_at, &found.value, object))
     }
 
     /// The open messages to `receiver`, as [`Self::verb_listing`] shows them: Pending then Awaiting,
