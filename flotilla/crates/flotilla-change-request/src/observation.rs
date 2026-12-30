@@ -7,9 +7,12 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use flotilla_provider_runtime::reply_field::Field;
 use flotilla_provider_runtime::run;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
+use serde::{de, Deserialize, Deserializer};
+
 use flotilla_resources::{
     address::{record_name, stored_service_scope, Address, AddressKind, GITHUB_FORGE_ID},
     ChangeRequestReviewObservation, ChangeRequestStatus, FailingCheck, Observation, ObservedChangeRequestState, ObservedChecks,
@@ -183,55 +186,215 @@ pub(crate) fn parse_gh_observation_with_crew_identity(
     operator_login: Option<&str>,
     crew_logins: &[String],
 ) -> Result<ChangeRequestStatus, String> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|error| format!("decode gh pr observation: {error}"))?;
-    Ok(parse_gh_observation_value_with_crew_identity(&value, observed_at, review_bot_login, operator_login, crew_logins))
+    let request: Field<GithubPullRequest> = serde_json::from_str(json).map_err(|error| format!("decode gh pr observation: {error}"))?;
+    let request = request.into_value().unwrap_or_default();
+    Ok(observe_github_pull_request(&request, observed_at, review_bot_login, operator_login, crew_logins))
 }
 
-pub fn parse_gh_observation_value_with_crew_identity(
-    value: &serde_json::Value,
+/// What an observation reads of a pull request, named as GitHub's GraphQL and `gh pr view` do.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubPullRequest {
+    pub title: Field<String>,
+    pub author: Field<GithubActor>,
+    pub state: Field<String>,
+    pub is_draft: Field<bool>,
+    pub head_ref_oid: Field<String>,
+    pub mergeable: Field<String>,
+    pub review_decision: Field<String>,
+    pub review_requests: Field<GithubPage<GithubReviewRequest>>,
+    pub comments: Field<GithubPage<GithubComment>>,
+    pub reviews: Field<GithubPage<GithubComment>>,
+    pub review_threads: Field<GithubPage<GithubReviewThread>>,
+    pub timeline_items: Field<GithubPage<GithubForcePush>>,
+    pub commits: Field<GithubPage<GithubPullRequestCommit>>,
+    /// The checks of the head commit, every page of them. `gh pr view` puts them here; whoever
+    /// queries them by the page does too.
+    pub status_check_rollup: Field<Vec<Field<GithubCheck>>>,
+}
+
+/// One page of a GraphQL connection. Its nodes may be null.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubPage<T> {
+    pub nodes: Field<Vec<Field<T>>>,
+    pub page_info: Field<GithubPageInfo>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubPageInfo {
+    pub has_next_page: Field<bool>,
+    pub end_cursor: Field<String>,
+    pub has_previous_page: Field<bool>,
+    pub start_cursor: Field<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GithubActor {
+    pub login: Field<String>,
+    #[serde(rename = "__typename")]
+    pub kind: Field<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubReviewRequest {
+    pub requested_reviewer: Field<GithubActor>,
+}
+
+/// A comment or a review.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubComment {
+    pub database_id: Field<u64>,
+    pub full_database_id: Field<BigInt>,
+    pub created_at: Field<String>,
+    pub submitted_at: Field<String>,
+    pub author: Field<GithubActor>,
+    pub state: Field<String>,
+    pub body: Field<String>,
+}
+
+/// GraphQL's `BigInt`: a string of digits, or a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BigInt(pub u64);
+
+impl<'de> Deserialize<'de> for BigInt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl de::Visitor<'_> for Visitor {
+            type Value = BigInt;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a number or a string of digits")
+            }
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<BigInt, E> {
+                Ok(BigInt(value))
+            }
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<BigInt, E> {
+                value.parse().map(BigInt).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubReviewThread {
+    pub id: Field<String>,
+    pub is_resolved: Field<bool>,
+    pub comments: Field<GithubPage<GithubComment>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubForcePush {
+    pub created_at: Field<String>,
+    pub after_commit: Field<GithubCommit>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GithubPullRequestCommit {
+    pub commit: Field<GithubCommit>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubCommit {
+    pub oid: Field<String>,
+    pub committed_date: Field<String>,
+    pub pushed_date: Field<String>,
+    pub status_check_rollup: Field<GithubRollup>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GithubRollup {
+    pub contexts: Field<GithubPage<GithubCheck>>,
+}
+
+/// A check run or a commit status.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GithubCheck {
+    pub database_id: Field<u64>,
+    pub name: Field<String>,
+    pub url: Field<String>,
+    pub conclusion: Field<String>,
+    pub status: Field<String>,
+    pub id: Field<String>,
+    pub context: Field<String>,
+    pub target_url: Field<String>,
+    pub state: Field<String>,
+}
+
+impl<T> GithubPage<T> {
+    fn nodes_of(page: &Field<Self>) -> impl DoubleEndedIterator<Item = &T> {
+        page.get().into_iter().flat_map(|page| page.nodes.values())
+    }
+}
+
+impl GithubPullRequest {
+    /// The commit at its head.
+    pub fn commit(&self) -> Option<&GithubCommit> {
+        self.commits.get()?.nodes.get()?.first()?.get()?.commit.get()
+    }
+
+    pub fn commit_mut(&mut self) -> Option<&mut GithubCommit> {
+        let Field::Value(commits) = &mut self.commits else { return None };
+        let Field::Value(nodes) = &mut commits.nodes else { return None };
+        let Some(Field::Value(node)) = nodes.first_mut() else { return None };
+        let Field::Value(commit) = &mut node.commit else { return None };
+        Some(commit)
+    }
+}
+
+fn login(actor: &Field<GithubActor>) -> Option<&str> {
+    actor.get()?.login.as_deref()
+}
+
+pub fn observe_github_pull_request(
+    request: &GithubPullRequest,
     observed_at: DateTime<Utc>,
     review_bot_login: &str,
     operator_login: Option<&str>,
     crew_logins: &[String],
 ) -> ChangeRequestStatus {
     let crew_logins = crew_logins.iter().map(String::as_str).collect::<HashSet<_>>();
-    let state = match value["state"].as_str() {
-        Some("OPEN") if value["isDraft"] == true => Some(ObservedChangeRequestState::Draft),
+    let state = match request.state.as_deref() {
+        Some("OPEN") if request.is_draft == Field::Value(true) => Some(ObservedChangeRequestState::Draft),
         Some("OPEN") => Some(ObservedChangeRequestState::Open),
         Some("MERGED") => Some(ObservedChangeRequestState::Merged),
         Some("CLOSED") => Some(ObservedChangeRequestState::Closed),
         _ => None,
     };
-    let head_sha = value["headRefOid"].as_str().map(str::to_string);
-    let checks = value["statusCheckRollup"].as_array().map(|checks| {
-        if checks.iter().any(check_failed) {
+    let head_sha = request.head_ref_oid.as_deref().map(str::to_string);
+    let checks = request.status_check_rollup.get().map(|_| {
+        let mut checks = request.status_check_rollup.values();
+        if checks.any(check_failed) {
             ObservedChecks::Fail
-        } else if checks.iter().any(check_pending) {
+        } else if request.status_check_rollup.values().any(check_pending) {
             ObservedChecks::Pending
         } else {
             ObservedChecks::Pass
         }
     });
-    let failing_checks =
-        value["statusCheckRollup"].as_array().into_iter().flatten().filter(|check| check_failed(check)).filter_map(failing_check).collect();
-    let comments = value["comments"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let failing_checks = request.status_check_rollup.values().filter(|check| check_failed(check)).filter_map(failing_check).collect();
+    let comments = GithubPage::nodes_of(&request.comments)
         .chain(
-            value["reviewThreads"]["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|thread| thread["isResolved"] != true)
-                .flat_map(|thread| thread["comments"]["nodes"].as_array().into_iter().flatten()),
+            GithubPage::nodes_of(&request.review_threads)
+                .filter(|thread| thread.is_resolved != Field::Value(true))
+                .flat_map(|thread| GithubPage::nodes_of(&thread.comments)),
         )
         .collect::<Vec<_>>();
     let addressed = comments
         .iter()
         .copied()
-        .filter(|comment| comment["author"]["login"].as_str().is_some_and(|login| crew_logins.contains(login)))
-        .filter_map(|comment| comment["body"].as_str())
+        .filter(|comment| login(&comment.author).is_some_and(|login| crew_logins.contains(login)))
+        .filter_map(|comment| comment.body.as_deref())
         .flat_map(|body| {
             body.split("<!--")
                 .skip(1)
@@ -243,79 +406,75 @@ pub fn parse_gh_observation_value_with_crew_identity(
     // when its afterCommit matches headRefOid. If neither is available, retain the
     // committedDate fallback for ordinary pushes; it can over-report feedback for
     // a delayed push, so callers must still handle such feedback explicitly.
-    let commit = &value["commits"]["nodes"][0]["commit"];
-    let head_oid = value["headRefOid"].as_str();
-    let force_push_at = value["timelineItems"]["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let commit = request.commit();
+    let head_oid = request.head_ref_oid.as_deref();
+    let force_push_at = GithubPage::nodes_of(&request.timeline_items)
         .rev()
-        .find(|event| head_oid.is_some() && event["afterCommit"]["oid"].as_str() == head_oid)
-        .and_then(|event| event["createdAt"].as_str());
-    let head_at = force_push_at.or_else(|| commit["pushedDate"].as_str()).or_else(|| commit["committedDate"].as_str());
-    let reviews = value["reviews"]["nodes"].as_array();
-    let actionable_at_head = value.get("reviewDecision").map(|decision| {
-        let unaddressed = |item: &serde_json::Value| {
-            actionable_author(item, value["author"]["login"].as_str(), review_bot_login, &crew_logins)
+        .find(|event| head_oid.is_some() && event.after_commit.get().and_then(|commit| commit.oid.as_deref()) == head_oid)
+        .and_then(|event| event.created_at.as_deref());
+    let head_at = force_push_at.or_else(|| commit?.pushed_date.as_deref()).or_else(|| commit?.committed_date.as_deref());
+    let has_reviews = request.reviews.get().is_some_and(|reviews| reviews.nodes.get().is_some());
+    let reviews = || GithubPage::nodes_of(&request.reviews);
+    let actionable_at_head = request.review_decision.is_present().then(|| {
+        let unaddressed = |item: &GithubComment| {
+            actionable_author(item, login(&request.author), review_bot_login, &crew_logins)
                 && github_comment_id(item).is_none_or(|id| !addressed.contains(&id))
         };
         let mut latest_formal = HashMap::new();
-        if let Some(items) = reviews {
-            for review in items {
-                if review["state"].as_str().is_some_and(|state| state != "COMMENTED" && state != "PENDING") {
-                    if let Some(login) = review["author"]["login"].as_str() {
-                        latest_formal.insert(login, review);
-                    }
+        for review in reviews() {
+            if review.state.as_deref().is_some_and(|state| state != "COMMENTED" && state != "PENDING") {
+                if let Some(login) = login(&review.author) {
+                    latest_formal.insert(login, review);
                 }
             }
         }
         // A formal change request remains open across new head commits until the reviewer
         // approves or the crew acknowledges it. It deliberately has no head-time cutoff.
-        latest_formal.values().any(|review| review["state"] == "CHANGES_REQUESTED" && unaddressed(review))
+        latest_formal.values().any(|review| review.state.as_deref() == Some("CHANGES_REQUESTED") && unaddressed(review))
             || head_at.is_some_and(|head_at| {
                 comments.iter().copied().any(|item| {
                     unaddressed(item)
                         && substantive_feedback(item, review_bot_login)
-                        && item["createdAt"]
-                            .as_str()
-                            .or_else(|| item["submittedAt"].as_str())
+                        && item
+                            .created_at
+                            .as_deref()
+                            .or_else(|| item.submitted_at.as_deref())
                             .is_some_and(|created_at| created_at > head_at)
-                }) || reviews.into_iter().flatten().any(|review| {
+                }) || reviews().any(|review| {
                     unaddressed(review)
                         && substantive_feedback(review, review_bot_login)
-                        && (review["state"] == "COMMENTED"
-                            || review["author"]["login"]
-                                .as_str()
+                        && (review.state.as_deref() == Some("COMMENTED")
+                            || login(&review.author)
                                 .and_then(|login| latest_formal.get(login))
                                 .is_some_and(|latest| std::ptr::eq(*latest, review)))
-                        && review["submittedAt"].as_str().is_some_and(|submitted_at| submitted_at > head_at)
+                        && review.submitted_at.as_deref().is_some_and(|submitted_at| submitted_at > head_at)
                 })
             })
-            || (reviews.is_none() && decision.as_str() == Some("CHANGES_REQUESTED"))
+            || (!has_reviews && request.review_decision.as_deref() == Some("CHANGES_REQUESTED"))
     });
-    let mergeable = match value["mergeable"].as_str() {
+    let mergeable = match request.mergeable.as_deref() {
         Some("MERGEABLE") => Some(ObservedMergeability::Mergeable),
         Some("CONFLICTING") => Some(ObservedMergeability::Conflicting),
         _ => None,
     };
-    let review_decision = match value["reviewDecision"].as_str() {
+    let review_decision = match request.review_decision.as_deref() {
         Some("APPROVED") => Some(ObservedReviewDecision::Approved),
         Some("CHANGES_REQUESTED") => Some(ObservedReviewDecision::ChangesRequested),
         Some("REVIEW_REQUIRED") => Some(ObservedReviewDecision::Required),
         // An explicit null means GitHub has no review decision; an absent field
         // means the provider did not observe that fact.
-        None if value.get("reviewDecision").is_some() => Some(ObservedReviewDecision::None),
+        None if request.review_decision.is_present() => Some(ObservedReviewDecision::None),
         _ => None,
     };
-    let requested = value["reviewRequests"]["nodes"].as_array();
     let review_requested_from_owner = operator_login.and_then(|operator| {
-        let requests = requested?;
-        if value["reviewRequests"]["pageInfo"]["hasNextPage"] == true {
+        let requests = request.review_requests.get()?;
+        let nodes = requests.nodes.get()?;
+        if requests.page_info.get().is_some_and(|page| page.has_next_page == Field::Value(true)) {
             return None;
         }
         let mut unidentified_reviewer = false;
-        for request in requests {
-            let login = request["requestedReviewer"]["login"].as_str();
+        for request in nodes {
+            let login = request.get().and_then(|request| login(&request.requested_reviewer));
             match login {
                 Some(login) if login.eq_ignore_ascii_case(operator) => return Some(true),
                 Some(_) => {}
@@ -326,8 +485,8 @@ pub fn parse_gh_observation_value_with_crew_identity(
         (!unidentified_reviewer).then_some(false)
     });
     ChangeRequestStatus {
-        title: Observation { value: value["title"].as_str().map(str::to_string), observed_at },
-        author: Observation { value: value["author"]["login"].as_str().map(str::to_string), observed_at },
+        title: Observation { value: request.title.as_deref().map(str::to_string), observed_at },
+        author: Observation { value: login(&request.author).map(str::to_string), observed_at },
         review_decision: Observation { value: review_decision, observed_at },
         review_requested_from_owner: Observation { value: review_requested_from_owner, observed_at },
         state: Observation { value: state, observed_at },
@@ -339,21 +498,22 @@ pub fn parse_gh_observation_value_with_crew_identity(
     }
 }
 
-fn actionable_author(item: &serde_json::Value, pr_author: Option<&str>, review_bot_login: &str, crew_logins: &HashSet<&str>) -> bool {
-    let Some(login) = item["author"]["login"].as_str() else { return false };
+fn actionable_author(item: &GithubComment, pr_author: Option<&str>, review_bot_login: &str, crew_logins: &HashSet<&str>) -> bool {
+    let Some(login) = login(&item.author) else { return false };
     if crew_logins.contains(login) || Some(login) == pr_author {
         return false;
     }
     // Only the configured review bot may contribute bot feedback.
-    let is_bot = item["author"]["__typename"] == "Bot" || login.ends_with("[bot]");
-    !is_bot || (item["author"]["__typename"] == "Bot" && login == review_bot_login)
+    let app = item.author.get().is_some_and(|author| author.kind.as_deref() == Some("Bot"));
+    let is_bot = app || login.ends_with("[bot]");
+    !is_bot || (app && login == review_bot_login)
 }
 
-fn substantive_feedback(item: &serde_json::Value, review_bot_login: &str) -> bool {
-    let raw = item["body"].as_str().unwrap_or_default();
+fn substantive_feedback(item: &GithubComment, review_bot_login: &str) -> bool {
+    let raw = item.body.as_deref().unwrap_or_default();
     !raw.trim().is_empty()
         // A review wake is for findings the crew still has to act on (#3083).
-        && !(item["author"]["login"].as_str() == Some(review_bot_login) && review_findings(raw) == Some(0))
+        && !(login(&item.author) == Some(review_bot_login) && review_findings(raw) == Some(0))
 }
 
 /// The findings a `<!-- review-findings: N -->` marker on a comment's last line counts; a
@@ -363,32 +523,29 @@ fn review_findings(body: &str) -> Option<u64> {
     last.strip_prefix("<!--")?.strip_suffix("-->")?.trim().strip_prefix("review-findings:")?.trim().parse().ok()
 }
 
-fn github_comment_id(comment: &serde_json::Value) -> Option<u64> {
-    comment["databaseId"]
-        .as_u64()
-        .or_else(|| comment["fullDatabaseId"].as_u64())
-        .or_else(|| comment["fullDatabaseId"].as_str()?.parse().ok())
+fn github_comment_id(comment: &GithubComment) -> Option<u64> {
+    comment.database_id.get().copied().or_else(|| comment.full_database_id.get().map(|id| id.0))
 }
 
-fn check_failed(check: &serde_json::Value) -> bool {
-    matches!(check["conclusion"].as_str(), Some("FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"))
-        || matches!(check["state"].as_str(), Some("FAILURE" | "ERROR"))
+fn check_failed(check: &GithubCheck) -> bool {
+    matches!(check.conclusion.as_deref(), Some("FAILURE" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"))
+        || matches!(check.state.as_deref(), Some("FAILURE" | "ERROR"))
 }
 
 /// A check run's `name`, `url` and `databaseId`, or a commit status's `context`, `targetUrl` and
 /// node `id`.
-fn failing_check(check: &serde_json::Value) -> Option<FailingCheck> {
-    let (name, url, run) = match check["name"].as_str() {
-        Some(name) => (name, &check["url"], check["databaseId"].as_u64()?.to_string()),
-        None => (check["context"].as_str()?, &check["targetUrl"], check["id"].as_str()?.to_string()),
+fn failing_check(check: &GithubCheck) -> Option<FailingCheck> {
+    let (name, url, run) = match check.name.as_deref() {
+        Some(name) => (name, &check.url, check.database_id.get()?.to_string()),
+        None => (check.context.as_deref()?, &check.target_url, check.id.as_deref()?.to_string()),
     };
-    Some(FailingCheck { name: name.to_string(), url: url.as_str().map(str::to_string), run })
+    Some(FailingCheck { name: name.to_string(), url: url.as_deref().map(str::to_string), run })
 }
 
-fn check_pending(check: &serde_json::Value) -> bool {
-    check.get("conclusion").is_some_and(serde_json::Value::is_null)
-        || matches!(check["status"].as_str(), Some("QUEUED" | "IN_PROGRESS" | "WAITING" | "PENDING"))
-        || matches!(check["state"].as_str(), Some("PENDING" | "EXPECTED"))
+fn check_pending(check: &GithubCheck) -> bool {
+    check.conclusion.is_null()
+        || matches!(check.status.as_deref(), Some("QUEUED" | "IN_PROGRESS" | "WAITING" | "PENDING"))
+        || matches!(check.state.as_deref(), Some("PENDING" | "EXPECTED"))
 }
 
 #[cfg(test)]

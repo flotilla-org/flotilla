@@ -13,9 +13,7 @@ use async_trait::async_trait;
 use flotilla_protocol::ForgeBudgetRow;
 use flotilla_provider_runtime::{CommandAttempt, CommandRewrite, CommandRunner, RefusableCall};
 
-use crate::github::github_rate_limit;
-use crate::github::parse_gh_api_response;
-use crate::github::response_header;
+use crate::reply::{for_accounting, RateLimitOnly, ReplyFacts};
 
 /// The identity of calls made with this host's own `gh` login.
 pub const HOST_IDENTITY: &str = "host gh login";
@@ -43,9 +41,9 @@ impl ForgeBudgets {
     #[cfg(test)]
     fn after(&self, cmd: &str, args: &[&str], raw: &str) {
         let Some(budget) = Self::budget(cmd, args) else { return };
-        self.after_for(HOST_IDENTITY, budget, raw);
+        self.after_for(HOST_IDENTITY, budget, &read_reply(Some(budget), raw, true));
     }
-    fn after_for(&self, identity: &str, budget: &str, raw: &str) {
+    fn after_for(&self, identity: &str, budget: &str, reply: &ReplyFacts) {
         let now = flotilla_resources::clock::now();
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let BudgetState { rows, totals } = &mut *state;
@@ -68,14 +66,12 @@ impl ForgeBudgets {
             row.unreported_calls = 0;
         }
         row.calls += 1;
-        let response = parse_gh_api_response(raw);
-        let document: serde_json::Value = serde_json::from_str(if response.status == 0 { raw } else { &response.body }).unwrap_or_default();
         let cost = if budget == "REST" {
             // Conservative attempt accounting: a non-HTTP failure (including
             // spawn/transport errors) may have reached GitHub, so count one.
-            Some(if response.status == 304 { 0 } else { 1 })
+            Some(if reply.status == 304 { 0 } else { 1 })
         } else if budget == "GraphQL" {
-            document["data"]["rateLimit"]["cost"].as_u64()
+            reply.cost
         } else {
             None
         };
@@ -84,10 +80,7 @@ impl ForgeBudgets {
         } else {
             row.unreported_calls += 1;
         }
-        row.remaining = response_header(raw, "x-ratelimit-remaining")
-            .and_then(|value| value.parse().ok())
-            .or_else(|| document["data"]["rateLimit"]["remaining"].as_u64())
-            .or(row.remaining);
+        row.remaining = reply.header("x-ratelimit-remaining").and_then(|value| value.parse().ok()).or(reply.remaining).or(row.remaining);
         let totals =
             totals.entry(key.clone()).or_insert_with(|| ForgeBudgetRow { calls: 0, reported_cost: 0, unreported_calls: 0, ..row.clone() });
         totals.calls += 1;
@@ -95,7 +88,7 @@ impl ForgeBudgets {
         totals.unreported_calls += u64::from(cost.is_none());
         // The latest response's own retry time: set only when GitHub limited the call and said
         // when to retry, and cleared by any response that was not limited.
-        row.retry_at = github_rate_limit(raw, now).and_then(|limit| limit.retry_at);
+        row.retry_at = reply.limit.as_ref().and_then(|limit| limit.retry_at);
     }
     /// Process lifetime counters; unlike fleet window rows these never reset hourly.
     pub fn counter_rows(&self, host: &str) -> Vec<ForgeBudgetRow> {
@@ -161,6 +154,19 @@ pub(crate) fn gh_method(args: &[&str]) -> &'static str {
     }
 }
 
+/// Reads the reply to a call on `budget`: `raw` is its output, or the error where it has none.
+fn read_reply(budget: Option<&str>, raw: &str, succeeded: bool) -> Arc<ReplyFacts> {
+    for_accounting(
+        raw,
+        succeeded,
+        match budget {
+            Some("GraphQL") => |raw, _| ReplyFacts::graphql::<RateLimitOnly>(raw, flotilla_resources::clock::now()).0,
+            Some("REST") => ReplyFacts::rest,
+            _ => |raw, _| ReplyFacts::head(raw),
+        },
+    )
+}
+
 /// An interrupted subprocess may already have reached GitHub. Record the
 /// attempt without inventing a received response or GraphQL cost.
 #[derive(bon::Builder)]
@@ -195,19 +201,25 @@ impl BudgetAttempt<'_> {
             .trace_pending(cmd == "gh")
             .build()
     }
-    fn emit(&self, budget: &str, raw: &str, outcome: &str) {
-        let response = parse_gh_api_response(raw);
-        // REST/CLI bodies may be large; only GraphQL exposes a cost in JSON.
-        let graphql_cost = (budget == "GraphQL")
-            .then(|| {
-                serde_json::from_str::<serde_json::Value>(if response.status == 0 { raw } else { &response.body })
-                    .ok()
-                    .and_then(|document| document["data"]["rateLimit"]["cost"].as_u64())
-            })
-            .flatten();
+    /// Accounts for the call by one reading of its reply, which it returns.
+    pub(crate) fn settle(mut self, raw: &str, succeeded: bool) -> Arc<ReplyFacts> {
+        let budget = self.budget.take();
+        if budget.is_none() && !self.trace_pending {
+            return Arc::default();
+        }
+        let reply = read_reply(budget, raw, succeeded);
+        if let Some(budget) = budget {
+            self.budgets.after_for(self.identity, budget, &reply);
+        }
+        if std::mem::take(&mut self.trace_pending) {
+            self.emit(budget.unwrap_or("CLI"), &reply, if succeeded { "success" } else { "error" });
+        }
+        reply
+    }
+    fn emit(&self, budget: &str, response: &ReplyFacts, outcome: &str) {
         let charged_cost = match budget {
             "REST" => Some(u64::from(response.status != 304)),
-            "GraphQL" => graphql_cost,
+            "GraphQL" => response.cost,
             _ => None,
         };
         let cost_basis = match (budget, response.status, charged_cost) {
@@ -223,24 +235,17 @@ impl BudgetAttempt<'_> {
     }
 }
 impl CommandAttempt for BudgetAttempt<'_> {
-    fn finish(mut self: Box<Self>, raw: &str, succeeded: bool) {
-        let budget = self.budget.take();
-        if let Some(budget) = budget {
-            self.budgets.after_for(self.identity, budget, raw);
-        }
-        if self.trace_pending {
-            self.emit(budget.unwrap_or("CLI"), raw, if succeeded { "success" } else { "error" });
-            self.trace_pending = false;
-        }
+    fn finish(self: Box<Self>, raw: &str, succeeded: bool) {
+        self.settle(raw, succeeded);
     }
 }
 impl Drop for BudgetAttempt<'_> {
     fn drop(&mut self) {
         if let Some(budget) = self.budget {
-            self.budgets.after_for(self.identity, budget, "cancelled before response");
+            self.budgets.after_for(self.identity, budget, &ReplyFacts::default());
         }
         if self.trace_pending {
-            self.emit(self.budget.unwrap_or("CLI"), "", "cancelled");
+            self.emit(self.budget.unwrap_or("CLI"), &ReplyFacts::default(), "cancelled");
         }
     }
 }

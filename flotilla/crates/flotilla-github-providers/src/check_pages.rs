@@ -1,14 +1,21 @@
 //! Every check on the commits of one GraphQL batch, read a page at a time.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use flotilla_provider_runtime::ObservationError;
-use serde_json::Value;
+use flotilla_change_request::observation::{GithubCheck, GithubCommit, GithubPage, GithubRollup};
+use flotilla_provider_runtime::{reply_field::Field, ObservationError};
+
+type Checks = Vec<Field<GithubCheck>>;
+type Contexts = Field<GithubPage<GithubCheck>>;
+
+fn contexts(rollup: Field<GithubRollup>) -> Contexts {
+    rollup.into_value().map(|rollup| rollup.contexts).unwrap_or_default()
+}
 
 struct Unfinished {
     alias: String,
     oid: String,
     cursor: String,
-    checks: Vec<Value>,
+    checks: Checks,
 }
 
 /// The checks of a batch's commits, each under its alias in the query. The caller makes the
@@ -18,18 +25,18 @@ struct Unfinished {
 #[derive(Default)]
 pub(crate) struct CheckPages {
     unfinished: Vec<Unfinished>,
-    outcomes: BTreeMap<String, Result<Vec<Value>, ObservationError>>,
+    outcomes: BTreeMap<String, Result<Checks, ObservationError>>,
 }
 
 impl CheckPages {
-    /// Starts from each commit's `oid` and first page. One that no check has reported on has no
-    /// outcome.
-    pub(crate) fn new<'a>(commits: impl IntoIterator<Item = (String, &'a Value)>) -> Self {
+    /// Starts from each commit's `oid` and first page, which it takes. One that no check has
+    /// reported on has no outcome.
+    pub(crate) fn new<'a>(commits: impl IntoIterator<Item = (String, &'a mut GithubCommit)>) -> Self {
         let mut pages = Self::default();
         for (alias, commit) in commits {
-            let rollup = &commit["statusCheckRollup"];
-            if !rollup.is_null() {
-                pages.add(alias, commit["oid"].as_str(), Vec::new(), &rollup["contexts"]);
+            let rollup = commit.status_check_rollup.take();
+            if rollup.is_present() && !rollup.is_null() {
+                pages.add(alias, commit.oid.as_deref(), Vec::new(), contexts(rollup));
             }
         }
         pages
@@ -57,12 +64,12 @@ impl CheckPages {
 
     /// Takes the reply to [`Self::next_query`]. A page missing from it is its own commit's
     /// failure; an error is every unfinished commit's.
-    pub(crate) fn accept(&mut self, reply: Result<Value, ObservationError>) {
+    pub(crate) fn accept(&mut self, mut reply: Result<HashMap<String, Field<GithubCommit>>, ObservationError>) {
         for Unfinished { alias, oid, checks, .. } in std::mem::take(&mut self.unfinished) {
-            match &reply {
-                Ok(document) => {
-                    let contexts = &document["data"]["repository"][&alias]["statusCheckRollup"]["contexts"];
-                    self.add(alias, Some(&oid), checks, contexts);
+            match &mut reply {
+                Ok(commits) => {
+                    let commit = commits.remove(&alias).and_then(Field::into_value).unwrap_or_default();
+                    self.add(alias, Some(&oid), checks, contexts(commit.status_check_rollup));
                 }
                 Err(error) => {
                     self.outcomes.insert(alias, Err(error.clone()));
@@ -72,22 +79,23 @@ impl CheckPages {
     }
 
     /// Each commit's checks: all of them, or why some were not read.
-    pub(crate) fn into_outcomes(self) -> BTreeMap<String, Result<Vec<Value>, ObservationError>> {
+    pub(crate) fn into_outcomes(self) -> BTreeMap<String, Result<Checks, ObservationError>> {
         self.outcomes
     }
 
-    fn add(&mut self, alias: String, oid: Option<&str>, mut checks: Vec<Value>, contexts: &Value) {
+    fn add(&mut self, alias: String, oid: Option<&str>, mut checks: Checks, contexts: Contexts) {
         let cursor = (|| {
             // A null check is one GitHub could not read.
-            let nodes = contexts["nodes"].as_array().filter(|nodes| nodes.iter().all(Value::is_object));
-            checks.extend(nodes.ok_or("check page is missing checks")?.iter().cloned());
-            let page = &contexts["pageInfo"];
-            if !page["hasNextPage"].as_bool().ok_or("check page does not say whether more follow")? {
+            let contexts = contexts.into_value().unwrap_or_default();
+            let nodes = contexts.nodes.into_value().filter(|nodes| nodes.iter().all(|check| check.get().is_some()));
+            checks.extend(nodes.ok_or("check page is missing checks")?);
+            let page = contexts.page_info.into_value().unwrap_or_default();
+            if !page.has_next_page.into_value().ok_or("check page does not say whether more follow")? {
                 return Ok(None);
             }
             let oid = oid.ok_or("check page names no commit")?;
-            let cursor = page["endCursor"].as_str().ok_or("check page has no cursor to the next")?;
-            Ok::<_, &str>(Some((oid.to_owned(), cursor.to_owned())))
+            let cursor = page.end_cursor.into_value().ok_or("check page has no cursor to the next")?;
+            Ok::<_, &str>(Some((oid.to_owned(), cursor)))
         })();
         match cursor {
             Ok(Some((oid, cursor))) => self.unfinished.push(Unfinished { alias, oid, cursor, checks }),
