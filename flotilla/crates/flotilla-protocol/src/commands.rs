@@ -2430,6 +2430,7 @@ mod tests {
                     vessel: None,
                     reason: None,
                     attention: None,
+                    waiting_for: Some("checks on team/one!7".into()),
                     adapter: Some("codex".into()),
                     model: None,
                     stance: Some("trusted-implicit".into()),
