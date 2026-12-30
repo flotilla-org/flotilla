@@ -23,5 +23,7 @@ trap cleanup EXIT
 "$cleat" --runtime-root "$root" launch client --size 80x24 --cmd sh >/dev/null
 # The shell works out the answer, so that the echo of what was typed is not it.
 "$@" "$harness" "$root/default/socket" client 'echo typed-$((40+2))' typed-42
-"$cleat" --runtime-root "$root" capture client | grep -q typed-42
+# Read whole before matching: `grep -q` leaves at its first match, and cleat fails on the closed pipe.
+screen=$("$cleat" --runtime-root "$root" capture client)
+[[ $screen == *typed-42* ]] || { printf 'the session does not show typed-42:\n%s\n' "$screen" >&2; exit 1; }
 echo "PASS: the client attached, showed the screen and typed"
