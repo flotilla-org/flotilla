@@ -14,6 +14,7 @@ pub mod host_direct;
 mod host_files;
 pub mod image;
 pub mod image_dockerfile;
+mod image_failure;
 pub mod power;
 pub mod registry_auth;
 pub mod registry_client;
