@@ -40,7 +40,7 @@ impl Exposures {
     pub async fn ready_inward(&self, name: &str, target: InwardTarget) -> Result<PathBuf, VesselError> {
         match self.inward(name, target).await? {
             (local, None) => Ok(local),
-            (_, Some(error)) => Err(format!("inward exposure {name}: {:?}: {}", error.code, error.reason).into()),
+            (_, Some(error)) => Err(not_ready(&error).within(format_args!("inward exposure {name}"))),
         }
     }
 
@@ -62,7 +62,7 @@ impl Exposures {
             .map_err(|error| exposure_error("outward", name, error))?;
         match &outward.error {
             None => Ok(outward),
-            Some(error) => Err(format!("outward exposure {name} at {}: {:?}: {}", guest(&outward.guest), error.code, error.reason).into()),
+            Some(error) => Err(not_ready(error).within(format_args!("outward exposure {name} at {}", guest(&outward.guest)))),
         }
     }
 }
@@ -71,6 +71,16 @@ impl Exposures {
 /// published, and its control's, which is not.
 pub(super) const FEARNOUGHT: &str = "fearnought";
 pub(super) const FEARNOUGHT_CONTROL: &str = "fearnought-control";
+
+/// Why what drydock was given to set up in a vessel does not stand. Drydock keeps trying one it
+/// cannot reach, so that is no refusal.
+pub(super) fn not_ready(error: &wire::ExposureError) -> VesselError {
+    let message = format!("{:?}: {}", error.code, error.reason);
+    match error.code {
+        wire::ExposureErrorCode::NotRunning | wire::ExposureErrorCode::VesselUnreachable => VesselError::Unanswered(message),
+        wire::ExposureErrorCode::Refused | wire::ExposureErrorCode::Unresolved => VesselError::Refused(message),
+    }
+}
 
 /// Exposure names are drydock file names: a guest path is named by its digest.
 pub(super) fn path_name(prefix: &str, path: &Path) -> String {

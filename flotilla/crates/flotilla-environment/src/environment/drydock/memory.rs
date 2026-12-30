@@ -22,6 +22,8 @@ pub(crate) struct MemoryApi {
     /// How many of the next provisions, and egress captures, are done with their answer lost.
     pub lost_provisions: Mutex<u32>,
     pub lost_captures: Mutex<u32>,
+    /// Why an outward exposure or a capture it is given does not stand; none, and it does.
+    pub unready: Mutex<Option<ExposureError>>,
     /// Who it reports owning the mounts of what it makes. Only an inspect states mounts.
     pub mounts_owner: Mutex<Option<flotilla_resources::EnvironmentUser>>,
     /// Refuse each provision with this reason, having left this.
@@ -66,6 +68,7 @@ impl MemoryApi {
             lost_outwards: Default::default(),
             lost_provisions: Default::default(),
             lost_captures: Default::default(),
+            unready: Default::default(),
             mounts_owner: Default::default(),
             prepares: Default::default(),
             provisions: Default::default(),
@@ -200,6 +203,10 @@ impl ProviderApi for MemoryApi {
     async fn put_outward(&self, provider: &str, id: &str, name: &str, request: &OutwardRequest) -> ApiResult<Outward> {
         self.environment(provider, id)?;
         let outward = Outward { guest: request.guest.clone(), destination: request.destination.clone(), ready: true, error: None };
+        let outward = match self.unready.lock().expect("unready").clone() {
+            Some(error) => Outward { ready: false, error: Some(error), ..outward },
+            None => outward,
+        };
         self.outwards.lock().expect("outwards").insert((id.into(), name.into()), outward.clone());
         if lose(&self.lost_outwards) {
             return Err(ApiError::Unanswered("connection reset".into()));
@@ -224,7 +231,8 @@ impl ProviderApi for MemoryApi {
         if lose(&self.lost_captures) {
             return Err(ApiError::Unanswered("connection reset".into()));
         }
-        Ok(EgressCapture { upstream: request.upstream.clone(), ready: true, error: None })
+        let error = self.unready.lock().expect("unready").clone();
+        Ok(EgressCapture { upstream: request.upstream.clone(), ready: error.is_none(), error })
     }
     async fn reach_kind(&self, provider: &str, id: &str) -> ApiResult<ReachKind> {
         self.environment(provider, id)?;

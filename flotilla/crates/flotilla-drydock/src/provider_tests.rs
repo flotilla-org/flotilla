@@ -779,6 +779,8 @@ fn protocol_errors_keep_the_kinds_the_adapter_acts_on() {
     };
     assert_eq!(kind(wire::ProtocolError::not_found("gone")), (ProtocolErrorKind::NotFound, "gone".into()));
     assert_eq!(kind(wire::ProtocolError::Refused { reason: "no".into() }), (ProtocolErrorKind::Refused, "no".into()));
+    let limited = wire::ProtocolError::RateLimited { reason: "slow down".into(), retry_after: None };
+    assert_eq!(kind(limited), (ProtocolErrorKind::Unavailable, "slow down".into()));
     assert_eq!(kind(wire::ProtocolError::QuotaExhausted { reason: "full".into() }), (ProtocolErrorKind::Other, String::new()));
     let missing = wire::Readiness::MissingCredential { reason: "no key".into() };
     assert_eq!(api_error(::drydock::client::Error::NotReady(missing.clone())), ApiError::NotReady(missing.to_string()));

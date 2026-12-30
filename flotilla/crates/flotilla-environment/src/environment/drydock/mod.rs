@@ -788,8 +788,8 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let captured = self.api.put_egress(&self.instance, &self.backing, &request).await?;
         match (captured.ready, captured.error) {
             (true, _) => Ok(()),
-            (false, Some(error)) => Err(format!("egress capture is not working: {}", error.reason).into()),
-            (false, None) => Err("egress capture is not working yet".into()),
+            (false, Some(error)) => Err(exposures::not_ready(&error).within("egress capture is not working")),
+            (false, None) => Err(VesselError::Unanswered("egress capture is not working yet".into())),
         }
     }
     async fn destroy(&self) -> Result<(), String> {

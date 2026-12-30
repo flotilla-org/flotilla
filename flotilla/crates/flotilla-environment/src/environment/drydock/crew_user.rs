@@ -15,8 +15,14 @@ pub(super) fn mounts_owner(
     mounts: &[wire::Mount],
     environment: &wire::Environment,
 ) -> Result<Option<EnvironmentUser>, String> {
+    if mounts.is_empty() {
+        return Ok(user.filter(|user| user.uid != 0));
+    }
+    // A vessel an earlier try made without them is found with none.
+    if environment.mounts.as_ref().is_some_and(|held| mounts.iter().any(|mount| held.iter().all(|held| held.target != mount.target))) {
+        return Err("the vessel was made without them".into());
+    }
     let owner = match remaps_users {
-        _ if mounts.is_empty() => return Ok(user.filter(|user| user.uid != 0)),
         Some(false) => user.ok_or("the mounts' owner is not known")?,
         Some(true) => {
             let reported = environment.mounts.as_deref().unwrap_or_default();

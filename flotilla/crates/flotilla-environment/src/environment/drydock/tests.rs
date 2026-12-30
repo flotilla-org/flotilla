@@ -737,3 +737,48 @@ async fn a_vessel_found_again_keeps_the_mounts_its_crew_can_use() {
     assert_eq!((held.len(), held[0].id.as_str()), (1, "backing-1"), "the vessel first made");
     assert_eq!(ran_as(&fixture), user(501, 20));
 }
+
+// #5673: a vessel an earlier try made without mounts holds none, whatever the engine says of its
+// users by the next try.
+#[tokio::test]
+async fn a_vessel_made_without_its_mounts_is_not_recorded_with_them() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let mut input = spec();
+    let cloud = input.cloud_sandbox.as_mut().unwrap();
+    cloud.mounts = vec![checkout()];
+    cloud.user = Some(user(501, 20));
+    let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+    for remaps_users in [None, Some(false)] {
+        fixture.api.declaration.lock().unwrap().capabilities.remaps_users = remaps_users;
+        let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+        assert_eq!(vessel.provider_descriptor().unwrap().mounted, Vec::<String>::new(), "{remaps_users:?}");
+    }
+}
+
+// #5672: drydock keeps trying what it cannot set up in a vessel it does not reach, so only what the
+// vessel refused is a refusal.
+#[tokio::test]
+async fn a_vessel_drydock_cannot_reach_yet_refuses_nothing() {
+    use wire::ExposureErrorCode::{NotRunning, Refused, Unresolved, VesselUnreachable};
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.egress =
+        Some(wire::EgressCapability { routes: vec![wire::EgressRoute::TransparentProxy] });
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+    let capture = EgressCapture {
+        upstream: PathBuf::from("/run/purser/proxy.sock"),
+        ca_pem: "-----BEGIN CERTIFICATE-----".into(),
+        proxy_authorization: "client:secret".into(),
+    };
+    for (code, refused) in [(NotRunning, false), (VesselUnreachable, false), (Refused, true), (Unresolved, true)] {
+        *fixture.api.unready.lock().unwrap() = Some(wire::ExposureError { code, reason: "not set up".into() });
+        let captured = vessel.capture_egress(&capture).await.unwrap_err();
+        let socket = Path::new("/run/crew.sock");
+        let exposed = vessel.agent().forward_controller_socket(socket, None, socket).await.unwrap_err();
+        for error in [captured, exposed] {
+            assert_eq!(matches!(error, VesselError::Refused(_)), refused, "{code:?}: {error:?}");
+        }
+    }
+}
