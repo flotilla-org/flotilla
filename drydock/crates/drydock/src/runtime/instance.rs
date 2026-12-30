@@ -14,7 +14,10 @@ pub(super) struct Instance {
     pub(super) provider: Arc<dyn Provider>,
     // Synchronous metadata access only; never hold this guard across await.
     pub(super) auth: Arc<Mutex<Authentication>>,
-    pub(super) capabilities: Capabilities,
+    /// The declaration checked against the module's ports when it was
+    /// configured, for [`Gate::supported`] alone. Anything else reads the
+    /// provider's own, which changes with what its engine states.
+    pub(super) gated: Capabilities,
     pub(super) rate_limits: Vec<RateLimit>,
     pub(super) poll_waiting: Mutex<BTreeSet<String>>,
     pub(super) budget: Mutex<BTreeMap<String, VecDeque<tokio::time::Instant>>>,
@@ -286,7 +289,7 @@ impl Instance {
                 (auth.credentials.clone(), Some(auth.generation))
             }
         };
-        if !gate.supported(&self.capabilities) {
+        if !gate.supported(&self.gated) {
             return Err(refused("operation capability not declared").into());
         }
         self.reserve(gate.name(), poll)?;

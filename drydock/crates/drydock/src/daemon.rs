@@ -770,10 +770,15 @@ impl Daemon {
     async fn staged(&self, provider: &str, request: PrepareRequest) -> Result<PrepareRequest, Error> {
         let pull_from = self.config.providers.get(provider).map(|p| p.pull_from.as_slice()).unwrap_or_default();
         // An unready host is the prepare call's to report.
-        let Ok(host) = self.ready_host(provider) else { return Ok(request) };
-        let status = host.handle.status.borrow().clone();
-        let Some(declaration) = status.providers.iter().find(|d| d.provider == provider) else { return Ok(request) };
+        let Ok(runtime) = self.runtime(provider) else { return Ok(request) };
+        // Asked now: the host's last status can predate the engine's answer,
+        // and an image prepared by it would go unstaged.
+        let declaration = runtime.provider(provider).await?;
         let capabilities = &declaration.capabilities;
+        // A missing credential is the call's to judge: the request may carry its own.
+        if !matches!(declaration.readiness, Readiness::Ready | Readiness::MissingCredential { .. }) {
+            return Err(Error::NotReady(declaration.readiness));
+        }
         let route = crate::runtime::module::resolve_route(request.route, &capabilities.image_routes);
         let platform = crate::runtime::module::resolve_platform(request.platform.clone(), &capabilities.platforms);
         let (Ok(kind), Ok(platform)) = (route, platform) else { return Ok(request) };
@@ -781,7 +786,6 @@ impl Daemon {
         let request = PrepareRequest { route: Some(kind), ..request };
         match route {
             ImageRoute::ProviderPush { max_image_bytes, chunk_bytes, .. } if declaration.ports.push_access => {
-                let runtime = self.runtime(provider)?;
                 let mint = async {
                     runtime.push_access(provider).await.map_err(|error| match error {
                         Error::Protocol(error) => error,
