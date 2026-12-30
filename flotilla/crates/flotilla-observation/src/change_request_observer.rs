@@ -988,6 +988,10 @@ impl ChangeRequestRefresher {
     /// it shows that no event said is of an event that was lost: from here the repository is read
     /// as often as without events, everything followed of it once now, until one arrives again.
     async fn judge_announced(&self, subject: &ChangeRequestKey, held: Option<&ChangeRequestStatus>, status: &ChangeRequestStatus) {
+        // An event still to be answered, which may have arrived as the read ran, may have said it.
+        if self.inner.active.lock().await.get(subject).is_none_or(|refresh| refresh.schedule.awaiting()) {
+            return;
+        }
         let repository = subject.repository();
         let changed = held.is_some_and(|held| held.state.value.is_some() && announced_values_differ(held, status));
         if changed && self.inner.announcing.contains(&repository) {

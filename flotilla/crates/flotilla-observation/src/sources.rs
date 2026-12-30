@@ -447,14 +447,6 @@ impl ProviderChangeRequestObservationSource {
                 }
             }
         }
-        // A forge that has set a limit is not asked about an event before it lifts.
-        if let (Read::Change(_), Some(entry)) = (read, cache.as_ref()) {
-            if let Some(error) = observation_rate_limit_error(&entry.result) {
-                if tokio::time::Instant::now() < entry.expires_at {
-                    return Err(error.clone());
-                }
-            }
-        }
         let mut numbers = queried.iter().copied().collect::<Vec<_>>();
         // The provider is rediscovered per observation. Keep fair history
         // scheduling with this source's cache rather than on that provider.

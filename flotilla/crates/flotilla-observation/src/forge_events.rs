@@ -162,6 +162,11 @@ impl Schedule {
         self.wake.notify_one();
     }
 
+    /// Whether an event has arrived that no read taken so far answers.
+    pub(crate) fn awaiting(&self) -> bool {
+        self.unanswered.is_some()
+    }
+
     /// Make the regular read now.
     pub(crate) fn read_now(&mut self) {
         self.regular_at = Some(Instant::now());

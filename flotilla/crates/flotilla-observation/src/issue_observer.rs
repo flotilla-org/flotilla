@@ -363,6 +363,10 @@ impl IssueRefresher {
     /// it shows that no event said is of an event that was lost: from here the repository is read
     /// as often as without events, everything followed of it once now, until one arrives again.
     async fn judge_announced(&self, subject: &IssueKey, held: Option<&IssueStatus>, status: &IssueStatus) {
+        // An event still to be answered, which may have arrived as the read ran, may have said it.
+        if self.inner.active.lock().await.get(subject).is_none_or(|refresh| refresh.schedule.awaiting()) {
+            return;
+        }
         let repository = subject.repository();
         // GitHub sends no event about some changes that move the update time.
         let changed = held.is_some_and(|held| {

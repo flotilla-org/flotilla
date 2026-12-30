@@ -602,3 +602,38 @@ async fn calls_are_counted_by_the_job_that_makes_them() {
     ];
     assert_eq!(calls, expected.map(|(caller, budget, calls)| (caller.to_owned(), budget.to_owned(), calls)));
 }
+
+// Behaviour: a regular read that finds a change whose event has arrived and is not answered yet
+// takes no event for lost, whether the event came just before the read or while it ran. Its
+// repository stays slowed.
+#[tokio::test(start_paused = true)]
+async fn a_regular_read_beside_a_waiting_event_finds_no_event_lost() {
+    for (latency, event_at) in [(Duration::ZERO, 989), (Duration::from_secs(3), 992)] {
+        let github = GitHub::with_pulls([1, 2]);
+        github.issues.lock().expect("issues").insert(5, IssueHeld { state: "open" });
+        let host = Observing::start(&github).await;
+        let from = tokio::time::Instant::now();
+        let at = |seconds| tokio::time::sleep_until(from + Duration::from_secs(seconds));
+        let subject = Address::issue(&Forge::github(), REPOSITORY, 5).expect("an address");
+        let issue = ForgeEvent { subject: subject.clone(), changed: ChangedPart::Anything, head_branch: None };
+        host.follow([1, 2]).await;
+        host.issues.demand(uuid::Uuid::new_v4(), IssueKey::new(NS, subject).expect("a key"), None).await.expect("followed");
+        at(5).await;
+        host.event(1, ChangedPart::Checks).await;
+        host.events.arrived(&issue).await;
+
+        // The slow check falls due 15 minutes after the one 90 seconds in.
+        at(989).await;
+        *github.latency.lock().expect("latency") = latency;
+        github.change(1, |pull| pull.check = "FAILURE");
+        github.issues.lock().expect("issues").insert(5, IssueHeld { state: "closed" });
+        at(event_at).await;
+        host.event(1, ChangedPart::Checks).await;
+        host.events.arrived(&issue).await;
+        at(1030).await;
+        assert_eq!(host.held(1).await.checks.value, Some(ObservedChecks::Fail));
+        github.take_calls();
+        at(1700).await;
+        assert_eq!(github.take_calls(), Vec::<String>::new(), "still slowed, event at {event_at}");
+    }
+}
