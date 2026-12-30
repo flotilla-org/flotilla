@@ -41,7 +41,7 @@ pub(super) fn keeps_memory(capabilities: &wire::Capabilities) -> bool {
 impl VesselPower for DrydockPower {
     async fn activity(&self) -> Result<Activity, String> {
         let agent = self.agent.as_ref().ok_or("the vessel's agent is not connected")?;
-        agent.activity().await
+        Ok(agent.activity().await?)
     }
 
     async fn suspend(&self) -> Result<(), String> {
@@ -64,7 +64,7 @@ impl VesselPower for DrydockPower {
         self.api.resume(&self.instance, &self.backing, &token).await.map_err(api_error)?;
         self.tokens.lock().expect("resume tokens").remove(&self.backing);
         match &self.agent {
-            Some(agent) => VesselAgent::ready(agent).await,
+            Some(agent) => Ok(VesselAgent::ready(agent).await?),
             None => Ok(()),
         }
     }

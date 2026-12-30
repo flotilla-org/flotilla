@@ -14,7 +14,7 @@ pub(super) struct DrydockVesselAgent {
 impl DrydockVesselAgent {
     /// The local socket of the inward exposure `name`, which carries the socket `guest` of the
     /// vessel's Fearnought server.
-    async fn fearnought_exposure(&self, name: &str, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_exposure(&self, name: &str, guest: &Path) -> Result<PathBuf, VesselError> {
         if !guest.is_absolute() {
             return Err("guest socket path must be absolute".into());
         }
@@ -25,11 +25,11 @@ impl DrydockVesselAgent {
 
 #[async_trait]
 impl VesselAgent for DrydockVesselAgent {
-    async fn ready(&self) -> Result<(), String> {
+    async fn ready(&self) -> Result<(), VesselError> {
         VesselAgent::ready(&self.runner).await
     }
     /// Cleat's socket at `guest`, reached through an inward exposure's local socket.
-    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         if !guest.is_absolute() {
             return Err("guest socket path must be absolute".into());
         }
@@ -39,7 +39,7 @@ impl VesselAgent for DrydockVesselAgent {
     /// An inward exposure named for the daemon, which drydock keeps standing whether or not
     /// the daemon answers yet. Each connection opens `guest` again, so it follows the link Cleat
     /// keeps there to its current generation.
-    async fn cleat_socket(&self, daemon: &str, guest: &Path) -> Result<PathBuf, String> {
+    async fn cleat_socket(&self, daemon: &str, guest: &Path) -> Result<PathBuf, VesselError> {
         if !guest.is_absolute() {
             return Err("guest socket path must be absolute".into());
         }
@@ -48,33 +48,29 @@ impl VesselAgent for DrydockVesselAgent {
     }
     /// An inward exposure named `fearnought`, which drydock keeps standing whether or not the
     /// server answers yet.
-    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.fearnought_exposure(exposures::FEARNOUGHT, guest).await
     }
     /// An inward exposure of its own, named `fearnought-control`, standing as the other does.
-    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, VesselError> {
         self.fearnought_exposure(exposures::FEARNOUGHT_CONTROL, guest).await
     }
-    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), VesselError> {
         VesselAgent::push_tools(&self.runner, tools).await
     }
     /// The socket `guest` in the vessel, reaching `controller` through an outward
     /// exposure, connectable by the user the vessel's processes run as. Drydock
     /// makes no guest TCP listener beside a guest socket.
-    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
+    async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), VesselError> {
         if let Some(tcp) = tcp {
-            return Err(format!("drydock exposes no guest TCP listener {tcp} beside {}", guest.display()));
+            return Err(format!("drydock exposes no guest TCP listener {tcp} beside {}", guest.display()).into());
         }
         let name = exposures::path_name("socket", guest);
-        self.exposures
-            .outward(&name, exposures::outward_unix(guest, self.runner.user(), controller))
-            .await
-            .map(drop)
-            .map_err(|error| error.to_string())
+        self.exposures.outward(&name, exposures::outward_unix(guest, self.runner.user(), controller)).await.map(drop)
     }
     /// An outward exposure at a name of flotillad's own, which drydock gives a loopback address in
     /// the vessel. In a vessel on this machine's own filesystem that name would be the machine's.
-    async fn serve_controller_http(&self, controller: &Path) -> Result<Option<String>, String> {
+    async fn serve_controller_http(&self, controller: &Path) -> Result<Option<String>, VesselError> {
         if self.host_filesystem {
             return Ok(None);
         }
@@ -83,64 +79,67 @@ impl VesselAgent for DrydockVesselAgent {
             guest: wire::Guest::Name { name: CONTROLLER_HOSTNAME.into(), port },
             destination: wire::OutwardDestination::Unix(exposures::unix(controller)),
         };
-        self.exposures.outward("flotillad-http", request).await.map_err(|error| error.to_string())?;
+        self.exposures.outward("flotillad-http", request).await?;
         Ok(Some(format!("http://{CONTROLLER_HOSTNAME}:{port}")))
     }
-    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+    async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), VesselError> {
         VesselAgent::extend_environment(&self.runner, environment).await
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
         self.runner.commands()
     }
-    async fn writable_base(&self) -> Result<PathBuf, String> {
+    async fn run_command(&self, program: &str, args: &[&str]) -> Result<CommandOutput, VesselError> {
+        self.runner.run_command(program, args).await
+    }
+    async fn writable_base(&self) -> Result<PathBuf, VesselError> {
         self.runner.writable_base().await
     }
-    async fn home_base(&self) -> Result<PathBuf, String> {
+    async fn home_base(&self) -> Result<PathBuf, VesselError> {
         self.runner.home_base().await
     }
-    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         VesselAgent::stat(&self.runner, path).await
     }
-    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), VesselError> {
         VesselAgent::create_dir(&self.runner, path, mode).await
     }
-    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+    async fn own_dir(&self, path: &Path) -> Result<(), VesselError> {
         super::own_dir(&self.runner, path, self.host_filesystem).await
     }
-    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, VesselError> {
         VesselAgent::read(&self.runner, path, limit).await
     }
     fn follows_files(&self) -> Result<bool, String> {
         VesselAgent::follows_files(&self.runner)
     }
-    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
         VesselAgent::list_dir(&self.runner, path).await
     }
-    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         VesselAgent::follow_file(&self.runner, path, start).await
     }
-    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), VesselError> {
         VesselAgent::write(&self.runner, path, bytes, mode).await
     }
-    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), VesselError> {
         VesselAgent::symlink(&self.runner, path, target).await
     }
-    async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+    async fn rename(&self, from: &Path, to: &Path) -> Result<(), VesselError> {
         VesselAgent::rename(&self.runner, from, to).await
     }
-    async fn architecture(&self) -> Result<String, String> {
+    async fn architecture(&self) -> Result<String, VesselError> {
         VesselAgent::architecture(&self.runner).await
     }
-    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: flotilla_resources::PinUnpack) -> Result<(), String> {
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], unpack: flotilla_resources::PinUnpack) -> Result<(), VesselError> {
         VesselAgent::fetch_artifact(&self.runner, sha256, urls, unpack).await
     }
-    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: flotilla_resources::PinUnpack) -> Result<(), String> {
+    async fn push_artifact(&self, sha256: &str, file: &Path, unpack: flotilla_resources::PinUnpack) -> Result<(), VesselError> {
         VesselAgent::push_artifact(&self.runner, sha256, file, unpack).await
     }
-    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
+    async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
         VesselAgent::link_artifact(&self.runner, path, sha256, member).await
     }
-    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         VesselAgent::has_artifact(&self.runner, sha256).await
     }
 }

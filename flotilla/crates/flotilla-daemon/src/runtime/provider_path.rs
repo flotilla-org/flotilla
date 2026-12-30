@@ -18,19 +18,16 @@ use std::{
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts,
-    VesselAgent, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    VesselAgent, VesselError, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
 use flotilla_protocol::EnvironmentId;
-use flotilla_provider_runtime::{
-    execution_context::{AccountVariables, BaseLayer, ObservationContext, LOCALE_VARIABLES},
-    ChannelLabel,
-};
+use flotilla_provider_runtime::execution_context::{AccountVariables, BaseLayer, ObservationContext, LOCALE_VARIABLES};
 use flotilla_provisioning::reconcilers::{CloudProvisioning, EnvironmentProvisioning, LocalProvisioning};
 use flotilla_resources::{environment_records::EnvironmentRecord, EnvironmentSpec};
 use sha2::Digest;
 use tracing::warn;
 
-use super::docker::{composed_image_pull_auth, discard_failed_environment, probe_provisioned_environment};
+use super::docker::{composed_image_pull_auth, discard_failed_environment, lacking, probe_provisioned_environment};
 use super::environments::register_running_environment;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND};
@@ -114,7 +111,7 @@ pub(super) async fn provision(
             state
                 .daemon
                 .register_provisioned_environment(id.clone(), Arc::clone(&handle), probed.bag, Some(probed.registry))
-                .map_err(|error| format!("failed to register provisioned environment {id}: {error}"))
+                .map_err(|error| VesselError::Refused(format!("failed to register provisioned environment {id}: {error}")))
         }
         .await;
         if let Err(error) = delivered {
@@ -177,7 +174,7 @@ async fn connect(
     id: &EnvironmentId,
     spec: &EnvironmentSpec,
     handle: &EnvironmentHandle,
-) -> Result<(), String> {
+) -> Result<(), VesselError> {
     if provider.receives_host_tools() {
         deliver_vessel_layer(state, id, handle).await?;
     }
@@ -190,8 +187,18 @@ async fn connect(
     Ok(())
 }
 
-/// Discards a new vessel that failed set-up, with its purser client when its backing goes.
-async fn discard(state: &ControllerRuntimeState, handle: &EnvironmentHandle, name: &str, error: String) -> EnvironmentProvisionError {
+/// Discards a new vessel that failed set-up, with its purser client when its backing goes. One that
+/// a step got no answer for is kept as it is: asked again, `name` finds it and is set up in it.
+async fn discard(
+    state: &ControllerRuntimeState,
+    handle: &EnvironmentHandle,
+    name: &str,
+    error: impl Into<VesselError>,
+) -> EnvironmentProvisionError {
+    let error = match error.into() {
+        VesselError::Refused(error) => error,
+        unanswered @ VesselError::Unanswered(_) => return unanswered.into(),
+    };
     let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {
@@ -208,7 +215,7 @@ const TRUST_BUNDLE: &str =
 
 /// Captures `name`'s egress through `scope`'s purser, under a client of the vessel's convoy, and
 /// points the vessel's tools at roots that trust the proxy's CA beside their own.
-async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle: &EnvironmentHandle) -> Result<(), String> {
+async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle: &EnvironmentHandle) -> Result<(), VesselError> {
     let purser = state.purser.as_ref().ok_or_else(|| format!("purser scope `{scope}` does not resolve: this daemon controls no purser"))?;
     let mut ca_pem = String::new();
     let convoy = environment_convoy(state, name).await;
@@ -223,22 +230,22 @@ async fn capture(state: &ControllerRuntimeState, name: &str, scope: &str, handle
     // agent makes it, as the vessel layer's own directories are made, owned by the vessel's user.
     let agent = handle.agent();
     let directory = agent.writable_base().await?.join("purser");
-    agent.create_dir(&directory, 0o700).await.map_err(|error| format!("make the captured vessel's trust directory: {error}"))?;
+    agent.create_dir(&directory, 0o700).await.map_err(|error| error.within("make the captured vessel's trust directory"))?;
     let ca = directory.join("ca.pem");
-    agent.write(&ca, ca_pem.into_bytes(), 0o644).await.map_err(|error| format!("write the proxy's CA: {error}"))?;
+    agent.write(&ca, ca_pem.into_bytes(), 0o644).await.map_err(|error| error.within("write the proxy's CA"))?;
     let bundle = directory.join("trust.pem").to_string_lossy().into_owned();
     let ca = ca.to_string_lossy().into_owned();
     agent
-        .commands()
-        .run("sh", &["-c", TRUST_BUNDLE, "sh", &bundle, &ca], Path::new("/"), &ChannelLabel::Default)
+        .run_command("sh", &["-c", TRUST_BUNDLE, "sh", &bundle, &ca])
         .await
-        .map_err(|error| format!("join the proxy's CA to the vessel's roots: {error}"))?;
+        .and_then(|output| Ok(output.into_result("sh")?))
+        .map_err(|error| error.within("join the proxy's CA to the vessel's roots"))?;
     let mut environment: BTreeMap<String, String> = ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"]
         .into_iter()
         .map(|name| (name.to_owned(), bundle.clone()))
         .collect();
     environment.insert("NODE_EXTRA_CA_CERTS".to_owned(), ca);
-    agent.extend_environment(environment).await.map_err(|error| format!("configure the captured vessel's trust: {error}"))
+    agent.extend_environment(environment).await.map_err(|error| error.within("configure the captured vessel's trust"))
 }
 
 /// The convoy whose vessel `environment` holds, which its purser client is grouped by.
@@ -254,7 +261,7 @@ async fn environment_convoy(state: &ControllerRuntimeState, environment: &str) -
 /// here, and the environment naming both, added to what the provider
 /// configured. Each step is idempotent, so adoption repeats it over what the
 /// vessel has, and only the tools that differ are sent; a step that fails on a retained backing leaves the earlier ones for the retry.
-async fn deliver_vessel_layer(state: &ControllerRuntimeState, id: &EnvironmentId, handle: &EnvironmentHandle) -> Result<(), String> {
+async fn deliver_vessel_layer(state: &ControllerRuntimeState, id: &EnvironmentId, handle: &EnvironmentHandle) -> Result<(), VesselError> {
     let sockets = state.environment_sockets.as_ref().ok_or("EnvironmentSocketUnavailable: a vessel layer requires a crew socket server")?;
     let controller = sockets.prepare_forwarded(id.clone()).await?;
     let agent = handle.agent();
@@ -308,9 +315,9 @@ async fn deliver_vessel_layer(state: &ControllerRuntimeState, id: &EnvironmentId
     // built-in Docker route makes; the agent pushes no writable material.
     let cleat_state = EnvironmentVariableUpdate::set("CLEAT_RUNTIME_DIR", cleat_state.to_string_lossy(), "durable cleat state");
     apply(&mut environment, &cleat_state, &guest.to_string_lossy(), agent.as_ref()).await?;
-    agent.forward_controller_socket(&guest, None, controller.as_path()).await.map_err(|error| format!("forward crew socket: {error}"))?;
-    agent.push_tools(&tools).await.map_err(|error| format!("push vessel tools: {error}"))?;
-    agent.extend_environment(environment).await.map_err(|error| format!("configure vessel environment: {error}"))
+    agent.forward_controller_socket(&guest, None, controller.as_path()).await.map_err(|error| error.within("forward crew socket"))?;
+    agent.push_tools(&tools).await.map_err(|error| error.within("push vessel tools"))?;
+    agent.extend_environment(environment).await.map_err(|error| error.within("configure vessel environment"))
 }
 
 /// One tool's update to the vessel's environment. The daemon socket variable
@@ -322,7 +329,7 @@ async fn apply(
     update: &EnvironmentVariableUpdate,
     socket: &str,
     agent: &dyn VesselAgent,
-) -> Result<(), String> {
+) -> Result<(), VesselError> {
     match update {
         EnvironmentVariableUpdate::Set { name, .. } if name == DAEMON_SOCKET_ENV => {
             environment.insert(name.clone(), socket.to_string());
@@ -351,12 +358,12 @@ async fn apply(
 }
 
 /// The value `name` has for the vessel's commands, empty where it is unset.
-async fn vessel_variable(agent: &dyn VesselAgent, name: &str) -> Result<String, String> {
-    let commands = agent.commands();
-    let value = commands
-        .run("sh", &["-c", "printenv \"$1\" || :", "sh", name], Path::new("/"), &ChannelLabel::Default)
+async fn vessel_variable(agent: &dyn VesselAgent, name: &str) -> Result<String, VesselError> {
+    let value = agent
+        .run_command("sh", &["-c", "printenv \"$1\" || :", "sh", name])
         .await
-        .map_err(|error| format!("read vessel {name}: {error}"))?;
+        .and_then(|output| Ok(output.into_result("sh")?))
+        .map_err(|error| error.within(format_args!("read vessel {name}")))?;
     Ok(value.trim_end_matches('\n').to_string())
 }
 
@@ -387,7 +394,7 @@ pub(super) async fn verify_cloud_image_needs(
     bag: &EnvironmentBag,
     accounts: &AccountVariables,
     harnesses: &[flotilla_agent::adapter::Harness],
-) -> Result<(), String> {
+) -> Result<(), VesselError> {
     if needs.is_empty() {
         return Ok(());
     }
@@ -419,6 +426,7 @@ pub(super) async fn verify_cloud_image_needs(
             size: flotilla_resources::CloudSandboxSize { cpus: 0, memory_bytes: 0, disk_bytes: None },
         },
     };
+    let unanswered = Default::default();
     let facts = crate::fulfilment_probe::probe_kind(
         &kind,
         crate::fulfilment_probe::DetectionTarget {
@@ -430,6 +438,7 @@ pub(super) async fn verify_cloud_image_needs(
             pinned_harnesses: &BTreeMap::new(),
             // A need its host must give is never left to the image to prove.
             capabilities: &Default::default(),
+            unanswered: &unanswered,
         },
         true,
         &*handle.runner(),
@@ -446,6 +455,7 @@ pub(super) async fn verify_cloud_image_needs(
     if missing.is_empty() {
         Ok(())
     } else {
-        Err(format!("cloud image does not satisfy {}", missing.join(", ")))
+        let unanswered = unanswered.into_inner().expect("unanswered probes");
+        Err(lacking(format!("cloud image does not satisfy {}", missing.join(", ")), &unanswered))
     }
 }

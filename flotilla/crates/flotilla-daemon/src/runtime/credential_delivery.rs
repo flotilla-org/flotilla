@@ -684,7 +684,7 @@ impl Deliveries {
             return Answers::Moot;
         }
         let ready = match self.state.vessel_agent(environment, None).await {
-            Ok(agent) => agent.ready().await,
+            Ok(agent) => agent.ready().await.map_err(String::from),
             Err(error) => Err(error),
         };
         let Err(reason) = ready else { return Answers::Yes };

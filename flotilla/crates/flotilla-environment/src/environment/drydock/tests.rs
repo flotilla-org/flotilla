@@ -677,3 +677,63 @@ async fn a_lost_answer_in_set_up_keeps_the_new_vessel_for_the_next_try() {
     assert_eq!(handle.backing_id(), kept[0].id);
     assert_eq!(fixture.api.list("memory").await.unwrap().len(), 1);
 }
+
+// #5672: a new vessel whose agent stops answering during set-up is kept, and the next try sets it up.
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_gives_no_answer_in_set_up_keeps_the_new_vessel() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let id = EnvironmentId::new("vessel");
+    fixture.agent.stop();
+    let lost = provider.provision(id.clone(), &prepared, Default::default()).await.err().expect("no agent answers");
+    assert!(matches!(&lost, EnvironmentProvisionError::Unanswered(_)), "{lost:?}");
+    let kept = fixture.api.list("memory").await.unwrap();
+    assert_eq!(kept.len(), 1, "the new vessel is kept");
+    fixture.agent.restart();
+    let handle = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
+    assert_eq!(handle.backing_id(), kept[0].id);
+}
+
+/// Provisions a vessel asking for its checkout as `owner`'s, the answer to its making lost, and
+/// asks again: what the second answer says is mounted, and every vessel drydock then holds.
+async fn made_with_its_answer_lost(fixture: &Fixture, owner: flotilla_resources::EnvironmentUser) -> (Vec<String>, Vec<wire::Environment>) {
+    let provider = fixture.provider();
+    let mut input = spec();
+    let sandbox = input.cloud_sandbox.as_mut().expect("cloud sandbox");
+    sandbox.user = Some(owner);
+    sandbox.mounts = vec![checkout()];
+    let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+    *fixture.api.lost_provisions.lock().unwrap() = 1;
+    let id = EnvironmentId::new("crew");
+    let lost = provider.provision(id.clone(), &prepared, Default::default()).await.err().expect("no answer");
+    assert!(matches!(lost, EnvironmentProvisionError::Unanswered(_)), "{lost:?}");
+    let vessel = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
+    vessel.agent().run_command("true", &[]).await.expect("a process in the vessel");
+    let held = fixture.api.environments.lock().unwrap().values().cloned().collect();
+    (vessel.provider_descriptor().expect("descriptor").mounted, held)
+}
+
+// #5673: a vessel found again after its answer was lost, whose crew could not work in its mounts, is
+// made without them as one just made is: it holds no mount its record leaves out.
+#[tokio::test]
+async fn a_vessel_found_again_with_mounts_no_crew_could_use_is_made_without_them() {
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
+    let (mounted, held) = made_with_its_answer_lost(&fixture, user(0, 0)).await;
+    assert_eq!(mounted, Vec::<String>::new());
+    assert_eq!(held.iter().map(|vessel| vessel.mounts.clone()).collect::<Vec<_>>(), [Some(Vec::new())]);
+}
+
+// #5673: a vessel found again by its label is listed without its mounts. On an engine that remaps
+// users only an inspect says who owns them, and usable ones are kept.
+#[tokio::test]
+async fn a_vessel_found_again_keeps_the_mounts_its_crew_can_use() {
+    let fixture = Fixture::new();
+    fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(true);
+    *fixture.api.mounts_owner.lock().unwrap() = Some(user(501, 20));
+    let (mounted, held) = made_with_its_answer_lost(&fixture, user(1000, 1000)).await;
+    assert_eq!(mounted, [checkout().target_path]);
+    assert_eq!((held.len(), held[0].id.as_str()), (1, "backing-1"), "the vessel first made");
+    assert_eq!(ran_as(&fixture), user(501, 20));
+}

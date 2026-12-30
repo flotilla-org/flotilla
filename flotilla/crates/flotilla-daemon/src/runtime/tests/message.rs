@@ -324,7 +324,7 @@ impl ProvisionedEnvironment for CodexTestEnvironment {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         self.inner.observe().await
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         self.inner.env_vars().await
     }
     async fn destroy(&self) -> Result<(), String> {

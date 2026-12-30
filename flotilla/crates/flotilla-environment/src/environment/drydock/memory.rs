@@ -19,6 +19,11 @@ pub(crate) struct MemoryApi {
     pub streams: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ObservationStream>>,
     /// How many of the next outward exposures are made with their answer lost.
     pub lost_outwards: Mutex<u32>,
+    /// How many of the next provisions, and egress captures, are done with their answer lost.
+    pub lost_provisions: Mutex<u32>,
+    pub lost_captures: Mutex<u32>,
+    /// Who it reports owning the mounts of what it makes. Only an inspect states mounts.
+    pub mounts_owner: Mutex<Option<flotilla_resources::EnvironmentUser>>,
     /// Refuse each provision with this reason, having left this.
     pub refuse_provision: Mutex<Option<(String, Left)>>,
     /// Every prepare request, in order.
@@ -59,6 +64,9 @@ impl MemoryApi {
             streams: tokio::sync::Mutex::new(receiver),
             refuse_provision: Default::default(),
             lost_outwards: Default::default(),
+            lost_provisions: Default::default(),
+            lost_captures: Default::default(),
+            mounts_owner: Default::default(),
             prepares: Default::default(),
             provisions: Default::default(),
             agent_socket,
@@ -77,6 +85,14 @@ impl MemoryApi {
             .cloned()
             .ok_or_else(|| ApiError::not_found(format!("environment {id}")))
     }
+}
+
+/// Whether this answer is one of those `left` to lose.
+fn lose(left: &Mutex<u32>) -> bool {
+    let mut left = left.lock().expect("answers to lose");
+    let lost = *left > 0;
+    *left = left.saturating_sub(1);
+    lost
 }
 
 #[async_trait]
@@ -123,8 +139,9 @@ impl ProviderApi for MemoryApi {
         self.provisions.lock().expect("provisions").push(request.clone());
         let mut environments = self.environments.lock().expect("environments");
         if let Some(existing) = environments.values().find(|e| e.provider == provider && e.label.as_deref() == Some(&request.label)) {
-            return Ok(Provisioned::Existing(existing.clone()));
+            return Ok(Provisioned::Existing(Environment { mounts: None, ..existing.clone() }));
         }
+        let owner = *self.mounts_owner.lock().expect("mounts owner");
         let mut next = self.next.lock().expect("next");
         *next += 1;
         let environment = Environment {
@@ -133,16 +150,26 @@ impl ProviderApi for MemoryApi {
             provider: provider.into(),
             state: Observation::Running,
             platform: Some(request.prepared.platform.clone()),
-            mounts: None,
+            mounts: Some(request.mounts.iter().map(|mount| Mounted { target: mount.target.clone(), owner }).collect()),
             image_user: self.image_user.lock().expect("image user").clone(),
             resources: None,
             timestamp: None,
         };
         environments.insert(environment.id.clone(), environment.clone());
+        if lose(&self.lost_provisions) {
+            return Err(ProvisionError { error: ApiError::Unanswered("connection reset".into()), left: Left::Unknown });
+        }
         Ok(Provisioned::Created(environment))
     }
     async fn list(&self, provider: &str) -> ApiResult<Vec<Environment>> {
-        Ok(self.environments.lock().expect("environments").values().filter(|e| e.provider == provider).cloned().collect())
+        Ok(self
+            .environments
+            .lock()
+            .expect("environments")
+            .values()
+            .filter(|e| e.provider == provider)
+            .map(|e| Environment { mounts: None, ..e.clone() })
+            .collect())
     }
     async fn inspect(&self, provider: &str, id: &str) -> ApiResult<Environment> {
         self.environment(provider, id)
@@ -174,9 +201,7 @@ impl ProviderApi for MemoryApi {
         self.environment(provider, id)?;
         let outward = Outward { guest: request.guest.clone(), destination: request.destination.clone(), ready: true, error: None };
         self.outwards.lock().expect("outwards").insert((id.into(), name.into()), outward.clone());
-        let mut lost = self.lost_outwards.lock().expect("lost outwards");
-        if *lost > 0 {
-            *lost -= 1;
+        if lose(&self.lost_outwards) {
             return Err(ApiError::Unanswered("connection reset".into()));
         }
         Ok(outward)
@@ -196,6 +221,9 @@ impl ProviderApi for MemoryApi {
             ));
         }
         self.egress.lock().expect("egress").insert(id.into(), request.clone());
+        if lose(&self.lost_captures) {
+            return Err(ApiError::Unanswered("connection reset".into()));
+        }
         Ok(EgressCapture { upstream: request.upstream.clone(), ready: true, error: None })
     }
     async fn reach_kind(&self, provider: &str, id: &str) -> ApiResult<ReachKind> {

@@ -229,7 +229,7 @@ impl DrydockEnvironmentProvider {
             {
                 Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")))
             }
-            Err(error) => Err(provision_error(&error.error, error.to_string())),
+            Err(error) => Err(vessel_error(&error.error, error.to_string()).into()),
         }
     }
 
@@ -239,7 +239,7 @@ impl DrydockEnvironmentProvider {
     async fn give_user(
         &self,
         handle: &DrydockEnvironment,
-        agent: &AgentRunner,
+        agent: &Arc<AgentRunner>,
         owner: Option<flotilla_resources::EnvironmentUser>,
         image_user: Option<String>,
     ) -> Result<(), EnvironmentProvisionError> {
@@ -308,7 +308,7 @@ impl DrydockEnvironmentProvider {
 
 /// Makes `path` a directory of the vessel's user. An image may ship it as root's; a host's
 /// directory is not the vessel's to take.
-async fn own_dir(agent: &Arc<AgentRunner>, path: &Path, host_filesystem: bool) -> Result<(), String> {
+async fn own_dir(agent: &Arc<AgentRunner>, path: &Path, host_filesystem: bool) -> Result<(), VesselError> {
     ensure_directory(agent, path).await?;
     match host_filesystem {
         true => Ok(()),
@@ -329,11 +329,11 @@ fn lab_request(hostname: &str, port: u16, guest_port: u16) -> Result<wire::Outwa
 }
 
 /// `mkdir -p`: a missing directory is created 0755; an existing one keeps its mode.
-async fn ensure_directory(agent: &Arc<AgentRunner>, path: &Path) -> Result<(), String> {
+async fn ensure_directory(agent: &Arc<AgentRunner>, path: &Path) -> Result<(), VesselError> {
     match VesselAgent::stat(agent, path).await? {
         Some(EntryKind::Directory) => Ok(()),
         None => VesselAgent::create_dir(agent, path, 0o755).await,
-        Some(_) => Err(format!("{} is not a directory", path.display())),
+        Some(_) => Err(format!("{} is not a directory", path.display()).into()),
     }
 }
 /// `mount` as drydock takes it.
@@ -455,14 +455,19 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             mounts: prepared.spec.mounts.iter().map(mount).collect(),
         };
         let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
+        // One found by its label may be listed without its mounts, which its inspect states.
+        if !request.mounts.is_empty() && environment.mounts.is_none() {
+            environment = self.api.inspect(&self.instance, &environment.id).await?;
+        }
         let owner = match crew_user::mounts_owner(remaps_users, prepared.spec.user, &request.mounts, &environment) {
             Ok(owner) => owner,
             // A vessel it cannot work in its mounts as their owner is made without them, and clones.
             Err(unmet) => {
                 tracing::warn!(instance = %self.instance, environment = %id, %unmet, "host checkouts unmet; the vessel clones");
                 request.mounts.clear();
-                // A vessel made earlier keeps its work, whatever it was given.
-                if created {
+                // No crew has worked in a vessel still being provisioned, so one an earlier try made
+                // goes too, unless it was already made without them.
+                if created || environment.mounts.as_ref().is_none_or(|mounts| !mounts.is_empty()) {
                     self.api.destroy(&self.instance, &environment.id).await?;
                     (created, environment) = self.provision_backing(&id, &request).await?;
                 }
@@ -729,15 +734,15 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         // Running backing plus a ready agent is the readiness contract. An agent
         // that does not answer is Unknown, never evidence that work is Gone.
         if let (ObservationState::Running, Some(agent)) = (&state, &self.agent) {
-            if let Err(message) = VesselAgent::ready(agent).await {
-                let state = ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message } };
+            if let Err(error) = VesselAgent::ready(agent).await {
+                let state = ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: error.to_string() } };
                 return ProviderObservation { runtime, ..ProviderObservation::new(state) };
             }
         }
         ProviderObservation { runtime, ..ProviderObservation::new(state) }
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
-        let output = self.runner().run("env", &["-0"], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
+        let output = self.agent().run_command("env", &["-0"]).await?.into_result("env")?;
         let mut environment: HashMap<String, String> =
             output.split('\0').filter_map(|entry| entry.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned()))).collect();
         // #4173: the vessel's environment is the image's and provider's. The agent
@@ -773,17 +778,17 @@ impl ProvisionedEnvironment for DrydockEnvironment {
             None => Arc::new(UnavailableAgent("inventory handle requires adoption before guest access".into())),
         }
     }
-    async fn capture_egress(&self, capture: &EgressCapture) -> Result<(), String> {
+    async fn capture_egress(&self, capture: &EgressCapture) -> Result<(), VesselError> {
         let upstream = capture.upstream.to_str().ok_or("the proxy's socket path is not UTF-8")?.to_owned();
         let request = wire::EgressCaptureRequest {
             upstream: wire::EgressUpstream::Unix(upstream),
             ca_pem: capture.ca_pem.clone(),
             proxy_authorization: capture.proxy_authorization.clone(),
         };
-        let captured = self.api.put_egress(&self.instance, &self.backing, &request).await.map_err(api_error)?;
+        let captured = self.api.put_egress(&self.instance, &self.backing, &request).await?;
         match (captured.ready, captured.error) {
             (true, _) => Ok(()),
-            (false, Some(error)) => Err(format!("egress capture is not working: {}", error.reason)),
+            (false, Some(error)) => Err(format!("egress capture is not working: {}", error.reason).into()),
             (false, None) => Err("egress capture is not working yet".into()),
         }
     }
@@ -864,11 +869,11 @@ impl CommandRunner for InventoryRunner {
 fn unanswered(error: &ApiError) -> bool {
     matches!(error, ApiError::Unanswered(_) | ApiError::Protocol { kind: wire::ProtocolErrorKind::Unavailable, .. })
 }
-/// `error`, described by `message`, as a step of a provision.
-fn provision_error(error: &ApiError, message: String) -> EnvironmentProvisionError {
+/// `error`, described by `message`.
+fn vessel_error(error: &ApiError, message: String) -> VesselError {
     match unanswered(error) {
-        true => EnvironmentProvisionError::Unanswered(message),
-        false => EnvironmentProvisionError::Failed(message),
+        true => VesselError::Unanswered(message),
+        false => VesselError::Refused(message),
     }
 }
 /// `cause`, of a set-up that failed on a backing kept for the next try.
@@ -878,10 +883,14 @@ fn retained(cause: EnvironmentProvisionError) -> EnvironmentProvisionError {
         cause => cause,
     }
 }
+impl From<ApiError> for VesselError {
+    fn from(error: ApiError) -> Self {
+        vessel_error(&error, error.to_string())
+    }
+}
 impl From<ApiError> for EnvironmentProvisionError {
     fn from(error: ApiError) -> Self {
-        let message = api_error(error.clone());
-        provision_error(&error, message)
+        VesselError::from(error).into()
     }
 }
 

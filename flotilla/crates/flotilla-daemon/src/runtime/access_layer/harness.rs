@@ -10,7 +10,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_environment::environment::VesselAgent;
+use flotilla_environment::environment::{VesselAgent, VesselError};
 use flotilla_resources::{stdlib::stdlib_image_layers, ImageLayerSpec, PinUnpack};
 use flotilla_vessel_delivery::{
     ContentDigest, FetchBy, Mechanism, RelativePath, StepFailure, StoreDelivery, StoreEntry, TreeSources, Visibility,
@@ -204,41 +204,41 @@ mod tests {
 
     #[async_trait]
     impl VesselAgent for Store {
-        async fn ready(&self) -> Result<(), String> {
+        async fn ready(&self) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+        async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
+        async fn push_tools(&self, _: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
         fn commands(&self) -> std::sync::Arc<dyn flotilla_provider_runtime::CommandRunner> {
             unreachable!("delivery uses only the store")
         }
-        async fn writable_base(&self) -> Result<PathBuf, String> {
+        async fn writable_base(&self) -> Result<PathBuf, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, String> {
+        async fn stat(&self, _: &Path) -> Result<Option<flotilla_environment::environment::EntryKind>, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn create_dir(&self, _: &Path, _: u32) -> Result<(), String> {
+        async fn create_dir(&self, _: &Path, _: u32) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, String> {
+        async fn read(&self, _: &Path, _: u64) -> Result<Option<Vec<u8>>, VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), String> {
+        async fn write(&self, _: &Path, _: Vec<u8>, _: u32) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn symlink(&self, _: &Path, _: &Path) -> Result<(), String> {
+        async fn symlink(&self, _: &Path, _: &Path) -> Result<(), VesselError> {
             unreachable!("delivery uses only the store")
         }
-        async fn fetch_artifact(&self, sha256: &str, urls: &[String], _: PinUnpack) -> Result<(), String> {
+        async fn fetch_artifact(&self, sha256: &str, urls: &[String], _: PinUnpack) -> Result<(), VesselError> {
             self.0.lock().expect("store").push(format!("fetched {sha256} from {}", urls.join(" ")));
             Ok(())
         }
-        async fn push_artifact(&self, sha256: &str, file: &Path, _: PinUnpack) -> Result<(), String> {
+        async fn push_artifact(&self, sha256: &str, file: &Path, _: PinUnpack) -> Result<(), VesselError> {
             let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
             self.0.lock().expect("store").push(format!("pushed {sha256} ({} bytes)", bytes.len()));
             Ok(())

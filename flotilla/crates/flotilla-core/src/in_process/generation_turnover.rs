@@ -117,6 +117,7 @@ mod tests {
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_environment::environment::ProvisionedEnvironment;
     use flotilla_environment::environment::ProvisionedMount;
+    use flotilla_environment::environment::VesselError;
     use flotilla_protocol::{qualified_path::HostId, EnvironmentId, HostName, ImageId};
     use flotilla_provider_runtime::CommandRunner;
     use flotilla_provisioning::engine::reads::{LifecycleReadPort, StoreReads};
@@ -149,7 +150,7 @@ mod tests {
         async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
             flotilla_environment::environment::ProviderObservation::new(flotilla_environment::environment::ObservationState::Running)
         }
-        async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
             Ok(HashMap::new())
         }
         fn runner(&self) -> Arc<dyn CommandRunner> {

@@ -660,6 +660,7 @@ async fn composed_findings(
                 harnesses: probe.harnesses,
                 pinned_harnesses: &NO_PINNED_HARNESSES,
                 capabilities: probe.capabilities,
+                unanswered: &Default::default(),
             };
             Ok(capability_finding(&target, &sought, probe.scratch).await)
         };
@@ -817,6 +818,7 @@ pub(super) async fn observe_fulfilment_facts(
                             &NO_PINNED_HARNESSES
                         },
                         capabilities: probe.capabilities,
+                        unanswered: &Default::default(),
                     },
                     pool_available,
                     probe.runner,

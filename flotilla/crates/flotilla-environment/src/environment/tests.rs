@@ -1275,7 +1275,7 @@ impl CommandRunner for SlowDocker {
 async fn a_hung_read_of_a_containers_variables_names_its_command() {
     let listed = DockerEnvironmentProvider::new(Arc::new(SlowDocker)).list().await.expect("a slow inventory");
     let error = listed[0].env_vars().await.expect_err("the exec never answers");
-    assert!(error.contains("docker exec box sh") && error.contains("timed out after 30s"), "{error}");
+    assert!(error.to_string().contains("docker exec box sh") && error.to_string().contains("timed out after 30s"), "{error}");
 }
 
 // #2790: read the container configuration, without login-shell mutations or

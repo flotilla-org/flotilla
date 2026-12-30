@@ -35,6 +35,7 @@ use flotilla_discovery_testkit::FakeDiscoveryProviders;
 use flotilla_engine_convoys_testkit::single_agent;
 use flotilla_environment::environment::ProvisionedEnvironment;
 use flotilla_environment::environment::ProvisionedMount;
+use flotilla_environment::environment::VesselError;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_protocol::issue_query::IssueQuery;
 use flotilla_protocol::issue_query::IssueResultPage;
@@ -2069,7 +2070,7 @@ impl ProvisionedEnvironment for ArtifactContractEnvironment {
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
         flotilla_environment::environment::ProviderObservation::new(flotilla_environment::environment::ObservationState::Running)
     }
-    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+    async fn env_vars(&self) -> Result<HashMap<String, String>, VesselError> {
         Ok(HashMap::new())
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {

@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use flotilla_credentials::{
     AgentMaterialRegistry, HarnessHome, HarnessLogin, SkillArchive, SkillSourceTokens, SkillTree, SkillTreeError, SkillTrees,
 };
-use flotilla_environment::environment::{vessel_ops, EntryKind, VesselAgent};
+use flotilla_environment::environment::{vessel_ops, EntryKind, VesselAgent, VesselError};
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::access_deliveries::HeldDelivery;
 use flotilla_resources::{
@@ -145,8 +145,8 @@ struct Failed {
     permanent: bool,
 }
 
-fn failed_at(need: &str) -> impl FnOnce(String) -> Failed + '_ {
-    move |error| Failed { need: need.to_string(), error, permanent: false }
+fn failed_at<E: Into<String>>(need: &str) -> impl FnOnce(E) -> Failed + '_ {
+    move |error| Failed { need: need.to_string(), error: error.into(), permanent: false }
 }
 
 async fn deliver_crew(
@@ -562,25 +562,25 @@ mod tests {
 
     #[async_trait]
     impl VesselAgent for Recording {
-        async fn ready(&self) -> Result<(), String> {
+        async fn ready(&self) -> Result<(), VesselError> {
             Ok(())
         }
-        async fn forward_socket(&self, _: &Path) -> Result<PathBuf, String> {
+        async fn forward_socket(&self, _: &Path) -> Result<PathBuf, VesselError> {
             unreachable!("delivery forwards no sockets")
         }
-        async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), String> {
+        async fn push_tools(&self, _: &[EnvironmentTool]) -> Result<(), VesselError> {
             unreachable!("delivery pushes no tools")
         }
         fn commands(&self) -> Arc<dyn CommandRunner> {
             unreachable!("skills delivery runs no commands in the vessel")
         }
-        async fn writable_base(&self) -> Result<PathBuf, String> {
+        async fn writable_base(&self) -> Result<PathBuf, VesselError> {
             Ok("/run/flotilla".into())
         }
-        async fn home_base(&self) -> Result<PathBuf, String> {
+        async fn home_base(&self) -> Result<PathBuf, VesselError> {
             Ok("/home/crew/flotilla".into())
         }
-        async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+        async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
             Ok(if self.links.lock().expect("links").contains_key(path) {
                 Some(EntryKind::Symlink)
             } else if self.directories.lock().expect("directories").contains(path) {
@@ -589,46 +589,46 @@ mod tests {
                 self.files.lock().expect("files").contains_key(path).then_some(EntryKind::File)
             })
         }
-        async fn create_dir(&self, path: &Path, _: u32) -> Result<(), String> {
+        async fn create_dir(&self, path: &Path, _: u32) -> Result<(), VesselError> {
             self.directories.lock().expect("directories").insert(path.into());
             Ok(())
         }
-        async fn read(&self, path: &Path, _: u64) -> Result<Option<Vec<u8>>, String> {
+        async fn read(&self, path: &Path, _: u64) -> Result<Option<Vec<u8>>, VesselError> {
             Ok(self.files.lock().expect("files").get(path).cloned())
         }
-        async fn write(&self, path: &Path, bytes: Vec<u8>, _: u32) -> Result<(), String> {
+        async fn write(&self, path: &Path, bytes: Vec<u8>, _: u32) -> Result<(), VesselError> {
             self.files.lock().expect("files").insert(path.into(), bytes);
             Ok(())
         }
-        async fn symlink(&self, _: &Path, _: &Path) -> Result<(), String> {
+        async fn symlink(&self, _: &Path, _: &Path) -> Result<(), VesselError> {
             unreachable!("skills are linked into the content cache, not to a path")
         }
-        async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        async fn rename(&self, from: &Path, to: &Path) -> Result<(), VesselError> {
             let mut directories = self.directories.lock().expect("directories");
             if !directories.remove(from) || !directories.insert(to.into()) {
-                return Err(format!("cannot rename {} to {}", from.display(), to.display()));
+                return Err(format!("cannot rename {} to {}", from.display(), to.display()).into());
             }
             self.calls.lock().expect("calls").push(format!("rename {}", from.display()));
             Ok(())
         }
-        async fn push_artifact(&self, sha256: &str, _: &Path, unpack: PinUnpack) -> Result<(), String> {
+        async fn push_artifact(&self, sha256: &str, _: &Path, unpack: PinUnpack) -> Result<(), VesselError> {
             self.calls.lock().expect("calls").push(format!("push {sha256} {}", unpack.as_str()));
             self.stored.lock().expect("stored").insert(sha256.into());
             Ok(())
         }
-        async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), String> {
+        async fn link_artifact(&self, path: &Path, sha256: &str, member: &Path) -> Result<(), VesselError> {
             if self.refuse_link.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 return Err("the agent connection was lost".into());
             }
             // As the agent does: a link replaces anything there but a directory.
             if self.directories.lock().expect("directories").contains(path) {
-                return Err(format!("{} is a directory", path.display()));
+                return Err(format!("{} is a directory", path.display()).into());
             }
             self.links.lock().expect("links").insert(path.into(), sha256.into());
             self.calls.lock().expect("calls").push(format!("link {} {sha256}/{}", path.display(), member.display()));
             Ok(())
         }
-        async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+        async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
             Ok(self.stored.lock().expect("stored").contains(sha256))
         }
     }

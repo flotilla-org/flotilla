@@ -1257,7 +1257,7 @@ async fn settle_cut(state: &Arc<ControllerRuntimeState>, Cut { ending, environme
 /// the transcript's. A vessel found gone is judged lost here, and its crew with it.
 async fn unreadable(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch, thread: ThreadId) -> Option<String> {
     let agent = match crew_agent(state, launch).await {
-        Ok(agent) => agent.ready().await.map(|()| agent),
+        Ok(agent) => agent.ready().await.map(|()| agent).map_err(String::from),
         Err(error) => Err(error),
     };
     let agent = match agent {
