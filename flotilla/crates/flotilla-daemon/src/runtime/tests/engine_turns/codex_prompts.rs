@@ -14,7 +14,7 @@ async fn codex(scenario: &str) -> Playback {
     let recording = serde_json::from_str(recording).expect("a recording");
     // The version flotilla-org/flotilla#5671 was seen with, whose log is not declared.
     let mut crew = Playback::of_recording(&recording, scenario, Some("0.177.3"), ScreenActivity::Stable).await;
-    crew.play_through("Stop").await;
+    crew.play_through("task_complete").await;
     crew
 }
 
@@ -33,7 +33,6 @@ async fn a_message_read_while_no_daemon_ran_is_received_by_the_next() {
         let mut crew = codex("idle").await;
         crew.send("read", "Idle message 1.").await;
         crew.kill_daemon().await;
-        crew.play_through("task_complete").await;
         crew.play_through("task_complete").await;
         assert_eq!(received(&crew, ["read"]).await, [false]);
         tokio::time::sleep(down).await;
@@ -81,6 +80,50 @@ async fn a_message_still_waiting_as_the_next_daemon_starts_is_typed_once() {
     crew.play_through("UserMessage").await;
     assert_eq!(received(&crew, ["waiting"]).await, [true]);
     assert_eq!(crew.typed().await.len(), 1);
+}
+
+// Two typed as turns of their own both wait, with one that no daemon has typed yet. The new daemon
+// cannot tell which is which until the turn ends: then the two are received, and the third is typed.
+#[tokio::test(start_paused = true)]
+async fn messages_still_waiting_as_the_next_daemon_starts_are_each_typed_once() {
+    for down in [Duration::from_secs(1), 2 * HOLD] {
+        let mut crew = codex("absorbed_mid_turn").await;
+        crew.play_through("PreToolUse").await;
+        crew.send("first", "Waiting message 1.").await;
+        tokio::time::sleep(SEEN_TYPED).await;
+        crew.send("second", "Waiting message 2.").await;
+        crew.kill_daemon().await;
+        crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+        tokio::time::sleep(down).await;
+        crew.start_daemon().await;
+        crew.crew.send("new", "principal:operator", MessageRelation::Supervisor, "New.").await;
+        tokio::time::sleep(SEEN_TYPED).await;
+        let typed = crew.typed().await;
+        assert_eq!(typed.len(), 3, "{typed:?}");
+        assert!(typed[2].contains("New.") && !typed[2].contains("ntyped."), "only what is known to be new is typed: {typed:?}");
+        crew.play_through("AgentMessage").await;
+        assert_eq!(received(&crew, ["first", "second", "untyped"]).await, [true, true, false]);
+        crew.play_through("task_complete").await;
+        tokio::time::sleep(SEEN_TYPED).await;
+        let typed = crew.typed().await;
+        assert_eq!(typed.len(), 4, "{typed:?}");
+        assert!(typed[3].contains("Untyped.") && !typed[3].contains("Waiting"), "{typed:?}");
+    }
+}
+
+// The hook that said the turn was over was lost, so the crew's record has it working still.
+#[tokio::test(start_paused = true)]
+async fn a_message_dropped_behind_a_turn_that_ended_unheard_is_typed_again() {
+    let mut crew = codex("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("dropped", "Dropped.").await;
+    crew.kill_daemon().await;
+    crew.play_through("task_complete").await;
+    crew.start_daemon().await;
+    tokio::time::sleep(HOLD / 2).await;
+    assert_eq!(crew.typed().await.len(), 1);
+    tokio::time::sleep(HOLD).await;
+    assert_eq!((received(&crew, ["dropped"]).await, crew.typed().await.len()), ([false], 2));
 }
 
 #[tokio::test(start_paused = true)]

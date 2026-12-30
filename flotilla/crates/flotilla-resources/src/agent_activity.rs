@@ -64,6 +64,11 @@ enum Seen {
 }
 
 impl TypedText {
+    /// Whether a prompt came with its text.
+    pub fn taken_up(&self) -> bool {
+        self.seen() == Seen::TakenUp
+    }
+
     fn seen(&self) -> Seen {
         *self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

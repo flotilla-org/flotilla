@@ -213,7 +213,7 @@ impl TerminalsOnly {
     pub const HOOKS: Self = Self("the hooks of a harness in a terminal");
     /// The receipts a terminal's process leaves as it exits.
     pub const EXIT_RECEIPTS: Self = Self("the exit receipts of terminals' processes");
-    /// The turns typed into a terminal, which its harness's transcript alone confirms.
+    /// The turns typed into a terminal, which its harness's transcript confirms.
     pub const TYPED_TURNS: Self = Self("the turns typed into terminals");
 }
 

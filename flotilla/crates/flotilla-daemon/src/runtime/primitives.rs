@@ -153,6 +153,9 @@ struct InFlight {
     /// The same, for a harness whose transcript has only the prompts taken up: evidence beside its
     /// hooks, which say what waits.
     shown: Option<Arc<TypedPrompt>>,
+    /// Whether an earlier daemon typed it, or may have, and `shown` says whether it may still wait: what
+    /// that daemon heard of the agent is lost, so nothing else it did since is evidence.
+    before: bool,
     /// Whether its feeder's thread showed the run it was given as, for a feeder: then nothing else
     /// is evidence of it.
     taken: Option<Arc<AtomicBool>>,
@@ -1170,7 +1173,8 @@ impl MessageDelivery {
                         self.hold_typed(turn, typed_at);
                         continue;
                     }
-                    let mut turn = turn;
+                    let before = turn.shown.as_ref().is_some_and(|shown| !shown.absent());
+                    let mut turn = InFlight { before, ..turn };
                     if let Some(typed_at) = typed_at {
                         turn.submission.at = typed_at;
                         let reads = self.state.daemon.lifecycle_reads();
@@ -1203,6 +1207,14 @@ impl MessageDelivery {
                 self.held.hold_open([message]);
                 continue;
             }
+            // Its transcript says whether it may still wait; else it is offered again, and the pool says
+            // whether it had it, and since when.
+            if let Some(turn) = turn.filter(|turn| turn.before) {
+                if self.waits(turn) || self.took_up(turn).unwrap_or(true) {
+                    self.held.hold_open([message]);
+                }
+                continue;
+            }
             // It may be behind a turn longer than the hold. One whose prompts all came without it was
             // dropped, or is a person's to send: typing it again could give it to the agent twice.
             // One taken up by now is confirmed below.
@@ -1228,7 +1240,7 @@ impl MessageDelivery {
         // One a transcript tells of it reads there.
         let (waiting, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turns)
             .into_iter()
-            .partition(|turn| turn.waiting && turn.prompt.is_none() && !self.ending(&turn.consumer.id).unwrap_or(true));
+            .partition(|turn| turn.waiting && turn.prompt.is_none() && !turn.before && !self.ending(&turn.consumer.id).unwrap_or(true));
         self.held_turns = held;
         for turn in waiting {
             self.record_turn(turn).await;
@@ -1252,6 +1264,9 @@ impl MessageDelivery {
             // A feeder's thread says when it takes a turn up, whatever was known of its agent as it was sent.
             if turn.taken.is_some() {
                 return Ok(!self.took_up(turn)?);
+            }
+            if let Some(shown) = turn.shown.as_ref().filter(|_| turn.before) {
+                return Ok(shown.busy() && !self.took_up(turn)?);
             }
             let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
             Ok::<_, String>(agent.is_some_and(|agent| agent.was_behind(&turn.submission)) && !self.took_up(turn)?)
@@ -1283,6 +1298,15 @@ impl MessageDelivery {
         for turn in turns.iter_mut().filter(|turn| !turn.confirmed) {
             if let Some(shown) = turn.shown.as_ref().filter(|shown| shown.standing() != Standing::TakenUp) {
                 shown.follow();
+                let waits = shown.busy() || self.ending(&turn.consumer.id).unwrap_or(true);
+                if turn.before && waits != turn.waiting {
+                    // Codex starts its next turn with what waited a moment after it ends one.
+                    match waits {
+                        true => self.held.hold_open(turn.names()),
+                        false => self.held.hold(turn.names(), tokio::time::Instant::now() + WAITING_TAKEN_UP_WITHIN),
+                    }
+                    turn.waiting = waits;
+                }
             }
             let Some(prompt) = &turn.prompt else { continue };
             let standing = prompt.standing();
@@ -1620,6 +1644,9 @@ impl MessageDelivery {
         }
         if turn.shown.as_ref().is_some_and(|shown| shown.standing() == Standing::TakenUp) {
             return Ok(true);
+        }
+        if turn.before {
+            return Ok(turn.submission.typed.taken_up());
         }
         let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
         Ok(agent.is_some_and(|agent| agent.took_up(&turn.submission)))
@@ -2038,22 +2065,40 @@ impl MessageDelivery {
             })
             .collect();
         // What an earlier daemon typed and the launch took up is received, though the hook that said so
-        // was lost; it is never offered again to find out.
+        // was lost. What may still wait behind the turn under way is held until that ends: neither is
+        // offered again to find out.
+        let mut behind = Vec::new();
         if let HeldLaunch::Terminal { launch, .. } = &holder.launch {
             if launch.requested_at < self.started_at {
                 let doubted: Vec<_> = (0..turns.len()).filter(|index| sent_at(&turns[*index]) < self.started_at).collect();
                 let typed: Vec<_> = doubted.iter().map(|index| (texts[*index].clone(), sent_at(&turns[*index]))).collect();
-                let taken = taken_up_so_far(&self.state, launch, &typed).instrument(info_span!("message_delivery.taken_up")).await?;
+                let read = taken_up_so_far(&self.state, launch, &typed).instrument(info_span!("message_delivery.taken_up")).await;
+                // While it cannot be read, those sent since are offered without them.
+                let so_far = match read {
+                    Ok(so_far) => Some(so_far),
+                    Err(error) if doubted.len() == turns.len() => return Err(error),
+                    Err(error) => {
+                        debug!(session = %holder.consumer.id, %error, "what a launch took up of its earlier messages cannot be read yet");
+                        None
+                    }
+                };
                 // From the last, so the indexes before it stand.
-                for index in taken.iter().rev().map(|taken| doubted[*taken]) {
-                    self.receive_shown(&holder.consumer, &turns[index].message).await?;
-                    texts.remove(index);
-                    let waiting = turns.remove(index);
+                for (nth, index) in doubted.into_iter().enumerate().rev() {
+                    let taken = so_far.as_ref().is_some_and(|so_far| so_far.taken.contains(&nth));
+                    if so_far.as_ref().is_some_and(|so_far| !taken && !so_far.busy) {
+                        continue;
+                    }
+                    let (text, waiting) = (texts.remove(index), turns.remove(index));
                     due.retain(|(name, _)| *waiting.message.name != **name);
+                    if taken {
+                        self.receive_shown(&holder.consumer, &waiting.message).await?;
+                    } else if so_far.is_some() {
+                        behind.insert(0, (waiting.message.clone(), text, sent_at(&waiting)));
+                    }
                 }
             }
         }
-        if turns.is_empty() {
+        if turns.is_empty() && behind.is_empty() {
             return Ok(None);
         }
         // A turn an earlier daemon typed is offered again as it was, so its key tells the pool.
@@ -2080,7 +2125,7 @@ impl MessageDelivery {
                 due.retain(|(name, _)| turns.iter().any(|waiting| *waiting.message.name == **name));
             }
         }
-        if turns.is_empty() {
+        if turns.is_empty() && behind.is_empty() {
             return Ok(None);
         }
         let channel = async {
@@ -2110,7 +2155,7 @@ impl MessageDelivery {
         let members: Vec<_> = kept.iter().map(|index| turns[*index].message.clone()).collect();
         due.retain(|(name, _)| members.iter().any(|message| *message.name == **name));
         let text = kept.iter().map(|index| texts[*index].as_str()).collect::<Vec<_>>().join("\n\n");
-        Ok(Some(PreparedTurn { members, text, due, held, untyped, roles, records, channel, again, searched, cleared }))
+        Ok(Some(PreparedTurn { members, behind, text, due, held, untyped, roles, records, channel, again, searched, cleared }))
     }
 
     /// Which of `turns`, due to feeder launch `launch` and typed as `texts`, are offered on `channel`
@@ -2217,11 +2262,39 @@ impl MessageDelivery {
         Ok(offer)
     }
 
+    /// Holds each of `behind`, which session `name`'s agent may have waiting, as a turn of its own until
+    /// its transcript shows it taken up, or the turn under way over without it.
+    async fn hold_behind(&mut self, name: &str, behind: Vec<(MessageRef, String, chrono::DateTime<Utc>)>) -> Result<(), String> {
+        for (message, text, sent) in behind {
+            let Some(Holder { launch: HeldLaunch::Terminal { launch, .. }, consumer, .. }) = self.holders.get(name) else { break };
+            let Some(shown) = TypedPrompt::new(&self.state, launch, &text, std::iter::empty(), self.evidence_wake()) else { break };
+            shown.typed_before(Some(sent)).await;
+            let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&consumer.id, None)?;
+            let facts = self.state.daemon.crew_progress();
+            let typed = facts.typed(&consumer.id, &[&text, &flotilla_messaging::without_endings(&text)]);
+            let submission = facts.get(&consumer.id).submission(agent.as_ref(), sent, None, None, typed);
+            self.hold_waiting(InFlight {
+                consumer: consumer.clone(),
+                members: vec![message],
+                submission,
+                confirmed: false,
+                waiting: true,
+                unanswered: false,
+                prompt: None,
+                shown: Some(shown),
+                before: true,
+                taken: None,
+            });
+        }
+        self.watch_evidence();
+        Ok(())
+    }
+
     /// Types prepared turn `prepared` into session `name`'s holder, through the same terminal
     /// reservation every other turn takes, after dropping the held system turns it supersedes:
     /// whether it started. A session with a turn in flight starts none.
     async fn start_prepared(&mut self, name: &str, prepared: PreparedTurn) -> Result<bool, String> {
-        let PreparedTurn { members, text, due, held, untyped, roles, mut records, channel, again, searched, cleared } = prepared;
+        let PreparedTurn { members, behind, text, due, held, untyped, roles, mut records, channel, again, searched, cleared } = prepared;
         self.untyped.extend(untyped);
         let Some(holder) = self.holders.get(name) else { return Ok(false) };
         if searched.is_some() || !cleared.is_empty() {
@@ -2230,6 +2303,10 @@ impl MessageDelivery {
             asked.cleared.extend(cleared);
         }
         if self.inflight.contains_key(holder.launch.delivery_key()) {
+            return Ok(false);
+        }
+        self.hold_behind(name, behind).await?;
+        if members.is_empty() {
             return Ok(false);
         }
         self.supersede_held_system_turns(&due, held, &roles, &mut records).await?;
@@ -2280,7 +2357,6 @@ impl MessageDelivery {
         };
         let typing = prompt.clone();
         let (prompt, shown) = if prompt.as_ref().is_some_and(|prompt| prompt.alone()) { (prompt, None) } else { (None, prompt) };
-        let working_since = agent.as_ref().and_then(|agent| agent.working_since());
         let task = tokio::spawn(flotilla_schema::reads::inherit(
             async move {
                 let _finished = finished;
@@ -2295,7 +2371,7 @@ impl MessageDelivery {
                 }
                 match channel {
                     Channel::Keystroke { pool, adapter } => {
-                        let typed = Typed { text: &typed, messages: &typed_members, prompt: typing.as_deref(), hold_over, working_since };
+                        let typed = Typed { text: &typed, messages: &typed_members, prompt: typing.as_deref(), hold_over };
                         type_turn(&*pool, &drafts, adapter.as_deref(), &session, typed, submitted_at).await
                     }
                     // The server answers once the feeder took the run: it is confirmed then.
@@ -2314,7 +2390,18 @@ impl MessageDelivery {
         drop(deliveries);
         self.inflight.insert(
             key,
-            InFlight { consumer, members, submission, confirmed: false, waiting: false, unanswered: false, prompt, shown, taken },
+            InFlight {
+                consumer,
+                members,
+                submission,
+                confirmed: false,
+                waiting: false,
+                unanswered: false,
+                prompt,
+                shown,
+                before: false,
+                taken,
+            },
         );
         Ok(true)
     }
@@ -2328,6 +2415,9 @@ const TURN_STARTS: usize = 16;
 /// One session's due messages framed as one turn, and the transport that types it.
 struct PreparedTurn {
     members: Vec<MessageRef>,
+    /// Those its agent may have been typed by an earlier daemon and have waiting, each with its text and
+    /// when it was sent: held, not typed.
+    behind: Vec<(MessageRef, String, chrono::DateTime<Utc>)>,
     text: String,
     /// The due messages' headers, for the held system turns an operator turn supersedes.
     due: Vec<(String, TurnHeader)>,
@@ -2433,9 +2523,10 @@ pub(super) struct Typed<'a> {
     pub(super) prompt: Option<&'a TypedPrompt>,
     /// Whether this daemon held it until its hold ran out: the pool's own time for it is later.
     pub(super) hold_over: bool,
-    /// Since when its agent has been at the turn it is on, if it is on one.
-    pub(super) working_since: Option<chrono::DateTime<Utc>>,
 }
+
+/// How long after a turn ends its agent may yet begin the next with what waited behind it.
+const WAITING_TAKEN_UP_WITHIN: Duration = Duration::from_secs(10);
 
 /// When the hold of a turn held from now runs out.
 fn hold_from_now() -> tokio::time::Instant {
@@ -2446,8 +2537,8 @@ fn hold_from_now() -> tokio::time::Instant {
 /// writes nothing for a key it already accepted: a turn this daemon forgot it typed, across a
 /// restart, is not typed twice. One typed so long ago that its hold has run out was judged lost;
 /// it is retyped under a key naming when it was first accepted, unless its harness records its
-/// prompts and the transcript cannot be read or holds this one, or, where nothing but the harness's
-/// hooks tells of one that waits, its agent is still on the turn it was on then. Either way the repeat is logged at
+/// prompts and the transcript cannot be read or holds this one, or, having only those taken up, has a
+/// turn under way that this one may wait behind. Either way the repeat is logged at
 /// info, naming the turn's `messages` and the session, since the pool itself writes nothing for it.
 pub(super) async fn type_turn(
     pool: &dyn flotilla_terminal::TerminalPool,
@@ -2457,7 +2548,7 @@ pub(super) async fn type_turn(
     turn: Typed<'_>,
     now: chrono::DateTime<Utc>,
 ) -> Result<TerminalDeliveryOutcome, String> {
-    let Typed { text, messages, prompt, hold_over, working_since } = turn;
+    let Typed { text, messages, prompt, hold_over } = turn;
     let alone = prompt.is_some_and(TypedPrompt::alone);
     if let Some(prompt) = prompt {
         prompt.typing().await?;
@@ -2475,7 +2566,7 @@ pub(super) async fn type_turn(
             Some(prompt) => prompt.typed_before(first_accepted).await,
             None => true,
         };
-        let behind = !alone && !hold_over && working_since.zip(first_accepted).is_some_and(|(since, at)| since <= at);
+        let behind = prompt.is_some_and(|prompt| !alone && prompt.busy());
         if !lost || behind || !(hold_over || hold_ran_out(at_unix_ms, now)) {
             info!(
                 %session, ?messages, %key, ?first_accepted,

@@ -40,7 +40,7 @@ pub(super) enum Standing {
     TakenUp,
 }
 
-/// The transcript of one launch whose harness records its prompts there.
+/// The transcript of one launch whose harness records there the prompts it takes up.
 pub(super) struct Transcript {
     state: Arc<ControllerRuntimeState>,
     launch: CrewLaunch,
@@ -55,6 +55,8 @@ struct Reading {
     file: Option<ReadFile>,
     /// Where each transcript already there is read from; any other, from its start.
     from: BTreeMap<String, u64>,
+    /// Whether a turn is under way, as far as it is read.
+    busy: bool,
 }
 
 struct ReadFile {
@@ -93,14 +95,17 @@ impl Reading {
         let Some(finished) = file.unfinished.iter().rposition(|byte| *byte == b'\n').map(|newline| newline + 1) else { return };
         let lines: Vec<u8> = file.unfinished.drain(..finished).collect();
         file.line += finished as u64;
-        for record in lines.split(|byte| *byte == b'\n').filter_map(|line| launch.log().prompt(line)) {
-            see(record);
+        for line in lines.split(|byte| *byte == b'\n') {
+            self.busy = launch.log().turn_under_way(line).unwrap_or(self.busy);
+            if let Some(record) = launch.log().prompt(line) {
+                see(record);
+            }
         }
     }
 }
 
 impl Transcript {
-    /// Launch `launch`'s transcript: none where its harness's does not record prompts, and why it
+    /// Launch `launch`'s transcript: none where its harness's does not record those taken up, and why it
     /// cannot be read where its launch does not say.
     fn of(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Option<Result<Self, Waiting>> {
         let adapter = &launch.agent()?.adapter;
@@ -119,6 +124,19 @@ impl Transcript {
         let spellings: Vec<_> = texts.iter().map(|text| [lines(text), lines(&without_endings(text))]).collect();
         let held = held_in(record.text.as_deref()?, &spellings.iter().map(|spellings| &spellings[..]).collect::<Vec<_>>());
         (!held.is_empty()).then_some(held)
+    }
+
+    /// Adds to `taken` those of `messages`, each its text and when it was sent, that `record` says were
+    /// taken up.
+    fn credit(&self, record: &PromptRecord, messages: &[(String, DateTime<Utc>)], taken: &mut BTreeSet<usize>) {
+        if !matches!(record.fate, PromptFate::TakenUp { .. }) {
+            return;
+        }
+        // An earlier message may have had the same text.
+        let sent_by = |sent: &DateTime<Utc>| record.at.is_none_or(|at| sent.timestamp_millis() <= at.timestamp_millis());
+        let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].1)).collect();
+        let texts: Vec<&str> = due.iter().map(|index| messages[*index].0.as_str()).collect();
+        taken.extend(self.holds(record, &texts).into_iter().flatten().map(|index| due[index]));
     }
 
     /// The harness and thread the session's hooks last named.
@@ -257,17 +275,32 @@ pub(super) async fn typings(
     })
 }
 
-/// Which of `messages`, each its text and when it was sent, launch `launch`, still running, took up,
-/// where its transcript has only the prompts taken up. An error while that cannot be read.
+/// What the transcript of a launch still running says of messages it may have been typed, where it has
+/// only the prompts taken up.
+#[derive(Default)]
+pub(super) struct SoFar {
+    /// These, by their indexes, were taken up.
+    pub(super) taken: BTreeSet<usize>,
+    /// A turn is under way: any of the rest may wait behind it.
+    pub(super) busy: bool,
+}
+
+/// What launch `launch`'s transcript says so far of `messages`, each its text and when it was sent:
+/// nothing where it has none, or tells all of its prompts. An error while it cannot be read.
 pub(super) async fn taken_up_so_far(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
     messages: &[(String, DateTime<Utc>)],
-) -> Result<BTreeSet<usize>, String> {
-    if messages.is_empty() || !matches!(Transcript::of(state, launch), Some(Ok(transcript)) if !transcript.whole) {
-        return Ok(BTreeSet::new());
+) -> Result<SoFar, String> {
+    let mut so_far = SoFar::default();
+    let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|_| !messages.is_empty()) else { return Ok(so_far) };
+    if transcript.whole {
+        return Ok(so_far);
     }
-    taken_up(state, launch, messages).await?.ok_or_else(|| "its transcript, which may hold them, cannot be read yet".to_owned())
+    let mut reading = Reading::default();
+    transcript.catch_up(&mut reading, &mut |record| transcript.credit(&record, messages, &mut so_far.taken)).await?;
+    so_far.busy = reading.busy;
+    Ok(so_far)
 }
 
 /// Which of `messages`, each its text and when it was sent, ended launch `launch` took up, as its
@@ -280,16 +313,7 @@ pub(super) async fn taken_up(
 ) -> Result<Option<BTreeSet<usize>>, String> {
     let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(Some(BTreeSet::new())) };
     let mut taken = BTreeSet::new();
-    let mut see = |record: PromptRecord| {
-        if !matches!(record.fate, PromptFate::TakenUp { .. }) {
-            return;
-        }
-        // An earlier message may have had the same text.
-        let sent_by = |sent: &DateTime<Utc>| record.at.is_none_or(|at| sent.timestamp_millis() <= at.timestamp_millis());
-        let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].1)).collect();
-        let texts: Vec<&str> = due.iter().map(|index| messages[*index].0.as_str()).collect();
-        taken.extend(transcript.holds(&record, &texts).into_iter().flatten().map(|index| due[index]));
-    };
+    let mut see = |record: PromptRecord| transcript.credit(&record, messages, &mut taken);
     let mut reading = Reading::default();
     let live = transcript.catch_up(&mut reading, &mut see).await;
     if live.is_err() && vessel_stands(state, launch).await? {
@@ -315,6 +339,12 @@ async fn vessel_stands(state: &ControllerRuntimeState, launch: &TerminalRecord) 
 /// One turn typed into one launch, and what the launch's transcript has said of it since.
 pub(super) struct TypedPrompt {
     transcript: Result<Transcript, Waiting>,
+    /// Whether the transcript is the only evidence of the prompt: it tells all that became of it.
+    alone: bool,
+    /// Whether it says that a turn is under way.
+    busy: AtomicBool,
+    /// Whether the launch has none that can be read.
+    absent: AtomicBool,
     /// [`unconfirmable`], of its launch: known once the turn is about to be typed.
     unconfirmable: OnceLock<String>,
     /// Why, where its vessel's agent turns out not to follow a file.
@@ -460,12 +490,15 @@ impl TypedPrompt {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Arc<Self>> {
         let transcript = Transcript::of(state, launch)?;
-        let logs = flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter)?;
-        if transcript.is_err() && !logs.records_prompts() {
+        let alone = flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter)?.records_prompts();
+        if transcript.is_err() && !alone {
             return None;
         }
         Some(Arc::new(Self {
             transcript,
+            alone,
+            busy: AtomicBool::new(false),
+            absent: AtomicBool::new(false),
             unconfirmable: unrecorded(launch).map(OnceLock::from).unwrap_or_default(),
             blind: cannot_confirm(launch, CANNOT_FOLLOW),
             text: text.to_owned(),
@@ -479,9 +512,18 @@ impl TypedPrompt {
         }))
     }
 
-    /// Whether the transcript is the only evidence of the prompt: it tells all that became of it.
     pub(super) fn alone(&self) -> bool {
-        self.transcript.as_ref().map_or(true, |transcript| transcript.whole)
+        self.alone
+    }
+
+    /// Whether the transcript, as far as it is read, says that a turn is under way.
+    pub(super) fn busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
+    }
+
+    /// Whether the launch turned out to have no transcript to read.
+    pub(super) fn absent(&self) -> bool {
+        self.absent.load(Ordering::SeqCst)
     }
 
     pub(super) fn unconfirmable(&self) -> Option<&str> {
@@ -503,7 +545,7 @@ impl TypedPrompt {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading::default();
         let began = self.begin(&mut reading).await;
-        if began.is_err() && !self.alone() {
+        if began.is_err() && !self.alone {
             debug!(?began, "where a transcript ends could not be read; it does not tell of the turn typed next");
             reading.judged.prompt.taken_at = Some(None);
             return Ok(());
@@ -514,7 +556,7 @@ impl TypedPrompt {
     async fn begin(&self, reading: &mut PromptReading) -> Result<(), String> {
         let Ok(transcript) = &self.transcript else { return Ok(()) };
         let Some(source) = transcript_source(&transcript.state, &transcript.launch).await? else {
-            if let Some(why) = self.blind.as_ref().filter(|_| transcript.whole) {
+            if let Some(why) = self.blind.as_ref().filter(|_| self.alone) {
                 self.unconfirmable.get_or_init(|| why.clone());
             }
             return Ok(());
@@ -540,7 +582,10 @@ impl TypedPrompt {
         *reading = PromptReading::default();
         reading.judged.prompt.taken_at = Some(at);
         match self.catch_up(&mut reading).await {
-            Ok(read) => (read || !self.alone()) && self.unconfirmable().is_none() && self.standing() == Standing::Unseen,
+            Ok(read) => {
+                self.absent.store(!read, Ordering::SeqCst);
+                (read || !self.alone) && self.unconfirmable().is_none() && self.standing() == Standing::Unseen
+            }
             Err(error) => {
                 debug!(%error, "whether a turn typed before was taken up could not be read");
                 false
@@ -605,7 +650,16 @@ impl TypedPrompt {
     async fn catch_up(&self, reading: &mut PromptReading) -> Result<bool, String> {
         let transcript = self.transcript.as_ref().map_err(|why| (*why).to_owned())?;
         let PromptReading { transcript: read, judged } = reading;
-        transcript.catch_up(read, &mut |record| self.see(&record, judged)).await
+        let caught_up = transcript.catch_up(read, &mut |record| self.see(&record, judged)).await;
+        self.note_busy(read);
+        caught_up
+    }
+
+    /// Notes whether a turn is under way as `reading` has it, and wakes delivery where that changes.
+    fn note_busy(&self, reading: &Reading) {
+        if self.busy.swap(reading.busy, Ordering::SeqCst) != reading.busy {
+            (self.wake)();
+        }
     }
 
     /// Judges the prompt by `record`, and wakes delivery where that changes its standing.
@@ -642,6 +696,7 @@ async fn followed(prompt: &Weak<TypedPrompt>) -> Result<(), String> {
         let mut reading = prompt.reading.lock().await;
         let PromptReading { transcript: read, judged } = &mut *reading;
         read.take(&transcript.launch, &path, at, &bytes, &mut |record| prompt.see(&record, judged));
+        prompt.note_busy(read);
         at += bytes.len() as u64;
         if prompt.standing() == Standing::TakenUp {
             return Ok(());

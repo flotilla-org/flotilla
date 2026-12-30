@@ -173,6 +173,15 @@ impl SessionLog for Rollouts {
         Some(PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: Some(text), at })
     }
 
+    fn turn_under_way(&self, line: &[u8]) -> Option<bool> {
+        let line: serde_json::Value = serde_json::from_slice(line).ok()?;
+        match line["payload"]["type"].as_str().filter(|_| line["type"] == "event_msg")? {
+            "task_started" => Some(true),
+            "task_complete" | "turn_aborted" => Some(false),
+            _ => None,
+        }
+    }
+
     fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
         let paths = home.paths();
         let mut restore = BTreeSet::new();
