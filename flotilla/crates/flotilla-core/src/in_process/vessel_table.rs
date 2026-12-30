@@ -59,6 +59,13 @@ impl MemoryTable for VesselTable {
         let mut set = layout.finish();
         set.kind = "Vessel".into();
         set.tables[0].described.extend([
+            Described::Titled {
+                title: "Vessels",
+                holds: "Where each part of a convoy is worked on: the host, the environment and how it is going.",
+            },
+            Described::Link { table: "vessel", fields: &[("home", "resource.home"), ("metadata.name", "resource.name")] },
+            Described::Link { table: "host", fields: &[("host", "resource.name")] },
+            Described::Link { table: "environment", fields: &[("environment", "resource.name")] },
             Described::Role { column: PHASE, role: "state" },
             Described::Role { column: WORK, role: "caption" },
             Described::Parent { column: CONVOY_NAME, table: CONVOYS, key: NAME },

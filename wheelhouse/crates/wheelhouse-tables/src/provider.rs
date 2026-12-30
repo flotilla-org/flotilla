@@ -13,6 +13,7 @@
 //! when the Binding comes back, and when the host asks ([`Provider::retry`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use binnacle_described::{Event, Listing, Message};
@@ -21,9 +22,10 @@ use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason, 
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::MetadataPatch;
 
+use crate::linked::{offers, Offer};
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
 use crate::runs::{Answer, Runs, Ticket};
-use crate::states::{StateRead, States};
+use crate::states::{Convoy, CrewRead, StateRead, States, LAUNCHES};
 use crate::subjects::{Crew, Subject, Subjects, TableId, SOURCE};
 use crate::{Link, Random};
 
@@ -183,7 +185,9 @@ pub struct Provider {
     port: Port,
     subjects: Subjects,
     /// The listing last read.
-    listing: Option<Listing>,
+    listing: Option<Arc<Listing>>,
+    /// Moves whenever what it lists does.
+    listings: u64,
     watches: BTreeMap<TableId, Watch>,
     /// A watch lost its connection since the listing was last read.
     lost: bool,
@@ -217,6 +221,7 @@ impl Provider {
             port,
             subjects: Subjects::new(&Listing::default()),
             listing: None,
+            listings: 0,
             watches: BTreeMap::new(),
             lost: false,
             relisting: false,
@@ -247,14 +252,35 @@ impl Provider {
     }
 
     /// The table a `flotilla:` link names, read here: `None` for any other
-    /// link, and until flotillad has said who is reading.
+    /// link, and until flotillad has said who is reading and what it lists.
     pub fn link(&self, link: &str) -> Option<Link> {
-        Link::subscribed(link, self.reader.as_deref()?)
+        let reader = self.reader.as_deref()?;
+        let listing = self.listing.clone().or_else(|| (self.unlisted.is_some() || self.unread.is_some()).then(Arc::default))?;
+        Some(Link { listing, ..Link::subscribed(link, reader)? })
+    }
+
+    /// Every table it lists, for a person to choose from: those linked to
+    /// one of the `open` links first. `source` is what links name this
+    /// provider by.
+    pub fn offers(&self, source: &str, open: &[&str]) -> Vec<Offer> {
+        self.listing().map_or_else(Vec::new, |listing| offers(listing, source, open))
+    }
+
+    /// Moves whenever [`Provider::offers`] may say something else.
+    pub fn listings(&self) -> u64 {
+        self.listings
+    }
+
+    /// The title of the table `link` names, if its server gives one. Asked
+    /// each frame, so it allocates nothing.
+    pub fn title(&self, link: &str) -> Option<&str> {
+        let name = link.split_once("/tables/")?.1.split('?').next()?;
+        self.listing.as_ref()?.table(name)?.title.as_deref()
     }
 
     /// The tables flotillad last listed.
     pub fn listing(&self) -> Option<&Listing> {
-        self.listing.as_ref()
+        self.listing.as_deref()
     }
 
     /// The crew of the convoy or session at `address`, once its row has come.
@@ -394,6 +420,19 @@ impl Provider {
         self.states.take()
     }
 
+    /// Reads who worked in `convoy`, which is no longer listed, from the
+    /// launches of its sessions: those stay in their table. What it finds is
+    /// one of [`Provider::crews`], under `ticket`.
+    pub fn read_crew(&mut self, ticket: Ticket, convoy: &Convoy) {
+        let served = self.subjects.tables().any(|(_, table)| table == LAUNCHES);
+        self.states.start_crew(ticket, convoy, served, &mut self.port);
+    }
+
+    /// The crews read since the last call.
+    pub fn crews(&mut self) -> Vec<CrewRead> {
+        self.states.take_crews()
+    }
+
     /// Ends every run still waiting, as the provider is about to stop: what
     /// came of each isn't known.
     pub fn end_runs(&mut self) {
@@ -422,12 +461,15 @@ impl Provider {
     }
 
     fn relist(&mut self, listing: Listing) {
-        let changed = self.listing.as_ref().is_some_and(|before| *before != listing);
+        let changed = self.listing.as_ref().is_some_and(|before| **before != listing);
         for table in self.subjects.relist(&listing) {
             self.port.close(slot(table));
             self.watches.remove(&table);
         }
-        self.listing = Some(listing);
+        if changed || self.listing.is_none() {
+            self.listing = Some(Arc::new(listing));
+            self.listings += 1;
+        }
         if changed {
             self.reopen(|watch| matches!(watch, Watch::Failed(_)));
         }

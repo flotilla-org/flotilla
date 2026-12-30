@@ -1,6 +1,7 @@
 # Section restoration and chip access
 
-The Sections menu lives in the persistent sidebar footer. It lists only current
+While [arranging](design/arrange-mode.md), the sidebar lists its closed sections
+above its footer, each with Bring back. The list has only current
 declarations that have no docked or floating View at the owning Controlled Split
 level. Restoring uses the declaration's current host hint and shared placement
 checker, clears its closed record, and allocates the new panel a sibling share.
@@ -10,9 +11,9 @@ Views are never duplicated. Malformed saved duplicates retain the first valid
 View per section id at its owning Controlled Split; extra copies are removed
 without changing unrelated panel contents or saved ratios. Intentional closes
 remain closed across restart.
-Restore failures leave the menu open and show a footer notice; native diagnostics
-exercise both failure and success through the production footer action. Menu
-width grows with declaration titles, bounded by the window width.
+A section that can't be brought back says so in a [notice](design/notices.md);
+native diagnostics exercise both failure and success through the production
+footer.
 
 Empty placed sections retain their header. Flat vertical manual stacks repair
 undersized leaves to keep headers visible while preserving healthy sibling

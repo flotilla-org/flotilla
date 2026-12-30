@@ -96,16 +96,91 @@ impl QueryId {
 
     /// The description of this query's rows.
     pub fn table_set(&self) -> flotilla_schema::TableSet {
-        use flotilla_schema::Describe;
-        match self {
-            Self::Convoys { .. } => ConvoyRow::table_set(),
-            Self::Independents { .. } => IndependentRow::table_set(),
-            Self::Issues { .. } => IssueRow::table_set(),
-            Self::Checkouts { .. } => CheckoutRow::table_set(),
-            Self::Awareness { .. } => AwarenessNode::table_set(),
-            Self::StandingRoles { .. } => StandingRoleRow::table_set(),
-            Self::ProjectRepositories { .. } => ProjectRepositoriesRow::table_set(),
+        use flotilla_schema::{Describe, Described};
+        let (mut set, marks): (_, &[(&str, &[Described])]) = match self {
+            Self::Convoys { .. } => (
+                ConvoyRow::table_set(),
+                &[
+                    (
+                        "convoy_row",
+                        &[
+                            Described::Titled {
+                                title: "Convoy overview",
+                                holds: "Every convoy as the terminal app lists it, with its vessels, crew and issues.",
+                            },
+                            Described::Link { table: "convoys", fields: &[("resource_name", "metadata.name")] },
+                            Described::Link { table: "projects", fields: &[("project_ref", "metadata.name")] },
+                            Described::Link { table: "workflow_template", fields: &[("workflow_ref", "resource.name")] },
+                        ],
+                    ),
+                    ("convoy_row_subjects", &[Described::Link { table: "repository", fields: &[("repository_key", "resource.name")] }]),
+                ],
+            ),
+            Self::Independents { .. } => (
+                IndependentRow::table_set(),
+                &[(
+                    "independent_row",
+                    &[
+                        Described::Titled { title: "Independent sessions", holds: "The terminal sessions that belong to no convoy." },
+                        Described::Link { table: "repository", fields: &[("repository_key", "resource.name")] },
+                    ],
+                )],
+            ),
+            Self::Issues { .. } => (
+                IssueRow::table_set(),
+                &[(
+                    "issue_row",
+                    &[Described::Titled { title: "Project issues", holds: "The open issues of one project, as their forge lists them." }],
+                )],
+            ),
+            Self::Checkouts { .. } => (
+                CheckoutRow::table_set(),
+                &[(
+                    "checkout_row",
+                    &[
+                        Described::Titled {
+                            title: "Checkout overview",
+                            holds: "The checked-out branches on every host, and which need attention.",
+                        },
+                        Described::Link { table: "repository", fields: &[("repo", "resource.name")] },
+                        Described::Link { table: "convoys", fields: &[("for_convoy", "metadata.name")] },
+                    ],
+                )],
+            ),
+            Self::Awareness { .. } => (
+                AwarenessNode::table_set(),
+                &[(
+                    "awareness_node",
+                    &[Described::Titled {
+                        title: "Activity",
+                        holds: "What is going on, grouped by project or by convoy, and what needs attention.",
+                    }],
+                )],
+            ),
+            Self::StandingRoles { .. } => (StandingRoleRow::table_set(), &[]),
+            Self::ProjectRepositories { .. } => (
+                ProjectRepositoriesRow::table_set(),
+                &[
+                    (
+                        "project_repositories_row",
+                        &[
+                            Described::Titled { title: "Project repositories", holds: "The repositories each project works in." },
+                            Described::Link { table: "projects", fields: &[("resource_name", "metadata.name")] },
+                            Described::Link { table: "projects", fields: &[("parent_name", "metadata.name")] },
+                        ],
+                    ),
+                    (
+                        "project_repositories_row_repositories",
+                        &[Described::Link { table: "repository", fields: &[("key", "resource.name")] }],
+                    ),
+                ],
+            ),
+        };
+        for (name, marks) in marks {
+            let table = set.tables.iter_mut().find(|table| table.name == *name).expect("the marks name tables of the query");
+            table.described.extend_from_slice(marks);
         }
+        set
     }
 
     pub fn family(&self) -> &'static str {

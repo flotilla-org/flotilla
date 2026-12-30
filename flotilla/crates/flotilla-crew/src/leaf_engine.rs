@@ -25,6 +25,7 @@ use tokio::{
 
 use flotilla_observation::{
     change_request_observer::ChangeRequestRefresher,
+    forge_events::ForgeEvents,
     issue_observer::{IssueKey, IssueObservationSource, IssueObserverReads, IssueRefreshCadence, IssueRefresher},
 };
 use turn_delivery::UnavailableTurnDeliveryActuator;
@@ -487,23 +488,24 @@ impl LeafSubscriptionTable {
         self.inner.change_requests.watch_convoy_demands(namespace).await;
     }
 
-    pub async fn refresh_change_request_hint(&self, hint: &flotilla_address::Address) -> Result<(), String> {
-        self.inner.change_requests.refresh_hint(hint).await?;
-        self.inner.issues.refresh_hint(hint).await
-    }
-
-    pub async fn refresh_demanded_owned_change_requests(&self) -> Result<(), String> {
-        self.inner.change_requests.refresh_demanded_owned().await?;
-        self.inner.issues.refresh_demanded_owned().await
-    }
-
-    pub fn set_change_request_relay_healthy(&self, healthy: bool) {
-        self.inner.change_requests.set_relay_healthy(healthy);
-        self.inner.issues.set_relay_healthy(healthy);
+    /// The way in for the events of what the leaf engine's observers follow.
+    pub fn forge_events(&self) -> ForgeEvents {
+        ForgeEvents::new(self.inner.change_requests.clone(), self.inner.issues.clone())
     }
 
     pub async fn rows(&self) -> Vec<LeafSubscriptionRow> {
         self.inner.rows.lock().await.values().cloned().collect()
+    }
+
+    /// Those of [`Self::rows`] whose watcher is one of `convoys` in `namespace`.
+    pub(crate) async fn rows_of(&self, namespace: &str, convoys: &HashSet<String>) -> Vec<LeafSubscriptionRow> {
+        let rows = self.inner.rows.lock().await;
+        let watched = rows.values().filter(|row| {
+            row.namespace == namespace
+                && matches!(&row.watcher, LeafWatcher::ReconcilerWake { convoy } | LeafWatcher::TurnDelivery { convoy, .. }
+                    if convoys.contains(convoy))
+        });
+        watched.cloned().collect()
     }
 
     pub async fn diagnostics(&self) -> Vec<(LeafSubscriptionRow, Vec<LeafFiringRecord>)> {

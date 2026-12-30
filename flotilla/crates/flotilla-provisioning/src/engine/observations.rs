@@ -7,7 +7,8 @@
 //! confirmed when its home was last heard, unless its reads are failing, in which case they were
 //! last confirmed when they started to fail. At its own home, the observer's last read confirms
 //! them; that is held in memory only, so after a restart, until the observer reads again, the
-//! record's last write stands in for it.
+//! record's last write stands in for it. A read after an event may cover part of a change request:
+//! the rest keeps the time it was read before.
 //!
 //! A source's observer is the single writer of its records: once the observers are installed
 //! ([`EngineObservations::owned_by`]), a write of a record whose source this home does
@@ -20,7 +21,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
@@ -33,7 +34,7 @@ use flotilla_resources::{
     },
     ownership::{Owners, Ownership, Subject},
     unreadable::UnreadableRecord,
-    ChangeRequest, ChangeRequestSpec, ChangeRequestStatus, Issue, IssueSpec, IssueStatus, Resource,
+    ChangeRequest, ChangeRequestSpec, ChangeRequestStatus, Issue, IssueSpec, IssueStatus, Observation, Resource,
 };
 use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
 use futures::stream::BoxStream;
@@ -101,6 +102,35 @@ trait Observed: Kind + PartialEq + Clone + Send + Sync + 'static {
     fn observed(&self, home: &str, status: &Self::Status) -> Self;
     fn failing_since(&self) -> Option<Timestamp>;
     fn failing(self, since: Timestamp) -> Self;
+
+    /// How much older than its newest value the parts of `status` are that its read left as they were.
+    fn ages(_status: &Self::Status) -> PartAges {
+        PartAges::default()
+    }
+    /// Dates `status`'s parts `ages` older than its newest value.
+    fn age(_status: &mut Self::Status, _ages: PartAges) {}
+}
+
+/// How much older than a record's newest value its other parts are: a read after an event about a
+/// change request's checks leaves its reviews as they were, and they are not confirmed by it.
+#[derive(Clone, Copy, Debug)]
+struct PartAges {
+    checks: Duration,
+    review: Duration,
+    mergeable: Duration,
+}
+
+impl Default for PartAges {
+    fn default() -> Self {
+        Self { checks: Duration::zero(), review: Duration::zero(), mergeable: Duration::zero() }
+    }
+}
+
+/// When the observer last read a record, and how much older what that read left is.
+#[derive(Clone, Copy, Debug)]
+struct LastRead {
+    at: Timestamp,
+    ages: PartAges,
 }
 
 impl Observed for ChangeRequestRecord {
@@ -141,6 +171,27 @@ impl Observed for ChangeRequestRecord {
 
     fn number(&self) -> u64 {
         self.number
+    }
+
+    fn ages(status: &ChangeRequestStatus) -> PartAges {
+        fn age<T>(value: &Observation<T>, newest: DateTime<Utc>) -> Duration {
+            value.value.as_ref().map_or(Duration::zero(), |_| (newest - value.observed_at).max(Duration::zero()))
+        }
+        // Every read reads the state.
+        let newest = status.state.observed_at;
+        PartAges {
+            checks: age(&status.checks, newest),
+            review: age(&status.review.actionable_at_head, newest),
+            mergeable: age(&status.mergeable, newest),
+        }
+    }
+
+    fn age(status: &mut ChangeRequestStatus, ages: PartAges) {
+        status.checks.observed_at -= ages.checks;
+        status.review.actionable_at_head.observed_at -= ages.review;
+        status.review_decision.observed_at -= ages.review;
+        status.review_requested_from_owner.observed_at -= ages.review;
+        status.mergeable.observed_at -= ages.mergeable;
     }
 
     fn of_subject(current: Option<Self>, spec: &ChangeRequestSpec) -> Self {
@@ -266,7 +317,7 @@ pub struct EngineObservations {
     owners: Option<Arc<dyn Owners>>,
     /// When the observer last read each of this home's records, by kind and name: a read that
     /// changes nothing writes nothing, so this is the observer's own fact and is never stored.
-    observed: Mutex<BTreeMap<(&'static str, String), Timestamp>>,
+    observed: Mutex<BTreeMap<(&'static str, String), LastRead>>,
 }
 
 impl std::fmt::Debug for EngineObservations {
@@ -374,17 +425,25 @@ impl EngineObservations {
     fn confirmed_at<K: Observed>(&self, held: &Held<K>) -> DateTime<Utc> {
         let at = match held.record.failing_since() {
             Some(since) => since,
-            None if held.home == self.home => locked(&self.observed).get(&(K::NAME, held.name.clone())).copied().unwrap_or(held.written),
+            None if held.home == self.home => self.last_read(held).map_or(held.written, |read| read.at),
             None => self.reads.heard(&held.home).unwrap_or(Timestamp::ZERO),
         };
         at.to_datetime().unwrap_or(DateTime::UNIX_EPOCH)
+    }
+
+    /// The observer's last read of `held`, if it has read it since this daemon started.
+    fn last_read<K: Observed>(&self, held: &Held<K>) -> Option<LastRead> {
+        locked(&self.observed).get(&(K::NAME, held.name.clone())).copied().filter(|_| held.home == self.home)
     }
 
     /// `held` as the resource, and when its values were last confirmed.
     fn object<K: Observed>(&self, held: &Held<K>) -> Result<Confirmed<K::Resource>, String> {
         let (name, home) = (&held.name, &held.home);
         let confirmed = self.confirmed_at(held);
-        let status = held.record.status_at(confirmed).map_err(|error| format!("{name} at {home}: {error}"))?;
+        let mut status = held.record.status_at(confirmed).map_err(|error| format!("{name} at {home}: {error}"))?;
+        if let Some(read) = self.last_read(held) {
+            K::age(&mut status, read.ages);
+        }
         let object = Record {
             name: name.clone(),
             home: home.clone(),
@@ -480,7 +539,7 @@ impl EngineObservations {
         }
         match self.log.edit(name, version, &current.spec.observed(&self.home, status), &self.change()) {
             Ok(_) => {
-                locked(&self.observed).insert((K::NAME, name.to_owned()), self.now());
+                locked(&self.observed).insert((K::NAME, name.to_owned()), LastRead { at: self.now(), ages: K::ages(status) });
                 Ok(self.written::<K>(name)?)
             }
             Err(PlainError::Conflict { .. }) => Err(WriteError::Stale),

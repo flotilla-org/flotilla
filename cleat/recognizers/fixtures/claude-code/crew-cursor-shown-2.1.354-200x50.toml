@@ -1,0 +1,116 @@
+# Executable expectations for every recorded marker.
+# Recorded harness: Claude Code 2.1.354 under flotilla crew settings at 200x50,
+# CLAUDE_CODE_NATIVE_CURSOR=1: the terminal's cursor is shown at the caret.
+
+[[marker]]
+name = "empty"
+state = "idle"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "draft"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "Describe the throwaway file."
+
+[[marker]]
+name = "draft-caret-home"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "Describe the throwaway file."
+
+[[marker]]
+name = "cleared"
+state = "idle"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+# Three spaces are typed here. Claude Code only moves the cursor, which does not re-run the
+# recognizer, so the box still reads empty: flotilla-org/flotilla#5917.
+[[marker]]
+name = "draft-space"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "draft-newline-caret-up"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "\n"
+
+[[marker]]
+name = "cleared-newline"
+state = "idle"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "working"
+state = "working"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+[[marker.role]]
+role = "status"
+value = ""
+
+[[marker]]
+name = "sent-while-working"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "drained"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "delivered"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "unfocused"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "focused"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "question"
+state = "blocked"
+[[marker.role]]
+role = "dialog"
+value = ""
+kind = "question"

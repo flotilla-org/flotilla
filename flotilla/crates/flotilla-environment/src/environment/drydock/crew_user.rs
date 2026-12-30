@@ -1,6 +1,7 @@
 //! Whom a vessel's processes run as: an unprivileged user its mounts or its image names. A
 //! vessel without one is refused, naming what is missing; the guest's root is never a crew's.
-use std::sync::Arc;
+//! That user may be one its image does not know, so the home it works in is settled here too.
+use std::{path::Path, sync::Arc};
 
 use flotilla_resources::EnvironmentUser;
 
@@ -92,6 +93,37 @@ pub(super) async fn declared(
         .into()),
         _ => Ok(user),
     }
+}
+
+/// Prints the home `$1`, or without one the process's own, if its user can work in it.
+const USABLE_HOME: &str = r#"home=${1:-${HOME-}}; [ -d "$home" ] && [ -w "$home" ] && [ -x "$home" ] && printf %s "$home""#;
+
+/// A home the vessel's `user` can write to: the one `chosen` for it, else the one `image` gives
+/// it, else, where the image does not know the user or its home is not the user's to write, one
+/// made for it in `homes`. A `chosen` home that is unusable is refused, never replaced.
+pub(super) async fn home(
+    agent: &Arc<AgentRunner>,
+    image: &str,
+    user: EnvironmentUser,
+    chosen: Option<&str>,
+    homes: &Path,
+) -> Result<String, VesselError> {
+    let refused = |error: VesselError| error.within(format_args!("no home for the crew: uid {} of image {image}", user.uid));
+    let usable = async |home: &str| {
+        let found = agent.run_command("sh", &["-c", USABLE_HOME, "sh", home]).await.map_err(refused)?;
+        Ok::<_, VesselError>(found.success().then_some(found.stdout))
+    };
+    if let Some(home) = usable(chosen.unwrap_or_default()).await? {
+        return Ok(home);
+    }
+    if let Some(chosen) = chosen {
+        return Err(refused(format!("HOME is set to `{chosen}`, which is not a directory it can write to").into()));
+    }
+    let made = homes.join(user.uid.to_string());
+    VesselAgent::create_dir(agent, &made, 0o700).await.map_err(refused)?;
+    // The agent makes it as root, also below a directory the image closes to its other users.
+    let made = made.display().to_string();
+    usable(&made).await?.ok_or_else(|| refused(format!("it cannot write to `{made}`, made for it").into()))
 }
 
 /// Refuses a vessel on its host's own filesystem whose agent runs as root.

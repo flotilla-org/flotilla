@@ -953,6 +953,10 @@ mod tests {
         loop {
             let result = super::poll_session_ready(&listener, None, false, &pty_child, 100).expect("poll session ready");
             if result.pty_readable {
+                // A Mac's child does not finish exiting while its output is unread.
+                let mut output = [0; 16];
+                let read = pty_child.read_output(&mut output).expect("read pty output");
+                assert_eq!(&output[..read], b"READY");
                 reap_pty_child(&pty_child, deadline);
                 return;
             }

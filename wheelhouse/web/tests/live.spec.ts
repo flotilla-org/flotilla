@@ -27,7 +27,7 @@ const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
   },
   convoys: {
     schema: {
-      fields: [text("name", { title: "Name", roles: ["caption"] }), text("phase", { title: "Phase" }), text("project"), text("address")],
+      fields: [text("name", { title: "Name", roles: ["caption"] }), text("phase", { title: "Phase", roles: ["state"] }), text("project"), text("address")],
       primaryKey: ["name"],
       subject: { kind: "convoy", field: "address" },
       foreignKeys: [{ fields: ["project"], reference: { resource: "projects", fields: ["name"] }, relation: "parent" }],
@@ -60,6 +60,7 @@ const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
     },
     rows: [crew("coder"), crew("reviewer")],
   },
+  terminal_session: { schema: { fields: [text("name"), text("convoy"), text("role"), text("agent_session")], primaryKey: ["name"] }, rows: [] },
   inbox: {
     schema: {
       fields: [text("id"), text("subject", { roles: ["caption"] }), text("state", { roles: ["state"] }), text("to"), text("address")],
@@ -120,6 +121,7 @@ async function flotillad(page: Page) {
         { kind: "Convoy", root: "convoys", tables: ["convoys"], subjects: ["convoys"] },
         { kind: "Vessel", root: "vessels", tables: ["vessels"], subjects: ["vessels"] },
         { kind: "AgentSession", root: "agent_session", tables: ["agent_session"], subjects: ["agent_session"] },
+        { kind: "TerminalSession", root: "terminal_session", tables: ["terminal_session"], facets: ["terminal_session"] },
       ],
     },
   };
@@ -127,6 +129,15 @@ async function flotillad(page: Page) {
     (url) => url.pathname in reads,
     (route) => (route.request().resourceType() === "fetch" ? route.fulfill({ json: reads[new URL(route.request().url()).pathname] }) : route.fallback()),
   );
+  const left: Record<string, Row[]> = {};
+  await page.route(/\/tables\/(convoys|terminal_session)\/rows/, (route) => {
+    const url = new URL(route.request().url());
+    const table = url.pathname.split("/")[2];
+    const only = /^(\w+) == "(.*)"$/.exec(url.searchParams.get("where")!)!;
+    const rows = (left[table] ?? []).filter((row) => row[only[1]] === only[2]);
+    const lines = [{ type: "table", schema: TABLES[table].schema }, { type: "rows", rows }];
+    return route.fulfill({ body: lines.map((line) => `${JSON.stringify(line)}\n`).join("") });
+  });
   let held = Promise.resolve();
   let refused: string | undefined;
   await page.route("**/verbs/*", async (route) => {
@@ -147,6 +158,10 @@ async function flotillad(page: Page) {
     remove(table: string, key: string, sequence: number) {
       const { socket, id } = watches.filter((watch) => watch.table === table).at(-1)!;
       send(socket, { type: "delete", id, sequence, key: [key] });
+    },
+    /// `table`'s rows that it no longer lists, and still finds.
+    leave(table: string, rows: Row[]) {
+      left[table] = rows;
     },
     /// Answers no verb until what this gives is called.
     hold() {
@@ -257,7 +272,7 @@ test("a subject opens as its conversation or its row", async ({ page }) => {
   await page.mouse.click(box.x + 80, box.y + 28 + 12, { button: "right" });
   await page.getByRole("menuitem", { name: "Split" }).click();
   await expect(page).toHaveURL(/subject=project%3Ap%2Fconvoy%3Amade/);
-  await expect(page.locator(".conversation")).toContainText("Nothing lists project:p/convoy:made");
+  await expect(page.locator(".conversation")).toContainText("This crew isn't listed any more.");
 
   await page.getByLabel("Table").selectOption("projects");
   await expect(grid.getByRole("gridcell", { name: "Harbour" })).toBeAttached();
@@ -347,6 +362,50 @@ test("the sidebar marks what is open", async ({ page }) => {
   await expect(current).toHaveCount(0);
   await expect(page.locator(".conversation")).toBeHidden();
 });
+
+// However long the titles are, a row is one line, and those at one depth
+// begin at one place, whether or not they open.
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`the sidebar's titles are one line and line up in ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    const fleet = await flotillad(page);
+    await conversations(page, { [reviewer]: recorded(["parallel-tools"]) });
+    await page.goto("/");
+    const labels = page.locator(".sidebar .row > .label");
+    const convoy = (n: number, title: string): Row => ({ name: title, phase: "Active", project: "p", address: `project:p/convoy:c${n}` });
+    const long = "Mend the north quay before the spring tides, and say which berths can be used while it is shut";
+    await expect(labels.filter({ hasText: /^c$/ })).toBeVisible();
+    fleet.upsert("convoys", long, convoy(2, long), 2);
+    fleet.upsert("convoys", "Dredge", convoy(3, "Dredge"), 3);
+    fleet.upsert("agent_session", "s#7", { ...session("diver", 7, "Live"), convoy: long }, 2);
+    const cut = labels.filter({ hasText: long });
+    await expect(cut).toHaveAttribute("title", long);
+    await expect(page.getByRole("button", { name: long, exact: true })).toHaveCount(1);
+    await expect(labels.filter({ hasText: "Dredge" })).toBeVisible();
+
+    const drawn = await labels.evaluateAll((all) =>
+      all.map((label) => {
+        const [box, line] = [label.getBoundingClientRect(), parseFloat(getComputedStyle(label).lineHeight)];
+        return { convoy: label.matches("ul ul .label"), left: box.left, lines: Math.round(box.height / line), cut: label.scrollWidth > label.clientWidth };
+      }),
+    );
+    expect(drawn.map(({ lines }) => lines)).toEqual(drawn.map(() => 1));
+    expect(drawn.filter(({ cut }) => cut)).toHaveLength(1);
+    const convoys = drawn.filter(({ convoy }) => convoy);
+    expect(convoys).toHaveLength(3);
+    expect(new Set(convoys.map(({ left }) => left)).size).toBe(1);
+
+    await cut.click();
+    await expect(cut).toHaveAttribute("aria-current", "true");
+    await expect(cut).toBeFocused();
+    const behind = cut.locator("..").evaluate((row) => getComputedStyle(row).backgroundColor);
+    expect(await behind).not.toBe("rgba(0, 0, 0, 0)");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(cut).toBeFocused();
+    expect(await cut.evaluate((label) => getComputedStyle(label).outlineStyle)).not.toBe("none");
+  });
+}
 
 // A dropped stream leaves what was read, says so, and is taken up from the
 // last whole event, with nothing lost or said twice.
@@ -446,6 +505,37 @@ test("a finished conversation that wasn't saved says so", async ({ page }) => {
   talk.refuse(500, { code: "unreadable", message: "its records are of another version" });
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(says).toContainText("its records are of another version");
+});
+
+// A crew that finished before the page was opened is in no listing: its link
+// still opens its conversation, titled, with each of its sessions and how it
+// ended, and nothing to write to them with.
+test("a finished crew's link opens its conversation", async ({ page }) => {
+  const fleet = await flotillad(page);
+  const [old, first, last] = ["coder%232", "coder%233", "reviewer%235"].map((name) => `host:h/convoy:quay%238/role:${name.split("%")[0]}/session:${name}`);
+  const talk = await conversations(page, { [first]: said("c", "assistant", "The quay is mended.", 20), [last]: said("r", "assistant", "It holds.", 20) });
+  fleet.leave("convoys", [{ name: "Mend the quay", phase: "Landed", project: "p", address: "project:p/convoy:quay%238", home: "h", "metadata.name": "quay#8" }]);
+  const launch = (role: string, n: number): Row => ({ name: `t${n}`, convoy: "quay#8", role, agent_session: `${role}#${n}` });
+  fleet.leave("terminal_session", [launch("coder", 2), launch("coder", 3), launch("reviewer", 5)]);
+  await page.goto(`/?subject=${encodeURIComponent("project:p/convoy:quay%238")}`);
+  await follows(page, "finished");
+  await expect(page.locator(".conversation h1")).toHaveText("Mend the quay");
+  await expect(page.locator(".events")).toContainText("It holds.");
+  await expect(page.locator(".conversation .follows")).toContainText("This session has finished. The crew's work landed.");
+  await expect(page.locator(".crew button")).toHaveText(["coder (finished)", "reviewer (finished)"]);
+  await expect(page.locator(".reply")).toBeHidden();
+
+  await page.getByRole("button", { name: "coder" }).click();
+  await expect(page.locator(".events")).toContainText("The quay is mended.");
+  await expect(page.locator(".conversation h1")).toHaveText("Mend the quay");
+  expect(talk.requests.map((request) => request.session)).not.toContain(old);
+
+  // One that nothing keeps, as with a flotillad that finds no such rows.
+  await page.goto(`/?subject=${encodeURIComponent("project:p/convoy:pier%239")}`);
+  await expect(page.locator(".conversation h1")).toHaveText("pier#9");
+  const says = page.locator(".conversation .follows output");
+  await expect(says).toHaveText("This crew isn't listed any more. It may have finished some time ago, or the link may be wrong.");
+  await expect(page.locator(".reply")).toBeHidden();
 });
 
 // A log saved without its end is read as far as it goes and closes: it stays,

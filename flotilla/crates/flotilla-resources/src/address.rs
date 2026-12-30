@@ -254,12 +254,6 @@ pub fn stored_spelling_names(address: &Address, service: &str, scope: &str, numb
             .is_some_and(|repository| stored_repository_address(service, scope, forges).is_ok_and(|stored| stored == repository))
 }
 
-/// Whether a repository remote URL is the repository `repository` names.
-/// An unresolvable remote names nothing.
-pub fn remote_names_repository(remote: &str, forges: &[ForgeSpec], repository: &Address) -> bool {
-    repository_address(remote, forges).is_ok_and(|address| &address == repository)
-}
-
 /// The leaf a change request or issue address is watched through, in the
 /// stored spelling [`stored_service_scope`] writes: `github.com` for the
 /// built-in forge and the `forge_id` otherwise, with the repository as the
@@ -485,9 +479,8 @@ mod tests {
             .build();
         let hint = flotilla_address::resolve("cr/github.com/org/repo/7", &flotilla_address::BuiltinForges).expect("hint");
         let repository = hint.parent().expect("repository");
-        assert!(remote_names_repository("git@github-alias:Org/Repo.git", &[github], &repository));
-        assert!(!remote_names_repository("git@github-alias:Org/Repo.git", &[], &repository), "an undeclared alias names nothing");
-        assert!(!remote_names_repository("https://github.com/org/other", &[], &repository));
+        assert_eq!(repository_address("git@github-alias:Org/Repo.git", &[github]), Ok(repository));
+        assert!(repository_address("git@github-alias:Org/Repo.git", &[]).is_err(), "an undeclared alias names nothing");
     }
 
     // A convoy keeps its issue's source as dispatched and as its subject's normalised spelling:

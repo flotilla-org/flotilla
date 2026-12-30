@@ -19,6 +19,7 @@ pub mod role {
     pub const CLI: &str = "cli";
     /// The `flotilla-table` sibling (#4249), published beside the CLI where its lookup finds it.
     pub const TABLE: &str = "table";
+    pub const MCP: &str = "mcp";
     pub const CLEAT: &str = "cleat";
     pub const CLEAT_LIBRARY: &str = "cleat-library";
 }
@@ -326,6 +327,8 @@ fn resolve_library(install: &str, runpath: &str, library: &str) -> Option<String
 
 #[cfg(test)]
 mod tests {
+    use flotilla_client::sibling::Sibling;
+
     use super::*;
 
     // The shipped declaration carries every role a caller looks up; the agent
@@ -333,22 +336,24 @@ mod tests {
     #[test]
     fn stdlib_tools_declaration_names_every_typed_role() {
         let tools = flotilla_tools();
-        for typed in [role::AGENT, role::CLI, role::TABLE, role::CLEAT, role::CLEAT_LIBRARY] {
+        for typed in [role::AGENT, role::CLI, role::TABLE, role::MCP, role::CLEAT, role::CLEAT_LIBRARY] {
             assert!(matches!(tools.member(typed).map(|member| &member.source), Some(Source::File(_))), "{typed}");
         }
         assert!(tools.member(role::AGENT).is_some_and(|agent| agent.install.is_none()));
     }
 
-    // A vessel's `flotilla` runs its siblings from its own directory, so the table installs
+    // A vessel's `flotilla` runs its siblings from its own directory, so each installs
     // beside the CLI under the name the lookup expects; the TUI is never delivered (#4249 ruling 4).
     #[test]
-    fn the_table_sibling_is_published_beside_the_cli_and_the_tui_is_not() {
+    fn the_cli_siblings_are_published_beside_it_and_the_tui_is_not() {
         let tools = flotilla_tools();
         let install = |role| Path::new(tools.member(role).and_then(|member| member.install.as_deref()).expect("published"));
-        let (cli, table) = (install(role::CLI), install(role::TABLE));
+        let cli = install(role::CLI);
         assert_eq!(cli.file_name(), Some("flotilla".as_ref()));
-        assert_eq!(table.parent(), cli.parent());
-        assert_eq!(table.file_name(), Some(flotilla_client::sibling::Sibling::Table.file_name().as_ref()));
+        for (role, sibling) in [(role::TABLE, Sibling::Table), (role::MCP, Sibling::Mcp)] {
+            assert_eq!(install(role).parent(), cli.parent());
+            assert_eq!(install(role).file_name(), Some(sibling.file_name().as_ref()));
+        }
         assert!(tools.published().all(|(_, install)| !install.contains("flotilla-tui")), "no TUI in vessels");
     }
 

@@ -46,7 +46,7 @@ fn router(reads: ResourceReads, store: &EngineStore) -> Router {
         .into_router()
 }
 /// The router over `daemon`, as its listeners serve it.
-fn served(daemon: &Arc<InProcessDaemon>) -> Router {
+pub(super) fn served(daemon: &Arc<InProcessDaemon>) -> Router {
     HttpRouter::for_daemon(Arc::clone(daemon), Arc::new(LoginStore::new(paused_clock())), ListenerOrigin::default()).into_router()
 }
 /// The router over `reads` and a daemon composed over `service`, whose memory holds its convoy
@@ -307,7 +307,7 @@ async fn in_memory_filters_page_fully_and_read_null_cells_as_absent() {
     assert_eq!(names(&missing).len(), 5);
 }
 
-// Table reads inherit the exact user-caller gate of the resource routes.
+// Table reads inherit the user-caller gate of the resource routes, for all but a resolved crew.
 #[tokio::test(start_paused = true)]
 async fn tables_do_not_bypass_resource_caller_access() {
     let (reads, store) = engine_reads();
@@ -316,11 +316,15 @@ async fn tables_do_not_bypass_resource_caller_access() {
     for path in ["/tables", "/tables/projects", "/tables/projects/rows?namespace=test", "/apis/flotilla.work/v1/namespaces/test/projects"] {
         let request = Request::builder().uri(path).body(Body::empty()).unwrap();
         assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
-        let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
-        request
-            .extensions_mut()
-            .insert(CallerAuth::Environment { environment: flotilla_protocol::EnvironmentId::new("env-work"), peer: None });
-        assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+        let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: "test".into(), session_name: "crew".into() };
+        for caller in [
+            CallerAuth::Environment { environment: flotilla_protocol::EnvironmentId::new("env-work"), peer: None },
+            CallerAuth::Hook { terminal, generation: "1".into() },
+        ] {
+            let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(caller);
+            assert_eq!(router.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
     }
 }
 
@@ -778,13 +782,13 @@ async fn quiet_table_watch_sends_progress() {
     let mut stream = response.into_body().into_data_stream();
     let mut synced = None;
     for _ in 0..3 {
-        if let Message::Synced { sequence } = decode(&stream.next().await.unwrap().unwrap(), false)[0] {
+        if let Message::Synced { sequence, .. } = decode(&stream.next().await.unwrap().unwrap(), false)[0] {
             synced = Some(sequence);
         }
     }
     let heartbeat = stream.next().await.unwrap().unwrap();
     // The table's position in the store's log, unmoved by a quiet store.
-    assert!(matches!(decode(&heartbeat, false)[0], Message::Progress { sequence } if Some(sequence) == synced));
+    assert!(matches!(decode(&heartbeat, false)[0], Message::Progress { sequence, .. } if Some(sequence) == synced));
 }
 
 // Unknown columns, incompatible types, unsupported pushdown, invalid paging and
@@ -944,13 +948,13 @@ fn tables_doc_lists_the_message_kinds_of_the_code() {
     let samples = [
         Message::Table { table: String::new(), schema: json!({}), incarnation: String::new(), sequence: 0 },
         Message::Rows { rows: vec![], sequence: 0, partial: false, cursor: None },
-        Message::Synced { sequence: 0 },
+        Message::Synced { sequence: 0, position: None },
         Message::Upsert { key: vec![], row: Default::default(), sequence: 0 },
         Message::Delete { key: vec![], sequence: 0 },
-        Message::Progress { sequence: 0 },
+        Message::Progress { sequence: 0, position: None },
         Message::Resync { reason: String::new() },
         Message::Count { count: 0, total: 0, estimate: false, sequence: 0 },
-        Message::Values { field: String::new(), values: vec![], more: false, sequence: 0 },
+        Message::Values { field: String::new(), values: vec![], more: false, sequence: 0, whole: false },
     ];
     for sample in &samples {
         assert_eq!(serde_json::to_value(sample).unwrap()["type"], kind(sample));

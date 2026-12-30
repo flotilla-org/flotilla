@@ -48,8 +48,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use binnacle_described::{
-    Encoding, Message, Row, RowsMessage, Schema, TableMessage, Wire, deterministic_cbor,
-    encode_cbor_item, encode_json_line,
+    Encoding, ListedTable, Listing, Message, Row, RowsMessage, Schema, TableMessage, Wire,
+    deterministic_cbor, encode_cbor_item, encode_json_line,
 };
 use serde_json::json;
 
@@ -566,6 +566,7 @@ impl State {
                     field: field.clone(),
                     values: changed,
                     more: *more,
+                    whole: false,
                     sequence: Some(self.sequence),
                 });
             }
@@ -925,6 +926,20 @@ fn serve(mut conn: Conn, shared: Arc<Shared>) {
     let _ = match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["tables"] => {
             let state = shared.lock();
+            let described = (state.tables.iter())
+                .map(|t| ListedTable {
+                    name: t.name.clone(),
+                    title: t.says.as_ref().map(|(title, _)| title.clone()),
+                    description: t.says.as_ref().map(|(_, holds)| holds.clone()),
+                    foreign_keys: t.schema.foreign_keys.clone(),
+                })
+                .collect();
+            let tables = Listing {
+                described,
+                ..Listing::default()
+            }
+            .to_json()["tables"]
+                .take();
             let kinds: Vec<serde_json::Value> = (state.tables.iter())
                 .map(|t| {
                     let mut kind: String = t.name.trim_end_matches('s').to_owned();
@@ -941,7 +956,8 @@ fn serve(mut conn: Conn, shared: Arc<Shared>) {
                     listed
                 })
                 .collect();
-            let body = serde_json::to_vec(&json!({ "kinds": kinds })).expect("JSON");
+            let body =
+                serde_json::to_vec(&json!({ "kinds": kinds, "tables": tables })).expect("JSON");
             drop(state);
             http::respond(&mut conn, 200, json, &body)
         }

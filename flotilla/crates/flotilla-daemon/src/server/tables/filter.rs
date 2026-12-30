@@ -228,6 +228,10 @@ pub(crate) fn pushdown(filter: Option<&Checked<Condition>>, fields: &Filterable,
         else {
             continue;
         };
+        // A URL is stored with any login the condition does not see.
+        if literal.contains("://") {
+            continue;
+        }
         let target = match (fields.column(path), key) {
             (Some("metadata.labels"), Some(label)) => (&mut query.labels, label.as_str()),
             (Some(column), None) if queryable.contains(&column) => (&mut query.fields, column),

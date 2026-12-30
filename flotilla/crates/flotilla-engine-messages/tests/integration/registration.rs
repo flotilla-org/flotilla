@@ -66,3 +66,23 @@ fn a_registered_session_registers_again_without_the_blocking_pool() {
         assert_eq!(registered, primitives.consumer("session-b"));
     });
 }
+
+// A session let go of as a consumer, as an ended one is, is not registered, and nothing is counted
+// of it; registered again, it is the same consumer.
+#[tokio::test(start_paused = true)]
+async fn an_ended_session_is_let_go_of_as_a_consumer() {
+    let clock = Arc::new(PausedClock::start());
+    let engine = EngineReads::open_with("home-a", NAMESPACE, Arc::clone(&clock) as Arc<dyn Clock>);
+    designate_fleet(&engine, NAMESPACE).await;
+    let home = EngineMessagesHome::over_with_clock(Arc::clone(&engine.service), NAMESPACE, &engine, Arc::clone(&clock) as Arc<dyn Clock>);
+    let primitives = home.primitives();
+    let now = || Timestamp::from_datetime(&clock.now());
+    let counted = || primitives.inbox().residency_blocking().control_bytes;
+    let before = counted();
+    let first = primitives.register("session-a", agent_session_request(), now()).await.expect("register");
+    assert!(counted() > before);
+    primitives.unregister("session-a").await.expect("unregister");
+    assert_eq!((primitives.registered("session-a"), counted()), (false, before));
+    primitives.unregister("session-a").await.expect("one not registered is let go of already");
+    assert_eq!(primitives.register("session-a", agent_session_request(), now()).await.expect("register again"), first);
+}

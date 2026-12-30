@@ -27,7 +27,7 @@ spec = importlib.util.spec_from_file_location('fleet_canary', SCRIPTS / 'fleet-c
 canary = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(canary)
 
-PROGRAMS = ('flotilla', 'flotillad', 'flotilla-table', 'flotilla-vessel', 'drydockd', 'drydock-host', 'drydock-agent', 'cleat')
+PROGRAMS = ('flotilla', 'flotillad', 'flotilla-table', 'flotilla-mcp', 'flotilla-vessel', 'drydockd', 'drydock-host', 'drydock-agent', 'cleat')
 SKILLS = 'https://github.com/rjwittams/rjw-skills.git'
 IMAGE = 'forgejo.lab.flotilla.work/lab/crew@sha256:' + 'a' * 64
 ELSEWHERE = 'docker.io/library/crew@sha256:' + 'a' * 64
@@ -89,7 +89,7 @@ def stage(root, binaries):
         directory.mkdir(parents=True)
     for name, binary in binaries.items():
         shutil.copy2(binary, release / 'bin' / name)
-        if name in ('flotilla-vessel', 'drydock-agent', 'flotilla-table', 'cleat'):
+        if name in ('flotilla-vessel', 'drydock-agent', 'flotilla-table', 'flotilla-mcp', 'cleat'):
             # A guest file is capped at 128 MiB, which a debug build passes.
             subprocess.run(['strip', '-o', guest / 'bin' / name, binary], check=True)
     # Buck's outputs may be read-only, and a test writes over one.

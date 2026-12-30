@@ -20,7 +20,7 @@ async fn every_stored_resource_replays_through_this_build() {
     let fleet = TestDaemon::builder().start().await;
     for mix in [CrewMix::CoderReviewer, CrewMix::LongRunner] {
         let name = fleet.dispatch(mix, DUMMY_FULFILMENT_KIND).await;
-        fleet.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
+        fleet.wait_convoy_named(&name, "Landed", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Landed).await;
     }
     let live = store_file(&fleet.config_dir()).expect("the engine's store");
     let refused = store_corpus::capture(&live).expect_err("the live store is refused");

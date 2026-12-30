@@ -75,7 +75,7 @@ message's button rather than in a card of its own.
 
 **Inbox** is a section of the sidebar, declared in the template beside the
 others and at the top by default. It is moved, resized, stacked, closed and
-reopened from **Sections…** as they are, and its place is kept in the same
+brought back as they are, and its place is kept in the same
 arrangement ([sidebar-arrangement.md](sidebar-arrangement.md)). Closed, or
 stacked behind another, it doesn't show its count.
 

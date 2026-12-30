@@ -2,9 +2,9 @@
 
 use flotilla_engine_store::archive::Companion;
 use flotilla_resources::EnvironmentProviderDescriptor;
-use flotilla_schema::{Frozen, Stored, Text};
+use flotilla_schema::{Described, Frozen, Stored, Text};
 
-use super::environment::Environment;
+use super::{environment::Environment, SAME_RECORD};
 
 /// The facts fixed for one launch of an Environment: kind code `el`, a plain record named and
 /// homed as the launch it describes (`name#n` at the provider's host). The Environment
@@ -28,6 +28,14 @@ pub struct EnvironmentLaunchFacts {
     /// A cloud provider's descriptor of the backing, stored once by content hash.
     #[store(frozen)]
     pub provider_descriptor: Option<Frozen<EnvironmentProviderDescriptor>>,
+}
+
+impl EnvironmentLaunchFacts {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Environment details", holds: "The image and the limits each environment was started with." },
+        Described::Link { table: "environment", fields: SAME_RECORD },
+    ];
 }
 
 impl Companion for EnvironmentLaunchFacts {

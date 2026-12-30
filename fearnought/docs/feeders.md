@@ -174,8 +174,8 @@ latest of each state document. Pages back stop at the oldest kept event.
 
 | Feeder | Harness | Run it |
 |---|---|---|
-| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY] [--model M]` |
-| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M] [--claude PATH] [--settings SOURCES] [--settings-file FILE]` |
+| [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY] [--model M] [--config KEY=VALUE]...` |
+| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M] [--claude PATH] [--settings SOURCES] [--settings-file FILE] [--mcp-servers JSON]` |
 | [`feeders/acp`](../feeders/acp/acp-feeder.mjs) | Any harness that speaks the Agent Client Protocol, from a data entry in `feeders/acp/harnesses`: OpenCode (`opencode`) | `node feeders/acp/acp-feeder.mjs --harness NAME (--new \| --thread ID) [--cwd DIR] [--model M] [--approval ask\|never] [--home DIR] [--key-file FILE] [--program PATH]` |
 | [`feeders/claude-log`](../feeders/claude-log/claude-to-events.py) | Claude Code's session logs, watch-only | `python3 feeders/claude-log/claude-to-events.py TRANSCRIPT.jsonl --follow` |
 
@@ -199,6 +199,8 @@ background terminals through the app-server's experimental API, which it
 asks for. `--approval` sets Codex's policy for the turns it starts:
 `untrusted`, `on-request` or `never`. `--model` names the model the thread
 starts or resumes on, so its caller knows it rather than Codex's default.
+`--config KEY=VALUE`, as often as needed, is Codex's own `-c` for the
+app-server `--spawn` starts: it changes this session and no config file.
 
 `--new` makes up the session's id; with `--session-id UUID` it starts the new
 session with that id, so a caller knows the thread before launch. The id is
@@ -209,7 +211,8 @@ Claude Code's system prompt, and loads the settings, `CLAUDE.md`, skills,
 agents and commands of its home and working directory. That includes a
 developer's allow rules, which answer approvals: `--settings ''` loads none of
 it, and `--settings user,project,local` names what to load. `--settings-file`
-lays a settings file over them, as `claude --settings` does.
+lays a settings file over them, as `claude --settings` does, and
+`--mcp-servers` adds MCP servers, a JSON object by name, beside those it loads.
 
 It runs the `claude` on its PATH, or the one `--claude` names, and the one the
 SDK bundles only where there is none, so a machine has one version to move.

@@ -85,6 +85,7 @@ impl Exposition {
             }
             "flotilla_convoys_waiting_capacity" => "Convoys this home holds that wait for capacity on a host their placement chose.",
             "flotilla_convoys_unreadable" => "Convoy launches, at any home, whose records cannot be read; each is listed with why.",
+            "flotilla_forge_calls_total" => "Calls made to forges, by the job that made them, as whom and against which budget.",
             "flotilla_disk_free_bytes" => "Free bytes on the filesystem convoy admission measures.",
             "flotilla_admission_free_space_floor_bytes" => "The free space below which this host admits no convoy, in bytes.",
             "flotilla_daemon_info" => "This daemon's version, as a label; always 1.",
@@ -109,6 +110,9 @@ impl Exposition {
             }
             "flotilla_allocations_total" => "Allocations each operation has made; see flotilla_allocated_bytes_total.",
             "flotilla_operation_freed_bytes_total" => "Bytes each operation has freed, whichever operation allocated them.",
+            "flotilla_operation_most_held_bytes" => {
+                "The most bytes one run of each operation has held at once since startup, of what it allocated itself and had not freed."
+            }
             "flotilla_operation_runs_total" => "Times each operation has started.",
             "flotilla_process_allocated_bytes_total" => "Bytes this daemon has allocated.",
             "flotilla_process_allocations_total" => "Allocations this daemon has made.",
@@ -149,6 +153,9 @@ impl Exposition {
             self.number("flotilla_allocated_bytes_total", "counter", &labels, allocated.bytes);
             self.number("flotilla_allocations_total", "counter", &labels, allocated.allocations);
             self.number("flotilla_operation_freed_bytes_total", "counter", &labels, allocated.freed_bytes);
+            if let Some(bytes) = allocated.most_held_bytes {
+                self.number("flotilla_operation_most_held_bytes", "gauge", &labels, bytes);
+            }
         }
         for line in &report.operations {
             self.number("flotilla_operation_runs_total", "counter", &format!(",operation=\"{}\"", escaped(&line.operation)), line.runs);
@@ -321,6 +328,11 @@ fn render(
         ("events_applied", replication.events_applied),
     ] {
         out.number(&format!("flotilla_replication_{name}_total"), "counter", "", value);
+    }
+    for (made, calls) in flotilla_provider_runtime::forge_calls() {
+        let (caller, identity, budget) = (escaped(&made.caller), escaped(&made.identity), escaped(&made.budget));
+        let labels = format!(",caller=\"{caller}\",identity=\"{identity}\",budget=\"{budget}\"");
+        out.number("flotilla_forge_calls_total", "counter", &labels, calls);
     }
     for row in daemon.forge_budget_rows() {
         let labels = format!(",identity=\"{}\",budget=\"{}\"", escaped(&row.identity), escaped(&row.budget));
@@ -508,6 +520,7 @@ mod tests {
             "flotilla_store_execution_seconds",
             "flotilla_controller_reconcile_seconds",
             "flotilla_replication_stream_failures_total",
+            "flotilla_forge_calls_total",
             "flotilla_forge_budget_calls_total",
             "flotilla_forge_budget_window_calls",
             "flotilla_store_queue_wait_seconds_max",
@@ -618,7 +631,7 @@ mod tests {
     #[test]
     fn allocation_lines_add_up_to_the_process_total() {
         use flotilla_tracing::allocations::{Allocated, OperationCost, Report};
-        let of = |bytes| Allocated { bytes, allocations: bytes / 10, freed_bytes: bytes / 2, frees: 1 };
+        let of = |bytes| Allocated { bytes, allocations: bytes / 10, freed_bytes: bytes / 2, frees: 1, most_held_bytes: Some(bytes / 4) };
         let line = |operation: &str, bytes| OperationCost { operation: operation.into(), runs: 3, allocated: of(bytes) };
         let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
         out.allocations(&Report {
@@ -637,6 +650,8 @@ mod tests {
         assert_eq!(sum("flotilla_allocated_bytes_total") + sum("flotilla_allocating_now_bytes"), 1_000);
         assert!(text.contains("flotilla_allocated_bytes_total{host=\"here\",operation=\"outside any span\"} 60"), "{text}");
         assert!(text.contains("flotilla_operation_runs_total{host=\"here\",operation=\"views.load\"} 3"), "{text}");
+        assert!(text.contains("flotilla_operation_most_held_bytes{host=\"here\",operation=\"views.load\"} 175"), "{text}");
+        assert!(text.contains("flotilla_operation_most_held_bytes{host=\"here\",operation=\"outside any span\"} 15"), "{text}");
     }
 
     // Behaviour: each part has a line, and what they claim above the total shows as a negative

@@ -227,7 +227,7 @@ describe("columns", () => {
     expect(cols.map((c) => c.name)).toEqual(["name", "phase", "started", "cpus", "load", "note", "host", "spec"]);
     expect(colIds(d)).toEqual(cols.map((c) => c.name));
     expect(col("name")).toMatchObject({ header: "Name", title: "Name", type: "string", valueType: "text", nullable: false, roles: ["key"] });
-    expect(col("note")).toMatchObject({ header: "note", title: null });
+    expect(col("note")).toMatchObject({ header: "Note", title: null });
     expect(col("started")).toMatchObject({ role: "time", valueType: "datetime" });
     expect(col("cpus")).toMatchObject({ role: "none", valueType: "int", nullable: true });
     expect(col("load")).toMatchObject({ unit: "%", valueType: "number" });
@@ -237,7 +237,7 @@ describe("columns", () => {
     expect(d.property("host", "x-flotilla")).toEqual({ link: "hosts" });
     expect(d.property("name", "nosuch")).toBeUndefined();
     expect(d.property("nosuch", "title")).toBeUndefined();
-    expect(d.source.cols.label?.("note", 0)).toBe("note");
+    expect(d.source.cols.label?.("note", 0)).toBe("Note");
     expect(d.source.cols.label?.("cpus", 0)).toBe("CPUs");
   });
 

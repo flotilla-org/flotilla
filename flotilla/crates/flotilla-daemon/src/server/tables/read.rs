@@ -13,7 +13,7 @@ use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_verbs::SubjectTable;
 use rigging_alloc::held::HeapBytes;
 use serde_json::Value;
-use std::{cmp::Ordering, collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, collections::VecDeque, sync::Arc};
 
 /// A table's rows as of one moment, wherever they are.
 pub(super) enum Rows {
@@ -44,14 +44,14 @@ impl Document<'_> {
 }
 
 impl Cells for Document<'_> {
-    fn field(&self, at: usize) -> Result<Field<'_>, String> {
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
         let name = self.shape.name(at);
         if let Some(subject) = self.subject.filter(|subject| name == super::ADDRESS || subject.parent == Some(name)) {
             let address = (subject.address)(&|path: &str| self.at(path)?.as_str().map(str::to_owned));
             let address = if name == super::ADDRESS { address } else { address.and_then(|address| address.parent()) };
             return Ok(address.map_or(Field::Null, |address| Field::Text(address.as_str().to_owned().into())));
         }
-        Ok(self.at(name).map_or(Field::Null, Field::Json))
+        Ok(self.at(name).map_or(Field::Null, |value| Field::Json(Cow::Borrowed(value))))
     }
 }
 
@@ -112,7 +112,7 @@ impl Reading {
 
 /// `row` as one map of its columns: for a verb, which acts on one row.
 pub(super) fn whole(shape: &Shape, row: &dyn Cells) -> Result<Row, String> {
-    (0..shape.len()).map(|at| Ok((shape.name(at).to_owned(), row.field(at)?.value()?))).collect()
+    (0..shape.len()).map(|at| Ok((shape.name(at).to_owned(), row.held(at)?.value()?))).collect()
 }
 
 /// What a query makes of one row.
@@ -286,6 +286,8 @@ pub(super) struct Opening {
     first: VecDeque<Vec<u8>>,
     rows: Option<Paging>,
     sequence: u64,
+    /// The position a watch goes on from.
+    position: Option<String>,
     done: bool,
 }
 
@@ -303,6 +305,8 @@ pub(super) struct Said<'a> {
     pub summary: Option<&'a Summary>,
     /// The messages that come before the table.
     pub before: Vec<Message>,
+    /// The position a watch goes on from.
+    pub position: Option<String>,
 }
 
 impl Opening {
@@ -317,7 +321,7 @@ impl Opening {
         let first = first.iter().map(|message| carrier.plain(message)).collect::<Result<_, _>>()?;
         let partial = found.more || query.offset > 0 || query.cursor.is_some();
         let rows = Some(Paging { reading, page: found.page, more: found.more, partial });
-        Ok(Self { query, carrier, first, rows, sequence, done: false })
+        Ok(Self { query, carrier, first, rows, sequence, position: said.position, done: false })
     }
 
     /// The answer whose rows, after the cursor, are `rows`, in order: those past the page only say that
@@ -330,9 +334,14 @@ impl Opening {
     }
 
     /// The answer to a client that holds the rows already: what it says beside them alone.
-    pub(super) fn resumed(query: Query, carrier: Carrier, sequence: u64, summary: Option<&Summary>) -> Result<Self, Failure> {
+    pub(super) fn resumed(
+        query: Query,
+        carrier: Carrier,
+        (sequence, position): (u64, Option<String>),
+        summary: Option<&Summary>,
+    ) -> Result<Self, Failure> {
         let first = query.summary(summary, sequence).iter().map(|message| carrier.plain(message)).collect::<Result<_, _>>()?;
-        Ok(Self { query, carrier, first, rows: None, sequence, done: false })
+        Ok(Self { query, carrier, first, rows: None, sequence, position, done: false })
     }
 
     /// Its next message; none after the last. Blocking.
@@ -350,7 +359,8 @@ impl Opening {
         if std::mem::replace(&mut self.done, true) {
             return Ok(None);
         }
-        Ok(Some(Sent { bytes: self.carrier.plain(&Message::Synced { sequence: self.sequence })?, opening: false }))
+        let synced = Message::Synced { sequence: self.sequence, position: self.position.take() };
+        Ok(Some(Sent { bytes: self.carrier.plain(&synced)?, opening: false }))
     }
 }
 

@@ -1,7 +1,7 @@
 //! ImageBuild: one build of one composed image identity for one architecture (ADR 0062).
 
 use flotilla_resources::{ImageLayerSpec, IMAGE_BUILD_MAX_ATTEMPTS};
-use flotilla_schema::{Frozen, IndexQuery, Ref, Stored, Text};
+use flotilla_schema::{Described, Frozen, IndexQuery, Ref, Stored, Text};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     AttemptPolicy,
@@ -14,6 +14,8 @@ pub struct ImageBuildKind;
 
 impl LifecycleKind for ImageBuildKind {
     const NAME: &'static str = "ImageBuild";
+    const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "Image builds", holds: "Each build of a crew image, its layers and how it went." }];
     type Request = ImageBuildRequest;
     /// The old build's: at most five attempts in all (a build never succeeds
     /// and retries, so its failures are all consecutive), 30 s doubling to 30
@@ -102,6 +104,14 @@ pub struct ImageBuildDemand {
     pub delivery: Delivery,
     #[store(flatten)]
     pub reservation: Reservation,
+}
+
+impl ImageBuildDemand {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Image build requests", holds: "The image builds asked for, each naming the host that is to build it." },
+        Described::Link { table: "image_build", fields: &[("resource.name", "launch_of")] },
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Stored)]

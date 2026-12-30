@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_address::Address;
 use flotilla_protocol::table::Row;
-use flotilla_schema::{ColumnType, Layout, Table, TableRole, TableSet};
+use flotilla_schema::{ColumnType, Described, Layout, Table, TableRole, TableSet};
 use flotilla_verbs::{
     Handler, Kind, ParamDeclaration, ParamType, Picks, Presentation, Registered, VerbDeclaration, VerbEffect, VerbRegistry, Verbs,
 };
@@ -247,6 +247,10 @@ impl Catalog {
             }
         }
         set.kind = "Verb".into();
+        set.tables[0].described.push(Described::Titled {
+            title: "Actions",
+            holds: "What can be done to each kind of thing, such as ending a convoy or sending a message.",
+        });
         set
     }
 

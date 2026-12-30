@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::CharterSource;
-use flotilla_schema::{Edge, EdgeError, KindRegistry, MayLack, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, Edge, EdgeError, KindRegistry, MayLack, RegistryError, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     edges, states, Admission, EdgeDef, Ended, Handle, Machine, MachineDef, RecordWrite, Resource, StoredWrite, WrongState,
 };
@@ -423,6 +423,13 @@ fn set_resolution(h: &mut Handle<'_, ManifestRoot>, document: &str, record: Reso
 
 impl Machine for ManifestRoot {
     const NAME: &'static str = "ManifestRoot";
+    const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Declaration folders",
+            holds: "The folders whose files declare projects, workflows and the rest, and whether each was applied.",
+        },
+        Described::Link { table: "host", fields: &[("host", "resource.name")] },
+    ];
     type Request = RootRequest;
     type Spec = RootSpec;
     type State = RootState;

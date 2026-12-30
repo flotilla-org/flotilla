@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use flotilla_resources::{
     CloudSandboxSize, FulfilmentCostClass, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, PlacementImageSource, PublicationId,
 };
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Text};
+use flotilla_schema::{Described, KindRegistry, RegistryError, Stored, Text};
 use serde::{Deserialize, Serialize};
 
 /// How a kind realises its vessels, with the image it runs.
@@ -65,6 +65,12 @@ pub struct FulfilmentKindDefinition {
     /// Seconds a metered crew's vessel may idle waiting for a delivery before it is suspended;
     /// absent where its vessels are never suspended. Last, so a row written without it decodes.
     pub idle_suspend_grace_seconds: Option<u64>,
+}
+
+impl FulfilmentKindDefinition {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "Places to work", holds: "The ways a vessel can be provided: on which host, how, and at what cost." }];
 }
 
 impl FulfilmentKindDefinition {
@@ -142,6 +148,7 @@ impl FulfilmentKindDefinition {
 
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<FulfilmentKindDefinition>()?;
+    registry.describe_kind::<FulfilmentKindDefinition>(FulfilmentKindDefinition::DESCRIBED);
     Ok(())
 }
 

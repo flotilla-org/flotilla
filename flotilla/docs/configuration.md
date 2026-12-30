@@ -1088,9 +1088,34 @@ The token file contains only the install's consumer token. Keep it readable
 only by the daemon's account. Flotilla reads it on each connection, so rotation
 takes effect on reconnect. This daemon-owned file is never staged to crews.
 The daemon stores its mailbox cursor under its state directory. It tries a
-WebSocket first and uses long polling if the upgrade is unavailable. A healthy
-connection slows change-request polling to a 15-minute backstop; disconnects
-and retention gaps trigger a full refresh of locally owned demanded subjects.
+WebSocket first and uses long polling if the upgrade is unavailable.
+
+An event reads the change request or issue it names, and only what that kind of
+event can have changed: a check event reads the checks alone. The read begins
+after the event arrived, two seconds later, so that the events of one change are
+answered together; one subject is read for events at most once every 10 seconds.
+
+An event of a repository shows that its events arrive, and slows the regular
+check of that repository's change requests to every 15 minutes; an issue's event
+does the same for its issues. A connection alone, or another repository's event,
+slows nothing. The ordinary check returns, and everything followed is read once,
+when the connection is lost; for one repository, also when a regular check finds
+a change that no event said. A retention gap reads everything followed once.
+
+For a new pull request on a convoy's branch to be found by its event, the relay's
+GitHub source must pass on the branch, as the field `head_ref`:
+
+```json
+"fields": { "action": "/action", "head_ref": "/pull_request/head/ref" }
+```
+
+Without it such a pull request is found by the regular lookup of the branch,
+every 15 minutes, and the daemon warns once.
+
+`flotilla_forge_calls_total` in `/metrics` counts the calls made to forges by the
+job that made them (`caller`): `pr_event_read` and `issue_event_read` for events,
+`pr_observer_bound_batch` and `issue_observer_read` for the regular checks and
+`branch probes` for the branch lookups.
 
 ### GitHub App tokens minted by flotilla.work
 
@@ -1442,6 +1467,8 @@ named storage or on the host saves the write, and nothing depends on it.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
+A stream leaves the table once its shipping ends; `flotilla session-log list`
+shows what the stores hold.
 
 When a running crew has a conversation that its host is not saving, a person is
 told in the inbox: one message for the host, from the fleet's `vessels` role,
@@ -1587,14 +1614,21 @@ add up to the last one, the whole process. Two rows belong to no operation:
 - **in spans running now** is what is allocated and not given to an operation yet: that happens
   each time a span is entered or left.
 
+**Most held** is the most one run of the operation held at once, of what it allocated itself and had
+not freed. It is what decides how much memory the allocator keeps, and it does not add up. A run
+that hands memory to another operation or thread counts it until the run ends, so this can read
+high. What a run still holds at its end passes to the operation it ran in. A named scope, which may
+be a loop as long as the daemon's life, starts over each time a thread enters it, and work outside
+any span each time it leaves one.
+
 `/metrics` has the same figures, to rank operations over a day:
 
 ```promql
 topk(20, increase(flotilla_allocated_bytes_total[1d]))
 ```
 
-`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total` and
-`flotilla_operation_runs_total` have the same `operation` label.
+`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total`,
+`flotilla_operation_runs_total` and `flotilla_operation_most_held_bytes` have the same `operation` label.
 
 An exported span carries `alloc.bytes` and `alloc.count`, with the spans under it, and
 `alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,

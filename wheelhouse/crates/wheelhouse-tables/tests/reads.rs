@@ -11,7 +11,7 @@ use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
 use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{Acting, Ask, Came, Link, Metrics, Provider, Reads, Refused, Slot, StateRead, Subject, Table, Ticket};
+use wheelhouse_tables::{Acting, Ask, Came, Convoy, Link, Metrics, Provider, Reads, Refused, Slot, StateRead, Subject, Table, Ticket};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const HOUR: i64 = 3600;
@@ -199,12 +199,12 @@ fn a_provider_reads_a_subjects_state_by_its_address() {
     };
     let refused = Came::Refused(Refused { status: 404, why: "no".into() });
     let cases = [
-        (answered(vec![convoy("c1", "wheelhouse", "coder", "Landed")]), Some("Landed")),
+        (answered(vec![convoy("c1", "wheelhouse", "coder", "Landed")]), Some(("Landed", "coder"))),
         (answered(vec![]), None),
         (Came::Read(b"<html>".to_vec()), None),
         (refused, None),
     ];
-    for (request, (came, state)) in cases.into_iter().enumerate() {
+    for (request, (came, said)) in cases.into_iter().enumerate() {
         let ticket = Ticket { window: 1, request: request as u64 };
         provider.read_state(ticket, &subject);
         let asked = asks(&mut provider);
@@ -217,10 +217,63 @@ fn a_provider_reads_a_subjects_state_by_its_address() {
         provider.receive(*slot, came);
         provider.poll();
         assert_eq!(asks(&mut provider), closed, "a refused read isn't asked again");
-        assert_eq!(provider.states(), [StateRead { ticket, state: state.map(str::to_owned) }]);
+        assert_eq!(
+            provider.states(),
+            [StateRead { ticket, state: said.map(|(state, _)| state.into()), title: said.map(|(_, title)| title.into()), convoy: None }]
+        );
     }
     // No table states a kind it hasn't: nothing is asked.
     let ticket = Ticket { window: 1, request: 9 };
     provider.read_state(ticket, &Subject { kind: "vessel".into(), address: "vessel:v".into() });
-    assert_eq!((asks(&mut provider), provider.states()), (vec![], vec![StateRead { ticket, state: None }]));
+    assert_eq!((asks(&mut provider), provider.states()), (vec![], vec![StateRead { ticket, state: None, title: None, convoy: None }]));
+}
+
+/// A convoy that has retired is named by its row, and its crew by their
+/// launches, which stay: the last in each role.
+#[test]
+fn a_provider_reads_who_worked_in_a_convoy_that_retired() {
+    let mut provider = Provider::new(random);
+    let listing = asks(&mut provider)[0].0;
+    let listed = json!({"kinds": [
+        {"kind": "Convoy", "root": "convoys", "tables": ["convoys"], "subjects": ["convoys"]},
+        {"kind": "TerminalSession", "root": "terminal_session", "tables": ["terminal_session"], "facets": ["terminal_session"]},
+    ]});
+    provider.receive(listing, Came::Read(listed.to_string().into_bytes()));
+    provider.poll();
+    let watch = watch_of(&asks(&mut provider), "convoys");
+    give(&mut provider, watch, opened(description("convoys"), vec![]));
+    provider.poll();
+    asks(&mut provider);
+
+    let answered = |table: &str, rows: Vec<Json>| {
+        let lines = [json!({"type": "table", "schema": description(table)}), json!({"type": "rows", "rows": rows})];
+        Came::Read(lines.map(|line| format!("{line}\n")).concat().into_bytes())
+    };
+    let ticket = Ticket { window: 0, request: 3 };
+    provider.read_state(ticket, &Subject { kind: "convoy".into(), address: "project:wheelhouse/convoy:coder".into() });
+    let slot = asks(&mut provider)[0].0;
+    let mut row = convoy("fix#8", "wheelhouse", "coder", "Landed");
+    row["home"] = json!("feta");
+    provider.receive(slot, answered("convoys", vec![row]));
+    provider.poll();
+    let [read] = <[_; 1]>::try_from(provider.states()).unwrap();
+    let named = Convoy { home: "feta".into(), name: "fix#8".into() };
+    assert_eq!(read.convoy.as_ref(), Some(&named));
+
+    provider.read_crew(ticket, &named);
+    let asked = asks(&mut provider);
+    let [(slot, Ask::Read(path, Duration::ZERO))] = asked.as_slice() else { panic!("{asked:?}") };
+    let query = "format=jsonl&namespace=flotilla&columns=agent_session,role&where=convoy%20%3D%3D%20%22fix%238%22";
+    assert_eq!(path, &format!("/tables/terminal_session/rows?{query}"));
+    let launch = |role: &str, session: Option<&str>| json!({"role": role, "agent_session": session, "convoy": "fix#8"});
+    let rows = [("coder", Some("c#9")), ("coder", Some("c#11")), ("reviewer", Some("r#10")), ("dev", None)];
+    provider.receive(*slot, answered("terminal_session", rows.map(|(role, session)| launch(role, session)).into()));
+    provider.poll();
+    let [read] = <[_; 1]>::try_from(provider.crews()).unwrap();
+    let session = |role: &str, name: &str| format!("host:feta/convoy:fix%238/role:{role}/session:{name}");
+    let (coder, reviewer) = (session("coder", "c%2311"), session("reviewer", "r%2310"));
+    let found: Vec<_> = read.crew.sessions.iter().map(|member| (member.label.as_str(), member.address.as_str(), member.running)).collect();
+    assert_eq!((read.ticket, found), (ticket, vec![("coder", coder.as_str(), false), ("reviewer", &reviewer, false)]));
+    assert_eq!(read.crew.newest.map(|member| member.address).as_ref(), Some(&coder));
+    assert_eq!(Convoy::of_session(&coder), Some(named));
 }

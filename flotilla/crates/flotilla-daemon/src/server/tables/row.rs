@@ -27,20 +27,23 @@ pub(super) enum Field<'a> {
     /// A CBOR document, written as the value it holds.
     Document(Cow<'a, [u8]>),
     /// A computed row's cell.
-    Json(&'a Value),
+    Json(Cow<'a, Value>),
 }
 
 impl Field<'_> {
     /// Its text as a computed field joins it, or an address is read from it; none for null.
     pub(super) fn text(&self) -> Option<Cow<'_, str>> {
         match self {
-            Field::Null | Field::Json(Value::Null) => None,
+            Field::Null => None,
             Field::Bool(value) => Some(Cow::Owned(i64::from(*value).to_string())),
             Field::Int(value) | Field::Time(value) => Some(Cow::Owned(value.to_string())),
             Field::Text(text) => Some(Cow::Borrowed(text)),
             Field::Blob(bytes) | Field::Document(bytes) => Some(String::from_utf8_lossy(bytes)),
-            Field::Json(Value::String(text)) => Some(Cow::Borrowed(text)),
-            Field::Json(value) => Some(Cow::Owned(value.to_string())),
+            Field::Json(value) => match &**value {
+                Value::Null => None,
+                Value::String(text) => Some(Cow::Borrowed(text)),
+                value => Some(Cow::Owned(value.to_string())),
+            },
         }
     }
 
@@ -73,7 +76,7 @@ impl Field<'_> {
     /// The value itself, for what a client is told apart from its rows.
     pub(super) fn value(&self) -> Result<Value, String> {
         Ok(match self {
-            Field::Json(value) => (*value).clone(),
+            Field::Json(value) => Value::clone(value),
             Field::Null => Value::Null,
             Field::Bool(value) => (*value).into(),
             Field::Int(value) => (*value).into(),
@@ -132,7 +135,14 @@ impl SortValue {
 /// A row read a column at a time, each column named by its place in the table: its key's, then the
 /// others'.
 pub(super) trait Cells {
-    fn field(&self, at: usize) -> Result<Field<'_>, String>;
+    /// The cell as its source holds it.
+    fn held(&self, at: usize) -> Result<Field<'_>, String>;
+
+    /// The cell as callers are served it. Conditions, sorts, cursors and summaries read this one, so
+    /// none of them tells what it leaves out.
+    fn field(&self, at: usize) -> Result<Field<'_>, String> {
+        self.held(at).map(Field::served)
+    }
 }
 
 /// Where a row is among those a read visits: its record's id there, and its place among the record's
@@ -218,8 +228,8 @@ pub(super) struct Named<'a> {
 }
 
 impl Cells for Named<'_> {
-    fn field(&self, at: usize) -> Result<Field<'_>, String> {
-        Ok(self.row.get(self.shape.name(at)).map_or(Field::Null, Field::Json))
+    fn held(&self, at: usize) -> Result<Field<'_>, String> {
+        Ok(self.row.get(self.shape.name(at)).map_or(Field::Null, |value| Field::Json(Cow::Borrowed(value))))
     }
 }
 

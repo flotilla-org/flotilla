@@ -1,13 +1,18 @@
 //! Carrier-neutral table reads. Sources lower conditions; paging and live reconciliation
 //! have one implementation shared by every carrier and both storage adapters.
+mod catalogue;
 mod decided;
 mod encode;
 pub(crate) mod filter;
 mod keyed;
 mod live;
+mod login;
+mod place;
 mod position;
 mod query;
 mod read;
+#[cfg(test)]
+mod resume_tests;
 mod row;
 #[cfg(test)]
 pub(crate) mod summary_tests;
@@ -375,6 +380,7 @@ impl Query {
             values: distinct.ranked.iter().map(|(value, count)| ValueCount { value: value.clone(), count: *count }).collect(),
             more: distinct.more,
             sequence,
+            whole: false,
         });
         count.into_iter().chain(values).collect()
     }
@@ -387,7 +393,7 @@ impl Query {
         for ((field, before), (_, after)) in before.values.iter().zip(&after.values) {
             let values = before.changes(after);
             if !values.is_empty() || before.more != after.more {
-                messages.push(Message::Values { field: field.clone(), values, more: after.more, sequence });
+                messages.push(Message::Values { field: field.clone(), values, more: after.more, sequence, whole: false });
             }
         }
         messages
@@ -731,8 +737,8 @@ impl Catalog {
                     for (nth, home) in state.homes().into_iter().enumerate() {
                         let mut found = None;
                         // A read by name still finds a retired record.
-                        state.record(&shape, Retired::Read, (home, &record), None, &mut |row| {
-                            if row.field(at)?.text().is_some_and(|text| text == address.as_str()) {
+                        state.record(&shape, Retired::Read, (home, &record), None, &mut |row, _| {
+                            if row.held(at)?.text().is_some_and(|text| text == address.as_str()) {
                                 found = Some(match nth {
                                     0 => Held::Here(whole(&shape, row)?),
                                     _ => Held::At(home.to_owned()),
@@ -772,11 +778,13 @@ pub(crate) enum Held {
     Nowhere,
 }
 
-/// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
+/// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied, and
+/// the `position` it was last given, where the server gave one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resume {
     pub incarnation: String,
     pub sequence: u64,
+    pub position: Option<String>,
 }
 
 #[derive(Clone)]
@@ -816,6 +824,11 @@ pub(crate) enum TableSource {
     },
     Query(query::Source),
 }
+/// What [`TableSource::list`] lists: each kind with its tables, and each table's own entry.
+struct Listed {
+    kinds: Vec<Value>,
+    tables: Vec<Row>,
+}
 pub(crate) struct Description {
     pub shape: Arc<Shape>,
     pub schema: Value,
@@ -840,7 +853,12 @@ fn resource_tables(catalog: &Catalog) -> impl Iterator<Item = &'static flotilla_
 }
 
 impl TableSource {
+    /// Every table served, by kind and one by one.
     pub(crate) async fn list(catalog: &Catalog) -> Result<Value, Failure> {
+        let Listed { kinds, tables } = Self::listed(catalog).await?;
+        Ok(json!({"kinds":kinds,"tables":tables}))
+    }
+    async fn listed(catalog: &Catalog) -> Result<Listed, Failure> {
         let mut kinds: Vec<_> =
             resource_tables(catalog).map(|kind| json!({"kind":kind.kind,"root":kind.plural,"tables":[kind.plural]})).collect();
         kinds.extend(catalog.derived.iter().map(|derived| {
@@ -864,6 +882,7 @@ impl TableSource {
         if let Some(service) = &catalog.service {
             kinds.extend(decided::list(service).await?);
         }
+        kinds.push(json!({"kind":catalogue::description().kind,"root":catalogue::TABLES,"tables":[catalogue::TABLES]}));
         // One entry per kind: a kind read both as its resource table and as its engine tables
         // lists them all, rooted at the resource table its subject registration names.
         let mut merged: Vec<Value> = Vec::with_capacity(kinds.len());
@@ -893,9 +912,14 @@ impl TableSource {
                 kind["subjects"] = json!(subjects);
             }
         }
-        Ok(json!({"kinds":kinds}))
+        let tables = catalogue::entries(catalog, &kinds).await?;
+        Ok(Listed { kinds, tables })
     }
     pub(crate) fn open(name: String, catalog: &Catalog) -> Result<Self, Failure> {
+        if name == catalogue::TABLES {
+            let table = Arc::new(catalogue::Tables::new(catalog.clone()));
+            return Ok(Self::Memory { table, name, incarnation: catalog.incarnation.clone() });
+        }
         let subject = catalog.subjects.of_table(&name);
         if let Some(kind) = resource_tables(catalog).find(|kind| kind.plural == name) {
             let service = catalog.service.clone().expect("a served resource table's store");
@@ -1017,6 +1041,12 @@ impl TableSource {
                 if let Some(subject) = subject {
                     table.columns.push(address_column(ADDRESS, "Address"));
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
+                }
+                // A record nothing else names is called by its own name. A subject keeps to what its
+                // table says, since a surface takes the first caption given it by any table.
+                let captioned = table.described.iter().any(|mark| matches!(mark, Described::Role { role: "caption", .. }));
+                if *name == set.tables[0].name && table.subject.is_none() && !captioned {
+                    table.described.push(Described::Role { column: "resource.name", role: "caption" });
                 }
                 mark_scalar_columns(&mut table);
                 let plan = decided::plan(service, &table, *subject)?;
@@ -1231,8 +1261,9 @@ impl TableSource {
             Self::Query(source) => source.events(),
         })
     }
-    /// The row messages of `query`. A `resume` naming the snapshot's incarnation and sequence
-    /// continues from it with `synced` alone; any other gets `resync` and a fresh snapshot.
+    /// The row messages of `query`. A `resume` with a position its logs reach back to gets what changed
+    /// since, then `synced`. One without, naming the snapshot's incarnation and sequence, gets `synced`
+    /// alone. Any other gets `resync` and a fresh snapshot.
     pub(crate) async fn messages(
         self,
         description: Description,
@@ -1316,7 +1347,7 @@ mod testing {
     pub(super) async fn next_past(messages: &mut BoxStream<'static, Message>, seen: u64) -> Message {
         for _ in 0..10_000 {
             match messages.next().await.expect("the watch continues") {
-                Message::Progress { sequence } if sequence <= seen => std::thread::sleep(Duration::from_millis(1)),
+                Message::Progress { sequence, .. } if sequence <= seen => std::thread::sleep(Duration::from_millis(1)),
                 message => return message,
             }
         }
@@ -1329,7 +1360,7 @@ mod testing {
         loop {
             let message = messages.next().await.expect("the first answer");
             answer.push(message.clone());
-            if let Message::Synced { sequence } = message {
+            if let Message::Synced { sequence, .. } = message {
                 return (answer, sequence);
             }
         }
@@ -1473,7 +1504,7 @@ mod properties {
         loop {
             let reading = Reading { rows: Rows::Computed(rows.clone()), sequence: 1, incarnation: "same".into() };
             let found = Found::of(&reading, &page_query, page_query.after().unwrap(), None).unwrap();
-            let said = Said { incarnation: "same", schema: json!({"fields": []}), summary: None, before: Vec::new() };
+            let said = Said { incarnation: "same", schema: json!({"fields": []}), summary: None, before: Vec::new(), position: None };
             let mut opening = Opening::new(page_query.clone(), carrier(), reading, found, said).unwrap();
             let messages = std::iter::from_fn(|| opening.next().unwrap()).map(|sent| serde_json::from_slice(&sent.bytes).unwrap());
             let mut cursor = None;
@@ -1644,7 +1675,7 @@ mod source_contract_tests {
         let (_, read) = testing::synced(&mut messages).await;
         write(ProjectedSample { served: 1, other: 2 });
         let told = testing::next_past(&mut messages, read).await;
-        let Message::Progress { sequence: moved } = told else { panic!("not progress: {told:?}") };
+        let Message::Progress { sequence: moved, .. } = told else { panic!("not progress: {told:?}") };
         write(ProjectedSample { served: 2, other: 2 });
         let told = testing::next_past(&mut messages, moved).await;
         assert!(

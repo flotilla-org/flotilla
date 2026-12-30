@@ -174,6 +174,7 @@ def targets():
                 "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
                 "FLEET_CANARY_FLOTILLAD": "$(location :flotillad-bin-flotillad)",
                 "FLEET_CANARY_FLOTILLA_TABLE": "$(location :flotilla-table-bin-flotilla-table)",
+                "FLEET_CANARY_FLOTILLA_MCP": "$(location :flotilla-mcp-bin-flotilla-mcp)",
                 "FLEET_CANARY_DUMMY_CATALOG": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
                 "FLEET_CANARY_FLOTILLA_VESSEL": "$(location :flotilla-cli-bin-flotilla-vessel)",
                 "FLEET_CANARY_DRYDOCKD": "$(location //drydock:drydock-bin-drydockd)",

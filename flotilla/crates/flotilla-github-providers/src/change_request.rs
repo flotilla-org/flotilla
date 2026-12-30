@@ -12,7 +12,7 @@ use flotilla_forge_github::github::GhApi;
 use flotilla_forge_github::github_observation::ObservationTelemetry;
 use flotilla_forge_github::github_observation::ParsedObservationResponse;
 use flotilla_forge_github::github_observation::QueryShape;
-use flotilla_forge_github::github_poll::PollCache;
+use flotilla_forge_github::github_poll::{OpenPoll, PollCache};
 use flotilla_forge_github::pull_revision::{PullHead, PullRevision, Reply};
 use flotilla_forge_github::reply::{GraphqlData, RateLimit};
 use flotilla_protocol::{ChangeRequest, ChangeRequestStatus};
@@ -26,6 +26,7 @@ use flotilla_provider_runtime::ObservationError;
 use flotilla_change_request::observation::{
     observe_github_pull_request, GithubCommit, GithubPage, GithubPageInfo, GithubPullRequest, GithubReviewThread, DEFAULT_REVIEW_BOT_LOGIN,
 };
+use flotilla_change_request::ChangedPart;
 use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::check_pages::CheckPages;
@@ -46,6 +47,24 @@ const THREAD_COMMENT_PREVIEW_SIZE: usize = 10;
 
 /// What an observation reads of one page of a commit's checks.
 const CHECK_PAGE: &str = "nodes { ... on CheckRun { databaseId name url conclusion status } ... on StatusContext { id context targetUrl state } } pageInfo { hasNextPage endCursor }";
+
+/// What an observation reads of a pull request's reviews.
+const REVIEWS: &str = "reviewRequests(first:100) { pageInfo { hasNextPage } nodes { requestedReviewer { __typename ... on User { login } } } } comments(last:100) { pageInfo { hasPreviousPage startCursor } nodes { databaseId createdAt author { login __typename } body } } reviews(last:100) { pageInfo { hasPreviousPage startCursor } nodes { fullDatabaseId submittedAt author { login __typename } state body } } reviewThreads(last:20) { pageInfo { hasPreviousPage startCursor } nodes { id isResolved comments(last:10) { pageInfo { hasPreviousPage startCursor } nodes { fullDatabaseId createdAt author { login __typename } body } } } } timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]) { nodes { ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } } } }";
+
+/// What an observation reads of a pull request to know `part` of it: always its state and head,
+/// which the rest is about.
+fn observed_selection(part: ChangedPart) -> String {
+    let checks = format!("statusCheckRollup {{ contexts(first:100) {{ {CHECK_PAGE} }} }}");
+    let head_at = "committedDate pushedDate";
+    let (values, reviews, commit) = match part {
+        ChangedPart::Checks => ("state isDraft headRefOid", "", checks),
+        ChangedPart::Reviews => ("state isDraft headRefOid reviewDecision author { login }", REVIEWS, head_at.to_owned()),
+        ChangedPart::Anything => {
+            ("title state isDraft headRefOid reviewDecision mergeable author { login }", REVIEWS, format!("{head_at} {checks}"))
+        }
+    };
+    format!("{values} {reviews} commits(last:1) {{ nodes {{ commit {{ oid {commit} }} }} }}")
+}
 
 enum HistoryPage {
     Comments,
@@ -301,12 +320,32 @@ impl GitHubChangeRequest {
         Ok((Reply::of(response, held), more))
     }
 
-    /// The observations of `numbers`, and which of them lack some of their checks. Those say that
-    /// their checks are unknown, and are not to be kept as what GitHub has.
+    /// The repository's poll state.
+    async fn open_poll(&self, poll: &PollCache) -> Result<OpenPoll, String> {
+        poll.open(&format!("{}/bound", self.repo_slug), |state| state.pulls.upgrade(PullRevision::upgraded)).await
+    }
+
+    /// `part` of pull request `number` as GitHub has it now; the other values are unknown.
+    async fn read_now(
+        &self,
+        number: u64,
+        crew_logins: &flotilla_change_request::CrewGithubLoginsByRequest,
+        part: ChangedPart,
+    ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
+        let (mut observed, incomplete) = self.observe_changed(&[number], crew_logins, part).await?;
+        if incomplete.contains(&number) {
+            return Err(format!("GitHub pull request {number}'s checks could not all be read").into());
+        }
+        observed.remove(&number).unwrap_or_else(|| Err(format!("GitHub pull request {number} not found").into()))
+    }
+
+    /// The observations of `part` of each of `numbers`, and which of them lack some of their
+    /// checks. Those say that their checks are unknown, and are not to be kept as what GitHub has.
     async fn observe_changed(
         &self,
         numbers: &[u64],
         crew_logins: &flotilla_change_request::CrewGithubLoginsByRequest,
+        part: ChangedPart,
     ) -> Result<(flotilla_change_request::BoundObservations, HashSet<u64>), ObservationError> {
         if numbers.is_empty() {
             return Ok(Default::default());
@@ -319,7 +358,8 @@ impl GitHubChangeRequest {
         // independent of convoy count. If a repository exceeds GitHub's query
         // limits, surface the forge error instead of silently omitting CRs.
         for number in numbers {
-            query.push_str(&format!(" pr{number}: pullRequest(number:{number}) {{ title state isDraft headRefOid reviewDecision mergeable author {{ login }} reviewRequests(first:100) {{ pageInfo {{ hasNextPage }} nodes {{ requestedReviewer {{ __typename ... on User {{ login }} }} }} }} comments(last:100) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ databaseId createdAt author {{ login __typename }} body }} }} reviews(last:100) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ fullDatabaseId submittedAt author {{ login __typename }} state body }} }} reviewThreads(last:20) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ id isResolved comments(last:10) {{ pageInfo {{ hasPreviousPage startCursor }} nodes {{ fullDatabaseId createdAt author {{ login __typename }} body }} }} }} }} timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]) {{ nodes {{ ... on HeadRefForcePushedEvent {{ createdAt afterCommit {{ oid }} }} }} }} commits(last:1) {{ nodes {{ commit {{ oid committedDate pushedDate statusCheckRollup {{ contexts(first:100) {{ {CHECK_PAGE} }} }} }} }} }} }}"));
+            let selection = observed_selection(part);
+            query.push_str(&format!(" pr{number}: pullRequest(number:{number}) {{ {selection} }}"));
         }
         query.push_str(" } }");
         let mut telemetry = ObservationTelemetry::new(&self.repo_slug, numbers.len());
@@ -554,13 +594,9 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         _merge_check: Option<&dyn flotilla_change_request::MergeCheck>,
     ) -> Result<flotilla_change_request::BoundObservations, ObservationError> {
         let Some(poll) = &self.poll else {
-            return Ok(self.observe_changed(numbers, crew_logins).await?.0);
+            return Ok(self.observe_changed(numbers, crew_logins, ChangedPart::Anything).await?.0);
         };
-        let mut state = poll
-            .open(&format!("{}/bound", self.repo_slug), |state| {
-                state.pulls.upgrade(PullRevision::upgraded);
-            })
-            .await?;
+        let mut state = self.open_poll(poll).await?;
         state.pulls.forget_unasked(numbers.iter().map(u64::to_string));
         let mut changed = Vec::new();
         let mut revisions = HashMap::new();
@@ -609,7 +645,7 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
             revisions.insert(*number, revision);
             changed.push(*number);
         }
-        let (observed, incomplete) = self.observe_changed(&changed, crew_logins).await?;
+        let (observed, incomplete) = self.observe_changed(&changed, crew_logins, ChangedPart::Anything).await?;
         for (number, result) in observed {
             // Incomplete checks are not recorded, so that the next pass reads them again.
             if let Some(detail) = result.as_ref().ok().filter(|_| !incomplete.contains(&number)) {
@@ -620,6 +656,40 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         }
         state.save()?;
         Ok(statuses)
+    }
+
+    async fn observe_change(
+        &self,
+        number: u64,
+        changed: ChangedPart,
+        held: Option<&flotilla_resources::ChangeRequestStatus>,
+        crew_logins: &flotilla_change_request::CrewGithubLoginsByRequest,
+        _merge_check: Option<&dyn flotilla_change_request::MergeCheck>,
+    ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
+        // The poll may not tell this change by its revision, as it does not a resolved thread, so
+        // what it holds is dropped rather than read again as current.
+        if let Some(poll) = &self.poll {
+            let mut state = self.open_poll(poll).await?;
+            state.pulls.forget(&number.to_string());
+            state.save()?;
+        }
+        if let Some(held) = held.filter(|held| changed != ChangedPart::Anything && held.head_sha.value.is_some()) {
+            let read = self.read_now(number, crew_logins, changed).await?;
+            // Checks and reviews are about one head: at another, nothing held still stands.
+            if read.head_sha.value == held.head_sha.value && read.state.value == held.state.value {
+                let mut status = held.clone();
+                (status.head_sha, status.state) = (read.head_sha, read.state);
+                if changed == ChangedPart::Checks {
+                    (status.checks, status.failing_checks) = (read.checks, read.failing_checks);
+                } else {
+                    status.review = read.review;
+                    status.review_decision = read.review_decision;
+                    status.review_requested_from_owner = read.review_requested_from_owner;
+                }
+                return Ok(status);
+            }
+        }
+        self.read_now(number, crew_logins, ChangedPart::Anything).await
     }
 
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {

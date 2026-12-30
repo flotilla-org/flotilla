@@ -32,7 +32,17 @@
 //! clients follow every home's queries and, every 15 s, read its `FLOTILLA_LOAD_TABLES`
 //! (comma separated), and the process's memory is printed: in use, freed but held, resident.
 //! `FLOTILLA_LOAD_ALLOCATIONS=1` runs under the subscriber `flotillad` installs, its log thrown
-//! away, and prints what each operation allocated, as `flotilla allocations` does.
+//! away, and prints what each operation allocated and the most it held at once, as `flotilla
+//! allocations` does.
+//!
+//! `FLOTILLA_LOAD_EDGES` runs parts of flotillad that `[dummy_fleet]` replaces for real: any of
+//! `session_logs`, `github`, `vessels` and `terminals`, separated by commas (see [`edges`]). It
+//! holds for every run here, though only `load_edges` has its convoys on GitHub's change requests:
+//! they stay open, and a convoy on one never completes as `load_baseline`'s must. `load_edges` measures what each adds, in about a minute:
+//!
+//! ```sh
+//! buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- load_edges --ignored --nocapture
+//! ```
 //!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the
@@ -54,6 +64,10 @@
 //! It measures real throughput, latency and memory on a multi-thread runtime, so every
 //! wait, deadline and timestamp in it reads the real clock by design.
 
+mod edge_costs;
+mod edges;
+
+use edges::Installed;
 use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -137,6 +151,9 @@ struct Home {
     _front_door: tokio::sync::watch::Sender<bool>,
     replication: Arc<ReplicationLoadMetrics>,
     view: Arc<HomeView>,
+    _clients: Vec<AbortOnDropHandle<()>>,
+    /// Last: what is outside the home ends once the home has let go of it.
+    edges: Installed,
 }
 
 struct InProcessFleet {
@@ -231,9 +248,11 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
     let config = Arc::new(ConfigStore::with_base(config_dir.clone()));
     let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
     let mut discovery = fake_discovery_with_host_directories(&config_dir);
+    let edges = Installed::begin(&config_dir, &mut discovery);
     let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
         .expect("dummy fleet state")
         .expect("dummy fleet configured");
+    edges.install(&mut discovery).await;
     // The engine's decided store, which the daemon opens where flotillad opens it.
     let database = config.state_dir().as_path().join(flotilla_core::in_process::decided::ENGINE_STORE);
     let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), discovery, HostName::new(format!("load-{index}"))).await;
@@ -248,23 +267,36 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
         namespace: NAMESPACE.into(),
         environment_sockets: Some(environments.socket_service()),
         hook_endpoint: Some(hooks),
-        ..options
+        ..edges.options(options)
     };
     let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("runtime");
     environments.install_blob_store(Arc::clone(&runtime.blob_store)).expect("blob store");
     let reads = daemon.resource_reads();
     let operator = Operator(Arc::clone(&daemon) as Arc<dyn DaemonHandle>);
     let view = Arc::new(HomeView::default());
+    let mut clients = Vec::new();
     // What the harness reads to seed and observe the fleet counts for it, apart from the fleet's own work.
     attributed(caller("load harness"), async {
         seed(&reads, &operator, fleet.config(), &crews_of(index)).await;
         watch_convoys(daemon.lifecycle_reads(), Arc::clone(&view), admissions);
         watch_messages(&reads, Arc::clone(&view)).await;
+        clients = edges.watch(&daemon, &operator).await;
     })
     .await;
     let primitives = daemon.message_primitives();
     watch_engine_messages(Arc::clone(primitives.service()), Arc::clone(&view));
-    Home { daemon, fleet, runtime, database, operator, _front_door: front_door, replication: Arc::default(), view }
+    Home {
+        daemon,
+        fleet,
+        runtime,
+        database,
+        operator,
+        _front_door: front_door,
+        replication: Arc::default(),
+        view,
+        _clients: clients,
+        edges,
+    }
 }
 
 /// The driver's commands, sent as an operator's `flotilla` sends them: a query answers at once,
@@ -897,27 +929,38 @@ async fn load_driver_smoke() {
     assert!(home.turn_delivery.count > 0, "turns are delivered and receipted");
 }
 
-// Measures one configured run; see the module documentation.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "load measurement: run explicitly with FLOTILLA_LOAD_* settings"]
-async fn load_baseline() {
+/// Runs under the subscriber `flotillad` installs, its log thrown away, which counts what each
+/// operation allocates.
+fn count_operations() {
+    let traces = flotilla_tracing::SdkTracerProvider::builder().build();
+    tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber(
+        "debug,h2=info,hyper=info,reqwest=info,rustls=info".into(),
+        &traces,
+        std::io::sink,
+    ))
+    .expect("the daemon's subscriber");
+}
+
+/// With `FLOTILLA_LOAD_TRACE`, writes the log `RUST_LOG` names to stderr, by default what slows a run.
+fn trace_if_asked() {
     if std::env::var_os("FLOTILLA_LOAD_TRACE").is_some() {
         tracing_subscriber::fmt()
-            .with_env_filter("flotilla_daemon::runtime::message=warn,flotilla_daemon::runtime::terminal=warn,flotilla_daemon::supervisor=warn,flotilla_engine_store=info,dummy_fleet_load=info")
+            .with_env_filter(env_or("RUST_LOG", "flotilla_daemon::runtime::message=warn,flotilla_daemon::runtime::terminal=warn,flotilla_daemon::supervisor=warn,flotilla_engine_store=info,dummy_fleet_load=info".to_owned()))
             .with_ansi(false)
             .with_writer(std::io::stderr)
             .try_init()
             .expect("load tracing");
     }
+}
+
+// Measures one configured run; see the module documentation.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "load measurement: run explicitly with FLOTILLA_LOAD_* settings"]
+async fn load_baseline() {
+    trace_if_asked();
     let allocations = std::env::var_os("FLOTILLA_LOAD_ALLOCATIONS").is_some();
     if allocations {
-        let traces = flotilla_tracing::SdkTracerProvider::builder().build();
-        tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber(
-            "debug,h2=info,hyper=info,reqwest=info,rustls=info".into(),
-            &traces,
-            std::io::sink,
-        ))
-        .expect("the daemon's subscriber");
+        count_operations();
     }
     let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
     // Production heartbeat, controller resync and probe cadences.
@@ -1112,6 +1155,42 @@ fn said_to_be_held() {
     );
 }
 
+#[cfg(unix)]
+fn now_nanos() -> i64 {
+    Utc::now().timestamp_nanos_opt().expect("now")
+}
+
+/// Starts recording which code allocates, as `flotilla allocations` does: a stack about every
+/// `FLOTILLA_LOAD_EVERY` bytes.
+#[cfg(unix)]
+fn record_held() {
+    assert!(flotilla_tracing::pprof::start(env_or("FLOTILLA_LOAD_EVERY", 4096), now_nanos()), "the only recording");
+}
+
+/// Ends the recording, and writes `report`: a line for each stack whose blocks are still held, with
+/// its bytes, its blocks and its calls, innermost first.
+#[cfg(unix)]
+fn write_held(report: String) {
+    let mut profile = flotilla_tracing::pprof::stop(now_nanos()).expect("the recording");
+    flotilla_cli::frontend::allocations::name_calls(&mut profile, None).expect("this program's symbols");
+    let functions: HashMap<u64, &str> = profile.function.iter().map(|function| (function.id, profile.string(function.name))).collect();
+    let locations: HashMap<u64, String> = profile
+        .location
+        .iter()
+        .map(|location| {
+            let calls = location.line.iter().map(|line| format!("{}:{}", functions[&line.function_id], line.line));
+            (location.id, calls.collect::<Vec<_>>().join("|"))
+        })
+        .collect();
+    let mut lines = String::new();
+    for sample in profile.sample.iter().filter(|sample| sample.value[3] > 0) {
+        let calls = sample.location_id.iter().map(|id| locations[id].as_str()).collect::<Vec<_>>().join("|");
+        lines.push_str(&format!("{}\t{}\t{calls}\n", sample.value[3], sample.value[2]));
+    }
+    std::fs::write(&report, lines).expect("the report");
+    println!("held {} MB in {report}", profile.totals().1 / 1_000_000);
+}
+
 /// What a daemon holds once it has started over a filled store and settled: what its parts say
 /// (`flotilla memory`), and each stack whose blocks are still held, with its bytes and blocks. Fill
 /// `FLOTILLA_LOAD_DIR` with `load_baseline` first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
@@ -1120,9 +1199,8 @@ fn said_to_be_held() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement: run over a store load_baseline has filled"]
 async fn held_at_rest() {
-    let nanos = || Utc::now().timestamp_nanos_opt().expect("now");
     let before = memory(Duration::ZERO);
-    assert!(flotilla_tracing::pprof::start(env_or("FLOTILLA_LOAD_EVERY", 4096), nanos()), "the only recording");
+    record_held();
     let traces = flotilla_tracing::SdkTracerProvider::builder().build();
     tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber("info".into(), &traces, std::io::sink)).expect("subscriber");
     let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
@@ -1140,25 +1218,7 @@ async fn held_at_rest() {
     let live = rigging_alloc::process().sum();
     println!("before the fleet: {before}\ncounted: {live:?}");
     said_to_be_held();
-    let mut profile = flotilla_tracing::pprof::stop(nanos()).expect("the recording");
-    flotilla_cli::frontend::allocations::name_calls(&mut profile, None).expect("this program's symbols");
-    let functions: HashMap<u64, &str> = profile.function.iter().map(|function| (function.id, profile.string(function.name))).collect();
-    let locations: HashMap<u64, String> = profile
-        .location
-        .iter()
-        .map(|location| {
-            let calls = location.line.iter().map(|line| format!("{}:{}", functions[&line.function_id], line.line));
-            (location.id, calls.collect::<Vec<_>>().join("|"))
-        })
-        .collect();
-    let mut lines = String::new();
-    for sample in profile.sample.iter().filter(|sample| sample.value[3] > 0) {
-        let calls = sample.location_id.iter().map(|id| locations[id].as_str()).collect::<Vec<_>>().join("|");
-        lines.push_str(&format!("{}\t{}\t{calls}\n", sample.value[3], sample.value[2]));
-    }
-    let report: String = env_or("FLOTILLA_LOAD_REPORT", "held.tsv".to_owned());
-    std::fs::write(&report, lines).expect("the report");
-    println!("held {} MB in {report}", profile.totals().1 / 1_000_000);
+    write_held(env_or("FLOTILLA_LOAD_REPORT", "held.tsv".to_owned()));
     drop(fleet);
 }
 

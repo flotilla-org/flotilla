@@ -692,7 +692,7 @@ uishell_dispatch_command_palette_command(String8 name)
     }
     else
     {
-      UIShell_RegsScope(.do_lister = info.query_expr.size != 0)
+      UIShell_RegsScope(.do_lister = info.query_expr.size != 0, .do_big_rows = !!(info.query_flags & UIShell_QueryFlag_BigRows))
       {
         uishell_push_cmd_current(str8_lit("push_query"));
       }

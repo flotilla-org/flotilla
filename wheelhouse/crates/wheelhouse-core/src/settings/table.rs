@@ -32,7 +32,7 @@ Scope { name: "user", inherits: None, settings: &[
     switch("mac_native_menu_bar", false).on_device().label("Native Menu Bar").about("Uses the macOS menu bar instead of the in-window menu."),
     switch("compact_menu_bar", false).label("Compact Menu Bar").about("Collapses the in-window menu bar into a single drop-down button, freeing the title-bar row."),
     switch("show_project_selector", false).label("Show Project Selector").about("Shows the project selector (project name) in the title bar."),
-    switch("show_status_bar", false).label("Show Status Bar").about("Shows the bottom status bar (build/version, task and error status)."),
+    switch("show_status_bar", false).label("Show Status Bar").about("Shows the bottom status bar (build and version, and the shortcut being changed)."),
     switch("direct_cleat_attach", true).on_device().label("Direct Cleat Attach").about("Opens a vessel's terminal straight onto its Cleat session when its provider offers one. Off, it opens through its attach command when there is one. Changing it reopens open terminals the other way."),
     text("agent_opens_as", Some("automatic")).label("Agent Opens As").about("Which of an agent's Facets opening it shows: conversation, terminal, or automatic: its conversation, else its terminal. One the agent doesn't have opens as automatic would. Changing it reopens open agents."),
     text("overview_view_mode", Some("rows")).label("Overview View Mode").about("How the overview lays out workspaces: rows, each group a strip that slides sideways, or grid, each group a block of tiles."),

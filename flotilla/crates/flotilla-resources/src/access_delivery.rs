@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{KindRegistry, RegistryError, Stored, Text, Timestamp};
+use flotilla_schema::{Described, KindRegistry, RegistryError, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass};
@@ -103,6 +103,17 @@ pub struct AccessDeliverySpec {
     pub needs: BTreeMap<Text, DeliveredNeed>,
     #[store(flatten)]
     pub retry: Option<DeliveryRetry>,
+}
+
+impl AccessDeliverySpec {
+    /// What its table is to a person choosing one.
+    pub const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Access delivered",
+            holds: "The credentials and files each crew member's environment was given, and how each arrived.",
+        },
+        Described::Link { table: "environment", fields: &[("place", "resource.name")] },
+    ];
 }
 
 define_resource!(

@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use async_trait::async_trait;
@@ -19,7 +22,10 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_terminal::TerminalEnvVars;
 
-use crate::prompts;
+use crate::{
+    mcp::{claude_mcp_servers, codex_mcp_override, CLAUDE_MANAGED_MCP_PATHS},
+    prompts,
+};
 
 mod fleet_canary;
 
@@ -727,6 +733,22 @@ pub fn minimum_harness_version(adapter: &str) -> Option<&'static str> {
     }
 }
 
+/// What follows a brief given to its crew as a prompt, the brief being at `path` too.
+fn also_at(path: &str) -> String {
+    format!("\n\nThis is also at `{path}`; re-read that file after a context compaction.")
+}
+
+/// What a crew is given in place of a brief too long to be a prompt.
+fn read_at(path: &str) -> String {
+    format!("Read your crew brief at {path} and follow it. Re-read that file after a context compaction.")
+}
+
+/// Whether the prompt `text` is the brief at `path`, as [`AgentAdapter::deliver_brief`] gives it.
+pub fn is_delivered_brief(text: &str, path: &str) -> bool {
+    let text = text.trim();
+    text.ends_with(also_at(path).trim_start()) || text.starts_with(&read_at(path))
+}
+
 #[async_trait]
 pub trait AgentAdapter: Send + Sync {
     fn id(&self) -> &'static str;
@@ -790,7 +812,7 @@ pub trait AgentAdapter: Send + Sync {
         // Linux limits an individual exec argument to 128 KiB, including its NUL.
         // Both Claude and Codex receive the prompt as one argument. Leave room
         // for UTF-8, quoting and harness additions within a conservative 64 KiB.
-        let prompt = format!("{}\n\nThis is also at `{}`; re-read that file after a context compaction.", brief.content, brief.path);
+        let prompt = format!("{}{}", brief.content, also_at(&brief.path));
         if flotilla_protocol::arg::shell_quote(&prompt).len() <= 64 * 1024 {
             prompt
         } else {
@@ -799,12 +821,12 @@ pub trait AgentAdapter: Send + Sync {
                 .rsplit_once(CAPABILITIES_HEADING)
                 .map(|(_, card)| format!("{CAPABILITIES_HEADING}{card}"))
                 .unwrap_or_default();
-            let fallback =
-                format!("Read your crew brief at {} and follow it. Re-read that file after a context compaction.{}", brief.path, card);
+            let read = read_at(&brief.path);
+            let fallback = format!("{read}{card}");
             if flotilla_protocol::arg::shell_quote(&fallback).len() <= 64 * 1024 {
                 fallback
             } else {
-                format!("Read your crew brief at {} and follow it. Re-read that file after a context compaction. Run `flotilla crew capabilities` for your live capabilities card.", brief.path)
+                format!("{read} Run `flotilla crew capabilities` for your live capabilities card.")
             }
         }
     }
@@ -840,6 +862,7 @@ pub trait AgentAdapter: Send + Sync {
 const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
 /// Claude Code's documented switch for its session quality survey (#4795).
 const CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV: &str = "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY";
+const CLAUDE_NATIVE_CURSOR_ENV: &str = "CLAUDE_CODE_NATIVE_CURSOR";
 
 /// The longest project directory name Claude Code takes from `CLAUDE_CODE_PROJECT_DIR_NAME`; it
 /// ignores a value longer than this, or with any character outside `[A-Za-z0-9_-]`.
@@ -905,7 +928,10 @@ enum AdapterFlavor {
     /// present. Managed sessions seed the first two into Claude's mutable state
     /// and carry the documented bypass-consent setting alongside Flotilla's
     /// hooks in the invocation-only `--settings` overlay.
-    ClaudeCode { state_config: Option<ClaudeStateConfig>, state_lock: Arc<Mutex<()>> },
+    ///
+    /// `managed_mcp` is whether the last preparation found an administrator's fixed set of MCP
+    /// servers, which Claude Code will not start with another beside.
+    ClaudeCode { state_config: Option<ClaudeStateConfig>, state_lock: Arc<Mutex<()>>, managed_mcp: Arc<AtomicBool> },
     /// Codex gates on a persisted per-project trust level, so the workspace has
     /// to be marked trusted in its config before launch.
     Codex { trust_config: Option<CodexTrustConfig>, trust_lock: Arc<Mutex<()>> },
@@ -990,12 +1016,22 @@ struct ClaudeStateConfig {
 }
 
 impl CliAgentAdapter {
-    /// The arguments this host adds to its harness's own: Claude Code's settings overlay, and
-    /// Codex's hooks. Both are this host's subscriptions, not the harness's launch.
+    /// The arguments this host adds to its harness's own: `flotilla mcp`, and Claude Code's
+    /// settings overlay or Codex's hooks.
     fn host_args(&self) -> Vec<String> {
         match &self.flavor {
-            AdapterFlavor::ClaudeCode { .. } => vec!["--settings".into(), CLAUDE_MANAGED_SETTINGS_PATH.into()],
-            AdapterFlavor::Codex { .. } => crate::codex_hook_overrides().into_iter().flat_map(|value| ["-c".to_owned(), value]).collect(),
+            // `--mcp-config` takes every word up to the next option, so it never comes last.
+            AdapterFlavor::ClaudeCode { managed_mcp, .. } => {
+                let mut args = Vec::new();
+                if !managed_mcp.load(Ordering::Relaxed) {
+                    args.extend(["--mcp-config".to_owned(), serde_json::json!({ "mcpServers": claude_mcp_servers() }).to_string()]);
+                }
+                args.extend(["--settings".to_owned(), CLAUDE_MANAGED_SETTINGS_PATH.to_owned()]);
+                args
+            }
+            AdapterFlavor::Codex { .. } => {
+                crate::codex_hook_overrides().into_iter().chain([codex_mcp_override()]).flat_map(|value| ["-c".to_owned(), value]).collect()
+            }
             AdapterFlavor::OpenCode => Vec::new(),
         }
     }
@@ -1060,11 +1096,15 @@ impl AgentAdapter for CliAgentAdapter {
     ) -> Result<Vec<String>, String> {
         self.prepare_impl(cwd, brief, environment, Some(vcs), Prepared::Feeder).await?;
         let (harness, mut args) = match &self.flavor {
-            AdapterFlavor::ClaudeCode { .. } => {
+            AdapterFlavor::ClaudeCode { managed_mcp, .. } => {
                 let settings = cwd.as_path().join(CLAUDE_FEEDER_SETTINGS_PATH).display().to_string();
-                ("--claude", vec!["--settings-file".to_owned(), settings])
+                let mut args = vec!["--settings-file".to_owned(), settings];
+                if !managed_mcp.load(Ordering::Relaxed) {
+                    args.extend(["--mcp-servers".to_owned(), claude_mcp_servers().to_string()]);
+                }
+                ("--claude", args)
             }
-            AdapterFlavor::Codex { .. } => ("--codex", Vec::new()),
+            AdapterFlavor::Codex { .. } => ("--codex", vec!["--config".to_owned(), codex_mcp_override()]),
             AdapterFlavor::OpenCode => {
                 let (home, key_file) = bound_opencode_home(environment)?;
                 ("--program", ["--home", home, "--key-file", key_file].map(str::to_owned).to_vec())
@@ -1188,6 +1228,11 @@ impl AgentAdapter for CliAgentAdapter {
             // answers it. Documented off switch: https://code.claude.com/docs/en/env-vars
             env.retain(|(name, _)| name != CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV);
             env.push((CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV.to_string(), "1".to_string()));
+            // #5914: Cleat finds the composer by the terminal's cursor. Claude Code hides it and
+            // draws a block instead unless this is set or its remote settings, which a launch may
+            // not reach, say otherwise. Documented: https://code.claude.com/docs/en/env-vars
+            env.retain(|(name, _)| name != CLAUDE_NATIVE_CURSOR_ENV);
+            env.push((CLAUDE_NATIVE_CURSOR_ENV.to_string(), "1".to_string()));
             // The default transcript directory encodes the cwd, which differs between
             // vessels; the crew id is the same wherever the crew's transcript is restored. A
             // new thread is written under its launch's crew id, or where the crew's memory is; a
@@ -1233,9 +1278,14 @@ impl CliAgentAdapter {
             ensure_flotilla_git_exclude(&*self.runner, vcs, cwd.as_path(), &runtime_paths).await?;
         }
         match &self.flavor {
-            AdapterFlavor::ClaudeCode { state_config, state_lock } => {
+            AdapterFlavor::ClaudeCode { state_config, state_lock, managed_mcp } => {
                 let contained = session_is_contained(environment);
                 let config_dir = PathBuf::from(bound_claude_home(environment)?.0);
+                let mut managed = false;
+                for path in CLAUDE_MANAGED_MCP_PATHS {
+                    managed |= self.runner.path_exists(Path::new(path)).await?;
+                }
+                managed_mcp.store(managed, Ordering::Relaxed);
                 let config_dir_string = config_dir.display().to_string();
                 self.runner.run("mkdir", &["-p", &config_dir_string], Path::new("/"), &ChannelLabel::Default).await?;
                 let invocation_state = Some(ClaudeStateConfig { path: config_dir.join(".claude.json"), lock: Arc::clone(state_lock) });
@@ -1704,6 +1754,7 @@ impl AgentAdapterRegistry {
                 flavor: AdapterFlavor::ClaudeCode {
                     state_config: state_path.map(|path| ClaudeStateConfig { path, lock: Arc::clone(&state_lock) }),
                     state_lock,
+                    managed_mcp: Arc::default(),
                 },
             }));
         }
@@ -1763,6 +1814,7 @@ mod tests {
     use crate::adapter::build_convoy_crew_brief_with_options;
     use crate::adapter::build_crew_brief;
     use crate::adapter::build_crew_brief_with_options;
+    use crate::adapter::is_delivered_brief;
     use crate::adapter::AgentAdapterRegistry;
     use crate::adapter::AgentLaunchRequest;
     use crate::adapter::AgentRequirement;
@@ -2676,6 +2728,8 @@ mod tests {
             assert!(flotilla_protocol::arg::shell_quote(&prompt).len() <= 64 * 1024);
             assert!(prompt.contains(&brief.path));
             assert!(prompt.contains("context compaction"));
+            assert!(is_delivered_brief(&prompt, &brief.path) && is_delivered_brief(prompt.trim(), &brief.path));
+            assert!(!is_delivered_brief(&prompt, ".flotilla/briefs/reviewer.md"));
             let inline = format!("{}\n\nThis is also at `{}`; re-read that file after a context compaction.", brief.content, brief.path);
             if flotilla_protocol::arg::shell_quote(&inline).len() <= 64 * 1024 {
                 assert_eq!(prompt, inline);
@@ -2705,6 +2759,9 @@ mod tests {
         assert!(!prompt.contains("Quoted assignment card."));
         assert!(flotilla_protocol::arg::shell_quote(&prompt).len() < 64 * 1024);
     }
+
+    const MCP_SERVERS: &str = r#"{"flotilla_crew":{"args":["mcp"],"command":"flotilla","type":"stdio"}}"#;
+    const MCP_CONFIG: &str = r#"{"mcpServers":{"flotilla_crew":{"args":["mcp"],"command":"flotilla","type":"stdio"}}}"#;
 
     #[tokio::test]
     async fn adapters_prepare_the_canonical_brief_and_launch_with_inline_content() {
@@ -2767,7 +2824,7 @@ mod tests {
             plan.command,
             crate::account_access::claude_with_token(
                 "/homes/reviewer/claude/.flotilla-oauth-token",
-                &format!("/tools/claude '--dangerously-skip-permissions' '--model' 'opus' '--session-id' '{thread}' '--settings' '.flotilla/claude-settings.json' 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'")
+                &format!("/tools/claude '--dangerously-skip-permissions' '--model' 'opus' '--session-id' '{thread}' '--mcp-config' '{MCP_CONFIG}' '--settings' '.flotilla/claude-settings.json' 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'")
             )
         );
         assert!(plan.command.contains("Implement the issue"));
@@ -2818,6 +2875,23 @@ mod tests {
                 project: None,
             })
             .expect("relaunch plan")
+    }
+
+    // #5022: a relaunch names the server as the first launch does. Codex's server is told every
+    // variable that says which crew calls and which daemon it calls.
+    #[test]
+    fn a_relaunched_crew_is_given_flotillas_mcp_server_again() {
+        let claude = relaunched("claude-code", bound_claude("/homes/coder/claude")).command;
+        assert!(claude.contains(&format!("'--mcp-config' '{MCP_CONFIG}' '--settings'")), "{claude}");
+        let codex = relaunched("codex", Vec::new()).command;
+        let (_, server) =
+            codex.split_once("'-c' 'mcp_servers.flotilla_crew={command=\"flotilla\",args=[\"mcp\"],env_vars=").expect("the server");
+        let variables: Vec<String> =
+            serde_json::from_str(server.split_once(",default_tools_approval_mode=\"prompt\"}'").expect("its end").0)
+                .expect("its variables");
+        for needed in flotilla_protocol::CREW_CLAIM_VARIABLES.iter().chain(&["FLOTILLA_DAEMON_SOCKET", "FLOTILLA_ROOT"]) {
+            assert!(variables.iter().any(|variable| variable == needed), "{needed}: {variables:?}");
+        }
     }
 
     #[test]
@@ -2961,6 +3035,7 @@ mod tests {
         let invocation_environment = vec![
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()),
             ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "0".to_string()),
+            ("CLAUDE_CODE_NATIVE_CURSOR".to_string(), "0".to_string()),
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-claude".to_string()),
             ("FLOTILLA_CREW_ID".to_string(), "crew-7".to_string()),
         ]
@@ -3008,6 +3083,12 @@ mod tests {
         assert_eq!(
             plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY").collect::<Vec<_>>(),
             vec![&("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "1".to_string())]
+        );
+        // #5914: the crew's terminal shows its cursor, over a conflicting supplied value, whatever
+        // Claude Code's remote settings say.
+        assert_eq!(
+            plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_NATIVE_CURSOR").collect::<Vec<_>>(),
+            vec![&("CLAUDE_CODE_NATIVE_CURSOR".to_string(), "1".to_string())]
         );
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
         assert_eq!(settings["cleanupPeriodDays"], 3650);
@@ -3065,7 +3146,7 @@ mod tests {
         claude.prepare_with_vcs(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the terminal");
         let args = claude.prepare_feeder(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the feeder");
         let settings = workspace.join(".flotilla/claude-feeder-settings.json").display().to_string();
-        assert_eq!(args, ["--settings-file", settings.as_str(), "--claude", "/tools/claude"]);
+        assert_eq!(args, ["--settings-file", settings.as_str(), "--mcp-servers", MCP_SERVERS, "--claude", "/tools/claude"]);
         let (terminal, feeder) = (read("claude-settings.json"), read("claude-feeder-settings.json"));
         let mut shared = terminal.clone();
         for terminals_own in ["hooks", "statusLine", "skipDangerousModePermissionPrompt", "promptSuggestionEnabled"] {
@@ -3077,7 +3158,7 @@ mod tests {
 
         let codex = registry.get("codex").expect("codex adapter");
         let args = codex.prepare_feeder(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the codex feeder");
-        assert_eq!(args, ["--codex", "/tools/codex"]);
+        assert_eq!(args, ["--config", &crate::mcp::codex_mcp_override(), "--codex", "/tools/codex"]);
         let trusted = std::fs::read_to_string(home.join("codex/config.toml")).expect("codex config");
         assert!(trusted.contains("trust_level = \"trusted\""), "{trusted}");
 
@@ -3164,7 +3245,9 @@ mod tests {
     #[tokio::test]
     async fn claude_uses_only_the_bound_requester_home() {
         let workspace = ExecutionEnvironmentPath::new("/workspace");
-        let runner = Arc::new(MockRunner::new(vec![Ok(String::new()), Ok("/workspace\n".to_string()), Err("not a checkout".to_string())]));
+        let absent = || Err(String::new());
+        let runner =
+            Arc::new(MockRunner::new(vec![absent(), absent(), Ok(String::new()), Ok("/workspace\n".into()), Err("not a checkout".into())]));
         let env = EnvironmentBag::new().with(EnvironmentAssertion::binary("claude", "/tools/claude"));
         let registry = AgentAdapterRegistry::discover(&env, runner.clone());
         let claude = registry.get("claude-code").expect("Claude adapter");
@@ -3208,6 +3291,50 @@ mod tests {
         assert_eq!((value("CLAUDE_CODE_OAUTH_TOKEN"), value("ANTHROPIC_API_KEY")), (None, None));
         assert!(plan.command.contains(&format!("\nCLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '{home}/.flotilla-oauth-token')\" /tools/claude ")));
         assert!(runner.calls().iter().any(|(command, args)| command == "mkdir" && args == &["-p", home]));
+    }
+
+    // #5022: an administrator's `managed-mcp.json` makes Claude Code exit when it is given another
+    // server, so the crew starts without flotilla's, in a terminal and through a feeder.
+    #[tokio::test]
+    async fn a_host_with_managed_mcp_servers_starts_claude_without_flotillas() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        assert!(ProcessCommand::new("git").args(["init", "-q"]).arg(temp.path()).status().expect("git init").success());
+        let cwd = ExecutionEnvironmentPath::new(temp.path());
+        let bag = EnvironmentBag::new()
+            .with(EnvironmentAssertion::binary("claude", "/tools/claude"))
+            .with(EnvironmentAssertion::binary("git", "/usr/bin/git"));
+        let vcs =
+            GitVcsFactory.probe(&bag, &TestConfig::new(temp.path()), &cwd, Arc::new(ProcessCommandRunner)).await.expect("discovered VCS");
+        let done = || Ok(String::new());
+        // One of the two managed files is there, then the home is made and the workspace named. The
+        // feeder's git exclusion comes before them.
+        let prepared = || [done(), Err(String::new()), done(), Ok(format!("{}\n", temp.path().display()))];
+        std::fs::write(temp.path().join(".git/info/exclude"), ".flotilla/\n").expect("exclusion");
+        let runner = MockRunner::new(prepared().into_iter().chain([done()]).chain(prepared()).collect());
+        let registry = AgentAdapterRegistry::discover(&bag, Arc::new(runner));
+        let claude = registry.get("claude-code").expect("adapter");
+        let brief = flotilla_resources::TerminalBrief {
+            artifact_digest: None,
+            path: ".flotilla/brief.md".into(),
+            content: "brief".into(),
+            copies: Vec::new(),
+        };
+        let environment = bound_claude("/homes/coder/claude");
+        claude.prepare_with_environment(&cwd, &brief, &environment).await.expect("prepare the terminal");
+        let plan = claude
+            .launch(&AgentLaunchRequest {
+                fulfilment_grants: None,
+                resume: None,
+                project: None,
+                role: "coder".into(),
+                model: None,
+                brief: brief.clone(),
+                environment: environment.clone(),
+            })
+            .expect("launch");
+        assert!(!plan.command.contains("--mcp-config") && plan.command.contains("'--settings'"), "{}", plan.command);
+        let feeder = claude.prepare_feeder(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the feeder");
+        assert!(!feeder.iter().any(|arg| arg == "--mcp-servers"), "{feeder:?}");
     }
 
     #[tokio::test]

@@ -202,15 +202,14 @@ fn live_changes_apply_in_place_under_the_sort() {
     assert_eq!(host.ids(), ["42", "9", "8", "7", "6", "4", "3", "2", "1", "0"]);
 }
 
-/// A field the server gave no title is bookkeeping, as Kubernetes-style
-/// metadata is: it starts hidden.
+/// A field the server gave no title is headed by its name, and shown.
 #[test]
-fn an_untitled_field_starts_hidden() {
+fn an_untitled_field_is_headed_by_its_name() {
     let field = |json: serde_json::Value| Field::from_properties(json.as_object().unwrap().clone()).unwrap();
     let schema = Schema {
         fields: vec![
             field(serde_json::json!({"name": "id", "type": "integer", "title": "ID", "roles": ["key"]})),
-            field(serde_json::json!({"name": "version", "type": "string"})),
+            field(serde_json::json!({"name": "buildVersion", "type": "string"})),
             field(serde_json::json!({"name": "name", "type": "string", "title": "Name"})),
         ],
         primary_key: vec!["id".into()],
@@ -221,14 +220,14 @@ fn an_untitled_field_starts_hidden() {
     };
     let rows = (0..3).map(|i| {
         let mut row = row(i, &format!("n{i}"));
-        row.insert("version".into(), Wire::Text(format!("v{i}")));
+        row.insert("buildVersion".into(), Wire::Text(format!("v{i}")));
         row
     });
     let table = FakeTable::new("versions", schema).with_rows(rows.collect()).in_namespace("flotilla");
     let fake = FakeTables::new().table(table).start().expect("the fake starts");
     let mut host = Host::open(&link(&fake, "versions"));
     host.until("the rows", |h| h.ids().len() == 3);
-    assert_eq!(host.headers(), ["ID", "Name"]);
+    assert_eq!(host.headers(), ["ID", "Build version", "Name"]);
 }
 
 #[test]

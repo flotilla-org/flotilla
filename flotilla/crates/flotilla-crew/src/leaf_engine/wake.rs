@@ -285,6 +285,9 @@ impl ReconcilerWake {
                         Some(convoy) => self.read_again(&namespace, convoy, &mut convoys, &mut schedule).await,
                         None => false,
                     };
+                    if changed {
+                        schedule.charter_changed(change.convoy());
+                    }
                     match change {
                         // An ended convoy that reads as it did has no rows, and was judged when it ended.
                         CrewChange::Convoy(convoy) if !changed && convoys.get(&convoy).is_some_and(|convoy| convoy.is_over()) => {}
@@ -293,16 +296,22 @@ impl ReconcilerWake {
                         }
                         CrewChange::Vessel { vessel, convoy } => {
                             let mut selected = views.row_dependencies.lock().await.by_record.get(&vessel).cloned().unwrap_or_default();
-                            selected.extend(convoy);
+                            if let Some(convoy) = convoy {
+                                schedule.charter_changed(Some(&convoy));
+                                selected.insert(convoy);
+                            }
                             self.rows_changed(&namespace, &convoys, Some(&selected), &mut schedule).await?;
                         }
                         CrewChange::Session { convoy, .. } => {
+                            // One held for no convoy's vessel has nobody to tell.
+                            if let Some(convoy) = &convoy {
+                                schedule.charter_changed(Some(convoy));
+                            }
                             let selected = convoy.into_iter().collect();
                             if changed {
                                 self.sync_rows_selected(&namespace, &convoys, Some(&selected)).await?;
                             }
                             self.seats_changed(&mut schedule, &convoys, Some(selected)).await;
-                            schedule.charter_changed();
                         }
                         CrewChange::Every => {
                             let held = std::mem::replace(&mut convoys, self.local_convoys()?);
@@ -310,13 +319,12 @@ impl ReconcilerWake {
                                 self.heard_gone(&namespace, name, clock.now(), &mut schedule).await;
                             }
                             self.rows_changed(&namespace, &convoys, None, &mut schedule).await?;
-                            schedule.charter_changed();
+                            schedule.charter_changed(None);
                         }
                     }
                     if changed {
                         // Any launch, another home's included, may be a stalled seat's supervisor.
                         schedule.changed(Some(&stalled(&convoys)));
-                        schedule.charter_changed();
                     }
                 },
                 change = async {
@@ -364,18 +372,18 @@ impl ReconcilerWake {
                     changed.map_err(|_| "project view stopped".to_string())?;
                     // A project declares its convoys' supervision and its charter.
                     schedule.changed(Some(&stalled(&convoys)));
-                    schedule.charter_changed();
+                    schedule.charter_changed(None);
                 }
                 changed = defaults_watch.changed() => {
                     changed.map_err(|_| "crew defaults view stopped".to_string())?;
                     schedule.changed(Some(&stalled(&convoys)));
-                    schedule.charter_changed();
+                    schedule.charter_changed(None);
                 }
                 changed = fleet_watch.changed() => {
                     // The designation decides whether messages are delivered at all.
                     changed.map_err(|_| "fleet designation view stopped".to_string())?;
                     schedule.changed(None);
-                    schedule.charter_changed();
+                    schedule.charter_changed(None);
                 }
                 change = async {
                     match checkout_changes.as_mut() {

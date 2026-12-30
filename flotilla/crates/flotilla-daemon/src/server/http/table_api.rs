@@ -1,5 +1,5 @@
 //! HTTP adapter for the carrier-neutral table source.
-use super::{CallerAuth, RouterState};
+use super::{auth::table_reader, CallerAuth, RouterState};
 #[cfg(test)]
 use crate::server::tables;
 use crate::server::tables::{Carrier, Failure, Query, TableSource};
@@ -74,8 +74,8 @@ pub(super) async fn list(
         Ok(encoding) => encoding,
         Err(error) => return error.respond(&headers),
     };
-    if let Some((status, message)) = caller.table_refusal() {
-        return encoding.error_code(status, "unauthorized", message);
+    if let Err(refused) = table_reader(&state, &caller, &headers, encoding).await {
+        return refused;
     }
     match TableSource::list(&state.catalog(None)).await {
         Ok(value) => encoding.render(StatusCode::OK, value),
@@ -113,8 +113,8 @@ async fn respond(
         Err(error) => return failure(error, Encoding::for_errors(&headers)),
     };
     let encoding = if matches!(format, Format::Cbor) { Encoding::Cbor } else { Encoding::Json };
-    if let Some((status, message)) = caller.table_refusal() {
-        return encoding.error_code(status, "unauthorized", message);
+    if let Err(refused) = table_reader(&state, &caller, &headers, encoding).await {
+        return refused;
     }
     let named = params.iter().find(|(key, _)| key == "query").map(|(_, value)| value.as_str());
     let source = match TableSource::open(name, &state.catalog(None)).and_then(|source| source.with_query(named)) {

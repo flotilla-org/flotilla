@@ -88,10 +88,9 @@ async fn a_coder_and_reviewer_away_from_home_hand_work_to_each_other() {
     let convoy = away.there.dispatch(CrewMix::CoderReviewer, ON_HERE).await;
     let done = |read: &ConvoyRead| {
         let reviewed = read.seat("coder", "reviewer").is_some_and(|seat| seat.phase == CrewWorkPhase::Done);
-        read.launch.name == convoy
-            && ((reviewed && away.here.counts().crews_completed == 2) || !away.here.command_error_samples().is_empty())
+        (reviewed && away.here.counts().crews_completed == 2) || !away.here.command_error_samples().is_empty()
     };
-    away.there.wait_convoy("both crews finished", done).await;
+    away.there.wait_convoy_named(&convoy, "both crews finished", done).await;
     assert_eq!(away.here.command_error_samples(), Vec::<String>::new());
     let counts = away.here.counts();
     assert_eq!((counts.sessions_launched, counts.turns_received), (2, 2), "one session and one turn each: {counts:?}");

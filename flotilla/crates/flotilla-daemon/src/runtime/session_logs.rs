@@ -52,7 +52,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{
     reads::{attributed, caller},
-    Describe, RowWriter, TableSet,
+    Describe, Described, RowWriter, TableSet,
 };
 use flotilla_session_log_shipper::{
     read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError,
@@ -843,6 +843,7 @@ impl Shippers {
         }
         self.shipments.ended.send_replace(());
         self.unopened.retain(|name, _| running.iter().any(|launch| &launch.name == name));
+        self.table.keep_failed(|session| running.iter().any(|launch| launch.agent_session == session));
         let live = |name: &str| running.iter().any(|launch| launch.name == name) || self.waiting.contains_key(name);
         self.shipments.unsaved.retain(live);
         self.undecided.retain(|name| live(name));
@@ -1320,6 +1321,7 @@ struct SessionLogs {
 /// A stream in the table: shipping, or failed to open.
 #[derive(HeapBytes)]
 struct Listed {
+    session: String,
     address: Address,
     harness: String,
     thread: String,
@@ -1337,7 +1339,8 @@ fn progress_bytes(progress: &Result<watch::Receiver<Progress>, String>) -> usize
 }
 
 /// The streams this host ships, by session address and store, from its memory: a daemon
-/// restart starts it empty.
+/// restart starts it empty. A stream leaves once its shipping ends, and one that did not open once
+/// its session no longer runs.
 pub(super) struct SessionLogTable {
     streams: Mutex<Tree<(String, String), Listed>>,
     changes: watch::Sender<u64>,
@@ -1352,28 +1355,58 @@ impl Default for SessionLogTable {
 
 impl SessionLogTable {
     fn put(&self, crew: &Crew, store: &str, progress: Result<watch::Receiver<Progress>, String>) {
-        let listed = Listed { address: crew.address.clone(), harness: crew.harness.clone(), thread: crew.thread.to_string(), progress };
+        let listed = Listed {
+            session: crew.session.clone(),
+            address: crew.address.clone(),
+            harness: crew.harness.clone(),
+            thread: crew.thread.to_string(),
+            progress,
+        };
+        self.change(|streams| drop(streams.insert((crew.address.to_string(), store.to_owned()), listed)));
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Tree<(String, String), Listed>)) {
         {
             let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-            streams.insert((crew.address.to_string(), store.to_owned()), listed);
+            change(&mut streams);
             self.held.set(streams.heap_bytes(), streams.len());
         }
         self.changes.send_modify(|changes| *changes += 1);
+    }
+
+    /// Lets go of the streams that did not open whose session `runs` no more.
+    fn keep_failed(&self, runs: impl Fn(&str) -> bool) {
+        let over: Vec<_> = {
+            let streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+            let over = streams.iter().filter(|(_, listed)| listed.progress.is_err() && !runs(&listed.session));
+            over.map(|(key, _)| key.clone()).collect()
+        };
+        if !over.is_empty() {
+            self.change(|streams| over.iter().for_each(|key| drop(streams.remove(key))));
+        }
     }
 
     fn failed(&self, crew: &Crew, store: &str, error: String) {
         self.put(crew, store, Err(error));
     }
 
-    /// Lists a stream being shipped, and changes with its progress until its shipping ends.
+    /// Lists a stream being shipped, and changes with its progress until its shipping ends. The
+    /// session may have another thread's stream listed in its place by then.
     fn shipping(self: &Arc<Self>, crew: &Crew, store: &str, mut progress: watch::Receiver<Progress>) {
         self.put(crew, store, Ok(progress.clone()));
-        let table = Arc::downgrade(self);
+        let (table, key) = (Arc::downgrade(self), (crew.address.to_string(), store.to_owned()));
         tokio::spawn(async move {
             while progress.changed().await.is_ok() {
                 let Some(table) = table.upgrade() else { return };
                 table.changes.send_modify(|changes| *changes += 1);
             }
+            let Some(table) = table.upgrade() else { return };
+            table.change(|streams| {
+                let shown = streams.get(&key).and_then(|listed| listed.progress.as_ref().ok());
+                if shown.is_some_and(|shown| shown.same_channel(&progress)) {
+                    streams.remove(&key);
+                }
+            });
         });
     }
 }
@@ -1382,6 +1415,13 @@ impl MemoryTable for SessionLogTable {
     fn description(&self) -> TableSet {
         let mut set = <SessionLogs as Describe>::table_set();
         set.tables[0].declare_subject(Some(AddressKind::Session.token()), "address");
+        set.tables[0].described.extend([
+            Described::Titled {
+                title: "Transcript copies",
+                holds: "The copies kept of each agent session's transcript, and how far each has got.",
+            },
+            Described::Link { table: "agent_session", fields: &[("address", "address")] },
+        ]);
         set
     }
 
@@ -1754,6 +1794,7 @@ mod held_tests {
     fn a_row_replaced_after_an_error_counts_the_same() {
         let (told, progress) = watch::channel(Progress::default());
         let listed = |progress| Listed {
+            session: "a-session".into(),
             address: "convoy:one".parse().expect("an address"),
             harness: "claude".into(),
             thread: "a-thread".into(),
@@ -1768,5 +1809,39 @@ mod held_tests {
         let (_told_again, reopened) = watch::channel(Progress::default());
         streams.insert(key(), listed(Ok(reopened)));
         assert_eq!(streams.heap_bytes(), held);
+    }
+
+    // Behaviour: a stream is listed until its shipping ends, unless its session's next thread took its
+    // place, and one that did not open until its session is over. Nothing is held of either after.
+    #[tokio::test]
+    async fn a_stream_leaves_the_table_as_its_shipping_ends() {
+        let crew = |session: &str, thread: &str| Crew {
+            session: session.into(),
+            address: format!("convoy:one/role:{session}").parse().expect("an address"),
+            convoy: "one".into(),
+            role: "coder".into(),
+            harness: "claude-code".into(),
+            thread: ThreadId::new(thread).expect("a thread"),
+            memory: memory_key("claude-code", "one", "home", "coder").expect("a key"),
+        };
+        let table = Arc::new(SessionLogTable::default());
+        let mut changes = table.changes.subscribe();
+        let threads = || table.streams.lock().expect("streams").values().map(|listed| listed.thread.clone()).collect::<Vec<_>>();
+        let (first, progress) = watch::channel(Progress::default());
+        table.shipping(&crew("a", "first"), "store", progress);
+        let (second, progress) = watch::channel(Progress::default());
+        table.shipping(&crew("a", "second"), "store", progress);
+        table.failed(&crew("b", "third"), "store", "no agent".into());
+        changes.mark_unchanged();
+        drop(first);
+        changes.changed().await.expect("the first thread's shipping ended");
+        assert_eq!(threads(), ["second", "third"]);
+        drop(second);
+        changes.changed().await.expect("the second thread's shipping ended");
+        assert_eq!(threads(), ["third"]);
+        table.keep_failed(|session| session == "b");
+        assert_eq!(threads(), ["third"]);
+        table.keep_failed(|_| false);
+        assert!(threads().is_empty());
     }
 }

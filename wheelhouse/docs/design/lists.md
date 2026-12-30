@@ -20,6 +20,7 @@ A list View's `expression` names what it lists, in order, separated by commas:
 | `query:recent_projects` | Recent projects, latest first |
 | `query:themes` | The built-in themes, then the files in the theme folder |
 | `query:views` | The Views a person can open |
+| `query:tables` | The tables each subscription's server lists: those linked to an open table first, then its main tables, then their parts and logs, each by title |
 | `query:files` | The folder in the query's path, folders first |
 
 It is a list of names. Nothing is evaluated, and an unknown name lists nothing.
@@ -37,10 +38,13 @@ be found by, in any case, with no two words sharing the same place:
 
 - a command: its name, its description, its tags or its key bindings
 - a setting: its name in the settings file, its label or its description
+- a table: its title, or what it holds
 - anything else: its label
 
 Words are looked for within one of these at a time. Rows keep the order they
-were added in: search leaves rows out and never reorders them. In a file list
+were added in: search leaves rows out and never reorders them, but for a
+subscription's tables, where those found by title come before those found by
+what they hold. In a file list
 the needle is what follows the query's last slash.
 
 ## Selection and editing

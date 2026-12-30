@@ -23,7 +23,10 @@ someone moved down a list.
 The followed View reports its selection once each time it changes
 (`wheelhouse_select`), and never on a frame where nothing did. A report
 holds the item's address, its title, what it is about (the best to show
-first) and its own text as Markdown.
+first) and its own text as Markdown. A table's row has for text the fields its
+table shows by default that it has a value for, then links to the rows it is
+joined to by either table's foreign keys, unless one of its columns has the
+role `body`, which is then the whole text.
 
 What the follower shows is worked out from that: the first thing the item is
 about that something can show, a conversation before anything else, else the

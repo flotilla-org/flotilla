@@ -12,7 +12,7 @@ use flotilla_resources::convoy_reads::ConvoyRead;
 async fn a_message_about_a_commit_names_its_repository() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet.wait_convoy_named(&name, "a stalled crew", |convoy: &ConvoyRead| convoy.stalled().is_some()).await;
     let forge = catalog::forge(&fleet.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url);
     let repository = catalog::repository(&forge).expect("the dummy repository").key().0;
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");

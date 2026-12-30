@@ -1091,6 +1091,7 @@ impl MessageDelivery {
             freed |= self.unsettled.remove(&name).is_some();
             self.primitives.hold_back(&name, BTreeMap::new());
             self.logs.forget(&name);
+            self.primitives.unregister(&name).await?;
         }
         // Only once every end is written: a pass that failed part way looks at them all again.
         self.sessions_seen = Some(created);

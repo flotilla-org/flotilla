@@ -2,7 +2,8 @@
 
 In normal use nothing floats over a View. A panel's controls are in its tab
 strip when it has one, in the Tool Strip's menu, and in commands. Arrange mode
-brings them out for every panel at once, to move, swap, fill and close panels.
+brings them out for every panel at once, to move, swap, fill and close panels,
+and lets the sidebar's sections and shortcuts be arranged beside them.
 
 ## In normal use
 
@@ -19,10 +20,18 @@ brings them out for every panel at once, to move, swap, fill and close panels.
 ## The mode
 
 `toggle_arrange` turns it on and off: Cmd+E on macOS, Ctrl+Shift+E elsewhere,
-and the button at the foot of the Tool Strip. Esc leaves. Holding the look
+Window > Arrange Panels and Sidebar, and the button at the right-hand end of the
+title bar, which every page has. In the overview that button is greyed out. Esc
+leaves. Holding the look
 keys, Option+Cmd or Ctrl+Alt, shows the same until they are let go: after a
 wait, so that a shortcut typed with them shows nothing, and until a drag under
 way has ended. The bars then show their controls' keys, without the look keys.
+
+The sidebar's sections are outlined, and above its footer are the sections that
+were closed, each with Bring back, and New section. The footer's shortcuts can
+be added, removed and dragged there ([notices.md](notices.md)). So the mode has
+something to arrange on a page with only the sidebar. The look keys show the
+panels' bars alone, and move nothing.
 
 The mode belongs to a window and is not saved. Showing another workspace, or
 the overview, leaves it.

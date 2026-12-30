@@ -13,7 +13,7 @@
 //! The stored kind is `Resource<Service>` (code `sv`), declared by [`ServiceSpec`]: the state,
 //! receipts among its edges.
 
-use flotilla_schema::Stored;
+use flotilla_schema::{Described, Stored};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -91,6 +91,8 @@ fn retirement_observed(_: &mut Handle<'_, Service>, retire: &Retire) -> Result<(
 
 impl Machine for Service {
     const NAME: &'static str = "Service";
+    const DESCRIBED: &'static [Described] =
+        &[Described::Titled { title: "Services", holds: "Flotilla's own services that send and receive messages." }];
     type Request = ();
     type Spec = ServiceSpec;
     type State = ServiceState;

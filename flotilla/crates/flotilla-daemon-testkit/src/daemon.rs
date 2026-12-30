@@ -943,6 +943,28 @@ impl TestDaemon {
         })
     }
 
+    /// [`Self::wait_convoy`] for launch `name` alone: no other convoy is read, however many there are.
+    pub fn wait_convoy_named<'a>(&'a self, name: &'a str, what: &'a str, done: impl Fn(&ConvoyRead) -> bool + 'a) -> Wait<'a, ConvoyRead> {
+        Wait::new(async move |deadline| {
+            let mut changes = self.changes().convoys();
+            loop {
+                let mut launches = self.convoys_named(name);
+                if let Some(found) = launches.iter().position(&done) {
+                    return launches.swap_remove(found);
+                }
+                // A change naming no convoy may be of this one, and `done` may read what the fleet records.
+                loop {
+                    let Some(changed) = changes.next(deadline).await else {
+                        panic!("convoy {name} never reached {what}; last state: {launches:#?}; fleet: {:?}", self.counts());
+                    };
+                    if changed.is_empty() || changed.iter().any(|change| change.convoy().is_none_or(|convoy| convoy == name)) {
+                        break;
+                    }
+                }
+            }
+        })
+    }
+
     /// The `T` named `name`, as `flotilla get` reads it.
     pub async fn get<T: Resource>(&self, name: &str) -> Option<ResourceObject<T>> {
         let request = ResourceGetRequest::builder().kind(T::API_PATHS.kind.into()).name(name.into()).namespace(NAMESPACE.into()).build();

@@ -8,7 +8,7 @@ use binnacle_core::{
     AggregateValue, Axis, Comparison, Condition, FilterSpec, Grouping, Key, Scalar, TextQuery,
     Value as Listed, ViewSpec,
 };
-use binnacle_described::{DescribedSource, HostRequest, Message, Scope, WatchRequest};
+use binnacle_described::{DescribedSource, HostRequest, Message, Scope, WatchRequest, Wire, equal};
 use binnacle_memory::PumpSource;
 use serde_json::json;
 use support::{Table, scenario};
@@ -278,4 +278,27 @@ fn a_spec_asked_for_before_the_table_is_sent_once_the_table_comes_and_follows_la
         .unwrap()
         .retain(|f| f["name"] != "retries");
     assert_eq!(asked(&mut source, &removed), [r#"phase in ["Running"]"#]);
+}
+
+/// A link's clauses name each field as the server does: a reference's
+/// `clone.home` beside `clone` is one segment, a dotted name alone several.
+#[test]
+fn a_links_clauses_name_its_fields_as_the_server_does() {
+    let clauses = |fields: &[&str], values: &[Wire]| {
+        equal(
+            &fields.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+            values,
+        )
+    };
+    let text = |t: &str| Wire::Text(t.into());
+    assert_eq!(
+        clauses(&["clone.home", "clone"], &[text("h"), text("a\"b")]).unwrap(),
+        [r#"`clone.home` == "h""#, r#"clone == "a\"b""#]
+    );
+    assert_eq!(
+        clauses(&["metadata.name", "launch"], &[text("n"), Wire::Int(3)]).unwrap(),
+        [r#"metadata.name == "n""#, "launch == 3"]
+    );
+    // A null names no row, so its link has nowhere to go.
+    assert_eq!(clauses(&["a", "b"], &[text("x"), Wire::Null]), None);
 }

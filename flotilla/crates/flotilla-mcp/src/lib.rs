@@ -1,7 +1,6 @@
 //! `flotilla-mcp`, the MCP server harnesses launch as `flotilla mcp` (#4201, #4249 rulings 1-3):
 //! stdio MCP whose tools are the daemon's verbs, generated from the verb list (`GET /verbs`, the
-//! `verbs` table's rows as any verb caller may read them; an environment's crew may not read
-//! `/tables`), and one tool that reads its tables. A verb's tool call is `POST /verbs/{name}` with the agent's own credentials, so the
+//! `verbs` table's rows as any verb caller may read them), and one tool that reads its tables. A verb's tool call is `POST /verbs/{name}` with the agent's own credentials, so the
 //! agent is the caller the daemon checks and records. It is a sibling binary so that
 //! flotilla-cli carries no MCP code; `flotilla` hands `mcp` to it.
 //!

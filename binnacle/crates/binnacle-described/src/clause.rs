@@ -16,6 +16,7 @@ use rigging_condition::{
 
 use crate::message::FieldType;
 use crate::source::{Column, stable_text};
+use crate::wire::Wire;
 
 /// The most bytes and list elements a clause may have (the condition
 /// language's limits).
@@ -86,6 +87,28 @@ fn native(columns: &[Column], condition: &Condition) -> Option<String> {
         false => parsed,
         true => Clause::Not(Box::new(parsed)),
     })
+}
+
+/// The clauses that keep the rows whose `fields` are `values`, for a link
+/// that opens them: `None` for a null, which names no row, and for a value
+/// the condition language has no literal of. A link's key names every field
+/// that could make one of them a single segment (a reference's `clone.home`
+/// beside `clone`), so the table's columns aren't needed.
+pub fn equal(fields: &[String], values: &[Wire]) -> Option<Vec<String>> {
+    let clause = |(field, value): (&String, &Wire)| {
+        let literal = match value {
+            Wire::Text(text) => Literal::String(text.clone()),
+            Wire::Bool(b) => Literal::Bool(*b),
+            Wire::Int(i) => Literal::Int(i64::try_from(*i).ok()?),
+            _ => return None,
+        };
+        printed(Clause::Compare {
+            field: Named::new(named(field, fields.iter().map(String::as_str))?),
+            op: Relop::Eq,
+            operand: Operand::Literal(literal),
+        })
+    };
+    fields.iter().zip(values).map(clause).collect()
 }
 
 /// The condition type of `column`'s values, as flotillad declares them: a
@@ -190,17 +213,18 @@ impl Ops<'_> {
     }
 }
 
-/// The path that names `column` in a condition: its name split at each dot,
-/// or the whole name as one segment where another filterable column's name
-/// is a dotted prefix of it, as flotillad names them.
+/// The path that names `column` in a condition.
 fn path(columns: &[Column], column: &Column) -> Option<Path> {
-    let name = column.name();
-    let prefixed = (columns.iter())
-        .filter(|c| c.key() != column.key() && !c.field().where_operators.is_empty())
-        .any(|c| {
-            name.strip_prefix(c.name())
-                .is_some_and(|r| r.starts_with('.'))
-        });
+    let filterable = (columns.iter()).filter(|c| !c.field().where_operators.is_empty());
+    named(column.name(), filterable.map(Column::name))
+}
+
+/// The path that names the column `name`: split at each dot, or the whole
+/// name as one segment where another of `filterable` is a dotted prefix of
+/// it, as flotillad names them.
+fn named<'a>(name: &str, mut filterable: impl Iterator<Item = &'a str>) -> Option<Path> {
+    let prefixed =
+        filterable.any(|other| name.strip_prefix(other).is_some_and(|r| r.starts_with('.')));
     match prefixed {
         true => Path::new([name]).ok(),
         false => Path::new(name.split('.')).ok(),

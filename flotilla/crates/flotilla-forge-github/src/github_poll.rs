@@ -62,7 +62,8 @@ impl Collection {
         self.changed |= put(&mut self.details, id, detail);
     }
 
-    fn forget(&mut self, id: &str) {
+    /// Drop what is kept of `id`: the next poll reads it whole.
+    pub fn forget(&mut self, id: &str) {
         self.asked_for.remove(id);
         self.changed |= self.revisions.remove(id).is_some();
         self.changed |= self.details.remove(id).is_some();

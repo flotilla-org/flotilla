@@ -7,9 +7,9 @@
 //! readings (in memory at the adapter, traced).
 
 use flotilla_engine_store::archive::Companion;
-use flotilla_schema::{Stored, Text};
+use flotilla_schema::{Described, Stored, Text};
 
-use super::terminal_session::TerminalSession;
+use super::{terminal_session::TerminalSession, SAME_RECORD};
 
 /// What one launch of a TerminalSession was given, fixed when it was realised: kind code `tf`, a
 /// plain record named and homed as the launch it describes (`name#n` at its environment's
@@ -37,6 +37,17 @@ pub struct TerminalLaunchFacts {
     /// The Rust build and linker parallelism a host-direct launch was given, shown on its vessel;
     /// absent for a launch that was given none.
     pub build_jobs: Option<u64>,
+}
+
+impl TerminalLaunchFacts {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled {
+            title: "Terminal details",
+            holds: "The agent program and version each terminal was started with, and where it can be reached.",
+        },
+        Described::Link { table: "terminal_session", fields: SAME_RECORD },
+    ];
 }
 
 impl Companion for TerminalLaunchFacts {

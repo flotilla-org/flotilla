@@ -746,7 +746,8 @@ async fn pushes_complete_generations_and_retains_old_cleat_files(memory: Arc<dyn
         ));
     }
     let mut previous = None;
-    let installed = ["bin/flotilla", "bin/flotilla-table", "bin/cleat", "lib/libghostty-vt.so.0", "share/terminfo/x/xterm-ghostty"];
+    let installed =
+        ["bin/flotilla", "bin/flotilla-table", "bin/flotilla-mcp", "bin/cleat", "lib/libghostty-vt.so.0", "share/terminfo/x/xterm-ghostty"];
     for bytes in ["generation one", "generation two"] {
         let files = installed.map(|path| {
             let source = sources.join(path);
@@ -759,12 +760,14 @@ async fn pushes_complete_generations_and_retains_old_cleat_files(memory: Arc<dyn
         let bytes = bytes.as_bytes();
         runner.push_tools(std::slice::from_ref(&tool)).await.unwrap();
         assert_eq!(std::fs::read(destination.join("bin/flotilla")).unwrap(), bytes);
-        // The vessel's `flotilla` finds its table sibling beside it, through the same `tools/current`.
-        assert_eq!(std::fs::read(destination.join("bin/flotilla-table")).unwrap(), bytes);
-        assert_eq!(
-            std::fs::canonicalize(destination.join("bin/flotilla-table")).unwrap().parent(),
-            std::fs::canonicalize(destination.join("bin/flotilla")).unwrap().parent()
-        );
+        // The vessel's `flotilla` finds its siblings beside it, through the same `tools/current`.
+        for sibling in ["bin/flotilla-table", "bin/flotilla-mcp"] {
+            assert_eq!(std::fs::read(destination.join(sibling)).unwrap(), bytes);
+            assert_eq!(
+                std::fs::canonicalize(destination.join(sibling)).unwrap().parent(),
+                std::fs::canonicalize(destination.join("bin/flotilla")).unwrap().parent()
+            );
+        }
         assert!(!destination.join("bin/flotilla-tui").exists(), "no TUI in vessels");
         assert_eq!(std::fs::read(destination.join("bin/cleat")).unwrap(), bytes);
         assert_eq!(std::fs::read_link(destination.join("tools/current")).unwrap(), Path::new(generation.file_name().unwrap()));

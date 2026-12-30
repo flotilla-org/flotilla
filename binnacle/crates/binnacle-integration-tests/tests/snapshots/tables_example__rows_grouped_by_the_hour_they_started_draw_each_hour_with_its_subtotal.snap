@@ -2,7 +2,7 @@
 source: crates/binnacle-integration-tests/tests/tables_example.rs
 expression: text
 ---
-Started             sum(Load (%)) Name   │Phase  │Started│CPUs                │Load (%)│note      │Host│
+Started             sum(Load (%)) Name   │Phase  │Started│CPUs                │Load (%)│Note      │Host│
 ▾ (null)                                         ║
     2                             bravo   ∅      ║∅                          2    1.25% ∅          feta
     3                             charlie Stalled║!soon   !many                ∅        check disk brie

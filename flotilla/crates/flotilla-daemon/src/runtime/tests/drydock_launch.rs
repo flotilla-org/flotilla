@@ -218,6 +218,84 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     held(handle.destroy()).await.expect("destroy");
 }
 
+// #5897: a container's agent unpacks a crew's skills as root, and the crew is the user its image
+// declares. The archive flotilla builds, unpacked by the real agent, is read and run by a user who
+// does not own it, and that user cannot change it. The stand-in vessel has one user, so the reader
+// is another of this host's: where this test may not become one it checks the modes alone, except
+// on CI's Linux runners, which can.
+#[tokio::test(start_paused = true)]
+async fn skills_unpacked_by_the_agent_are_read_and_not_changed_by_another_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let stand_in = stand_in(None, true).await;
+    let provisioning = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    held(provisioning.provision_environment(stand_in.env_id.as_str(), &stand_in.spec)).await.expect("a drydock vessel");
+    let handle = stand_in.handle().await.expect("provisioned handle");
+    let file = |path: &str, executable, contents: &str| flotilla_credentials::ArchiveFile {
+        path: path.into(),
+        executable,
+        contents: contents.into(),
+    };
+    let archive = flotilla_credentials::SkillArchive::build(vec![
+        file("research/SKILL.md", false, "name: research\n"),
+        file("research/scripts/run", true, "#!/bin/sh\necho ran\n"),
+    ])
+    .expect("archive");
+    let staged = archive.to_temp_file().expect("staged archive");
+    let link = stand_in.root().join("skills");
+    held(async {
+        handle.agent().push_artifact(&archive.sha256, &staged, flotilla_resources::PinUnpack::TarGz).await.expect("pushed");
+        handle.agent().link_artifact(&link, &archive.sha256, Path::new("")).await.expect("linked");
+    })
+    .await;
+    let entry = fs::read_link(&link).expect("skills link");
+
+    for (path, mode) in
+        [("", 0o555), ("research", 0o555), ("research/SKILL.md", 0o444), ("research/scripts", 0o555), ("research/scripts/run", 0o555)]
+    {
+        assert_eq!(fs::metadata(entry.join(path)).expect("unpacked").permissions().mode() & 0o7777, mode, "{path:?}");
+    }
+
+    // This test's root is private, as a container's directories above the store are not.
+    for directory in entry.ancestors().skip(1).take_while(|directory| directory.starts_with(stand_in.root())) {
+        let mode = fs::metadata(directory).expect("above the store").permissions().mode();
+        fs::set_permissions(directory, fs::Permissions::from_mode(mode | 0o011)).expect("searchable");
+    }
+    let Some(mut other) = another_user() else { return };
+    let script = r#"cd "$1" || exit 1
+[ "$(id -u)" != "$2" ] || { echo "the reader owns the skills" >&2; exit 1; }
+cat research/SKILL.md && research/scripts/run || exit 1
+for change in ': > research/new' 'echo more >> research/SKILL.md' 'chmod u+w research/SKILL.md' 'rm -f research/SKILL.md'; do
+  if sh -c "$change" 2>/dev/null; then echo "allowed: $change" >&2; exit 1; fi
+done"#;
+    let owner = this_user();
+    let owner = owner.split(':').next().expect("uid");
+    let output = other.args(["sh", "-c", script, "sh"]).arg(&entry).arg(owner).output().expect("the other user's shell");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "name: research\nran\n");
+}
+
+/// A command that runs its arguments as a user of this host other than this test's, where the
+/// test may: as root it drops to one, and otherwise it needs a sudo that asks nothing.
+fn another_user() -> Option<std::process::Command> {
+    use std::os::unix::process::CommandExt;
+    if this_user().starts_with("0:") {
+        let mut command = std::process::Command::new("env");
+        command.uid(65534).gid(65534);
+        return Some(command);
+    }
+    let sudo = || {
+        let mut command = std::process::Command::new("sudo");
+        command.args(["-n", "-u", "nobody", "--"]);
+        command
+    };
+    if sudo().arg("true").output().is_ok_and(|output| output.status.success()) {
+        return Some(sudo());
+    }
+    assert!(!(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()), "CI's Linux runners let a test run a command as nobody");
+    eprintln!("modes checked alone: this test may not run a command as another user");
+    None
+}
+
 // #5159: a Codex crew in a drydock vessel runs on the host's central login, as one in flotilla's
 // own Docker vessel does: its home holds a read-only copy, without the central refresh token, and
 // when the host's refresher rotates the login credential delivery replaces the copy in the running
@@ -1216,14 +1294,13 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     .await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!((shipped[0].launch.as_str(), shipped[0].bytes.clone()), (session.as_str(), fs::read(&rollout).unwrap()));
-    let closed = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(closed.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{closed:?}");
+    settled("the streams no longer listed", || async { table_rows(&stand_in.state.daemon, "session_logs").await.is_empty() }).await;
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }
 
 // A vessel's teardown ships its feeder's last lines and closes the generation before the vessel
-// and its agent go, though the feeder was never seen to stop; the row reads closed.
+// and its agent go, though the feeder was never seen to stop; the stream is no longer listed.
 #[tokio::test(start_paused = true)]
 async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
@@ -1254,12 +1331,11 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     assert_eq!(shipped.len(), 1);
     assert!(shipped[0].closed);
     assert_eq!(shipped[0].bytes, fs::read(&rollout).unwrap());
-    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(rows.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{rows:?}");
+    settled("the stream no longer listed", || async { table_rows(&stand_in.state.daemon, "session_logs").await.is_empty() }).await;
 }
 
-// A vessel killed out from under its feeder's shipper leaves the generation open, and the row
-// says why the close failed.
+// A vessel killed out from under its feeder's shipper leaves the generation open, and the stream
+// is no longer listed: nothing ships it.
 #[tokio::test(start_paused = true)]
 async fn a_killed_vessels_session_log_stays_open() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
@@ -1276,12 +1352,7 @@ async fn a_killed_vessels_session_log_stays_open() {
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
     held(logs.follow(Vec::new(), Vec::new())).await;
-    settled("the close failed", || async {
-        table_rows(&stand_in.state.daemon, "session_logs").await.iter().any(|row| row["store"] == "memory" && row["error"].is_string())
-    })
-    .await;
-    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(rows.iter().all(|row| row["closed"] == json!(false)), "{rows:?}");
+    settled("the close failed", || async { table_rows(&stand_in.state.daemon, "session_logs").await.is_empty() }).await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert!(!shipped[0].closed);
 }
@@ -1871,7 +1942,8 @@ fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> Arc<DrydockEnvir
     Arc::new(
         DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
             .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
-            .with_guest_agent_socket(root.join("vessel/agent.sock")),
+            .with_guest_agent_socket(root.join("vessel/agent.sock"))
+            .with_guest_homes(root.join("homes")),
     )
 }
 

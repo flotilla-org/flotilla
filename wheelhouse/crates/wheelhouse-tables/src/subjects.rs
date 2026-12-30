@@ -63,8 +63,10 @@ pub(crate) type Facts = BTreeMap<String, MetadataValue>;
 
 /// Every table is read in Flotilla's namespace, which flotillad's resource
 /// tables keep its records in.
+pub(crate) const NAMESPACE: &str = "flotilla";
+
 fn scope() -> Scope {
-    Scope::new("flotilla")
+    Scope::new(NAMESPACE)
 }
 
 /// What an entity is: its kind and its address.
@@ -642,6 +644,25 @@ impl Member {
 
     pub fn seat(&self) -> &str {
         seat(&self.address)
+    }
+}
+
+/// The crew that the finished sessions at `addresses` were: the last in each
+/// seat.
+pub(crate) fn finished(addresses: Vec<String>) -> Crew {
+    let subjects: Vec<Subject> = addresses.into_iter().map(|address| Subject { kind: SESSION_KIND.to_owned(), address }).collect();
+    let mut seats: BTreeMap<&str, Launch> = BTreeMap::new();
+    for subject in &subjects {
+        let launch = Launch::of(subject, Some(ENDED_STATES[0]));
+        let last = seats.entry(seat(&subject.address)).or_insert(launch);
+        *last = launch.max(*last);
+    }
+    let member = |launch: &Launch| Member::unlisted(launch.address);
+    Crew {
+        title: String::new(),
+        session: None,
+        newest: seats.values().max().and_then(member),
+        sessions: seats.values().filter_map(member).collect(),
     }
 }
 

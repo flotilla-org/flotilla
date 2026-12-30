@@ -130,12 +130,25 @@ are on the
 
 ## Table View
 
-**Open Table** opens a Table View over a canned table (`records`, `huge` or
-`live`), and `--table:<name>` opens one at startup. `--table:<link>` opens a
-binnacle described table by its link
-(`http://host:port/tables/<table>?namespace=<ns>`), live as rows change (#529).
+**Open Table** lists every table the subscribed flotillads serve, each with a
+line on what it holds and the subscription it is from. Those linked to a table
+already open come first. Return opens one here; the button at the end of its row,
+or **Open Table in a New Workspace**, gives it a workspace of its own. Tables open
+live as rows change (#529), with columns named and hidden by what each table's
+description says.
+
+**Follow Selection** on a table shows the chosen row beside it: what it is
+called, its fields, and links to the rows it is joined to in either direction. A
+link opens the other table with just those rows. A Table View's link names its
+subscription (`flotilla:<subscription>/tables/<table>?namespace=<ns>`, the first
+one where it names none), so it is the same table wherever it is saved.
+
+`--table:<link>` opens a table at startup, by that link or by a server's own
+(`http://host:port/tables/<table>?namespace=<ns>`), and `--table:<name>` one of
+the canned tables the tests use (`records`, `huge` or `live`).
 It sorts, selects, finds and scrolls with either scroll bar style (#506, #551,
-#585). CI runs `--table_diagnostics` on all three platforms (#650). Viewing Flotilla's tables is
+#585). CI runs `--table_diagnostics` on all three platforms (#650). Linking two views,
+and saving the arrangement, are part of
 [#577](https://github.com/flotilla-org/wheelhouse/issues/577).
 
 ## Overview
@@ -465,8 +478,8 @@ its described tables, which hold the whole fleet, over one connection to its soc
 `crates/wheelhouse-tables-http/src/route.rs`). A subscription to another host's
 flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, and is
 opened through this machine's Tender by `tender-client`; Wheelhouse speaks no ssh. It follows Tender's change feed
-(`/v1/events`), and while the Binding isn't following the sidebar's footer says how
-it stands: waiting (no Binding yet, no route to its host, its flotillad not answering
+(`/v1/events`), and while the Binding isn't following a
+[notice](docs/design/notices.md) says how it stands: waiting (no Binding yet, no route to its host, its flotillad not answering
 Tender, or Tender not answering here) or failed (the publication withdrawn, or no
 longer admitting this machine). A subscription an older Dashboard saved with a daemon
 reached over ssh starts nothing, and says to subscribe to the host's publication
@@ -475,8 +488,8 @@ instead.
 What a person does to a row happens in the row's own fleet and needs no default. Start,
 rename and attach run `flotilla` with the `--daemon` or `--socket` its subscription reads.
 Dismissing a failed convoy needs no `flotilla` here: it asks that fleet for
-`convoy.abandon` over the connection the subscription reads its tables on, and the
-sidebar's footer says so if the fleet refuses or the convoy is still failed. A picker opened in no project uses the only subscription with projects;
+`convoy.abandon` over the connection the subscription reads its tables on, and a notice
+says so if the fleet refuses or the convoy is still failed. A picker opened in no project uses the only subscription with projects;
 with several it leaves the choice to `flotilla` (`flotilla fleet use`).
 
 Every row of a table the listing
@@ -492,7 +505,7 @@ table's watch are up, and while their connection is down, the subscription is st
 its rows stay, marked. When a watch comes back after losing its connection the
 listing is read again.
 
-A table flotillad refuses (a 4xx) leaves the subscription stale, and the footer
+A table flotillad refuses (a 4xx) leaves the subscription stale, and a notice
 names it. It is opened again when the listing changes (read again each minute while
 a table is refused, and when watches come back), when the Binding follows again, and
 by the palette's **Retry Subscriptions**, without removing the subscription or

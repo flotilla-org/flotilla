@@ -94,11 +94,18 @@ impl Partition {
         self.unreadable.get(&kind).into_iter().flat_map(|names| names.values())
     }
 
-    /// Refused, with why, where what changed at `home`, its home, since position `since` is not known.
-    fn reaches(&self, home: &str, since: u64) -> Result<(), String> {
-        if since > self.watermark {
-            return Err(format!("{home}'s views were reset behind position {since}"));
+    /// Refused, with why, where `home`, its home, was reset behind position `since`.
+    fn follows(&self, home: &str, since: u64) -> Result<(), String> {
+        match since > self.watermark {
+            true => Err(format!("{home}'s views were reset behind position {since}")),
+            false => Ok(()),
         }
+    }
+
+    /// Refused, with why, where the views do not know what changed at `home`, its home, since position
+    /// `since`.
+    fn reaches(&self, home: &str, since: u64) -> Result<(), String> {
+        self.follows(home, since)?;
         if since < self.loaded_at {
             return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", self.loaded_at));
         }
@@ -472,6 +479,9 @@ pub trait LogSource: Send + Sync {
     /// What `home` wrote about its records of `kinds` after `after`, through `through`, in its order
     /// ([`flotilla_schema_sqlite::Read::written`]).
     fn written(&self, home: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, StoreError>;
+    /// Whether `home`'s log says all that was written after `position`
+    /// ([`flotilla_schema_sqlite::Read::reaches`]).
+    fn reaches(&self, home: &str, position: u64) -> Result<bool, StoreError>;
     /// Calls `listener` after each commit to the log, while the caller keeps it alive.
     fn on_commit(&self, listener: Weak<CommitListener>);
     /// Hands `read` resource `identity`'s own log, on one read of it.
@@ -570,6 +580,10 @@ impl LogSource for StoreLogSource {
 
     fn written(&self, home: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, StoreError> {
         self.with_reader(|read| read.written(home, kinds, after, through))
+    }
+
+    fn reaches(&self, home: &str, position: u64) -> Result<bool, StoreError> {
+        self.with_reader(|read| read.reaches(home, position))
     }
 
     fn on_commit(&self, listener: Weak<CommitListener>) {
@@ -784,7 +798,7 @@ impl Views {
     /// What each home wrote about its records of `kinds` since its position in `at`, from its log,
     /// through where `read` holds it: `each` is handed the home and the entry. A home `at` does not
     /// name is one followed since, whose records are each handed as created. Expired, with why, where
-    /// the log no longer reaches back: a home was loaded from a checkpoint since the position, or was
+    /// the log no longer says all of it: the home was taken as a full copy past the position, or was
     /// reset behind it. Blocking.
     pub fn written_since(
         &self,
@@ -793,6 +807,9 @@ impl Views {
         at: &BTreeMap<String, u64>,
         mut each: impl FnMut(&str, Written),
     ) -> Result<Result<(), String>, StoreError> {
+        if let Some(home) = at.keys().find(|home| read.partition(home).is_none()) {
+            return Ok(Err(format!("{home}'s log is no longer held")));
+        }
         for (home, partition) in read.partitions() {
             let Some(since) = at.get(home).copied() else {
                 for kind in kinds {
@@ -802,11 +819,17 @@ impl Views {
                 }
                 continue;
             };
-            if let Err(expired) = partition.reaches(home, since) {
-                return Ok(Err(expired));
+            if let Err(reset) = partition.follows(home, since) {
+                return Ok(Err(reset));
             }
             if since < partition.watermark {
                 self.inner.source.written(home, kinds, since, partition.watermark)?.into_iter().for_each(|entry| each(home, entry));
+                // Asked after the entries: some may have been removed between the two reads.
+                if !self.inner.source.reaches(home, since)? {
+                    return Ok(Err(format!(
+                        "{home} was taken from a checkpoint after position {since}, and its log does not say what that changed"
+                    )));
+                }
             }
         }
         Ok(Ok(()))

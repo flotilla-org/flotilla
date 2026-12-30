@@ -1,18 +1,22 @@
 //! Clone: one repository cloned once into one environment, shared by its checkouts.
 
-use flotilla_schema::{IndexQuery, Ref, Stored, Text};
+use flotilla_schema::{Described, IndexQuery, Ref, Stored, Text};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     AttemptPolicy, Resource,
 };
 
-use super::environment::Environment;
+use super::{environment::Environment, SAME_RECORD};
 
 /// Clones as a lifecycle kind.
 pub struct CloneKind;
 
 impl LifecycleKind for CloneKind {
     const NAME: &'static str = "Clone";
+    const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Repository clones", holds: "Each clone of a repository, the environment it is in and its path there." },
+        Described::Link { table: "repository", fields: &[("repository", "resource.name")] },
+    ];
     // Shim `clone-discovered-stored-default`: a clone stored before `discovered` reads as not
     // discovered. Retires when every stored clone holds the column.
     const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[("", "discovered", 0)];
@@ -89,6 +93,14 @@ pub struct CloneRequest {
 pub struct CloneFacts {
     /// The remote's default branch, from its symbolic HEAD; absent when the remote reported none.
     pub default_branch: Option<Text>,
+}
+
+impl CloneFacts {
+    /// What its table is to a person choosing one.
+    pub(super) const DESCRIBED: &'static [Described] = &[
+        Described::Titled { title: "Clone details", holds: "What was found in each clone, such as its default branch." },
+        Described::Link { table: "clone", fields: SAME_RECORD },
+    ];
 }
 
 impl flotilla_engine_store::archive::Companion for CloneFacts {

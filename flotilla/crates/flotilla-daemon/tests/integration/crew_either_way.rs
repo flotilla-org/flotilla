@@ -6,14 +6,19 @@ use std::{path::PathBuf, time::Duration};
 use flotilla_agent::adapter::LOST_VESSELS_HEADING;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{
-    catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND, FLEET_PROJECT},
+    catalog::{
+        cloud_fulfilment_kind, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND, FLEET_PROJECT,
+    },
     SCRIPT_LINE_PREFIX,
 };
 use flotilla_protocol::{
+    agent_choice::FEARNOUGHT_NEED,
     query::{CrewListMember, CrewMessageView, FleetListRow},
     CommandAction, CommandValue, CrewAttention, CrewCommandContext, PersonInboxItem,
 };
-use flotilla_resources::{delivery_hold::DELIVERY_HOLD_FOR, ConvoyPhase, Project, SupervisionTarget, TASK_WORKFLOW};
+use flotilla_resources::{
+    delivery_hold::DELIVERY_HOLD_FOR, ConvoyPhase, FulfilmentGrant, FulfilmentKind, Project, SupervisionTarget, TASK_WORKFLOW,
+};
 use serde_json::json;
 
 use crate::{
@@ -28,6 +33,15 @@ const WAYS: [&str; 2] = ["tui", "feeder"];
 
 /// The script of a crew that does nothing of its own while its convoy runs.
 const WAITING: &str = "supervisor";
+
+/// The start of a task `name`, its worker run `way` in a vessel of `kind` and doing nothing of its own.
+fn waiting_task(name: &str, way: &str, kind: &str) -> CommandAction {
+    let mut start = flotilla_dummy_fleet::catalog::dispatch(name, TASK_WORKFLOW, kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec![format!("code=dummy:{way}").parse().expect("the dummy harness declares it")];
+    intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} {WAITING}"));
+    start
+}
 
 /// A task's worker run one of [`WAYS`], idle.
 struct Seat {
@@ -44,11 +58,9 @@ impl Seat {
 
     async fn start_in(daemon: &TestDaemon, project: &str, name: &str, way: &str) -> Self {
         let kind = if way == "tui" { DUMMY_FULFILMENT_KIND } else { DUMMY_FEEDER_FULFILMENT_KIND };
-        let mut start = flotilla_dummy_fleet::catalog::dispatch(name, TASK_WORKFLOW, kind);
+        let mut start = waiting_task(name, way, kind);
         let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
         intent.project_ref = project.to_owned();
-        intent.agent_overrides = vec![format!("code=dummy:{way}").parse().expect("the dummy harness declares it")];
-        intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} {WAITING}"));
         let started = daemon.execute(start).await;
         let CommandValue::ConvoyStarted { .. } = &started else { panic!("{way}: {started:?}") };
         let convoy = daemon.convoys().into_iter().find(|convoy| convoy.role() == name).expect("the convoy").launch.name;
@@ -363,7 +375,7 @@ impl Resumable {
         grant_a_credential(&daemon).await;
         let seat = if way == "tui" {
             let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-            daemon.wait_convoy("a stalled crew", |read| read.launch.name == convoy && read.stalled().is_some()).await;
+            daemon.wait_convoy_named(&convoy, "a stalled crew", |read| read.stalled().is_some()).await;
             let ours = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
             let session = daemon.wait_row("the coder's session", "agent_session", "", ours).await;
             Seat { convoy, vessel: text(&session, "vessel").to_owned(), session: text(&session, "resource.name").to_owned() }
@@ -472,22 +484,33 @@ async fn a_vessel_that_stops_answering_as_its_checkout_is_made_is_waited_for() {
     for (way, killed) in WAYS.into_iter().flat_map(|way| [(way, true), (way, false)]) {
         let case = format!("{way}, killed: {killed}");
         let daemon = TestDaemon::builder().tender(true).start().await;
-        let kind = if way == "tui" { DUMMY_CLOUD_FULFILMENT_KIND } else { DUMMY_FEEDER_FULFILMENT_KIND };
-        let mut start = flotilla_dummy_fleet::catalog::dispatch("killed", TASK_WORKFLOW, kind);
-        let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
-        intent.agent_overrides = vec![format!("code=dummy:{way}").parse().expect("the dummy harness declares it")];
-        intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} {WAITING}"));
-        let started = daemon.execute(start).await;
+        // A sandbox's checkouts are made in it, where a container's are made on its host before it.
+        let kind = if way == "tui" { DUMMY_CLOUD_FULFILMENT_KIND } else { "feeder-sandbox" };
+        if way == "feeder" {
+            let mut sandbox = cloud_fulfilment_kind();
+            sandbox.grants.insert(FulfilmentGrant(FEARNOUGHT_NEED.to_owned()));
+            daemon.apply::<FulfilmentKind>(kind, sandbox).await;
+        }
+        daemon.vendor().hold_directories(true);
+        let started = daemon.execute(waiting_task("killed", way, kind)).await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{case}: {started:?}");
         let vessel = |row: &flotilla_protocol::table::Row| {
             text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-")
         };
         let first = text(&daemon.wait_row("the first vessel", "environment", "", vessel).await, "resource.name").to_owned();
+        let asked = |row: &flotilla_protocol::table::Row| text(row, "environment") == first && text(row, "state") == "Requested";
+        daemon.wait_row("its checkout", "checkout", "", asked).await;
+        // Under way, held as it is made, as the link drops.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(daemon.vendor().drop_link(&first, true));
+        daemon.vendor().hold_directories(false);
         tokio::time::sleep(Duration::from_secs(60)).await;
         let convoy = daemon.every_convoy().await.into_iter().find(|convoy| convoy.role() == "killed").expect("the convoy");
         assert_eq!(convoy.phase, ConvoyPhase::Active, "{case}: {:?}", convoy.message());
         assert_eq!(daemon.counts().sessions_launched, 0, "{case}");
+        // The count is of terminals: a feeder's launch has a record of its own.
+        let launches = [daemon.rows("terminal_session", "").await, daemon.rows("process", "").await].concat();
+        assert!(launches.is_empty(), "{case}: {launches:?}");
         if killed {
             assert!(daemon.vendor().kill_for_memory(&first));
         } else {
@@ -503,6 +526,29 @@ async fn a_vessel_that_stops_answering_as_its_checkout_is_made_is_waited_for() {
         assert_eq!(reasons.len(), usize::from(killed), "{case}: {reasons:?}");
         assert!(reasons.iter().all(|reason| reason.contains(&first) && reason.contains("memory")), "{case}: {reasons:?}");
     }
+}
+
+// Behaviour (#5895): a vessel whose link drops as its terminal pool is asked for a crew's session
+// starts none while the link is down. The launch waits, and the session starts once the vessel answers.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_that_stops_answering_as_its_session_starts_is_waited_for() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    daemon.vendor().hold_launches(true);
+    let started = daemon.execute(waiting_task("held", "tui", DUMMY_CLOUD_FULFILMENT_KIND)).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let launch = daemon.wait_row("the crew's launch", "terminal_session", "", |row| text(row, "state") == "Requested").await;
+    let environment = text(&launch, "environment");
+    // Under way, held in the pool, as the link drops.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(daemon.vendor().drop_link(environment, true));
+    daemon.vendor().hold_launches(false);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let states: Vec<_> = daemon.rows("terminal_session", "").await.iter().map(|row| text(row, "state").to_owned()).collect();
+    assert_eq!((daemon.counts().sessions_launched, states), (0, vec!["Requested".to_owned()]));
+
+    assert!(daemon.vendor().drop_link(environment, false));
+    daemon.wait_row("the session started", "terminal_session", "", |row| text(row, "state") == "Realised").await;
+    assert_eq!((daemon.counts().sessions_launched, daemon.counts().environments_provisioned), (1, 1));
 }
 
 // Behaviour (#5638): a crew launched again after its vessel was killed for memory is told so in its

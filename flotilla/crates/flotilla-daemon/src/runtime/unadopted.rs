@@ -8,7 +8,7 @@ use std::{
 
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::Row;
-use flotilla_schema::{Describe, RowWriter, TableSet};
+use flotilla_schema::{Describe, Described, RowWriter, TableSet};
 use tokio::sync::watch;
 
 const UNADOPTED_ENVIRONMENT: &str = "unadopted_environment";
@@ -68,7 +68,15 @@ impl UnadoptedEnvironments {
 
 impl MemoryTable for UnadoptedEnvironments {
     fn description(&self) -> TableSet {
-        <UnadoptedEnvironment as Describe>::table_set()
+        let mut set = <UnadoptedEnvironment as Describe>::table_set();
+        set.tables[0].described.extend([
+            Described::Titled {
+                title: "Environments not taken back",
+                holds: "The environments still running here that this daemon has yet to take back since it started, and why.",
+            },
+            Described::Link { table: "environment", fields: &[("environment", "resource.name")] },
+        ]);
+        set
     }
 
     fn rows(&self) -> Result<(Vec<Row>, u64), String> {

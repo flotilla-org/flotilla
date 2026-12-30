@@ -121,6 +121,80 @@ fn the_default_layout_lists_a_field_with_both_roles_once() {
     assert_eq!(layout.view.unwrap().cols.hidden, ids(&["d"]));
 }
 
+/// A source described with `(name, type, roles)` columns and `key`.
+fn described(columns: &[(&str, &str, &[&str])], key: &[&str]) -> DescribedSource {
+    let mut source = DescribedSource::new("t", Scope::new("n"));
+    let fields = (columns.iter())
+        .map(|(name, kind, roles)| {
+            let mut field = Field::new(*name, FieldType::from_name(kind));
+            field.roles = roles.iter().map(|r| r.to_string()).collect();
+            field
+        })
+        .collect();
+    source.receive(Message::Table(TableMessage {
+        schema: Schema {
+            fields,
+            primary_key: key.iter().map(|k| k.to_string()).collect(),
+            foreign_keys: Vec::new(),
+            subject: None,
+            about: Vec::new(),
+            facets: Vec::new(),
+        },
+        incarnation: None,
+        table: None,
+        sequence: None,
+    }));
+    source
+}
+
+/// The columns a table opens with hidden, and those pinned leading.
+fn opens(source: &DescribedSource) -> (Vec<JsonId>, Vec<JsonId>) {
+    let layout = source.default_layout();
+    (
+        layout.view.unwrap().cols.hidden,
+        layout.pins.unwrap().cols.leading,
+    )
+}
+
+#[test]
+fn a_caption_leads_and_takes_the_place_of_the_key() {
+    let source = described(
+        &[
+            ("home", "string", &["key"]),
+            ("id", "string", &[]),
+            ("where", "address", &["key"]),
+            ("phase", "string", &["state"]),
+            ("untitled", "string", &[]),
+            ("words", "string", &["caption"]),
+        ],
+        &["home", "id"],
+    );
+    let (hidden, leading) = opens(&source);
+    assert_eq!(hidden, ids(&["home", "id", "where"]));
+    assert_eq!(leading, ids(&["words", "phase"]));
+}
+
+#[test]
+fn a_table_with_columns_never_opens_with_none() {
+    // Its key is all there is to read: it stays.
+    let (hidden, leading) = opens(&described(
+        &[("at", "address", &[]), ("spec", "object", &[])],
+        &["at"],
+    ));
+    assert_eq!(hidden, ids(&["spec"]));
+    assert_eq!(leading, ids(&["at"]));
+    // With no key either, everything does.
+    let (hidden, _) = opens(&described(&[("spec", "object", &[])], &[]));
+    assert_eq!(hidden, ids(&[]));
+}
+
+#[test]
+fn an_untitled_column_is_headed_by_its_name_as_words() {
+    let source = described(&[("metadata.resourceVersion", "string", &[])], &[]);
+    assert_eq!(source.columns()[0].header(), "Metadata resource version");
+    assert_eq!(source.columns()[0].title(), None);
+}
+
 #[test]
 fn a_quick_filter_on_text_only_in_a_hidden_nested_column_keeps_that_row() {
     let mut s = crews();

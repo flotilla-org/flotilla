@@ -23,7 +23,7 @@ use binnacle_format::Timestamp;
 use binnacle_layout::{IdMap, JsonId, Layout};
 use binnacle_ratatui::cli::{run_inline, InlineOptions, Live};
 use color_eyre::{eyre::eyre, Result};
-use flotilla_cli::frontend::daemon_http::refusal_message;
+use flotilla_cli::frontend::daemon_http::{crew_claims_header, refusal_message};
 use flotilla_client::{endpoint::daemon_endpoint, DaemonEndpoint};
 use serde_json::Value as Json;
 
@@ -87,10 +87,13 @@ fn views(table: &str) -> Result<Vec<(&'static str, Layout<JsonId, JsonId>)>> {
 
 /// How `source` presents: its built-in `default` view (or binnacle's generic one) laid over
 /// binnacle's default Layout, then patched by the command-line flags. `--view` names a built-in
-/// view of the table.
+/// view of the table. A format a program reads starts from every plain column, keys included.
 fn layout(source: &mut DescribedSource, table: &str, flags: &Flags) -> Result<Layout<JsonId, JsonId>> {
     let views = views(table)?;
-    let generic = source.default_layout();
+    let generic = match flags.format {
+        Some(Format::Tsv | Format::Json | Format::Jsonl) => source.data_layout(),
+        Some(Format::Aligned) | None => source.default_layout(),
+    };
     // `DescribedSource::presentation` with no user Layout, without holding the source.
     let present = |name: &str| {
         let view = views.iter().find(|(view, _)| *view == name).map(|(_, layout)| layout.clone());
@@ -161,6 +164,7 @@ fn show_live(daemon: &DaemonEndpoint, table: &str, namespace: &str, flags: &Flag
     // saying so, until it has rows. Both stop at [`FIRST_READ`] if no rows come.
     let open = daemon.http().ok_or_else(|| eyre!("{daemon} serves no tables"))?;
     let options = Options::new(Endpoint::Open(Opener::new(daemon.to_string(), open)));
+    let options = crew_claims_header().into_iter().fold(options, |options, (name, claims)| options.header(name, claims));
     let options = if interactive { options } else { options.retries(Some(PRINT_RETRIES)) };
     let transport = Blocking::new(options)?;
     let mut source = DescribedSource::new(table, Scope::new(namespace));

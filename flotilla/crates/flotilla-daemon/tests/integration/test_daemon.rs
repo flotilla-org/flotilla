@@ -30,8 +30,8 @@ fn of_convoy<'a>(convoy: &'a str, state: &'a str) -> impl Fn(&Row) -> bool + 'a 
     }
 }
 
-fn in_phase(convoy: &str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + '_ {
-    move |found| found.launch.name == convoy && found.phase == phase
+fn in_phase(phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool {
+    move |found| found.phase == phase
 }
 
 // Behaviour (#5530): a test run inside a crew's session calls its daemon as the operator, not as
@@ -142,10 +142,8 @@ async fn the_aides_role_passes_to_its_relaunch(restart: bool) {
     let daemon = if restart { daemon.restart().await } else { daemon };
     // A lost launch is replaced only after the provisioning backoff, 30 s of wall time.
     let waiting = daemon
-        .wait_convoy("the aide relaunched", |found: &ConvoyRead| {
-            found.launch.name == convoy
-                && (found.stalled().is_some() || found.phase == ConvoyPhase::Landed)
-                && daemon.counts().sessions_launched == 3
+        .wait_convoy_named(&convoy, "the aide relaunched", |found: &ConvoyRead| {
+            (found.stalled().is_some() || found.phase == ConvoyPhase::Landed) && daemon.counts().sessions_launched == 3
         })
         .await;
     if waiting.phase == ConvoyPhase::Landed {
@@ -162,7 +160,7 @@ async fn the_aides_role_passes_to_its_relaunch(restart: bool) {
     };
     let resumed = daemon.execute(resume).await;
     assert!(!matches!(resumed, CommandValue::Error { .. }), "{resumed:?}");
-    daemon.wait_convoy("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
 }
 
 // A crew member's row shows its AgentSession as the decided store holds it (#3108), joined by
@@ -351,12 +349,12 @@ async fn a_dispatched_convoys_finished_crew_is_not_launched_again() {
     daemon.apply::<flotilla_resources::WorkflowTemplate>(CrewMix::Coder.workflow_name(), no_exit).await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let (environment, _) = coder_environment(&daemon, &convoy).await;
-    daemon.wait_convoy("Landing", in_phase(&convoy, ConvoyPhase::Landing)).await;
+    daemon.wait_convoy_named(&convoy, "Landing", in_phase(ConvoyPhase::Landing)).await;
     assert!(daemon.vendor().vanish(&environment), "the vendor holds {environment}");
     // Far past the delay before a lost vessel is replaced.
     tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
     assert_eq!(daemon.counts().sessions_launched, 1, "{:?}", daemon.counts());
-    daemon.wait_convoy("still Landing", in_phase(&convoy, ConvoyPhase::Landing)).await;
+    daemon.wait_convoy_named(&convoy, "still Landing", in_phase(ConvoyPhase::Landing)).await;
 }
 
 // After a restart over the same store the controller's start pass reads the open convoy again and
@@ -373,7 +371,7 @@ async fn after_a_restart_a_later_merge_wakes_the_convoy() {
         .await;
     let daemon = daemon.restart().await;
     assert_unstalled(&daemon, &convoy, "after the restart, before the merge").await;
-    daemon.wait_convoy("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 1, "the coder was adopted, not relaunched: {:?}", daemon.counts());
 }
 
@@ -383,7 +381,7 @@ async fn after_a_restart_a_later_merge_wakes_the_convoy() {
 #[tokio::test(start_paused = true)]
 async fn a_merge_another_host_observes_lands_the_convoy_beside_its_hosts_stale_copy() {
     let (a, _b, convoy, _peering) = observed_elsewhere().await;
-    a.wait_convoy("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    a.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
 }
 
 // A host that no longer observes a change request's source deletes the copy it wrote while it did.
@@ -452,14 +450,16 @@ async fn a_vendor_refusing_to_provision_fails_its_convoy() {
     daemon.vendor().refuse_provisioning(true);
     let refused = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let failed = daemon
-        .wait_convoy("ended Failed", |found: &ConvoyRead| in_phase(&refused, ConvoyPhase::Failed)(found) && found.finished_at().is_some())
+        .wait_convoy_named(&refused, "ended Failed", |found: &ConvoyRead| {
+            in_phase(ConvoyPhase::Failed)(found) && found.finished_at().is_some()
+        })
         .await;
     let reason = failed.message().unwrap_or_default();
     assert!(reason.contains("dummy vendor refuses to provision"), "the convoy names why its work failed: {reason}");
     assert_eq!((daemon.counts().environments_provisioned, daemon.counts().sessions_launched), (0, 0));
     daemon.vendor().refuse_provisioning(false);
     let accepted = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait_convoy("Landed", in_phase(&accepted, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&accepted, "Landed", in_phase(ConvoyPhase::Landed)).await;
 }
 
 /// A resource watch's records up to its bookmark, by name, and the bookmark's cursor.
@@ -585,7 +585,7 @@ async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
 async fn a_landed_convoy_on_another_merged_branch_releases_everything_and_retires() {
     let fleet = TestDaemon::builder().vcs("off_branch_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy_named(&name, "Landed", in_phase(ConvoyPhase::Landed)).await;
     // Its one checkout, the fleet's only one.
     fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
     fleet.wait_row("its environment released", "environment", "", of_convoy(&name, "Gone")).await;
@@ -635,7 +635,7 @@ async fn a_convoy_ends_its_sessions_then_its_checkout_and_environment_then_retir
 async fn a_failing_removal_retries_tells_a_person_once_and_ends_only_when_it_succeeds() {
     let fleet = TestDaemon::builder().vcs("failed_removals = 4").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy_named(&name, "Landed", in_phase(ConvoyPhase::Landed)).await;
     fleet.wait_query(QueryId::Convoys { scope: None }, told_could_not_be_removed(&name)).await;
     let rows = fleet.rows("checkout", "").await;
     assert!(rows.iter().all(|row| text(row, "state") == "Releasing"), "its record stays while its removal fails: {rows:?}");
@@ -713,7 +713,7 @@ async fn a_removal_that_failed_partway_ends_only_once_nothing_it_started_is_left
 async fn what_was_told_of_things_long_gone_is_withdrawn_as_the_daemon_starts() {
     let fleet = TestDaemon::builder().start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy_named(&name, "Landed", in_phase(ConvoyPhase::Landed)).await;
     fleet.wait_logged("convoy", &name, "Retired").await;
     let home = text(&fleet.rows("checkout", "").await[0], "resource.home").to_owned();
     let vessel = flotilla_address::Address::project(flotilla_dummy_fleet::catalog::FLEET_PROJECT)
@@ -767,7 +767,7 @@ async fn a_checkout_removed_at_once_takes_its_convoys_directory() {
 async fn a_dirty_worktree_is_saved_then_removed() {
     let fleet = TestDaemon::builder().vcs("dirty_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy_named(&name, "Landed", in_phase(ConvoyPhase::Landed)).await;
     // Its one checkout, the fleet's only one.
     let checkout = fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
     assert_eq!(fleet.counts().checkouts_saved, 1, "its work was saved first: {checkout:?}");
@@ -830,7 +830,7 @@ async fn a_landed_convoy_whose_crew_session_was_lost_retires_with_the_lost_launc
         .await;
     let lost = text(&launched, "resource.name").to_owned();
     assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
-    daemon.wait_convoy("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
     daemon.wait_logged("convoy", &convoy, "Retired").await;
     daemon.wait_logged("terminal_session", &lost, "Gone").await;
@@ -845,8 +845,8 @@ async fn a_crew_whose_harness_exits_at_every_launch_stops_and_explains_with_its_
     let daemon = TestDaemon::builder().agent(agent).start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     daemon
-        .wait_convoy("Failed, with its reason", |found: &ConvoyRead| {
-            in_phase(&convoy, ConvoyPhase::Failed)(found) && found.message().is_some()
+        .wait_convoy_named(&convoy, "Failed, with its reason", |found: &ConvoyRead| {
+            in_phase(ConvoyPhase::Failed)(found) && found.message().is_some()
         })
         .await;
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy };
@@ -876,7 +876,7 @@ async fn a_crew_that_worked_before_each_exit_is_always_relaunched() {
         ended.push(text(&working, "resource.name"));
         assert!(daemon.end_crew(&convoy, "coder"), "the coder runs");
     }
-    daemon.wait_convoy("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 6, "{:?}", daemon.counts());
 }
 
@@ -887,7 +887,7 @@ async fn a_crew_that_worked_before_each_exit_is_always_relaunched() {
 async fn a_landed_convoy_whose_stalled_crew_lost_its_session_retires_with_the_lost_launch() {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait_convoy("a stall", |found: &ConvoyRead| found.launch.name == convoy && found.stalled().is_some()).await;
+    daemon.wait_convoy_named(&convoy, "a stall", |found: &ConvoyRead| found.stalled().is_some()).await;
     let session = crate::crew_terminal(&daemon, &convoy, "coder").await;
     let lost = text(&session, "resource.name").to_owned();
     assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
@@ -908,7 +908,7 @@ async fn a_landed_convoy_whose_stalled_crew_lost_its_session_retires_with_the_lo
         })
         .await;
     assert_eq!(completed, CommandValue::Ok);
-    daemon.wait_convoy("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 1, "the stalled coder was not relaunched: {:?}", daemon.counts());
     daemon.wait_logged("convoy", &convoy, "Retired").await;
     daemon.wait_logged("terminal_session", &lost, "Gone").await;
@@ -993,7 +993,7 @@ async fn a_convoys_change_request_evidence_finds_its_declared_forge() {
             found.status.as_ref().expect("status").state.value == Some(ObservedChangeRequestState::Merged)
         })
         .await;
-    daemon.wait_convoy("the convoy landed on it", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&convoy, "the convoy landed on it", in_phase(ConvoyPhase::Landed)).await;
 }
 
 // Each convoy's workflow snapshot is its own, though both convoys run the same workflow: a convoy's
@@ -1006,7 +1006,7 @@ async fn a_teardown_releases_its_own_workflow_snapshot_and_no_other() {
     let snapshot = |convoy: &ConvoyRead| convoy.launch.admission.as_ref().expect("started").workflow_template.clone().expect("snapshot");
     let first = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let first_snapshot = snapshot(&daemon.convoy(&first).expect("first convoy"));
-    daemon.wait_convoy("Landed", in_phase(&first, ConvoyPhase::Landed)).await;
+    daemon.wait_convoy_named(&first, "Landed", in_phase(ConvoyPhase::Landed)).await;
     let second = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let second_snapshot = snapshot(&daemon.convoy(&second).expect("second convoy"));
     assert_ne!(first_snapshot, second_snapshot, "each convoy is admitted with its own snapshot");
@@ -1084,7 +1084,7 @@ async fn a_crew_stopped_at_its_usage_limit_stalls_at_once_with_the_harness_notic
     assert_eq!(stopped.stop_notice.as_deref(), Some(NOTICE), "{stopped:?}");
     assert_eq!(stopped.stop_resets_at, Some("2031-01-05T18:00:00Z".parse().expect("time")), "{stopped:?}");
 
-    let stalled = daemon.wait_convoy("the stall", |found: &ConvoyRead| found.launch.name == convoy && found.stalled().is_some()).await;
+    let stalled = daemon.wait_convoy_named(&convoy, "the stall", |found: &ConvoyRead| found.stalled().is_some()).await;
     let stall = stalled.stalled().expect("stalled");
     assert!(stall.evidence.contains(NOTICE), "{stall:?}");
     let since = stopped.activity_since.expect("since");

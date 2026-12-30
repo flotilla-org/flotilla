@@ -247,7 +247,7 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let elder = started(&daemon, "elder").await;
-    daemon.wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == elder && convoy.phase == ConvoyPhase::Active).await;
+    daemon.wait_convoy_named(&elder, "the convoy under way", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Active).await;
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
     let mut build = later_build(&dir);
@@ -269,9 +269,7 @@ async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
     for name in [&elder, &other] {
-        daemon
-            .wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == name && convoy.phase == ConvoyPhase::Active)
-            .await;
+        daemon.wait_convoy_named(name, "the convoy under way", |convoy: &ConvoyRead| convoy.phase == ConvoyPhase::Active).await;
     }
     assert_eq!(daemon.rows("crew", "").await.len(), 2);
     let dir = daemon.config_dir();

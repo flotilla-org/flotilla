@@ -618,6 +618,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Something to say about the rows after it, which does nothing.
 #define WHEELHOUSE_LIST_NOTICE 7
 
+// A table a server lists; its id is the link that opens it.
+#define WHEELHOUSE_LIST_TABLE 8
+
 // How a row's value is shown and changed.
 #define WHEELHOUSE_LIST_NO_CONTROL 0
 
@@ -1589,6 +1592,8 @@ typedef struct WheelhouseDelta WheelhouseDelta;
 typedef struct WheelhouseEffects WheelhouseEffects;
 
 typedef struct WheelhouseList WheelhouseList;
+
+typedef struct WheelhouseNotices WheelhouseNotices;
 
 typedef struct WheelhouseRichDelta WheelhouseRichDelta;
 
@@ -2640,7 +2645,7 @@ typedef void (*WheelhouseListSaved)(void *host, WheelhouseText name, WheelhouseS
 typedef struct {
   // The same for as long as the row stands for the same thing; never 0.
   uint64_t key;
-  // WHEELHOUSE_LIST_COMMAND to _FILE.
+  // WHEELHOUSE_LIST_COMMAND to _TABLE.
   uint32_t kind;
   // WHEELHOUSE_LIST_NO_CONTROL to _HOST_ACTION.
   uint32_t control;
@@ -2743,6 +2748,51 @@ typedef struct {
   WheelhouseText source;
   uint32_t compact;
 } WheelhouseLocalIntent;
+
+typedef struct {
+  WheelhouseText text;
+  // What it is from, as the list names it.
+  WheelhouseText from;
+  // The window it is about, or 0.
+  uint64_t window;
+  // Where going there goes: the host's own bytes, given back as they are.
+  const uint8_t *place;
+  size_t place_len;
+  // It answers what the person just did, so it pops up.
+  uint32_t just_done;
+} WheelhouseNoticePost;
+
+// One moment on two clocks.
+typedef struct {
+  // A monotonic clock's, in microseconds: `due_us` is on it.
+  uint64_t us;
+  // The person's: seconds since 1970, as their clock shows it.
+  int64_t local_s;
+} WheelhouseNoticeTime;
+
+// What the windows show now.
+typedef struct {
+  size_t count;
+  // A failure takes over (wheelhouse_notices_failure).
+  uint32_t failing;
+  // The notice that pops up, or 0, and the window it is about.
+  uint64_t popup;
+  uint64_t popup_window;
+  // How far it has gone into the count, 0 to 1.
+  float shrunk;
+  // When to build a frame next, or 0.
+  uint64_t due_us;
+} WheelhouseNoticesShown;
+
+typedef struct {
+  uint64_t id;
+  WheelhouseText text;
+  WheelhouseText from;
+  // When it last happened, in words. Borrowed until the next get.
+  WheelhouseText when;
+  const uint8_t *place;
+  size_t place_len;
+} WheelhouseNotice;
 
 // An ordered overlay for the current sidebar snapshot. Increment revision
 // when any row changes. Rows supply display facts, never activation rights.
@@ -5313,6 +5363,65 @@ uint32_t wheelhouse_apply_local_intent(WheelhouseCore *h,
                                        uint64_t *request_out,
                                        char **error_out);
 
+WheelhouseNotices *wheelhouse_notices_create(void);
+
+void wheelhouse_notices_free(WheelhouseNotices *n);
+
+// Adds a notice, or says again one that reads the same. Returns its ID, or 0
+// for text that isn't UTF-8.
+uint64_t wheelhouse_notices_post(WheelhouseNotices *n,
+                                 const WheelhouseNoticePost *post,
+                                 WheelhouseNoticeTime now);
+
+// Everything `source` has to say for now, each notice until it is no longer
+// given. One dismissed meanwhile stays away until it goes and comes back.
+void wheelhouse_notices_hold(WheelhouseNotices *n,
+                             WheelhouseText source,
+                             const WheelhouseNoticePost *posts,
+                             size_t count,
+                             WheelhouseNoticeTime now);
+
+void wheelhouse_notices_dismiss(WheelhouseNotices *n, uint64_t id);
+
+// How the fleet `key` stands. Once it has been gone for a few seconds, that
+// takes over until it is back. `why` is what its connection says meanwhile.
+void wheelhouse_notices_fleet(WheelhouseNotices *n,
+                              WheelhouseText key,
+                              WheelhouseText name,
+                              WheelhouseText why,
+                              uint32_t connected,
+                              WheelhouseNoticeTime now);
+
+// The Dashboard no longer reads the fleet `key`.
+void wheelhouse_notices_forget_fleet(WheelhouseNotices *n, WheelhouseText key);
+
+// The list shows, so what pops up goes.
+void wheelhouse_notices_listed(WheelhouseNotices *n);
+
+// Settles what a frame about to be built shows. `listing`: a list shows,
+// with how long ago each was. `pointed`: the pointer is on the pop-up, which
+// stays meanwhile.
+WheelhouseNoticesShown wheelhouse_notices_frame(WheelhouseNotices *n,
+                                                WheelhouseNoticeTime now,
+                                                uint32_t listing,
+                                                uint32_t pointed);
+
+// The `index`th notice, newest first. Borrowed until the store changes.
+uint32_t wheelhouse_notices_get(WheelhouseNotices *n,
+                                size_t index,
+                                WheelhouseNoticeTime now,
+                                WheelhouseNotice *out);
+
+// What takes over, in words, as of the last frame; empty when nothing does.
+WheelhouseText wheelhouse_notices_failure(const WheelhouseNotices *n);
+
+// The `index`th fleet the failure is about: its name, and why.
+uint32_t wheelhouse_notices_lost(const WheelhouseNotices *n,
+                                 size_t index,
+                                 WheelhouseNoticeTime now,
+                                 WheelhouseText *name,
+                                 WheelhouseText *why);
+
 // Each frame, before reading it: the window's current workspace (zeroes for
 // none), its workspace region's width over height, the time, and whether
 // the camera moves (0 for a setting or the system's reduce motion: every
@@ -6592,7 +6701,7 @@ size_t wheelhouse_table_count(void);
 WheelhouseText wheelhouse_table_name(size_t index);
 
 // Writes what a tab over the table name names says (a described table's
-// table name, not its link; a canned table's own name) to out, at most cap
+// name as words, not its link; a canned table's own name) to out, at most cap
 // bytes and cut at a character boundary, and returns how many it wrote:
 // zero for text that isn't UTF-8, or a NULL out.
 size_t wheelhouse_table_title(WheelhouseText name, uint8_t *out, size_t cap);
@@ -6853,9 +6962,46 @@ char *wheelhouse_tables_provider_status(const WheelhouseTablesProvider *provider
 // `link` is valid text for the call.
 uint32_t wheelhouse_table_link_is_subscribed(WheelhouseText link);
 
+// Which subscription a link that names no server names: its ID, empty for
+// the first, borrowed from `link`.
+//
+// # Safety
+// `link` is valid text for the call, and for as long as the answer is read.
+WheelhouseText wheelhouse_table_link_source(WheelhouseText link);
+
+// Adds the tables the provider's server lists to `list` as
+// WHEELHOUSE_LIST_TABLE rows of `owner`: those linked to one of the `count`
+// links `open` first (wheelhouse-tables' `Provider::offers`). `source` is
+// what links name the provider by. Returns 0 until it has read its listing.
+//
+// # Safety
+// `provider` is NULL or a live handle, `list` a live one, and the texts are
+// valid for the call.
+uint32_t wheelhouse_tables_provider_offer(const WheelhouseTablesProvider *provider,
+                                          WheelhouseText source,
+                                          uint64_t owner,
+                                          const WheelhouseText *open,
+                                          size_t count,
+                                          WheelhouseList *list);
+
+// Moves whenever what wheelhouse_tables_provider_offer adds may be other
+// tables. 0 for NULL, and until the listing has come.
+//
+// # Safety
+// `provider` is NULL or a live handle.
+uint64_t wheelhouse_tables_provider_listings(const WheelhouseTablesProvider *provider);
+
+// The title of the table `link` names, borrowed until the next poll: empty
+// where its server gives none.
+//
+// # Safety
+// `provider` is NULL or a live handle; `link` is valid text for the call.
+WheelhouseText wheelhouse_tables_provider_title(const WheelhouseTablesProvider *provider,
+                                                WheelhouseText link);
+
 // As wheelhouse_table_open, for a link that names no server: the table is
 // read where the provider reads. NULL until its flotillad has said who is
-// reading, which wakes the host, and for any other link.
+// reading and what it lists, which wakes the host, and for any other link.
 //
 // # Safety
 // `provider` is NULL or a live handle; `link` is valid text for the call.
