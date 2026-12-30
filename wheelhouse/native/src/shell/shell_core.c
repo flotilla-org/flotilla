@@ -9339,6 +9339,9 @@ rd_window_frame(void)
     {
       F32 workspace_path_w = 0;
       B32 draw_custom_title_bar_controls = wm_window_facts(ws->os)->draw_title_bar_controls;
+      // With no window controls of ours, the last button would touch the
+      // window's rounded corner.
+      F32 title_bar_corner_em = draw_custom_title_bar_controls ? 0.f : 0.75f;
       F32 native_title_bar_left_padding = wm_window_facts(ws->os)->title_bar_left_padding;
       B32 draw_self_menu_bar = !wm_application_menu_bar_is_native();
 
@@ -9400,7 +9403,7 @@ rd_window_frame(void)
 
         // available title-bar width = bar width minus the platform-reserved ends
         // (leading traffic-lights / app icon, trailing window controls) & a margin
-        F32 trailing = (draw_custom_title_bar_controls ? bar_h*3.f : 0.f);
+        F32 trailing = (draw_custom_title_bar_controls ? bar_h*3.f : font_size*title_bar_corner_em);
         F32 title_bar_budget = dim_2f32(top_bar_rect).x - leading - trailing - font_size*2.f;
 
         // elements & chains. menu/project hide when they don't fit; the action
@@ -9855,9 +9858,7 @@ rd_window_frame(void)
             }
           }
 
-          // With no window controls of ours, the last button would touch the
-          // window's rounded corner.
-          if(!draw_custom_title_bar_controls) { ui_spacer(ui_em(0.75f, 1.f)); }
+          ui_spacer(ui_em(title_bar_corner_em, 1.f));
 
           // rjf: close dropdown
           UI_Key close_ctx_menu_key = ui_key_from_stringf(ui_key_zero(), "###close_ctx_menu");
