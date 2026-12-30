@@ -307,6 +307,8 @@ impl Observing {
         let launch = self.home.admit("work", convoy, single_agent("coder")).await;
         let watching = self.observer.clone();
         let watch = tokio::spawn(async move { watching.watch_convoy_demands(NS).await });
+        // The convoys are listed before any submission.
+        tokio::time::sleep(Duration::from_secs(1)).await;
         (launch, AbortOnDropHandle::new(watch))
     }
 

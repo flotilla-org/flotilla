@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -315,7 +315,10 @@ async fn load_edges() {
 /// this one, if that ends first.
 pub(crate) struct Beside {
     name: String,
-    child: Child,
+    /// None once it is waited for.
+    child: Option<Child>,
+    /// Open while this process has it: the run ends when it closes.
+    _stdin: Option<ChildStdin>,
     figures: PathBuf,
     log: PathBuf,
 }
@@ -341,7 +344,7 @@ impl Beside {
     pub(crate) fn start(directory: &Path, name: &str, test: &str, settings: &[(&str, &str)]) -> Self {
         let (figures, log) = (directory.join(format!("{name}.json")), directory.join(format!("{name}.log")));
         let output = std::fs::File::create(&log).expect("a log");
-        let child = Command::new(std::env::current_exe().expect("this program"))
+        let mut child = Command::new(std::env::current_exe().expect("this program"))
             .args([test, "--exact", "--ignored", "--nocapture"])
             .envs(settings.iter().copied())
             .env(FIGURES, &figures)
@@ -351,18 +354,13 @@ impl Beside {
             .stdin(Stdio::piped())
             .spawn()
             .expect("a run");
-        Self { name: name.to_owned(), child, figures, log }
+        Self { name: name.to_owned(), _stdin: child.stdin.take(), child: Some(child), figures, log }
     }
 
     /// Waits until it has ended, and reads what it found.
     pub(crate) async fn figures(mut self) -> Figures {
-        let ended = loop {
-            // Not `wait`, which closes the pipe the run ends with.
-            if let Some(ended) = self.child.try_wait().expect("a run's state") {
-                break ended;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
+        let mut child = self.child.take().expect("a run is waited for once");
+        let ended = tokio::task::spawn_blocking(move || child.wait()).await.expect("the wait").expect("a run's state");
         assert!(ended.success(), "the run `{}` failed:\n{}", self.name, std::fs::read_to_string(&self.log).unwrap_or_default());
         serde_json::from_slice(&std::fs::read(&self.figures).expect("its figures")).expect("its figures")
     }
@@ -370,7 +368,9 @@ impl Beside {
 
 impl Drop for Beside {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }

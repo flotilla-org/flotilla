@@ -238,8 +238,7 @@ impl Events {
     }
 }
 
-/// Posts each webhook as GitHub does, in turn. GitHub sends none again that failed, but this tries
-/// one that the relay could not take a second and a third time, so that a run is what it says.
+/// Posts each webhook as GitHub does, in turn, and like it only once. The run ends at one refused.
 async fn send(relay: Relay, mut webhooks: mpsc::UnboundedReceiver<(Webhook, String)>, line: Arc<Line>) {
     let (client, url, secret) = (rigging_tls::client(), relay.webhook_url(), secret(&relay.secret_file));
     while let Some((webhook, name)) = webhooks.recv().await {
@@ -248,26 +247,17 @@ async fn send(relay: Relay, mut webhooks: mpsc::UnboundedReceiver<(Webhook, Stri
         let headers = headers(&webhook, &body, &delivery, &secret);
         // Known before it is sent: it can come back before the relay has answered.
         line.sent.lock().expect("the events sent").insert(delivery, name);
-        let mut refused = String::new();
-        for attempt in 0..3 {
-            tokio::time::sleep(Duration::from_secs(attempt)).await;
-            let post = client.post(url.clone()).headers(headers.clone()).body(body.clone()).timeout(Duration::from_secs(10));
-            match post.send().await {
-                Ok(answer) if answer.status().is_success() => {
-                    refused.clear();
-                    break;
-                }
-                Ok(answer) => refused = answer.status().to_string(),
-                Err(error) => refused = error.without_url().to_string(),
+        let post = client.post(url.clone()).headers(headers).body(body).timeout(Duration::from_secs(10));
+        let why = match post.send().await {
+            Ok(answer) if answer.status().is_success() => {
+                count(&line.did, SENT, 1);
+                continue;
             }
-        }
-        match refused.as_str() {
-            "" => count(&line.did, SENT, 1),
-            why => {
-                eprintln!("the relay did not take a {} event: {why}", webhook.event);
-                count(&line.did, REFUSED, 1);
-            }
-        }
+            Ok(answer) => answer.status().to_string(),
+            Err(error) => error.without_url().to_string(),
+        };
+        eprintln!("the relay did not take a {} event: {why}", webhook.event);
+        count(&line.did, REFUSED, 1);
     }
 }
 

@@ -112,6 +112,8 @@ pub struct ConvoyDemands {
     /// The change requests submitted since the convoys were last read whose reads are still to be
     /// asked for.
     submitted: BTreeSet<Address>,
+    /// Whether the convoys have been listed since the watch began.
+    listed: bool,
     /// When the first heartbeat that elected another home to observe something wanted goes stale:
     /// the observers are elected again then, since that home's silence changes no record.
     elected_until: Option<DateTime<Utc>>,
@@ -536,6 +538,11 @@ impl ChangeRequestRefresher {
             let wants = self.convoy_wants(demands, &convoy, &forges).await;
             demands.want(convoy.name().to_owned(), wants);
             listed.insert(convoy.name().to_owned());
+        }
+        // What was submitted before the first listing is answered by the read that following a
+        // change request begins with. A convoy that appears later may bring a submission with it.
+        if !std::mem::replace(&mut demands.listed, true) {
+            demands.submitted.clear();
         }
         // A convoy no longer listed has retired.
         demands.holding.retain(|convoy, _| listed.contains(convoy));
@@ -1588,6 +1595,49 @@ mod tests {
         .expect("record name")
     }
     use flotilla_change_request::observation::parse_gh_observation;
+
+    // Behaviour: a restarted observer takes the submissions its convoys already hold for answered.
+    // A convoy that appears after that, as a peer's does, brings a submission that is not.
+    #[tokio::test(start_paused = true)]
+    async fn only_submissions_since_the_first_listing_ask_for_a_read() {
+        let home = home("node");
+        let refresher = observer(&home, open_source());
+        let subject = test_subject(42);
+        refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("followed");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let submitting = |name: &'static str| {
+            let (home, reference) = (&home, subject.address().to_string());
+            async move {
+                let spec = ConvoySpec { role: name.into(), ..convoy_spec() };
+                let launch = home.admit(name, spec, single_agent("coder")).await;
+                let submit = PromiseOperation::Submit {
+                    id: "pr".into(),
+                    kind: PromiseKind::Pr,
+                    source: PromiseSource::Crew,
+                    submission: Submission {
+                        reference,
+                        metadata: BTreeMap::new(),
+                        submitted_at: Some(flotilla_resources::clock::now()),
+                        verdict: None,
+                    },
+                };
+                let convoy = home.convoy(&launch).launch;
+                home.convoys.path().promise(&convoy, "work", "coder", &submit, Actor::Crew).await.expect("submitted");
+                launch
+            }
+        };
+        let asked = || async { refresher.inner.active.lock().await[&subject].schedule.awaiting() };
+
+        submitting("before").await;
+        let mut demands = ConvoyDemands::default();
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
+        assert!(!asked().await, "already answered");
+
+        let appeared = submitting("appeared").await;
+        refresher.reconcile_changed_convoys(NS, &mut demands, &BTreeSet::from([appeared])).await.expect("reconcile");
+        assert!(asked().await, "a submission this observer had not seen");
+        stop_refreshes(&refresher).await;
+    }
 
     // #3108 ruling 1: an abandoned convoy that something still holds is observed only for the
     // change request its Submitted pr promise names, until the promise resolves; the resolution

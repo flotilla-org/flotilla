@@ -5,7 +5,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -14,7 +13,9 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{commands::CrewPromiseOperation, CommandAction, CrewCommandContext};
 use flotilla_provider_runtime::forge_calls;
 use flotilla_resources::{
-    convoy_reads, crew_sessions, promises::PromiseState, ChangeRequest, ChangeRequestStatus, Issue, IssueStatus, ReadWatchEvent, Resource,
+    convoy_reads, crew_sessions,
+    promises::{PromiseKind, PromiseState},
+    ChangeRequest, ChangeRequestStatus, Issue, IssueStatus, ReadWatchEvent, Resource,
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -34,10 +35,6 @@ use crate::{
 /// How long the run goes on after the script's last change, for a check that pends or fails to be
 /// noticed without an event.
 const NOTICED: Duration = Duration::from_secs(150);
-/// Where to write all that the runs found, as JSON.
-const REPORT: &str = "FLOTILLA_LOAD_RELAY_REPORT";
-/// Which runs to make, of off, on, lost and away.
-const RUNS: &str = "FLOTILLA_LOAD_RELAY_RUNS";
 /// The jobs that read because of an event.
 const EVENT_READS: [&str; 2] = ["pr_event_read", "issue_event_read"];
 /// The convoys a run needs: one on each pull request and each branch of the script's.
@@ -211,8 +208,7 @@ fn submit(home: &Home, name: &str, submitted: &'static script::Submitted, log: &
             role: Some(role),
         };
         let reference = format!("https://github.com/{}/{}/pull/{number}", github::OWNER, github::NAME);
-        let operation =
-            CrewPromiseOperation::Submit { promise: None, kind: "pr".into(), reference: reference.clone(), metadata: BTreeMap::new() };
+        let operation = CrewPromiseOperation::Submit { promise: None, kind: "pr".into(), reference, metadata: BTreeMap::new() };
         let at = Utc::now();
         let answer = operator.execute(CommandAction::CrewPromise { context, operation }).await;
         answer.unwrap_or_else(|error| panic!("submit the {} pull request: {error}", submitted.name));
@@ -224,9 +220,10 @@ fn submit(home: &Home, name: &str, submitted: &'static script::Submitted, log: &
         loop {
             // One that ended meanwhile is read by its name too.
             let convoy = convoy_reads::get(reads.as_ref(), &convoy).expect("the convoy").expect("the convoy");
+            // It is held under the change request's address, and not as it was submitted.
             let kept = convoy.promises().any(|promise| {
-                promise.state == PromiseState::Kept
-                    && promise.submissions.last().is_some_and(|submission| submission.reference == reference)
+                let named = promise.submissions.last().is_some_and(|submission| submission.reference.ends_with(&format!("/{number}")));
+                promise.state == PromiseState::Kept && promise.kind == PromiseKind::Pr && named
             });
             if kept {
                 log.lock().expect("what was submitted")[place].kept_after = Some((Utc::now() - at).as_seconds_f64());
@@ -399,9 +396,8 @@ fn table(runs: &[(Run, edge_costs::Figures)]) -> String {
 /// side in processes of their own, and prints one table of them. It takes about 25 minutes, and
 /// needs `sh` and `curl`; `docs/development.md` says how to run it against a real relay.
 ///
-/// `FLOTILLA_LOAD_RELAY_RUNS` names fewer runs, `FLOTILLA_LOAD_RELAY_LOSE` the changes whose events are
-/// lost, `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` for how long the relay is away, and
-/// `FLOTILLA_LOAD_RELAY_REPORT` a file for what each run found, change by change.
+/// `FLOTILLA_LOAD_RELAY_LOSE` names the changes whose events are lost, and
+/// `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` says for how long the relay is away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "measurement: 25 minutes of the dummy fleet"]
 async fn load_relay() {
@@ -409,8 +405,6 @@ async fn load_relay() {
         edge_costs::run_and_leave_figures().await;
         return;
     }
-    let runs = env_or(RUNS, Run::ALL.map(Run::name).join(","));
-    let runs = runs.split(',').map(|name| Run::named(name.trim())).collect::<Vec<_>>();
     // What is set wrong is said now, and not by a run.
     let relay = relay::Relay::given().map_or("the stand-in relay", |_| "the relay named");
     let (lost, away) = (relay::lost_changes().join(", "), relay::away_for());
@@ -418,23 +412,19 @@ async fn load_relay() {
     let directory = tempfile::tempdir().expect("a directory");
     println!(
         "Runs {} side by side, with {relay}, for about {} minutes in {}. Lost: the events of {lost}. Away: {:.1} minutes.\n",
-        runs.iter().map(|run| run.name()).collect::<Vec<_>>().join(", "),
+        Run::ALL.iter().map(|run| run.name()).collect::<Vec<_>>().join(", "),
         window().as_secs() / 60 + 2,
         directory.path().display(),
         away.as_secs_f64() / 60.0,
     );
     let began = Instant::now();
-    let beside = runs.iter().map(|run| {
+    let beside = Run::ALL.map(|run| {
         let settings = [(SETTING, "github"), (relay::RUN, run.name()), ("FLOTILLA_LOAD_RUNNING", convoys.as_str())];
-        (*run, Beside::start(directory.path(), run.name(), "relay_costs::load_relay", &settings))
+        (run, Beside::start(directory.path(), run.name(), "relay_costs::load_relay", &settings))
     });
     let mut found = Vec::new();
-    for (run, beside) in beside.collect::<Vec<_>>() {
+    for (run, beside) in beside {
         found.push((run, beside.figures().await));
-    }
-    if let Some(report) = std::env::var_os(REPORT).map(PathBuf::from) {
-        let found = found.iter().map(|(run, figures)| (run.name(), figures)).collect::<BTreeMap<_, _>>();
-        std::fs::write(&report, serde_json::to_vec_pretty(&found).expect("JSON")).expect("the report");
     }
     println!("{} crews, {} s.\n\n{}", found[0].1.crews, began.elapsed().as_secs(), table(&found));
     let mut never = Vec::new();
