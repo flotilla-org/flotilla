@@ -263,6 +263,7 @@ fn trigger_cause(trigger: Trigger) -> &'static str {
         Trigger::Own => "own commit",
         Trigger::Dependency => "dependency",
         Trigger::DoorChanged => "front door changed",
+        Trigger::AskedElsewhere => "asked elsewhere",
         Trigger::Retry => "retry",
         Trigger::Start => "start",
         Trigger::Recheck => "recheck",

@@ -3600,6 +3600,18 @@ impl InProcessDaemon {
         self.change_request_branches.get().ok_or_else(|| "the change request branch records are not installed".to_owned())
     }
 
+    /// Returns once a home other than `home` is elected to observe `repo_ref`'s change requests, so
+    /// that [`Self::validate_new_branch`] would ask that one (#5497). A repository whose observer
+    /// cannot be told returns at once: the next lookup reads the same and says why.
+    pub async fn change_requests_observed_elsewhere(&self, repo_ref: &RepositoryKey, home: &str) {
+        let namespace = self.provisioning_namespace().await;
+        let Ok((repository, _)) = self.repository_address_of(&namespace, repo_ref).await else { return };
+        let Some((service, scope)) = flotilla_resources::address::stored_service_scope(&repository) else { return };
+        let ownership = source_ownership(&self.resource_reads(), self.node_id());
+        let source = flotilla_protocol::IssueSource { service, scope };
+        flotilla_observation::forge_observation::elected_elsewhere(&ownership, &namespace, &source, home).await
+    }
+
     /// Repository `repo_ref`'s address, from the first of its remotes the namespace's Forges
     /// resolve, with those Forges.
     async fn repository_address_of(
