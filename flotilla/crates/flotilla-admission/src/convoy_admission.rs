@@ -2321,14 +2321,7 @@ impl AdmissionReadContext<'_> {
         let remote_hosts = repository_sources
             .iter()
             .filter_map(|source| source.object.spec.forge())
-            .filter_map(|identity| {
-                flotilla_resources::canonicalize_repo_url(&format!(
-                    "{}/{}",
-                    identity.service_url.trim_end_matches('/'),
-                    identity.repository
-                ))
-                .ok()
-            })
+            .filter_map(|identity| flotilla_resources::canonicalize_repo_url(&identity.url()).ok())
             .filter_map(|remote| remote.split_once("://").and_then(|(_, rest)| rest.split('/').next()).map(str::to_ascii_lowercase))
             .chain(project.spec.issue_source_bindings.iter().filter_map(|binding| {
                 binding.source.service.split_once("://").and_then(|(_, rest)| rest.split('/').next()).map(str::to_ascii_lowercase)

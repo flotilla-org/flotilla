@@ -87,6 +87,15 @@ pub struct ForgeIdentity {
     pub repository: String,
 }
 
+impl ForgeIdentity {
+    /// The repository's URL on its service. A `file://` service has no host, so its URL is that and
+    /// an absolute path.
+    pub fn url(&self) -> String {
+        let service = if self.service_url == "file://" { "file://" } else { self.service_url.trim_end_matches('/') };
+        format!("{service}/{}", self.repository)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepositorySpec {
     identity: RepositoryIdentity,
@@ -866,6 +875,16 @@ fn ssh_remote_host(remote: &str) -> Option<&str> {
 #[cfg(test)]
 mod fact_dialect_tests {
     use super::RepositorySpec;
+
+    #[test]
+    fn a_remotes_forge_identity_gives_its_url_back() {
+        for remote in ["file:///srv/git/app", "https://forge.example/team/app"] {
+            let spec = RepositorySpec::remote(remote).expect("repository");
+            assert_eq!(spec.forge().expect("identity").url(), remote);
+        }
+        let slashed = super::ForgeIdentity { service_url: "https://forge.example/git/".into(), repository: "team/app".into() };
+        assert_eq!(slashed.url(), "https://forge.example/git/team/app");
+    }
 
     #[test]
     fn repo_fact_uses_forge_slug_with_host_path_fallback() {
