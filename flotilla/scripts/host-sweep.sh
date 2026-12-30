@@ -16,7 +16,7 @@ days() {
   echo "$((10#${!1:-$2}))"
 }
 cache_days=$(days FLOTILLA_BUILD_CACHE_RETENTION_DAYS 14)
-archive_days='' archive_plan='session archives kept (FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS is not set)'
+archive_days='' archive_plan='session archives kept (FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS is unset or empty)'
 if [[ -n ${FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS:-} ]]; then
   archive_days=$(days FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS '')
   archive_plan="removing session archives older than $archive_days days"

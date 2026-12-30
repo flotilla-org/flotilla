@@ -308,7 +308,7 @@ Environment teardown archives agent homes, with the crews' conversations, under
 `~/.local/share/flotilla/session-archive/<convoy>/<env>`; unowned environments use `unowned` as the
 convoy directory, and an existing archive gets a timestamp suffix. These may be the only copy, so the
 sweep keeps them unless `FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS` is set in the job's environment; it
-then removes those older than that many days. Each run's first log line says which it does.
+then removes those older than that many days. The log line that starts each sweep says which it does.
 
 ```bash
 tail -n 50 ~/.local/state/flotilla/host-sweep.log
