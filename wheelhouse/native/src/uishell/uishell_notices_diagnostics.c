@@ -201,6 +201,7 @@ uishell_notices_diag_pictures(UIShell_NoticesDiagnostic *d, RD_PanelAddress pane
     uishell_notices_diag_sidebar(d, 0);
     uishell_notices_diag_picture(d, "6-hidden");
   }
+  uishell_notices_diag_sidebar(d, 1);
   scratch_end(scratch);
 }
 
@@ -415,7 +416,45 @@ uishell_notices_diagnostics(void)
   }
   uishell_arrange_diag_command(&d->a, "toggle_arrange", panel, text);
 
+  //- The arrange button is on every page: with no Tool Strip too. The overview's is greyed out.
+  {
+    String8 strip = str8_lit("show_tool_strip");
+    rd_cfg_setting_write(rd_user_cfg(), strip, str8_lit("0"));
+    uishell_arrange_diag_frames(&d->a, 4);
+#define ArrangeButton() uishell_notices_diag_text(d, ws->ui->root, rd_icon_kind_text_table[RD_IconKind_Arrange])
+    UI_Box *button = ArrangeButton();
+    NoticesCheck(!ws->tool_strip_shown && !ui_box_is_nil(button) && button->rect.y1 < ui_top_font_size()*4, "the arrange button is in the title bar with no Tool Strip");
+    uishell_notices_diag_click(d, button);
+    B32 on = ws->arrange_state.arranging;
+    uishell_notices_diag_click(d, ArrangeButton());
+    NoticesCheck(on && !ws->arrange_state.arranging, "it turns arranging on and off");
+    ws->workspace_zoom_open = 1;
+    uishell_arrange_diag_frames(&d->a, 6);
+    button = ArrangeButton();
+    F32 faded = 0;
+    for(UI_Box *b = button; !ui_box_is_nil(b); b = b->parent) { faded = Max(faded, b->transparency); }
+    uishell_notices_diag_click(d, button);
+    NoticesCheck(!ui_box_is_nil(button) && faded > 0.3f && !ws->arrange_state.arranging && ws->workspace_zoom_open, "the overview's is greyed out, and does nothing");
+    ws->workspace_zoom_open = 0;
+    rd_cfg_setting_write(rd_user_cfg(), strip, str8_zero());
+    uishell_arrange_diag_frames(&d->a, 6);
+  }
+
   if(uishell_notices_diag_screenshots_dir.size) { uishell_notices_diag_pictures(d, panel, text); }
+
+  //- With no workspace, a page has only the sidebar to arrange.
+  {
+    CFG_NodePtrList workspaces = cfg_node_child_list_from_string(scratch.arena, window, str8_lit("workspace"));
+    for(CFG_NodePtrNode *n = workspaces.first; n; n = n->next) { cfg_node_release(rd_state->cfg, n->v); }
+    uishell_arrange_diag_frames(&d->a, 6);
+    UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
+    uishell_notices_diag_click(d, ArrangeButton());
+    NoticesCheck(split.inventory.selected->id == window->id && ws->arrange_state.arranging && !ui_box_is_nil(uishell_notices_diag_text(d, ws->ui->root, str8_lit("Closed sections"))),
+                 "a page with only the sidebar can be arranged (%u tabs)", (U32)split.inventory.selected->mount.panel_tree.focused->tabs.count);
+    uishell_notices_diag_click(d, ArrangeButton());
+    NoticesCheck(!ws->arrange_state.arranging, "and left");
+  }
+#undef ArrangeButton
 
   fprintf(stderr, "notices diagnostics %s (%u failures)\n", d->failures == 0 ? "passed" : "failed", d->failures);
   rd_state->frame_replay = saved_replay;

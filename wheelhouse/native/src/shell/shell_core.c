@@ -8158,6 +8158,25 @@ rd_chrome_build_reveal_workspace(CFG_Node *owner_cfg)
   return sig;
 }
 
+// Arrange mode's button. The overview has nothing to arrange.
+internal UI_Signal
+rd_chrome_build_arrange(RD_WindowState *ws)
+{
+  B32 enabled = !ws->workspace_zoom_open;
+  UI_Signal sig = {0};
+  UI_TagF(ws->arrange_state.arranging ? "" : "weak") UI_Transparency(enabled ? 0.f : 0.5f)
+  {
+    sig = rd_icon_button(uishell_app_cmd_info_from_string(str8_lit("toggle_arrange")).icon_kind, 0, str8_lit("###toolbar_arrange"));
+  }
+  if(ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  {
+    ui_state->tooltip_anchor_key = sig.box->key;
+    ui_label(!enabled ? str8_lit("The overview has nothing to arrange") : ws->arrange_state.arranging ? str8_lit("Done arranging") : rd_display_from_code_name(str8_lit("toggle_arrange")));
+  }
+  if(enabled && ui_clicked(sig)) { uishell_cmd("toggle_arrange", .window = ws->cfg_id); }
+  return sig;
+}
+
 internal UI_Signal
 rd_chrome_build_sidebar_collapse(CFG_Node *owner_cfg)
 {
@@ -9435,6 +9454,9 @@ rd_window_frame(void)
           RD_ChromeElementKind_RevealWorkspace, icon_button_w, 1,
           {RD_ChromeNiche_TitleBarTrailing, RD_ChromeNiche_SidebarActions},
           cfg_node_child_from_string(window, str8_lit("control_split_collapsed")) != &cfg_nil_node ? 1 : 2};
+        // Arranging is the way back for what is closed, on every page.
+        chrome_elements[chrome_element_count++] = (RD_ChromeElement){
+          RD_ChromeElementKind_Arrange, icon_button_w, 6, {RD_ChromeNiche_TitleBarTrailing}, 1};
         F32 count_w = 0;
         ws->chrome_niche[RD_ChromeElementKind_NoticeCount] = RD_ChromeNiche_Hidden;
         if(ws->notices_in_title_bar && ws->notices.count)
@@ -9460,7 +9482,7 @@ rd_window_frame(void)
         ws->chrome_trailing_px = trailing +
           (ws->chrome_niche[RD_ChromeElementKind_OverviewToggle]  == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
           (ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
-          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) + count_w +
+          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) + count_w + icon_button_w +
           // the compact (kebab) menu renders as the rightmost trailing element
           (compact_menu_bar && ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu ? icon_button_w : 0) +
           gap;
@@ -9768,6 +9790,12 @@ rd_window_frame(void)
           if(do_user_prof)
           {
             // ui_spacer(ui_em(2.f, 0));
+          }
+
+          UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)
+          {
+            UI_Signal sig = rd_chrome_build_arrange(ws);
+            wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
           }
 
           // rjf: compact (kebab) app menu — rightmost shell chrome element. one

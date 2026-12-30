@@ -704,6 +704,7 @@ typedef enum RD_ChromeElementKind
   RD_ChromeElementKind_WorkspacePath,
   RD_ChromeElementKind_OverviewToggle,
   RD_ChromeElementKind_RevealWorkspace,
+  RD_ChromeElementKind_Arrange,
   RD_ChromeElementKind_NoticeCount,  // only while the sidebar, whose footer has it, is hidden
   RD_ChromeElementKind_COUNT
 }
