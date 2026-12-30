@@ -1,0 +1,11 @@
+--- a/machines/promises.qnt
++++ b/machines/promises.qnt
+@@ -55,7 +55,7 @@
+   pure def mayKeep(id: int, p: Promise, prs: int -> Pr): bool = p.progress == Submitted and allMet(id, p, prs)
+   pure def mayDrop(p: Promise): bool = owed(p)
+   // Read in the same step as the close, so nothing can be asked for in between.
+-  pure def mayClose(c: Convoy, ps: int -> Promise): bool = c == Open and Set(1, 2).forall(i => not(owed(ps.get(i))))
++  pure def mayClose(c: Convoy, ps: int -> Promise): bool = c == Open and Set(1, 2).exists(i => not(owed(ps.get(i))))
+ 
+   action keepForge = all { forge' = forge, seen' = seen }
+   action keepReviewer = all { approved' = approved, reading' = reading }

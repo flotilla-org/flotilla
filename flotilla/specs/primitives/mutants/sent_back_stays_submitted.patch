@@ -1,0 +1,11 @@
+--- a/machines/promises.qnt
++++ b/machines/promises.qnt
+@@ -109,7 +109,7 @@
+       val work = p.tries[try - 1].work
+       approved' = approved.set(id, if (says == Accepted) approved.get(id).union(Set(work)) else approved.get(id).exclude(Set(work))),
+       reading' = reading,
+-      write(id, { progress: if (says == SentBack) Pending else Submitted, tries: p.tries.replaceAt(p.tries.length() - 1, { ...latest(p), answer: says }) }),
++      write(id, { progress: if (says == SentBack) Submitted else Submitted, tries: p.tries.replaceAt(p.tries.length() - 1, { ...latest(p), answer: says }) }),
+       keepForge,
+     }
+   }
