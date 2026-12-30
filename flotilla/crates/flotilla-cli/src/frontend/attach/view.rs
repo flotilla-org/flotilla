@@ -153,6 +153,8 @@ pub async fn view(
                     }
                 }
             };
+            // Let go before the wait: while it is held, so is a signal that tells this process to end.
+            drop(seat);
             if status != Some(RECONNECT_STATUS) {
                 return Ok(Ended::Exited(status));
             }

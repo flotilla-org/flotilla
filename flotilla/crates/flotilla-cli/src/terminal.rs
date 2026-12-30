@@ -34,7 +34,7 @@ impl ChildSeat {
         #[cfg(unix)]
         let signals = told::Signals::hold().map_err(|error| format!("could not watch for signals: {error}"))?;
         #[cfg(unix)]
-        let found = unix_terminal::Found::now();
+        let found = Some(unix_terminal::Found::now());
         let child = tokio::process::Command::new(program)
             .args(args)
             .stdin(Stdio::inherit())
@@ -79,11 +79,13 @@ impl ChildSeat {
             unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
             self.gone_within(GRACE);
         }
+        #[cfg(unix)]
+        let killed = self.child.id().is_some();
         let _ = self.child.start_kill();
         self.gone_within(GRACE);
         #[cfg(unix)]
         if let Some(found) = self.found.take() {
-            found.put_back();
+            found.put_back(killed);
         }
     }
 
@@ -206,22 +208,28 @@ mod unix_terminal {
     const RESET: &[u8] = b"\x1b_Ga=d,d=A,q=2;\x1b\\\x1b[?2026l\x1b[?1l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?2004l\x1b[?1004l\x1b[<u\x1b[r\x1b[0m\x1b[?25h\x1b[?1049l";
 
     /// This process's terminal, as it was found.
-    pub struct Found(libc::termios);
+    pub struct Found(Option<libc::termios>);
 
     impl Found {
-        /// The terminal's modes now; none when the input is no terminal.
-        pub fn now() -> Option<Self> {
+        /// Its modes now; none when the input is no terminal, though the output may be one.
+        pub fn now() -> Self {
             // SAFETY: termios is plain data the call fills.
             unsafe {
                 let mut modes = std::mem::zeroed();
-                (libc::tcgetattr(libc::STDIN_FILENO, &mut modes) == 0).then_some(Self(modes))
+                Self((libc::tcgetattr(libc::STDIN_FILENO, &mut modes) == 0).then_some(modes))
             }
         }
 
-        /// Puts it back, if a client left it changed: one changes its modes before it draws. It waits
-        /// for nothing, as nobody may be reading the terminal.
-        pub fn put_back(self) {
-            if Self::now().is_none_or(|now| now.0 == self.0) {
+        /// Puts it back, if a client left it changed: one changes its modes before it draws. Without
+        /// modes to go by, one `killed` is taken to have drawn. It waits for nothing, as nobody may be
+        /// reading the terminal.
+        pub fn put_back(self, killed: bool) {
+            let changed = match (&self.0, Self::now().0) {
+                (Some(found), Some(now)) => *found != now,
+                (Some(_), None) => false,
+                (None, _) => killed,
+            };
+            if !changed {
                 return;
             }
             // SAFETY: plain calls on our standard descriptors, over live data. Changing a terminal
@@ -231,9 +239,11 @@ mod unix_terminal {
                 if libc::isatty(libc::STDOUT_FILENO) == 1 && writable(libc::STDOUT_FILENO) {
                     libc::write(libc::STDOUT_FILENO, RESET.as_ptr().cast(), RESET.len());
                 }
-                // The terminal's answers to the client are nobody's input.
-                libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
-                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0);
+                if let Some(found) = &self.0 {
+                    // The terminal's answers to the client are nobody's input.
+                    libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+                    libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, found);
+                }
                 libc::signal(libc::SIGTTOU, background);
             }
         }
@@ -326,21 +336,18 @@ pub mod told {
         }
     }
 
-    /// How long input left unread when the input closed is kept for a client yet to open.
-    const UNREAD_KEPT: Duration = Duration::from_secs(10);
-
     /// How long a client that has read a closed input to its end has to deal with it and end by itself.
     const READ_OUT: Duration = Duration::from_millis(500);
 
     /// Resolves once this process's input closes: its terminal went away, or the last writer of its
-    /// pipe or socket did, and what they wrote was read. An input with no other end, as a file, does
-    /// not close.
-    pub async fn input_closed() {
+    /// pipe or socket did, and what they wrote was read or has waited `unread_kept`. An input with
+    /// no other end, as a file, does not close.
+    pub async fn input_closed(unread_kept: Duration) {
         let (closed, told) = tokio::sync::oneshot::channel();
         // A thread, since reading the input is the client's alone, and the runtime's own watch
         // refuses some inputs. It goes with the process.
         std::thread::spawn(move || {
-            if hung_up(libc::STDIN_FILENO) {
+            if hung_up(libc::STDIN_FILENO, unread_kept) {
                 let _ = closed.send(());
             }
         });
@@ -350,12 +357,13 @@ pub mod told {
     }
 
     /// Waits until `input`'s other end closes; false when that cannot be told of it.
-    fn hung_up(input: RawFd) -> bool {
-        // Linux wakes for a hang-up whenever it comes. Elsewhere one is looked for each second.
+    fn hung_up(input: RawFd, unread_kept: Duration) -> bool {
+        // Linux wakes for a hang-up whenever it comes. Elsewhere asking for one may also wake for
+        // input, so it is looked for now and then.
         #[cfg(target_os = "linux")]
-        let (events, wait) = (libc::POLLRDHUP, -1);
+        let (events, wait, between) = (libc::POLLRDHUP, -1, Duration::ZERO);
         #[cfg(not(target_os = "linux"))]
-        let (events, wait) = (0, 1000);
+        let (events, wait, between) = (libc::POLLHUP, 0, Duration::from_millis(250));
         loop {
             let mut polled = libc::pollfd { fd: input, events, revents: 0 };
             // SAFETY: one live pollfd.
@@ -369,11 +377,12 @@ pub mod told {
             if ready > 0 {
                 break;
             }
+            std::thread::sleep(between);
         }
         // SAFETY: a plain question of a descriptor.
         if unsafe { libc::isatty(input) } == 0 {
             let closed = Instant::now();
-            while unread(input) && closed.elapsed() < UNREAD_KEPT {
+            while unread(input) && closed.elapsed() < unread_kept {
                 std::thread::sleep(Duration::from_millis(50));
             }
             std::thread::sleep(READ_OUT);
@@ -391,7 +400,7 @@ pub mod told {
 /// Windows ends a console's processes with it.
 #[cfg(not(unix))]
 pub mod told {
-    pub async fn input_closed() {
+    pub async fn input_closed(_unread_kept: std::time::Duration) {
         std::future::pending().await
     }
 }

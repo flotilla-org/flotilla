@@ -9,7 +9,7 @@ mod socket_watch;
 pub(super) mod tables;
 mod view;
 
-use std::{future::Future, io::Write};
+use std::{future::Future, io::Write, time::Duration};
 
 use color_eyre::{eyre::eyre, Result};
 use flotilla_protocol::{commands::AttachMode, output::OutputFormat, AttachBinding};
@@ -24,6 +24,9 @@ use crate::{
     cli::args::{attach_mode, AttachArgs, Cli},
     terminal::told::input_closed,
 };
+
+/// How long an attach keeps what was piped to it, once its input closed, for a client yet to open.
+pub const UNREAD_KEPT: Duration = Duration::from_secs(10);
 
 /// A refusal as `--json` prints it: its message beside its matches.
 #[derive(Debug, Serialize)]
@@ -54,7 +57,9 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
 /// `wait`, selection waits while the session has yet to appear or start, as after
 /// creating it.
 pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow: bool, wait: bool) -> Result<()> {
-    let reach = while_input_is_open(answering(cli)).await?;
+    // What is piped to a session just created is for it, however long it takes to start.
+    let unread_kept = if wait && !follow { Duration::MAX } else { UNREAD_KEPT };
+    let reach = while_input_is_open(unread_kept, answering(cli)).await?;
     let attach = Attach { reference: reference.to_owned(), mode, follow, wait };
     let mut waiting = None;
     let mut note = |note: Note<'_>| match note {
@@ -76,7 +81,7 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
         Note::Lost(why) => eprintln!("flotilla: {why}; reaching it again"),
     };
     // Boxed, so no other command's stack holds the viewer's state: Windows' main thread has 1 MiB.
-    match while_input_is_open(Box::pin(view(&attach, &reach, &[&Cleat::default()], &mut note))).await {
+    match while_input_is_open(unread_kept, Box::pin(view(&attach, &reach, &[&Cleat::default()], &mut note))).await {
         Ok(Ended::Exited(status)) => std::process::exit(status.unwrap_or(1)),
         Ok(Ended::Facet(why)) | Err(why) => {
             eprintln!("flotilla: {why}");
@@ -86,12 +91,13 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
 }
 
 /// What `doing` comes to, unless this process's input closes first: nobody is left to view anything,
-/// and it exits, once `doing` has let go of what it holds.
-pub async fn while_input_is_open<T>(doing: impl Future<Output = T>) -> T {
+/// and it exits, once `doing` has let go of what it holds. What a closed input still holds unread
+/// keeps it open for `unread_kept`.
+pub async fn while_input_is_open<T>(unread_kept: Duration, doing: impl Future<Output = T>) -> T {
     let done = tokio::select! {
         biased;
         done = doing => Some(done),
-        () = input_closed() => None,
+        () = input_closed(unread_kept) => None,
     };
     let Some(done) = done else {
         // What it says goes to the terminal that closed, if it had one.

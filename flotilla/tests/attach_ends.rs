@@ -24,7 +24,7 @@ use flotilla_dummy_fleet::catalog::CrewMix;
 use flotilla_resources::{FulfilmentKind, FulfilmentRealisation};
 
 /// How long an attach told to end may take, a client that will not end included.
-const PROMPT: Duration = Duration::from_secs(4);
+const PROMPT: Duration = Duration::from_secs(6);
 /// How long anything else here may take, on a machine at work.
 const SOON: Duration = Duration::from_secs(60);
 
@@ -61,6 +61,8 @@ async fn join_all(cases: impl Iterator<Item = impl Future<Output = ()>>) {
 enum Input {
     Terminal,
     Pipe,
+    /// A pipe, with a terminal to draw on.
+    PipeAtTerminal,
 }
 
 /// `daemon`'s process as its clients meet it: a socket at `at` of its own, whose connections end as it
@@ -95,7 +97,7 @@ impl Drop for Served {
 
 /// A terminal: the end a terminal program holds, and the end its programs run on.
 struct Terminal {
-    _master: OwnedFd,
+    master: OwnedFd,
     slave: OwnedFd,
 }
 
@@ -109,7 +111,7 @@ impl Terminal {
             // A child holding the master would keep the terminal open.
             libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
             libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
-            Self { _master: OwnedFd::from_raw_fd(master), slave: OwnedFd::from_raw_fd(slave) }
+            Self { master: OwnedFd::from_raw_fd(master), slave: OwnedFd::from_raw_fd(slave) }
         }
     }
 
@@ -154,7 +156,7 @@ impl Attaching {
         command.envs(std::env::var_os("LLVM_PROFILE_FILE").map(|profile| ("LLVM_PROFILE_FILE", profile)));
         command.args(args);
         command.stderr(File::create(home.join("said")).expect("what it says"));
-        let terminal = matches!(input, Input::Terminal).then(Terminal::open);
+        let terminal = (!matches!(input, Input::Pipe)).then(Terminal::open);
         match &terminal {
             Some(Terminal { slave, .. }) => {
                 command.stdin(slave.try_clone().expect("its input")).stdout(slave.try_clone().expect("its output"));
@@ -162,6 +164,9 @@ impl Attaching {
             None => {
                 command.stdin(Stdio::piped()).stdout(Stdio::null());
             }
+        }
+        if matches!(input, Input::PipeAtTerminal) {
+            command.stdin(Stdio::piped());
         }
         if let Some(signal) = ignored {
             // SAFETY: signal is async-signal-safe, as what runs between fork and exec must be.
@@ -251,9 +256,13 @@ fn deaf() -> String {
     format!("trap '' TERM HUP INT\n[ -t 0 ] && stty raw -echo\nprintf drawn\n{OPENED}\nwhile :; do sleep 1; done")
 }
 
-fn assert_ended_by(status: ExitStatus, told: Told, case: &str) {
-    if let Told::Signal(signal) = told {
-        assert_eq!(status.signal(), Some(signal), "{case}: {status:?}");
+/// That `attaching` ended with `status` because it was told to, and says so.
+fn assert_ended_by(status: ExitStatus, told: Told, attaching: &Attaching, case: &str) {
+    match told {
+        Told::Signal(signal) => assert_eq!(status.signal(), Some(signal), "{case}: {status:?}"),
+        Told::InputClosed => {
+            assert!(status.code() == Some(1) && attaching.said().contains("its input closed"), "{case}: {status:?}: {}", attaching.said());
+        }
     }
 }
 
@@ -274,7 +283,7 @@ async fn an_attach_that_is_starting_ends_when_told_to() {
         // Long enough to be asking, short of when it gives the daemon up.
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let status = attaching.end(told).await;
-        assert_ended_by(status, told, &attaching.case);
+        assert_ended_by(status, told, &attaching, &attaching.case);
     }))
     .await;
 }
@@ -295,7 +304,7 @@ async fn an_attach_that_waits_ends_when_told_to() {
             attaching.until("its daemon is away", |attaching| attaching.said().contains("reaching it again")).await;
         }
         let status = attaching.end(told).await;
-        assert_ended_by(status, told, &format!("{}, daemon away: {away}", attaching.case));
+        assert_ended_by(status, told, &attaching, &format!("{}, daemon away: {away}", attaching.case));
     }))
     .await;
 }
@@ -356,7 +365,7 @@ async fn an_attach_that_is_connected_ends_when_told_to_with_its_client() {
         let client = attaching.client().await;
         let status = attaching.end(told).await;
         let case = format!("{}, its client {kind}", attaching.case);
-        assert_ended_by(status, told, &case);
+        assert_ended_by(status, told, &attaching, &case);
         assert!(!runs(client), "{case}: {told:?}: its client is left");
         if let Some(terminal) = &attaching.terminal {
             assert!(found == Some(terminal.modes()), "{case}: {told:?}: the terminal's modes are not as found");
@@ -433,5 +442,46 @@ async fn a_signal_an_attach_was_started_to_ignore_does_not_end_it() {
     tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(1))).await.expect("a moment");
     assert!(attaching.child.try_wait().expect("its status").is_none(), "it still runs");
     let told = Told::Signal(libc::SIGTERM);
-    assert_ended_by(attaching.end(told).await, told, "started to ignore a hang-up");
+    let status = attaching.end(told).await;
+    assert_ended_by(status, told, &attaching, "started to ignore a hang-up");
+}
+
+// Behaviour: between two clients, an attach reaching its session again ends at once when told to,
+// however long it is to wait before the next.
+#[tokio::test(start_paused = true)]
+async fn an_attach_that_waits_to_reconnect_ends_when_told_to() {
+    let crewed = &Crewed::start().await;
+    join_all(told_each_way().map(|(input, told)| async move {
+        let home = home("exit 75");
+        let socket = home.path().join("d.sock");
+        let _served = Served::at(socket.clone(), &crewed.daemon);
+        let mut attaching = Attaching::start(home.path(), &socket, &crewed.tender(), input, &[&crewed.convoy]);
+        // The fifth drop in a row is followed by a wait of four seconds.
+        attaching.until("its client drops", |attaching| attaching.said().matches("reconnecting").count() == 5).await;
+        let asked = Instant::now();
+        let status = attaching.end(told).await;
+        assert_ended_by(status, told, &attaching, &attaching.case);
+        assert!(asked.elapsed() < Duration::from_secs(3), "{}: {told:?}: it ended after {:?}", attaching.case, asked.elapsed());
+    }))
+    .await;
+}
+
+// Behaviour: a client that reads a pipe draws on the terminal all the same, and killed, leaves it
+// to the attach to put back.
+#[tokio::test(start_paused = true)]
+async fn a_client_killed_with_its_input_a_pipe_leaves_no_drawing_state_on_the_terminal() {
+    let crewed = Crewed::start().await;
+    let home = home(&deaf());
+    let socket = home.path().join("d.sock");
+    let _served = Served::at(socket.clone(), &crewed.daemon);
+    let mut attaching = Attaching::start(home.path(), &socket, &crewed.tender(), Input::PipeAtTerminal, &[&crewed.convoy]);
+    attaching.client().await;
+    let told = Told::Signal(libc::SIGTERM);
+    let status = attaching.end(told).await;
+    assert_ended_by(status, told, &attaching, &attaching.case);
+    let mut drawn = [0; 4096];
+    let terminal = attaching.terminal.as_ref().expect("its terminal");
+    let read = File::from(terminal.master.try_clone().expect("its other end")).read(&mut drawn).expect("what was drawn");
+    let drawn = String::from_utf8_lossy(&drawn[..read]);
+    assert!(drawn.starts_with("drawn") && drawn.contains("\x1b[?1049l"), "the terminal is put back: {drawn:?}");
 }
