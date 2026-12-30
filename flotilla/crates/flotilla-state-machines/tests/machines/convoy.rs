@@ -132,7 +132,7 @@ fn the_declaration_is_valid() {
 
 // State and edge codes are stable: renames never change them. Every label
 // until Retired carries the retired duties; Delivered also carries its
-// disposition, and Abandoned its cause and reason. Retired carries nothing.
+// disposition, and Abandoned its cause and reason. Retired has room for the cause.
 // Codes kept from the earlier machine stay (`ke`, `rt`, `de`, `ab`).
 #[test]
 fn codes_are_pinned() {
@@ -141,7 +141,7 @@ fn codes_are_pinned() {
         ("Open", Code::new("op"), &["retired_duties"]),
         ("Delivered", Code::new("de"), &["retired_duties", "disposition"]),
         ("Abandoned", Code::new("ab"), &["retired_duties", "cause", "reason"]),
-        ("Retired", Code::new("re"), &[]),
+        ("Retired", Code::new("re"), &["cause"]),
     ];
     assert_eq!(labels, expected);
     let edges: Vec<_> = ConvoyEdgeKind::ALL.iter().map(|k| (k.name(), k.code().as_str().to_owned())).collect();
@@ -195,8 +195,8 @@ fn the_diagram_is_pinned() {
         "  Abandoned --> Abandoned: rename writes title\n",
         "  Open --> Delivered: deliver [disposition]\n",
         "  Open --> Abandoned: abandon [cause, reason]\n",
-        "  Delivered --> Retired: retire\n",
-        "  Abandoned --> Retired: retire\n",
+        "  Delivered --> Retired: retire [cause]\n",
+        "  Abandoned --> Retired: retire [cause]\n",
         "  Abandoned --> Abandoned: reject writes promises\n",
         "  Abandoned --> Abandoned: keep writes promises\n",
         "  note right of Retired: the convoy ended and nothing holds it\n",
@@ -483,7 +483,7 @@ fn an_ended_convoy_retires_once_nothing_holds_it() {
     assert_eq!(retire(&mut home, "unread"), refused(ConvoyRefusal::HoldsUnread));
     assert_eq!(retire(&mut home, "held"), refused(ConvoyRefusal::Held(["message:m1".to_owned()].into())));
     retire(&mut home, "free").expect("retired");
-    assert_eq!(home.newest_launch("c", None).expect("the log reads").expect("exists").state(), &ConvoyState::Retired);
+    assert_eq!(home.newest_launch("c", None).expect("the log reads").expect("exists").state(), &ConvoyState::Retired { cause: None });
     assert_eq!(retire(&mut home, "free"), refused(ConvoyRefusal::NotOpen));
     assert_eq!(apply(&mut home, merged()), refused(ConvoyRefusal::NotOpen));
 }
