@@ -334,7 +334,7 @@ pub trait SessionLog: Send + Sync {
         None
     }
     /// What one finished `line` of the transcript says became of a prompt, for a harness that
-    /// [records them](SessionLogs::records_prompts).
+    /// [records them](SessionLogs::records_taken_up).
     fn prompt(&self, _line: &[u8]) -> Option<PromptRecord> {
         None
     }
@@ -392,5 +392,10 @@ pub trait SessionLogs: Send + Sync {
     /// terminal, rather than its hooks and screen.
     fn records_prompts(&self) -> bool {
         false
+    }
+    /// Whether the transcript has each prompt this harness took up. One that has only those, and
+    /// nothing of a prompt that waits or was dropped, is evidence beside its hooks and screen.
+    fn records_taken_up(&self) -> bool {
+        self.records_prompts()
     }
 }

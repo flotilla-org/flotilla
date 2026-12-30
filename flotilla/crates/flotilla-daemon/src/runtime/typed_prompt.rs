@@ -1,4 +1,6 @@
-//! Whether a harness took up a turn typed into its terminal, for one whose transcript records it.
+//! Whether a harness took up a turn typed into its terminal, for one whose transcript records it. One
+//! that tells all that became of a prompt is the only evidence of it; one that has only the prompts
+//! taken up is evidence beside the harness's hooks, which are lost while no daemon runs.
 //!
 //! The transcript is found and read as session log shipping does: through the vessel's agent while
 //! the launch runs, or, once its vessel is gone, from the log shipped to the fleet stores.
@@ -14,7 +16,10 @@ use std::{
 use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{PromptFate, PromptRecord, ThreadId};
 use flotilla_messaging::without_endings;
-use flotilla_resources::terminal_records::TerminalRecord;
+use flotilla_resources::{
+    agent_activity::{held_in, lines},
+    terminal_records::TerminalRecord,
+};
 use flotilla_session_log_shipper::{transcripts, ByteSource, Follow, SourceFile};
 use futures::StreamExt;
 use tokio::task::JoinHandle;
@@ -40,6 +45,8 @@ pub(super) struct Transcript {
     state: Arc<ControllerRuntimeState>,
     launch: CrewLaunch,
     agent_session: String,
+    /// Whether it tells all that became of a prompt, not only that it was taken up.
+    whole: bool,
 }
 
 /// How far a transcript is read.
@@ -97,9 +104,21 @@ impl Transcript {
     /// cannot be read where its launch does not say.
     fn of(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Option<Result<Self, Waiting>> {
         let adapter = &launch.agent()?.adapter;
-        flotilla_protocol::agent_choice::session_logs(adapter).filter(|logs| logs.records_prompts())?;
-        let agent_session = launch.agent_session.clone()?;
-        Some(CrewLaunch::as_latest(&launch.clone().into()).map(|launch| Self { state: Arc::clone(state), launch, agent_session }))
+        let logs = flotilla_protocol::agent_choice::session_logs(adapter).filter(|logs| logs.records_taken_up())?;
+        let (whole, agent_session) = (logs.records_prompts(), launch.agent_session.clone()?);
+        Some(CrewLaunch::as_latest(&launch.clone().into()).map(|launch| Self { state: Arc::clone(state), launch, agent_session, whole }))
+    }
+
+    /// Which of `texts` the prompt of `record` holds, framed as they are now or as an earlier daemon
+    /// framed them: none where one that tells all of its prompts has another's text in it too.
+    fn holds(&self, record: &PromptRecord, texts: &[&str]) -> Option<Vec<usize>> {
+        if self.whole {
+            let before = || record.joins(&texts.iter().map(|text| without_endings(text)).collect::<Vec<_>>());
+            return record.joins(texts).or_else(before);
+        }
+        let spellings: Vec<_> = texts.iter().map(|text| [lines(text), lines(&without_endings(text))]).collect();
+        let held = held_in(record.text.as_deref()?, &spellings.iter().map(|spellings| &spellings[..]).collect::<Vec<_>>());
+        (!held.is_empty()).then_some(held)
     }
 
     /// The harness and thread the session's hooks last named.
@@ -166,7 +185,9 @@ pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &
 /// Why what is typed into `launch` cannot be seen taken up, where its vessel's agent can never follow
 /// the transcript its harness keeps. An error where that is not known yet.
 pub(super) async fn unfollowed(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Result<Option<String>, String> {
-    let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(None) };
+    let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|read| read.as_ref().is_ok_and(|read| read.whole)) else {
+        return Ok(None);
+    };
     Ok(match transcript_source(state, &transcript.launch).await? {
         Some(_) => None,
         None => cannot_confirm(launch, CANNOT_FOLLOW),
@@ -189,12 +210,6 @@ fn cannot_confirm(launch: &TerminalRecord, why: Waiting) -> Option<String> {
     Some(format!("it runs {} {version} and receipt cannot be confirmed: {why}", agent.adapter))
 }
 
-/// Which of `texts` the prompt of `record` joins, framed as they are now or as an earlier daemon framed them.
-fn joined(record: &PromptRecord, texts: &[&str]) -> Option<Vec<usize>> {
-    let before = || record.joins(&texts.iter().map(|text| without_endings(text)).collect::<Vec<_>>());
-    record.joins(texts).or_else(before)
-}
-
 /// What a launch's transcript says of messages due to it that an earlier daemon may have typed.
 pub(super) enum Typings {
     /// These, by their indexes, are one prompt there: typed together, if they were, under one key.
@@ -213,7 +228,9 @@ pub(super) async fn typings(
     launch: &TerminalRecord,
     messages: &[(String, DateTime<Utc>)],
 ) -> Result<Typings, String> {
-    let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(Typings::Unknown) };
+    let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|read| read.as_ref().is_ok_and(|read| read.whole)) else {
+        return Ok(Typings::Unknown);
+    };
     let texts: Vec<&str> = messages.iter().map(|(text, _)| text.as_str()).collect();
     let mut together = None;
     // Those queued without their text and not seen taken up, by when they were sent. An earlier
@@ -227,7 +244,7 @@ pub(super) async fn typings(
                 _ => {}
             }
             if together.is_none() {
-                together = joined(&record, &texts);
+                together = transcript.holds(&record, &texts);
             }
         })
         .await?;
@@ -238,6 +255,19 @@ pub(super) async fn typings(
         None if read => Typings::None,
         None => Typings::Unknown,
     })
+}
+
+/// Which of `messages`, each its text and when it was sent, launch `launch`, still running, took up,
+/// where its transcript has only the prompts taken up. An error while that cannot be read.
+pub(super) async fn taken_up_so_far(
+    state: &Arc<ControllerRuntimeState>,
+    launch: &TerminalRecord,
+    messages: &[(String, DateTime<Utc>)],
+) -> Result<BTreeSet<usize>, String> {
+    if messages.is_empty() || !matches!(Transcript::of(state, launch), Some(Ok(transcript)) if !transcript.whole) {
+        return Ok(BTreeSet::new());
+    }
+    taken_up(state, launch, messages).await?.ok_or_else(|| "its transcript, which may hold them, cannot be read yet".to_owned())
 }
 
 /// Which of `messages`, each its text and when it was sent, ended launch `launch` took up, as its
@@ -258,7 +288,7 @@ pub(super) async fn taken_up(
         let sent_by = |sent: &DateTime<Utc>| record.at.is_none_or(|at| sent.timestamp_millis() <= at.timestamp_millis());
         let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].1)).collect();
         let texts: Vec<&str> = due.iter().map(|index| messages[*index].0.as_str()).collect();
-        taken.extend(joined(&record, &texts).into_iter().flatten().map(|index| due[index]));
+        taken.extend(transcript.holds(&record, &texts).into_iter().flatten().map(|index| due[index]));
     };
     let mut reading = Reading::default();
     let live = transcript.catch_up(&mut reading, &mut see).await;
@@ -381,9 +411,8 @@ impl Judged {
         self.earlier.iter_mut().chain([&mut self.prompt])
     }
 
-    /// Judges the prompt, whose text is `text`, and the equal ones before it by `record`.
-    fn see(&mut self, record: &PromptRecord, text: &str) {
-        let this = joined(record, &[text]).is_some();
+    /// Judges the prompt and the equal ones before it by `record`, which has their text where `this`.
+    fn see(&mut self, record: &PromptRecord, this: bool) {
         match record.fate {
             PromptFate::Queued if this || record.text.is_none() => {
                 for prompt in self.prompts().filter(|prompt| !prompt.typed_after(record)) {
@@ -421,7 +450,8 @@ impl Judged {
 
 impl TypedPrompt {
     /// The turn `text` about to be typed into `launch`, where its harness's transcript records
-    /// prompts. `held` are those typed into it before and not known to be received, in that order.
+    /// prompts, and can be read if it has only those taken up. `held` are those typed into it before and
+    /// not known to be received, in that order.
     pub(super) fn new<'a>(
         state: &Arc<ControllerRuntimeState>,
         launch: &TerminalRecord,
@@ -429,8 +459,13 @@ impl TypedPrompt {
         held: impl Iterator<Item = &'a Arc<Self>>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Arc<Self>> {
+        let transcript = Transcript::of(state, launch)?;
+        let logs = flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter)?;
+        if transcript.is_err() && !logs.records_prompts() {
+            return None;
+        }
         Some(Arc::new(Self {
-            transcript: Transcript::of(state, launch)?,
+            transcript,
             unconfirmable: unrecorded(launch).map(OnceLock::from).unwrap_or_default(),
             blind: cannot_confirm(launch, CANNOT_FOLLOW),
             text: text.to_owned(),
@@ -442,6 +477,11 @@ impl TypedPrompt {
             current: AtomicBool::new(false),
             last: Default::default(),
         }))
+    }
+
+    /// Whether the transcript is the only evidence of the prompt: it tells all that became of it.
+    pub(super) fn alone(&self) -> bool {
+        self.transcript.as_ref().map_or(true, |transcript| transcript.whole)
     }
 
     pub(super) fn unconfirmable(&self) -> Option<&str> {
@@ -458,13 +498,23 @@ impl TypedPrompt {
     }
 
     /// The turn is typed next: only what the home's transcripts hold beyond where they end now is of
-    /// it.
+    /// it. Where that end cannot be read, a transcript that is not the only evidence is none.
     pub(super) async fn typing(&self) -> Result<(), String> {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading::default();
+        let began = self.begin(&mut reading).await;
+        if began.is_err() && !self.alone() {
+            debug!(?began, "where a transcript ends could not be read; it does not tell of the turn typed next");
+            reading.judged.prompt.taken_at = Some(None);
+            return Ok(());
+        }
+        began
+    }
+
+    async fn begin(&self, reading: &mut PromptReading) -> Result<(), String> {
         let Ok(transcript) = &self.transcript else { return Ok(()) };
         let Some(source) = transcript_source(&transcript.state, &transcript.launch).await? else {
-            if let Some(why) = &self.blind {
+            if let Some(why) = self.blind.as_ref().filter(|_| transcript.whole) {
                 self.unconfirmable.get_or_init(|| why.clone());
             }
             return Ok(());
@@ -483,13 +533,14 @@ impl TypedPrompt {
     }
 
     /// The turn was typed `at` a time before, by the vessel's clock. Whether the transcript shows
-    /// it lost: read to its end since then, it holds nothing of it.
+    /// it lost: read to its end since then, it holds nothing of it. Where there is none, one that is not
+    /// the only evidence does not say otherwise.
     pub(super) async fn typed_before(&self, at: Option<DateTime<Utc>>) -> bool {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading::default();
         reading.judged.prompt.taken_at = Some(at);
         match self.catch_up(&mut reading).await {
-            Ok(read) => read && self.unconfirmable().is_none() && self.standing() == Standing::Unseen,
+            Ok(read) => (read || !self.alone()) && self.unconfirmable().is_none() && self.standing() == Standing::Unseen,
             Err(error) => {
                 debug!(%error, "whether a turn typed before was taken up could not be read");
                 false
@@ -559,7 +610,8 @@ impl TypedPrompt {
 
     /// Judges the prompt by `record`, and wakes delivery where that changes its standing.
     fn see(&self, record: &PromptRecord, judged: &mut Judged) {
-        judged.see(record, &self.text);
+        let this = self.transcript.as_ref().is_ok_and(|transcript| transcript.holds(record, &[&self.text]).is_some());
+        judged.see(record, this);
         let standing = judged.prompt.standing();
         let before = std::mem::replace(&mut *self.standing.lock().unwrap_or_else(PoisonError::into_inner), standing);
         if standing != before {

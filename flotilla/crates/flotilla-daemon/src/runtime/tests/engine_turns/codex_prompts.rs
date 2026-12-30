@@ -1,0 +1,119 @@
+//! Turns typed into Codex and taken up while no daemon ran to hear its hooks, against what the real
+//! harness recorded: its rollout alone says it has them.
+
+use super::{
+    claude_code_prompts::{Playback, HOLD},
+    *,
+};
+
+/// Longer than a turn's screen is watched after it is typed, before which no other is.
+const SEEN_TYPED: Duration = Duration::from_secs(30);
+
+async fn codex(scenario: &str) -> Playback {
+    let recording = include_str!("../../../../../flotilla-connector-codex/tests/fixtures/prompts-0.179.0.json");
+    let recording = serde_json::from_str(recording).expect("a recording");
+    // The version flotilla-org/flotilla#5671 was seen with, whose log is not declared.
+    let mut crew = Playback::of_recording(&recording, scenario, Some("0.177.3"), ScreenActivity::Stable).await;
+    crew.play_through("Stop").await;
+    crew
+}
+
+async fn received<const N: usize>(crew: &Playback, names: [&str; N]) -> [bool; N] {
+    let mut received = [false; N];
+    for (name, received) in names.iter().zip(&mut received) {
+        *received = crew.crew.delivered(name).await;
+    }
+    received
+}
+
+// Whether the next daemon starts within the hold of the turn or long after it.
+#[tokio::test(start_paused = true)]
+async fn a_message_read_while_no_daemon_ran_is_received_by_the_next() {
+    for down in [Duration::from_secs(1), 2 * HOLD] {
+        let mut crew = codex("idle").await;
+        crew.send("read", "Idle message 1.").await;
+        crew.kill_daemon().await;
+        crew.play_through("task_complete").await;
+        crew.play_through("task_complete").await;
+        assert_eq!(received(&crew, ["read"]).await, [false]);
+        tokio::time::sleep(down).await;
+        crew.start_daemon().await;
+        assert_eq!(received(&crew, ["read"]).await, [true], "down for {down:?}");
+        tokio::time::sleep(2 * HOLD).await;
+        assert_eq!(crew.typed().await.len(), 1, "down for {down:?}: typed once");
+    }
+}
+
+// Each was typed as a turn of its own, and an interrupt has Codex take both as one prompt.
+#[tokio::test(start_paused = true)]
+async fn messages_that_waited_behind_a_turn_are_each_received_by_the_next_daemon() {
+    for (scenario, bodies) in [
+        ("absorbed_mid_turn", ["Waiting message 1.", "Waiting message 2."]),
+        ("joined_by_an_interrupt", ["Waiting message 3.", "Waiting message 4."]),
+    ] {
+        let mut crew = codex(scenario).await;
+        crew.play_through("PreToolUse").await;
+        crew.send("first", bodies[0]).await;
+        tokio::time::sleep(SEEN_TYPED).await;
+        crew.send("second", bodies[1]).await;
+        crew.kill_daemon().await;
+        crew.play_through("AgentMessage").await;
+        crew.start_daemon().await;
+        assert_eq!(received(&crew, ["first", "second"]).await, [true, true], "{scenario}");
+        tokio::time::sleep(2 * HOLD).await;
+        assert_eq!(crew.typed().await.len(), 2, "{scenario}: each is typed once");
+    }
+}
+
+// The rollout says nothing of a prompt that waits: the turn its agent is still on does. It is
+// followed from there, so a hook lost after the start costs nothing either.
+#[tokio::test(start_paused = true)]
+async fn a_message_still_waiting_as_the_next_daemon_starts_is_typed_once() {
+    let mut crew = codex("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("waiting", "Waiting message 1.").await;
+    crew.kill_daemon().await;
+    tokio::time::sleep(2 * HOLD).await;
+    crew.start_daemon().await;
+    tokio::time::sleep(2 * HOLD).await;
+    assert_eq!(received(&crew, ["waiting"]).await, [false]);
+    assert_eq!(crew.typed().await.len(), 1);
+    crew.play_through("UserMessage").await;
+    assert_eq!(received(&crew, ["waiting"]).await, [true]);
+    assert_eq!(crew.typed().await.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_a_launch_read_before_it_ended_unseen_is_not_typed_to_the_next() {
+    let mut crew = codex("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("read", "Waiting message 1.").await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.send("waiting", "Waiting message 2.").await;
+    crew.kill_daemon().await;
+    crew.play_through("UserMessage").await;
+    let first = crew.crew.launch.clone();
+    engine(&crew.crew.daemon).terminals.exited(&first, "rolled");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    crew.start_daemon().await;
+    assert_eq!(crew.received_by("read").await, Some(first));
+    crew.relaunch();
+    crew.settle().await;
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert!(typed[2].contains("Waiting message 2.") && !typed[2].contains("Waiting message 1."), "{typed:?}");
+}
+
+// A turn the idle agent never got is in no line: it is typed again once its hold runs out, as before.
+#[tokio::test(start_paused = true)]
+async fn a_message_codex_never_took_up_is_typed_again_once_its_hold_runs_out() {
+    let mut crew = codex("idle").await;
+    crew.send("dropped", "Dropped.").await;
+    crew.kill_daemon().await;
+    crew.start_daemon().await;
+    tokio::time::sleep(HOLD / 2).await;
+    assert_eq!(crew.typed().await.len(), 1);
+    tokio::time::sleep(HOLD).await;
+    assert_eq!(received(&crew, ["dropped"]).await, [false]);
+    assert_eq!(crew.typed().await.len(), 2);
+}
