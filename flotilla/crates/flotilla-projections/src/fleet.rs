@@ -302,6 +302,7 @@ impl FleetService {
             }
         }
 
+        let memory = lifecycles.convoys().ok().map(|convoys| convoys.memory());
         let mut rows = Vec::new();
         for session in sessions {
             let remote_origin = session.origin().map(NodeId::new);
@@ -312,6 +313,8 @@ impl FleetService {
             };
             let agent = crew_sessions::agent_view(lifecycles, session);
             let attention = session.attention(agent.as_ref());
+            // This home's notes alone say it; another home's convoy has none here.
+            let waiting_for = session.work().and_then(|work| memory?.get(&convoy).waiting_for(work, session.role()));
             let convoy_key = (namespace.to_owned(), convoy.clone());
             let host = if let Some(origin_root) = &remote_origin {
                 // The origin may arrive before its host summary. Wait for the mapping instead of exposing a phantom host.
@@ -344,6 +347,7 @@ impl FleetService {
                     .crew_state(session_status_label(session.state()))
                     .surface_state(surface_by_convoy.get(&convoy_key).copied().unwrap_or_default())
                     .maybe_attention(attention)
+                    .maybe_waiting_for(waiting_for)
                     .host(host)
                     .maybe_placement_decision(placement_by_convoy.get(&convoy_key).cloned())
                     .namespace(namespace.to_owned())

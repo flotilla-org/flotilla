@@ -686,6 +686,15 @@ impl ChangeRequestRefresher {
         Ok(())
     }
 
+    /// How long a value an observer read stands before it is heard from again: its longest wait
+    /// between reads, plus one more. Past it nobody is observing the change request. Another home's
+    /// observer keeps its own schedule, unseen here, so this is the longest any keeps: under a
+    /// healthy relay a record is read far less often than [`Self::stale_after`].
+    pub fn stands_for(&self) -> Duration {
+        let cadence = &self.inner.cadence;
+        2 * RELAYED_REFRESH_FLOOR.max(cadence.state).max(cadence.stale_after)
+    }
+
     /// A consumer gets the observer's next scheduled refresh plus one cadence.
     /// Missing local demand (for example a remote owner) starts with the ordinary
     /// configured cadence; no judge-specific fixed delay is invented.

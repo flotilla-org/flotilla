@@ -31,7 +31,9 @@ use tokio::sync::{broadcast, OnceCell};
 
 use super::schedule::StallSchedule;
 use super::sources::{change_request_sources, freshest_change_requests};
-use super::stalls::{declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway};
+use super::stalls::{
+    declared_stall, is_active_change_request_probe, is_merged_settlement_probe, launch_underway, submitted_change_requests,
+};
 use super::{EpisodeKeyFields, LeafSubscriptionRow, LeafSubscriptionTable, LeafWatcher, UnableEvidenceKey};
 use flotilla_resources::{queued_message_evidence, queued_session_evidence, queued_turn_session};
 
@@ -1026,7 +1028,13 @@ impl ReconcilerWake {
                 None => index.by_convoy.keys().chain(convoys.keys()).cloned().collect(),
             };
             for name in names {
-                index.replace(&name, dependencies.remove(&name).unwrap_or_default());
+                let mut records = dependencies.remove(&name).unwrap_or_default();
+                // Whether a submitted change request's checks run decides whether its seat waits,
+                // though no row reads them.
+                if let Some(convoy) = convoys.get(&name).filter(|convoy| !convoy.is_over()) {
+                    records.extend(submitted_change_requests(convoy, &forges).filter_map(|(_, _, request)| record_name(&request)));
+                }
+                index.replace(&name, records);
             }
         }
         let existing = if let Some(names) = selected {

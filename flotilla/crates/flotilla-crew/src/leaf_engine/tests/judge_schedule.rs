@@ -127,6 +127,9 @@ impl EngineMessages for CountedMessages {
         self.count("await_reply");
         self.inner.await_reply(namespace, name, intent, home, kind, stall).await
     }
+    async fn awaited_people(&self, namespace: &str, seat: &str) -> Result<Vec<String>, String> {
+        self.inner.awaited_people(namespace, seat).await
+    }
     async fn delivery_wait(&self, namespace: &str) -> Result<Option<String>, String> {
         self.count("delivery_wait");
         self.inner.delivery_wait(namespace).await
