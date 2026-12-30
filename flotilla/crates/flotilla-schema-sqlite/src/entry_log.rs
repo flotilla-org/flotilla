@@ -922,11 +922,8 @@ impl Work<'_, '_> {
         for (hash, bytes) in &copy.documents {
             self.write.execute(DOCUMENT_INSERT, params![&hash.0[..], bytes])?;
         }
-        let part = |SnapshotPart { kind, body }: &SnapshotPart| {
-            let mut digest = PartDigest::default();
-            digest.add(body);
-            DraftPart { kind: kind.clone(), bytes: body.len() as u64, digest: digest.end() }
-        };
+        let part =
+            |SnapshotPart { kind, body }: &SnapshotPart| DraftPart { kind: kind.clone(), bytes: body.len() as u64, digest: Hash::of(body) };
         let parts: Vec<DraftPart> = copy.parts.iter().map(part).collect();
         self.snapshot(&copy.log, copy.position, copy.saved_at, &parts, &mut Bodies { left: copy.parts.iter(), body: &[] })?;
         self.carry(&copy.log, &copy.carried, bodies)
