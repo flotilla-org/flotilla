@@ -328,16 +328,21 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
             return super::ProviderReadiness::MissingTool { reason: NO_DOCKER_VESSELS.into() };
         }
         // Probe the provider endpoint's host, which can be reached over SSH.
-        if let Err(reason) = self.inner.runner.run("docker", &["--version"], Path::new("/"), &ChannelLabel::Default).await {
-            return super::ProviderReadiness::MissingTool { reason };
-        }
-        match self.inner.runner.run("uname", &["-s"], Path::new("/"), &ChannelLabel::Default).await {
-            Ok(os) if os.trim() == "Linux" => {
-                match self.inner.runner.run("docker", &["info", "--format", "{{json .}}"], Path::new("/"), &ChannelLabel::Default).await {
-                    Ok(_) => super::ProviderReadiness::Ready,
-                    Err(reason) => super::ProviderReadiness::Unknown { reason },
-                }
+        let run = |command: &'static str, args: &'static [&'static str]| async move {
+            self.inner.runner.run(command, args, Path::new("/"), &ChannelLabel::Default).await
+        };
+        let info = run("docker", &["info", "--format", "{{json .}}"]).await;
+        // Only a Docker that did not answer is asked whether it is there at all.
+        if info.is_err() {
+            if let Err(reason) = run("docker", &["--version"]).await {
+                return super::ProviderReadiness::MissingTool { reason };
             }
+        }
+        match self.inner.system.get_or_try_init(|| run("uname", &["-s"])).await {
+            Ok(os) if os.trim() == "Linux" => match info {
+                Ok(_) => super::ProviderReadiness::Ready,
+                Err(reason) => super::ProviderReadiness::Unknown { reason },
+            },
             Ok(_) => super::ProviderReadiness::MissingTool { reason: "Linux host required for daemon-adjacent injection".into() },
             Err(reason) => super::ProviderReadiness::Unknown { reason },
         }
@@ -583,6 +588,8 @@ pub(super) struct DockerEnvironmentProviderInner {
     pub(super) runner: Arc<dyn CommandRunner>,
     vessels: Option<DockerVessels>,
     observations: Observations,
+    /// The endpoint host's operating system, once it has answered: it does not change.
+    system: tokio::sync::OnceCell<String>,
     #[cfg(unix)]
     agent_settings: DockerAgentSettings,
     #[cfg(unix)]
@@ -604,6 +611,7 @@ impl DockerEnvironmentProviderInner {
             runner,
             vessels: None,
             observations: Observations::default(),
+            system: Default::default(),
             #[cfg(unix)]
             agent_settings: DockerAgentSettings {
                 runtime_root: PathBuf::from("/tmp/flotilla-drydock"),

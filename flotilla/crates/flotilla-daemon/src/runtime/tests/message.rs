@@ -154,7 +154,6 @@ async fn hookless_submission_needing_permission_is_confirmed_without_retry() {
         .add_sessions(vec![ProviderTerminalSession::builder()
             .session_name("agent".into())
             .status(TerminalStatus::Running)
-            .command("codex".into())
             .screen_activity(ScreenActivity::Stable)
             .build()])
         .await;

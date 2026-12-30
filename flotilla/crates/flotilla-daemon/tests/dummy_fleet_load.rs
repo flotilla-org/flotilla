@@ -38,6 +38,9 @@
 //! delivery is timed from each engine Message's creation entry to the
 //! AgentSession receipt edge about it, followed on the decided store's log.
 //!
+//! `FLOTILLA_LOAD_MAX_VESSELS` caps each home's vessels, which has its checks count the slots free;
+//! set it above what the run holds.
+//!
 //! `FLOTILLA_LOAD_MAX_RESIDENT_GIB` stops admitting convoys once the process
 //! holds that much memory, so a plan the host cannot hold reports how far it
 //! got. Progress lines every 30 s survive a run the host kills.
@@ -222,7 +225,8 @@ fn state_of(phase: ConvoyPhase) -> ConvoyState {
 async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, options: RuntimeOptions, admissions: Admissions) -> Home {
     let config_dir = root.join(format!("home-{index}"));
     std::fs::create_dir_all(&config_dir).expect("config dir");
-    std::fs::write(config_dir.join("daemon.toml"), format!("machine_id = \"load-{index}\"\n\n[dummy_fleet]\n{dummy_fleet}"))
+    let cap = std::env::var("FLOTILLA_LOAD_MAX_VESSELS").map(|cap| format!("max_vessels = {cap}\n")).unwrap_or_default();
+    std::fs::write(config_dir.join("daemon.toml"), format!("machine_id = \"load-{index}\"\n{cap}\n[dummy_fleet]\n{dummy_fleet}"))
         .expect("daemon.toml");
     let config = Arc::new(ConfigStore::with_base(config_dir.clone()));
     let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");

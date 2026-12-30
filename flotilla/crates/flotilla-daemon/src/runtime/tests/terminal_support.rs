@@ -53,7 +53,6 @@ impl TerminalPool for DeliveryProbePool {
         Ok(vec![ProviderTerminalSession {
             session_name: "agent".to_string(),
             status: TerminalStatus::Running,
-            command: Some("claude".to_string()),
             working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
             screen_activity: Some(screen_activity),
         }])
@@ -202,7 +201,8 @@ pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerR
     let reads = runtime.state.daemon.lifecycle_reads();
     let terminals = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("terminal sessions");
     let launch = terminals.get(name, None).expect("read launch").expect("attention holder");
-    let mut observation = runtime.observe_attention(name, &launch).await.expect("terminal observation").expect("observed attention");
+    let mut observation =
+        runtime.observe_attention(name, &launch, &Default::default()).await.expect("terminal observation").expect("observed attention");
     if let Some(attention) = &mut observation.attention {
         attention.as_of = flotilla_resources::clock::now();
     }

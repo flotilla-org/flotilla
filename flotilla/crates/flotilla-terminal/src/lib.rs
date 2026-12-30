@@ -3,6 +3,8 @@ pub mod drafts;
 pub mod environment;
 pub mod generation;
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
 
@@ -48,7 +50,6 @@ impl std::fmt::Display for TerminalSize {
 pub struct TerminalSession {
     pub session_name: String,
     pub status: TerminalStatus,
-    pub command: Option<String>,
     pub working_directory: Option<ExecutionEnvironmentPath>,
     pub screen_activity: Option<ScreenActivity>,
 }
@@ -59,6 +60,29 @@ pub enum TerminalSessionLiveness {
     Stopped,
     Absent,
     Lost(String),
+}
+
+/// One listing of a pool: its sessions, and what became of those that no longer run.
+#[derive(Debug, Clone)]
+pub struct SessionListing {
+    pub sessions: Vec<TerminalSession>,
+    /// The sessions listed as ended, by name.
+    pub ended: BTreeMap<String, TerminalSessionLiveness>,
+    /// What a session it does not name is.
+    pub unlisted: TerminalSessionLiveness,
+}
+
+impl SessionListing {
+    pub fn session(&self, name: &str) -> Option<&TerminalSession> {
+        self.sessions.iter().find(|session| session.session_name == name)
+    }
+
+    pub fn liveness(&self, name: &str) -> TerminalSessionLiveness {
+        match self.session(name) {
+            Some(_) => TerminalSessionLiveness::Running,
+            None => self.ended.get(name).unwrap_or(&self.unlisted).clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,15 +122,16 @@ pub trait TerminalPool: Send + Sync {
         false
     }
 
+    /// What became of a session, by a listing made for the question.
     async fn session_liveness(&self, session_id: &str) -> Result<TerminalSessionLiveness, String> {
-        if !self.tracks_session_liveness() {
-            return Ok(TerminalSessionLiveness::Running);
-        }
-        Ok(if self.list_sessions().await?.iter().any(|session| session.session_name == session_id) {
-            TerminalSessionLiveness::Running
-        } else {
-            TerminalSessionLiveness::Stopped
-        })
+        Ok(self.listing().await?.liveness(session_id))
+    }
+
+    /// The pool's sessions with what became of those that ended, in one listing, which a wrapper
+    /// asks for each time and never holds.
+    async fn listing(&self) -> Result<SessionListing, String> {
+        let unlisted = if self.tracks_session_liveness() { TerminalSessionLiveness::Stopped } else { TerminalSessionLiveness::Running };
+        Ok(SessionListing { sessions: self.list_sessions().await?, ended: BTreeMap::new(), unlisted })
     }
 
     /// Install the harness recognizer on an existing crew session.
