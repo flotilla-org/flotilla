@@ -4,13 +4,16 @@ use std::{io, path::PathBuf, sync::Mutex, time::Instant};
 use tokio::sync::watch;
 
 /// Milliseconds within an opaque monotonic epoch. A reload may reuse deadlines
-/// only in the same epoch and at a tick no earlier than the saved high-water mark.
+/// only in the same epoch and at a tick no earlier than the last save's.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClockReading {
     pub epoch: String,
     pub tick: u64,
 }
 
+/// Ticks never go back within an epoch, across restarts too. A clock that can must change its
+/// epoch when it does: the ticks sampled since the last save are not kept, so a host restarted
+/// behind them cannot tell, and would extend its grants.
 pub trait Clock: Send + Sync {
     /// Failure refuses new work; hosts must reopen after restoring the clock.
     fn read(&self) -> io::Result<ClockReading>;
