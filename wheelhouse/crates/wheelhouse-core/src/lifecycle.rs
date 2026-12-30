@@ -79,12 +79,14 @@ pub enum CloseKind {
 /// at, or after the crew finished if that is later.
 pub const CLOSE_FINISHED_AFTER_MS: u64 = 4 * 60 * 60 * 1000;
 
-/// How a finished crew ended.
+/// How a crew ended, or that it failed: a failed one its fleet still lists
+/// hasn't ended, as it can be run again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
     Landed,
     Abandoned,
+    Failed,
     /// It ended, and nothing here says how.
     Finished,
 }
@@ -95,6 +97,7 @@ impl Outcome {
         match self {
             Self::Landed => "Landed",
             Self::Abandoned => "Abandoned",
+            Self::Failed => "Failed",
             Self::Finished => "Finished",
         }
     }

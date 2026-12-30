@@ -32,6 +32,7 @@ struct UIShell_SidebarNode
   uint32_t dismissible;
   // How the finished crew it stands for ended, in the row's words.
   WheelhouseText outcome;
+  WheelhouseText why;
   // What its close control offers (WHEELHOUSE_CLOSE_*), as the core says.
   uint32_t close;
   uint32_t collapsed;
@@ -1033,7 +1034,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .model = m, .parent = m->parent ? m->parent->index : WHEELHOUSE_NONE, .is_section = v.is_section,
     .key = v.is_section ? uishell_sidebar_text(m->section->name) : v.key, .entity = v.entity, .stale = v.stale,
     .label = v.label, .layout = v.layout, .form = v.form, .loop_key = v.loop_key, .state = v.state,
-    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .outcome = v.outcome, .close = v.close,
+    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .outcome = v.outcome, .why = v.why, .close = v.close,
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
@@ -1851,10 +1852,10 @@ uishell_sidebar_init(RD_WindowState *ws)
     state->initialized = 1;
     char *error = 0;
     // A host requires exactly the ABI it was built against.
-    if(wheelhouse_abi_version() != 27)
+    if(wheelhouse_abi_version() != 28)
     {
       Temp scratch = scratch_begin(0, 0);
-      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 27 is required; this library has ABI %u",
+      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 28 is required; this library has ABI %u",
         (U32)wheelhouse_abi_version()));
       scratch_end(scratch);
       return state;
@@ -3646,8 +3647,10 @@ uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r
 
 #define UIShell_SidebarCloseAll "Close all"
 
+#define UIShell_SidebarBadColor v4f32(1.f, 0.4f, 0.35f, 1.f)
+
 // How wide a row's trailing slot is: a change request's badge, how a
-// finished crew ended and its group's Close all are words; the rest, a mark.
+// crew ended or that it failed, and its group's Close all are words; the rest, a mark.
 internal F32
 uishell_sidebar_status_width(UIShell_SidebarNode node)
 {
@@ -3680,7 +3683,7 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   String8 status = r->status, badge = str8_lit("~ pending");
   Vec4F32 color = ui_color_from_name(str8_lit("text"));
   if(str8_match(status, str8_lit("ready_to_merge"), 0)) { badge = str8_lit("+ ready to merge"); color = v4f32(0.4f, 0.85f, 0.55f, 1.f); }
-  else if(str8_match(status, str8_lit("ci_failing"), 0)) { badge = str8_lit("! CI failing"); color = v4f32(1.f, 0.4f, 0.35f, 1.f); }
+  else if(str8_match(status, str8_lit("ci_failing"), 0)) { badge = str8_lit("! CI failing"); color = UIShell_SidebarBadColor; }
   else if(str8_match(status, str8_lit("conflicting"), 0)) { badge = str8_lit("! conflicting"); color = v4f32(1.f, 0.7f, 0.3f, 1.f); }
   else if(str8_match(status, str8_lit("awaiting_review_response"), 0)) { badge = str8_lit("~ review response"); color = v4f32(0.9f, 0.75f, 0.4f, 1.f); }
   else if(str8_match(status, str8_lit("draft"), 0)) { badge = str8_lit("o draft"); color.w = 0.65f; }
@@ -3710,7 +3713,9 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     else if(r->project) { ui_spacer(ui_em(1.2f, 1)); }
     else if(finished) UI_TagF("weak")
     { r->close_all = uishell_sidebar_button(push_str8f(ui_build_arena(), UIShell_SidebarCloseAll "###close_all_%S", r->key)); }
-    else if(outcome.size) UI_TextColor(uishell_sidebar_ended_color()) UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
+    // One that failed and can still be run again isn't faded as an ended one is.
+    else if(outcome.size) UI_TextColor(str8_match(status, str8_lit("failed"), StringMatchFlag_CaseInsensitive) ? UIShell_SidebarBadColor : uishell_sidebar_ended_color())
+    UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
     else { ui_label(uishell_sidebar_status_mark(r->node, status)); }
   }
   ui_pop_pref_height();
@@ -4967,6 +4972,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               { context = context.size ? push_str8f(scratch.arena, "%S / %S", context, value) : value; }
             }
           }
+          // Why a crew failed follows its name, faded where the row ends; its
+          // card says it whole.
+          if(node.why.len) { context = uishell_sidebar_string(node.why); }
           // A group card holds its items like a project. A project's header
           // is its workspace, so it has no chip of its own.
           B32 project = project_owner[i] == i;
