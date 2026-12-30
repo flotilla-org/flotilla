@@ -340,33 +340,35 @@ impl Convoys {
     /// Retires launch `name` homed here once it has ended and nothing holds it: its holds are
     /// read in place ([`holds`]), then Retire applies with what was read, so the log
     /// records why it retired. A hold that appears after the read finds the
-    /// convoy retired, and its dependent takes it as gone.
+    /// convoy retired, and its dependent takes it as gone. One the archive removes meanwhile is gone.
     pub fn retire(&self, name: &str, now: Timestamp) -> Result<Retirement, String> {
-        let current = self.launch(name)?.ok_or_else(|| format!("convoy `{name}` is not on the engine at this home"))?;
+        let Some(current) = self.launch(name)? else { return Ok(Retirement::Gone) };
         match current.label() {
             ConvoyLabel::Open => return Ok(Retirement::NotEnded),
             ConvoyLabel::Retired => return Ok(Retirement::Retired),
             ConvoyLabel::Delivered | ConvoyLabel::Abandoned => {}
         }
         let held = in_place(&self.service, |read| match read.get(name, &self.home_name)? {
-            Some(convoy) => holds(read, &convoy),
-            None => Err(HoldsError::Convoy { convoy: name.to_owned(), reason: "it is no longer held".into() }),
+            Some(convoy) => holds(read, &convoy).map(Some),
+            None => Ok::<_, HoldsError>(None),
         })?;
-        let held = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
+        let Some(held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return Ok(Retirement::Gone) };
         if !held.is_empty() {
             return Ok(Retirement::Held(held));
         }
         let reference = format!("{name}/holds");
-        let (applied, ()) = self
-            .edit(name, now, |current, world| {
-                // Its ender and the home's follower may both try it: the second finds it retired.
-                if current.label() == ConvoyLabel::Retired {
-                    return Ok((Vec::new(), ()));
-                }
-                world.holds.put(&Ref::new(reference.as_str()), held.clone());
-                Ok((vec![Retire { holds: Ref::new(reference.as_str()) }.into()], ()))
-            })
-            .map_err(|error| error.to_string())?;
+        let edited = self.edit(name, now, |current, world| {
+            // Its ender and the home's follower may both try it: the second finds it retired.
+            if current.label() == ConvoyLabel::Retired {
+                return Ok((Vec::new(), ()));
+            }
+            world.holds.put(&Ref::new(reference.as_str()), held.clone());
+            Ok((vec![Retire { holds: Ref::new(reference.as_str()) }.into()], ()))
+        });
+        let (applied, ()) = match edited {
+            Err(EditError::Unknown(_)) => return Ok(Retirement::Gone),
+            edited => edited.map_err(|error| error.to_string())?,
+        };
         if applied > 0 {
             tracing::info!(convoy = name, "convoy retired: nothing holds it");
         }
@@ -383,6 +385,8 @@ pub enum Retirement {
     Held(BTreeSet<String>),
     /// It is retired.
     Retired,
+    /// It is not at this home: the archive removed it, or it was never here. Nothing retires it later.
+    Gone,
 }
 
 /// Why [`Convoys::edit`] wrote nothing more.

@@ -20,6 +20,7 @@ use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::{outside_address, SessionRetirement, Sessions};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
+    archive::archived,
     follow::Followed,
     views::{ViewRead, Views},
     watch::EngineWatch,
@@ -45,7 +46,7 @@ use flotilla_state_machines::{
 };
 
 use super::reads::in_place;
-use super::session_holds::{holds, holds_disconnected, received_by};
+use super::session_holds::{holds, holds_apart, holds_disconnected, received_by};
 use flotilla_engine_messages::address_in;
 
 /// The homes the fleet lists, as this host knows them: `None` while it does not know them all.
@@ -177,7 +178,8 @@ impl Held {
     }
 }
 
-/// One session tried: `None` when its holds could not be read here (its convoy's record is not).
+/// One session tried: `None` when its holds could not be read here (its convoy's record is not, and was
+/// not archived).
 struct Tried {
     name: String,
     seat: Option<Seat>,
@@ -298,13 +300,29 @@ fn retire_each(
             .received(service, &name)
             .map_err(|error| error.to_string())
             .and_then(|received| {
-                in_place(service, |read| holds(read, &session, &home, &received, fleet))?.map_err(|error| error.to_string())
+                let held = in_place(service, |read| holds(read, &session, &home, &received, fleet))?;
+                if let Some(held) = held.map_err(|error| error.to_string())? {
+                    return Ok(Some(held));
+                }
+                if !convoy_archived(service, &session)? {
+                    return Ok(None);
+                }
+                let apart = in_place(service, |read| holds_apart(read, &name, &home, &received, fleet))?;
+                apart.map(Some).map_err(|error| error.to_string())
             })
             .map_err(|error| format!("session `{name}`'s holds: {error}"))
             .and_then(|read| read.map(|held| sessions.retire(&name, held, now)).transpose());
         tried.push(Tried { name, seat, outcome });
     }
     tried
+}
+
+/// Whether the convoy `session` worked for was archived: it is gone for good, not yet to come here.
+fn convoy_archived(service: &Service, session: &Resource<AgentSession>) -> Result<bool, String> {
+    let Some(convoy) = &session.spec().convoy else { return Ok(false) };
+    let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
+    let archived = service.with_reader(|store| archived(&mut store.read()?, &identity));
+    archived.map_err(|error| format!("convoy `{}`'s archive: {error}", identity.name))
 }
 
 /// What `followed` may have retired: each session at this home that was written, and each held

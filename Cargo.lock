@@ -4007,6 +4007,7 @@ dependencies = [
  "flotilla-engine-messages",
  "flotilla-engine-messages-testkit",
  "flotilla-engine-store",
+ "flotilla-log-testkit",
  "flotilla-messaging",
  "flotilla-protocol",
  "flotilla-provisioning",
