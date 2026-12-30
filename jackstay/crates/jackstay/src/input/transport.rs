@@ -389,8 +389,7 @@ fn drive_client(
                     if s.status.back_mut().is_some_and(|pending| pending.merge_coalesced(&status)) {
                         continue;
                     }
-                    // A finishing client's results are bounded by what it has sent.
-                    if !s.finishing && s.status.len() >= s.welcome.config.max_events * 2 + 4 {
+                    if s.status.len() >= s.welcome.config.max_events * 2 + 4 {
                         return Err(io::Error::other("unconsumed input results"));
                     }
                     s.status.push_back(status);

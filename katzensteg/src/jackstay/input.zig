@@ -306,12 +306,7 @@ pub const Client = struct {
         c.ft_input_client_finish(self.handle);
         const deadline = os.time.nanoTimestamp() + timeout_ns;
         while (os.time.nanoTimestamp() < deadline) {
-            while (try self.poll()) |status| switch (status) {
-                .closed => |result| return result.clean,
-                .completed => |result| if (result.outcome != .executed) std.log.warn("Jackstay input sequence={d} outcome={s}", .{ result.sequence, @tagName(result.outcome) }),
-                .refused => |result| std.log.warn("Jackstay input sequence={d} refused={d}", .{ result.sequence, result.result }),
-                .reset, .coalesced => {},
-            };
+            while (try self.poll()) |status| if (status == .closed) return status.closed.clean;
             os.time.sleep(std.time.ns_per_ms);
         }
         return false;
