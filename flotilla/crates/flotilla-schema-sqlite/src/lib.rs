@@ -84,6 +84,6 @@ pub use shared::schema_ddl;
 pub use store::{LogReads, Read, Store, Write, MAX_CHANGES_PAGE_BYTES};
 
 mod table_read;
-pub use table_read::TableRead;
+pub use table_read::{LogOrder, LogSince, Positions, TableRead};
 
 pub use rigging_sqlite::file::{SharedOptions, WalCheckpoints, WalPolicy, WalReading};

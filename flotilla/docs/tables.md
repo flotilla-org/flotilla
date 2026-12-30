@@ -69,7 +69,12 @@ Parameters apply to the rows route. Each is validated against the table's descri
 - `watch` (bare, or `true`): keep the stream open and send changes.
 - `query`: on a named query's tables only, the query to read, as the JSON of its framed-protocol query id (`{"convoys":{"scope":{"namespace":"flotilla","name":"demo"}}}`). It must be of the table's family. Absent, a table reads its family's fleet-wide query; `issue_row` tables need one, and answer `invalid_request` without it.
 
-`.log` tables accept no `watch`, `cursor`, `offset`, `count`, `values` or custom `sort`; they return a bounded snapshot of every home's log in `home, sequence` order.
+A `.log` table is a kind's history, which can be long, so a page of it is read without the rest:
+
+- It has two orders: `home, sequence`, a read's when it names no `sort`, and `sort=-at`, a watch's when it names none, which goes back from the newest entry: each home's entries from its last, the homes' merged by `at`. Any other `sort`, and an `offset`, is `unsupported_log_paging`.
+- `cursor` continues a page in either order. A `where` is checked entry by entry, so one that few entries match reads on until the page is full.
+- `count` and `values` are accepted and not answered: counting a log would read all of it.
+- A watch sends each entry written since as an `upsert`. The entries of a record that has been archived are not read, and a watch sends a `delete` for each as the record is archived. A home first followed during the watch brings a `resync`, with the rows again.
 
 ## Conditions
 
@@ -310,7 +315,7 @@ The rendering is the `flotilla-table` sibling binary (#4249), which ships beside
 - In a terminal it opens binnacle's grid inline below the prompt, live: sort, filter, find and column choice are binnacle's. `q` or Esc leaves; Enter leaves and prints the chosen row's key. The rows shown stay in the scrollback.
 - `--columns`, `--sort`, `--where`, `--wide` and `--view` adjust the view (binnacle's `FlagArgs`). `--where` filters the rows already read, not the server's read.
 
-A table's built-in view is a binnacle Layout document (`version: 2`) under the presenting crate's `views/`, named `<kind>.<name>.json`; `crates/flotilla-table/views/convoy.default.json` is the first. `flotilla-table`'s build script bakes these files into the binary (a malformed one fails the build), and a table without one shows binnacle's default view: the nested columns hidden and the key and state columns first.
+A table's built-in view is a binnacle Layout document (`version: 2`) under the presenting crate's `views/`, named `<kind>.<name>.json`; `crates/flotilla-table/views/convoy.default.json` is the first, and `log.default.json` presents every `.log` table, newest entry first. `flotilla-table`'s build script bakes these files into the binary (a malformed one fails the build), and a table without one shows binnacle's default view: the nested columns hidden and the key and state columns first.
 
 ## WebSocket
 

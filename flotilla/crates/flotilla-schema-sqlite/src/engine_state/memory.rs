@@ -361,6 +361,16 @@ impl MemoryState {
         self.ids.get(&id.0).map(|(place, name)| Named { kind: place.kind, name, home: &place.home })
     }
 
+    /// Every record of `kind` in `log` by name, deleted ones among them, with the position of its last
+    /// entry.
+    pub(crate) fn last_entries(&self, log: &str, kind: KindCode) -> impl Iterator<Item = (&str, u64)> {
+        self.kind(log, kind).into_iter().flat_map(|kind| {
+            let deleted = kind.deleted.iter().filter(|(name, _)| !kind.records.contains_key(*name));
+            let held = kind.records.iter().map(|(name, placed)| (&**name, placed.position));
+            held.chain(deleted.map(|(name, gone)| (&**name, gone.position)))
+        })
+    }
+
     /// The held record `id` is, with its identity.
     pub(crate) fn placed(&self, id: ResourceId) -> Option<(Named<'_>, &Arc<Placed>)> {
         let identity = self.identity(id)?;

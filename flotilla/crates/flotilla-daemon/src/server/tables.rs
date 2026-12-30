@@ -17,6 +17,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 pub(crate) use encode::{Carrier, Sent};
 use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
+use flotilla_engine_store::store::{LogOrder, Positions as LogPositions};
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::engine_records::{LogPosition, Since};
@@ -244,6 +245,9 @@ struct Cursor {
     /// The bound values; absent in a cursor of a read that bound none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     bindings: BTreeMap<String, String>,
+    /// Where a log table's next page starts, in place of `values`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    positions: Option<LogPositions>,
 }
 const CURSOR_VERSION: u8 = 2;
 impl Query {
@@ -339,7 +343,7 @@ impl Query {
             offset: number("offset", 0)?,
             cursor: get("cursor").map(str::to_owned),
             count,
-            watch: get("watch").is_some_and(|value| value.is_empty() || value == "true"),
+            watch: get("watch").is_some_and(watches),
         })
     }
     fn filter_text(&self) -> Option<String> {
@@ -388,29 +392,53 @@ impl Query {
         }
         messages
     }
+    /// The order its page of a log table is read in; none for one no page is found in.
+    fn log_order(&self) -> Option<LogOrder> {
+        match self.sorted()[..] {
+            [("home", false), ("sequence", false)] => Some(LogOrder::Oldest),
+            [("at", true), ("home", false), ("sequence", false)] => Some(LogOrder::Newest),
+            _ => None,
+        }
+    }
     /// The cursor a read continues from after `row`.
     fn cursor(&self, row: &dyn Cells) -> Result<String, String> {
+        self.sealed(self.sort.iter().map(|(at, _)| row.field(usize::from(*at))?.value()).collect::<Result<_, _>>()?, None)
+    }
+    /// The cursor a read of a log table continues from at `next`.
+    fn log_cursor(&self, next: &LogPositions) -> Result<String, String> {
+        self.sealed(Vec::new(), Some(next.clone()))
+    }
+    fn sealed(&self, values: Vec<Value>, positions: Option<LogPositions>) -> Result<String, String> {
         let cursor = Cursor {
             version: CURSOR_VERSION,
             table: self.shape.table.name.clone(),
             namespace: self.namespace.clone(),
             sort: self.sorted().into_iter().map(|(name, descending)| (name.to_owned(), descending)).collect(),
             filter: self.filter_text(),
-            values: self.sort.iter().map(|(at, _)| row.field(usize::from(*at))?.value()).collect::<Result<_, _>>()?,
+            values,
             bindings: self.bindings.clone(),
+            positions,
         };
         flotilla_cbor::to_vec(&cursor, &Default::default()).map(|bytes| URL_SAFE_NO_PAD.encode(bytes)).map_err(|error| error.to_string())
     }
     /// The sort values its cursor continues after, as a sort compares them.
     fn after(&self) -> Result<Option<Vec<SortValue>>, String> {
+        if self.shape.is_log() {
+            return self.log_place().map(|_| None);
+        }
         let sorted = |values: Vec<Value>| {
             let columns = self.sort.iter().map(|(at, _)| self.shape.column(usize::from(*at)));
             values.iter().zip(columns).map(|(value, column)| SortValue::of(value, &column.ty)).collect()
         };
         Ok(self.continued()?.map(sorted))
     }
-    /// The sort values its cursor continues after.
-    fn continued(&self) -> Result<Option<Vec<Value>>, String> {
+    /// Where its cursor continues a log table's page.
+    fn log_place(&self) -> Result<Option<LogPositions>, String> {
+        let Some(cursor) = self.opened()? else { return Ok(None) };
+        cursor.positions.map(Some).ok_or_else(|| "cursor does not describe this query".into())
+    }
+    /// Its cursor, which must be of this query.
+    fn opened(&self) -> Result<Option<Cursor>, String> {
         let Some(cursor) = &self.cursor else { return Ok(None) };
         let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| "invalid cursor")?;
         let cursor: Cursor = flotilla_cbor::from_slice(&bytes, &Default::default()).map_err(|_| "invalid cursor")?;
@@ -420,8 +448,15 @@ impl Query {
             || !cursor.sort.iter().map(|(name, descending)| (name.as_str(), *descending)).eq(self.sorted())
             || cursor.filter != self.filter_text()
             || cursor.bindings != self.bindings
-            || cursor.values.len() != self.sort.len()
         {
+            return Err("cursor does not describe this query".into());
+        }
+        Ok(Some(cursor))
+    }
+    /// The sort values its cursor continues after.
+    fn continued(&self) -> Result<Option<Vec<Value>>, String> {
+        let Some(cursor) = self.opened()? else { return Ok(None) };
+        if cursor.values.len() != self.sort.len() {
             return Err("cursor does not describe this query".into());
         }
         for (value, (at, _)) in cursor.values.iter().zip(&self.sort) {
@@ -452,6 +487,14 @@ impl Query {
         }
         schema
     }
+}
+/// Whether a `watch` parameter of `value` asks for one.
+fn watches(value: &str) -> bool {
+    value.is_empty() || value == "true"
+}
+/// Whether `table` names a kind's log.
+fn is_log(table: &str) -> bool {
+    table.ends_with(".log")
 }
 fn rank(value: &Value) -> u8 {
     match value {
@@ -885,12 +928,17 @@ impl TableSource {
         let query = query.map(serde_json::from_str).transpose().map_err(|error| bad("invalid_request", format!("query: {error}")))?;
         self.with_query_id(query)
     }
-    /// `params` as this table reads them: in its own order where they name no sort and it has one.
+    /// `params` as this table reads them: in its own order where they name no sort and it has one. A
+    /// log's is from its newest entry back when it is watched: a watch opens beside what it follows.
     pub(crate) fn ordered(&self, mut params: Vec<(String, String)>) -> Vec<(String, String)> {
-        if let Self::Keyed { table, .. } = self {
-            if !params.iter().any(|(name, _)| name == "sort") {
-                params.push(("sort".into(), table.shape().order.into()));
-            }
+        let named = |wanted: &str| params.iter().find(|(name, _)| name == wanted).map(|(_, value)| value.as_str());
+        let order = match self {
+            Self::Keyed { table, .. } => Some(table.shape().order),
+            Self::Decided { name, .. } if is_log(name) && named("watch").is_some_and(watches) => Some("-at"),
+            _ => None,
+        };
+        if let Some(order) = order.filter(|_| named("sort").is_none()) {
+            params.push(("sort".into(), order.into()));
         }
         params
     }
@@ -953,7 +1001,7 @@ impl TableSource {
                 }
                 let markdown = flotilla_schema::render_view([&set]);
                 let mut table = set.tables.iter().find(|table| table.name == *name).expect("described table").clone();
-                if !name.ends_with(".log") {
+                if !is_log(name) {
                     let mut owner = vec![
                         flotilla_schema::ColumnDef::new("resource.home", ColumnType::Text, false),
                         flotilla_schema::ColumnDef::new("resource.name", ColumnType::Text, false),
@@ -1048,6 +1096,8 @@ impl TableSource {
             Self::Decided { service, name, .. } => {
                 let (service, name) = (Arc::clone(service), name.clone());
                 let (stored, filter, limit) = (query.shape.plan.is_some(), query.filter.clone(), query.limit);
+                // A cursor that is not this query's reads the first page, which the answer says.
+                let (order, from) = (query.log_order(), query.log_place().ok().flatten());
                 let read = decided::off_runtime(move || {
                     if stored {
                         let state = decided::State::now(&service)?;
@@ -1058,8 +1108,11 @@ impl TableSource {
                         return decided::read_unreadable(&service).map(|(records, sequence)| (Rows::Unreadable(records), sequence));
                     }
                     // A kind's log, which only the store holds: it applies the filter and the limit.
-                    let read = service.with_reader(|store| store.log_read(&name, filter.as_ref(), limit + 1));
-                    read.map(|read| (Rows::Logged(read.rows), read.sequence)).map_err(|error| error.to_string())
+                    let order = order.ok_or("a log is read from either end")?;
+                    let read = service.with_reader(|store| store.log_read(&name, order, from.as_ref(), filter.as_ref(), limit));
+                    let read = read.map_err(|error| error.to_string())?;
+                    let sequence = read.positions.values().sum();
+                    Ok((Rows::Logged(read), sequence))
                 });
                 let (rows, sequence) = read.await??;
                 Reading { rows, sequence, incarnation: "durable".into() }
@@ -1159,7 +1212,7 @@ impl TableSource {
                 if let Some(plan) = &shape.plan {
                     plan.followed().map_err(|error| bad("unsupported_watch", error))?;
                 }
-                let subscription = decided::off_runtime(move || decided::subscribe(&service, shape.plan.as_ref())).await??;
+                let subscription = decided::off_runtime(move || decided::subscribe(&service, &shape)).await??;
                 futures::stream::unfold(subscription, |mut subscription| async move {
                     subscription.woken().await;
                     subscription.take();
@@ -1188,17 +1241,16 @@ impl TableSource {
         carrier: Carrier,
     ) -> Result<BoxStream<'static, Result<Sent, Failure>>, Failure> {
         carrier.arrange(&mut query);
-        if self.name().ends_with(".log") {
-            if query.watch {
-                return Err(bad("unsupported_watch", "log watches require an incremental log port"));
-            }
-            if query.cursor.is_some() || query.offset != 0 || query.summarised() || query.sorted() != [("home", false), ("sequence", false)]
-            {
+        if query.shape.is_log() {
+            if query.offset != 0 || query.log_order().is_none() {
                 return Err(bad(
                     "unsupported_log_paging",
-                    "log reads support only bounded sequence-order snapshots without counts or values",
+                    "a log is read a page at a time by its cursor, in its own order or with `sort=-at` from its newest entry",
                 ));
             }
+            // Counting its rows, or a field's values, would read the whole of it for one page.
+            query.count = None;
+            query.distinct.clear();
         }
         if let Self::Keyed { table, incarnation, .. } = &self {
             let incarnation = self.incarnation(incarnation, &query)?;

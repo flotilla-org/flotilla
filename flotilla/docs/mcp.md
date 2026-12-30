@@ -179,8 +179,7 @@ An answer holds at most 48 KiB of rows, so wide rows make a page shorter than it
 {"table": "convoys", "rows": [{"address": "…", "status.phase": "Running"}], "more": true, "cursor": "…", "next": "call again with this `cursor` and the same `where` and `sort`"}
 ```
 
-`more` is false on the last page. A `.log` table has no cursor, and `next` says to read on by
-`home` and `sequence`. A row longer than an answer is an error naming its widest columns; leave
+`more` is false on the last page. A row longer than an answer is an error naming its widest columns; leave
 them out of `columns`.
 
 The routes accept the user, and refuse a crew in a vessel (#4345): its call is `isError` with the

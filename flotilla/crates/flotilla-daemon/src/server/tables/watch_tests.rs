@@ -374,3 +374,154 @@ async fn every_registered_tables_joins_find_their_rows() {
     }
     assert!(joined >= 4, "the registered joins were looked at: {joined}");
 }
+
+/// Writes item `name` at `home` at time `at`; none deletes it, and then archives it.
+fn at(homes: &Homes, away: bool, at: i64, name: &str, group: Option<&str>) {
+    let service = if away { &homes.there } else { &homes.here };
+    let change = NewChange::new("test", Timestamp(at));
+    let item = |group: &str| WatchedItem { owner: "o0".into(), group: group.into(), tags: Vec::new() };
+    service
+        .with_store(|store| {
+            let home = store.home().to_owned();
+            let mut write = store.write()?;
+            let id = write.resolve(<WatchedItem as flotilla_schema::Kind>::CODE, name, &home)?;
+            let current = match id {
+                Some(id) => write.load::<WatchedItem>(id)?,
+                None => None,
+            };
+            match (current, group) {
+                (Some(current), Some(group)) => drop(write.update(&current, &item(group), &change)?),
+                (Some(current), None) => write.delete::<WatchedItem>(current.stamp(), &change)?,
+                (None, Some(group)) => drop(write.insert(name, &item(group), &change)?),
+                (None, None) => drop(write.expunge::<WatchedItem>(id.expect("a deleted item"), &change)?),
+            }
+            write.commit()
+        })
+        .expect("write");
+    if away {
+        replicate_home_tail(&homes.there, THERE, &homes.here);
+    }
+}
+
+fn newest(limit: usize) -> Vec<(String, String)> {
+    vec![("sort".into(), "-at".into()), ("limit".into(), limit.to_string())]
+}
+
+/// Each row of `answer` by its time and what it says, and the cursor of the next page.
+fn entries(answer: &[Message]) -> (Vec<String>, Option<String>) {
+    let entry =
+        |row: &Row| format!("{} {} {}", row["home"].as_str().unwrap(), row["name"].as_str().unwrap(), row["cause"].as_str().unwrap());
+    let cursor = answer.iter().find_map(|message| match message {
+        Message::Rows { cursor, .. } => cursor.clone(),
+        _ => None,
+    });
+    (rows(answer).iter().map(entry).collect(), cursor)
+}
+
+// Behaviour (#5845): pages of a log, from either end, hold each entry once: from the newest, the
+// homes' entries come together in the order they were written.
+#[test]
+fn a_logs_pages_hold_every_homes_entries_once() {
+    runtime().block_on(async {
+        let homes = Homes::open();
+        // More entries of one record than a read takes of it at once.
+        (0..20).for_each(|time| at(&homes, false, 10 * time + 1, "long", Some(if time % 2 == 0 { "a" } else { "b" })));
+        put(&homes.here, "o0", Some(&WatchedOwner { label: "L".into(), other: 0 }));
+        (0..6).for_each(|time| at(&homes, true, 30 * time + 5, &format!("t{time}"), Some("a")));
+        at(&homes, false, 500, "long", None);
+        let source = homes.table("watched_item.log");
+        for order in ["-at", "home,sequence"] {
+            let params = |limit: usize, cursor: Option<String>| -> Vec<(String, String)> {
+                let named = [("sort", order.to_owned()), ("limit", limit.to_string())];
+                let cursor = cursor.map(|cursor| ("cursor", cursor));
+                named.into_iter().chain(cursor).map(|(name, value)| (name.to_owned(), value)).collect()
+            };
+            let (whole, end) = entries(&read(&source, &params(100, None)).await);
+            assert_eq!((whole.len(), end), (27, None), "{whole:?}");
+            for limit in [1, 4, 26, 27] {
+                let (mut paged, mut cursor) = (Vec::new(), None);
+                loop {
+                    let (page, next) = entries(&read(&source, &params(limit, cursor)).await);
+                    assert!(page.len() <= limit);
+                    paged.extend(page);
+                    cursor = next;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(paged, whole, "{order}, {limit} a page");
+            }
+            // One entry is told of the end it is read from.
+            let first = if order == "-at" { "here long Delete" } else { "here long Create" };
+            assert_eq!(whole[0], first);
+        }
+        let (whole, _) = entries(&read(&source, &newest(100)).await);
+        assert_eq!(whole[1..6], ["here long Edit", "here long Edit", "here long Edit", "here long Edit", "there t5 Create"], "{whole:?}");
+        // Another read's cursor gets the first page, and is told so.
+        let (_, cursor) = entries(&read(&source, &newest(2)).await);
+        let other = [("cursor".to_owned(), cursor.expect("more"))];
+        assert!(matches!(&read(&source, &other).await[0], Message::Resync { .. }));
+    });
+}
+
+// Behaviour (#5845): a watch of a log tells each home's entries as they are written, those its filter
+// keeps alone, and the entries of a record archived since as gone.
+#[hegel::test(test_cases = 40)]
+fn a_watch_of_a_log_holds_what_a_fresh_read_returns(tc: hegel::TestCase) {
+    let steps = tc.draw(gs::integers::<i64>().min_value(1).max_value(6));
+    let filtered = tc.draw(gs::booleans());
+    runtime().block_on(async {
+        let homes = Homes::open();
+        let mut held = BTreeMap::new();
+        for away in [false, true] {
+            at(&homes, away, 1, "i0", Some("a"));
+            held.insert((away, "i0"), 1);
+        }
+        let source = homes.table("watched_item.log");
+        let mut params = newest(1000);
+        params.extend(filtered.then(|| ("where".to_owned(), r#"cause != "Edit""#.to_owned())));
+        let mut watching = Watching::open(&source, &params).await;
+        for time in 2..2 + steps {
+            for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(3)) {
+                let (away, name) = (tc.draw(gs::booleans()), if tc.draw(gs::booleans()) { "i0" } else { "i1" });
+                // 0: none of the name; 1: held; 2: deleted.
+                let was = held.get(&(away, name)).copied().unwrap_or(0);
+                let live = was == 0 || (was == 1 && tc.draw(gs::booleans()));
+                // An edit that changes nothing writes nothing.
+                at(&homes, away, time, name, live.then_some(if time % 2 == 0 { "b" } else { "a" }));
+                held.insert((away, name), if live { 1 } else { (was + 1) % 3 });
+            }
+            watching.settle(&read(&source, &params).await).await;
+        }
+        assert_eq!(watching.resyncs, Vec::<String>::new(), "each entry was told by itself");
+    });
+}
+
+// Behaviour (#5845): a watch of a log further behind than one read of it tells all of it, and one of a
+// home not held when it opened reads the page again.
+#[test]
+fn a_watch_of_a_log_behind_or_with_a_new_home_ends_right() {
+    runtime().block_on(async {
+        let homes = Homes::open();
+        at(&homes, false, 1, "i0", Some("a"));
+        let source = homes.table("watched_item.log");
+        let mut watching = Watching::open(&source, &newest(10_000)).await;
+        let change = NewChange::new("test", Timestamp(2));
+        let items = (0..1100).map(|item| (format!("n{item}"), WatchedItem { owner: "o0".into(), group: "a".into(), tags: Vec::new() }));
+        homes
+            .here
+            .with_store(|store| {
+                let mut write = store.write()?;
+                for (name, item) in items {
+                    write.insert(&name, &item, &change)?;
+                }
+                write.commit()
+            })
+            .expect("write");
+        watching.settle(&read(&source, &newest(10_000)).await).await;
+        assert_eq!((watching.rows.len(), watching.resyncs.len()), (1101, 0));
+        at(&homes, true, 2000, "i0", Some("a"));
+        watching.settle(&read(&source, &newest(10_000)).await).await;
+        assert_eq!((watching.rows.len(), watching.resyncs.len()), (1102, 1), "{:?}", watching.resyncs);
+    });
+}
