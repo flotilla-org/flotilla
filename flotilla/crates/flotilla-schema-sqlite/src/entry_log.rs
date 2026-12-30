@@ -108,8 +108,7 @@ const ENTRY_INSERT: &str = "INSERT INTO entry (log, position, what, kind, name, 
 const ENTRY_PAGE: &str = "SELECT position, what, body FROM entry WHERE log = ?1 AND position >= ?2 ORDER BY position LIMIT ?3";
 const ENTRY_AT: &str = "SELECT position, what, body FROM entry WHERE log = ?1 AND position = ?2";
 const ENTRY_HISTORY: &str = "SELECT position, what, body FROM entry \
-     WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position >= max(?4, ?7) AND (?6 IS NULL OR what = ?6) \
-     ORDER BY position LIMIT ?5";
+     WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position >= ?4 AND (?6 IS NULL OR what = ?6) ORDER BY position LIMIT ?5";
 const ENTRY_HISTORY_BACK: &str = "SELECT position, what, body FROM entry \
      WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position <= ?4 AND position >= ?7 AND (?6 IS NULL OR what = ?6) \
      ORDER BY position DESC LIMIT ?5";
@@ -458,10 +457,10 @@ impl EntryLog for SqliteLog {
         let Some(meta) = self.meta(history.log) else { return Ok(Vec::new()) };
         let clamped = |position| i64::try_from(position).unwrap_or(i64::MAX);
         let (from, down_to) = (clamped(history.from), clamped(history.down_to));
-        let statement = if history.newest_first { ENTRY_HISTORY_BACK } else { ENTRY_HISTORY };
         let what = history.only.map(What::name);
         self.read_with(|read| {
             let params = params![meta.id, history.kind, history.name, from, i64::from(history.limit.max(1)), what, down_to];
+            let (statement, params) = if history.newest_first { (ENTRY_HISTORY_BACK, params) } else { (ENTRY_HISTORY, &params[..6]) };
             read_scattered(read, meta.id, read.query(statement, params, raw)?)
         })
     }

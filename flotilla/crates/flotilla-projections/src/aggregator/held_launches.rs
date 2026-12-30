@@ -23,6 +23,7 @@ pub(super) struct HeldLaunches {
     /// observed checkout and has not ended.
     adopted: TreeSet<LaunchKey>,
     /// Launches looked at to find each checkout's latest, for read-cost tests.
+    #[cfg(test)]
     looked: u64,
     figure: Arc<Figure>,
     /// Why no whole read has succeeded since the last that failed, or since none was made: each
@@ -37,6 +38,7 @@ impl Default for HeldLaunches {
             launches: Tree::default(),
             by_holder: Table::default(),
             adopted: TreeSet::default(),
+            #[cfg(test)]
             looked: 0,
             figure,
             unread: Some("the engine's checkouts are not read yet".into()),
@@ -116,19 +118,19 @@ impl HeldLaunches {
             .get_key_value(&(home.clone(), checkout.to_owned()))
             .into_iter()
             .chain(self.launches.range(&numbered..).take_while(|((at, name), _)| at == home && name.starts_with(&numbered.1)));
-        let mut latest: Option<&CheckoutLaunch> = None;
+        let mut own = Vec::new();
         self.adopted.remove(key);
         for (key, launch) in launches {
-            self.looked += 1;
-            if launch.checkout_name() != checkout {
-                continue;
+            #[cfg(test)]
+            {
+                self.looked += 1;
             }
-            self.adopted.remove(key);
-            let number = LaunchName::number_of(&launch.name);
-            if latest.is_none_or(|held| LaunchName::number_of(&held.name) < number) {
-                latest = Some(launch);
+            if launch.checkout_name() == checkout {
+                self.adopted.remove(key);
+                own.push(launch);
             }
         }
+        let latest = latest_launches(own).remove(checkout);
         if let Some(adopted) = latest.filter(|launch| matches!(launch.spec, CheckoutSpec::Observed(_)) && !launch.reading.ended()) {
             self.adopted.insert((adopted.home.clone(), adopted.name.clone()));
         }

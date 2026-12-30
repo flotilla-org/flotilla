@@ -355,7 +355,7 @@ pub struct History<'a> {
     pub name: &'a str,
     /// The first position read: the lowest, or the highest when `newest_first`.
     pub from: u64,
-    /// The lowest position read.
+    /// The lowest position read when `newest_first`.
     pub down_to: u64,
     pub newest_first: bool,
     /// Only entries that are this.
@@ -382,7 +382,7 @@ impl<'a> History<'a> {
         History { from: u64::MAX, newest_first: true, ..self }
     }
 
-    /// The same, less its entries before `position`.
+    /// The same, going no further back than `position`.
     pub fn down_to(self, position: u64) -> History<'a> {
         History { down_to: position, ..self }
     }
