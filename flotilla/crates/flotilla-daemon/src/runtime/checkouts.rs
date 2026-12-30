@@ -284,7 +284,11 @@ pub(super) async fn recheck_on_take_up(
                 continue;
             }
         };
-        for launch in held.into_iter().filter(|checkout| !checkout.reading.ended()) {
+        // The controller reads one that does not decode at its next entry, not before.
+        for unread in &held.unreadable {
+            warn!(%environment, checkout = %unread, "a checkout in an environment taken up is not rechecked");
+        }
+        for launch in held.found.into_iter().filter(|checkout| !checkout.reading.ended()) {
             if state.checkout_rechecks.send(launch.name).await.is_err() {
                 return;
             }

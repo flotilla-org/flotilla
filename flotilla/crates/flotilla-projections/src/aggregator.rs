@@ -2304,6 +2304,7 @@ mod tests {
     use flotilla_engine_convoys_testkit::EngineHome;
     use flotilla_protocol::{result_set::Rows, LifecycleReading, PrincipalRef, StandingRoleHold, Subject};
     use flotilla_provisioning_testkit::TerminalsFixture;
+    use flotilla_resources::checkout_records::{CheckoutLaunch, CheckoutRecord, CheckoutsFound};
     use flotilla_resources::{
         convoy_records::{ConvoyEnd, Ending},
         discovered_checkouts::DiscoveredCheckout,
@@ -4639,7 +4640,7 @@ mod tests {
             use flotilla_resources::checkout_records::Launches;
             match which {
                 Launches::Held(_) | Launches::Every => {}
-                Launches::Live | Launches::LiveOf(_) => return Ok(Vec::new()),
+                Launches::Live => return Ok(Vec::new()),
                 Launches::Named { .. } => return Err("readiness reads checkouts by holder".into()),
             }
             let checkouts = self.checkouts.lock().expect("checkouts").clone();
@@ -4661,11 +4662,14 @@ mod tests {
             }
             Ok(held)
         }
-        fn of_repository(&self, _: &RepositoryKey) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
-            Ok(Vec::new())
+        fn of_repository(&self, _: &RepositoryKey) -> Result<CheckoutsFound<CheckoutRecord>, String> {
+            Err("readiness reads checkouts by holder".into())
         }
-        fn in_environment(&self, _: &str, _: Option<&str>) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
-            Ok(Vec::new())
+        fn live_of(&self, _: &RepositoryKey, _: Option<&str>) -> Result<CheckoutsFound<CheckoutLaunch>, String> {
+            Err("readiness reads checkouts by holder".into())
+        }
+        fn in_environment(&self, _: &str, _: Option<&str>) -> Result<CheckoutsFound<CheckoutRecord>, String> {
+            Err("readiness reads checkouts by holder".into())
         }
         fn here(&self) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
             Ok(Vec::new())

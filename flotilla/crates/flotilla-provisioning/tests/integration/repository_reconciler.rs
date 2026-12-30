@@ -158,3 +158,49 @@ async fn observing_a_repository_reads_no_ended_checkout() {
     assert!(few > 0, "the live checkout is read");
     assert_eq!(observed_with(40).await, few);
 }
+
+// Behaviour (flotilla-org/flotilla#5825): a checkout that does not read is named in the repository's
+// diagnostics; its other checkouts are listed and its default branch is found as without it.
+#[tokio::test]
+async fn an_unreadable_checkout_leaves_the_rest_of_its_repositorys_status() {
+    use flotilla_engine_store::stream::Service;
+    use flotilla_provisioning::stored::decided_registry;
+    use flotilla_provisioning_testkit::{CheckoutFixture, CloneFixture, EnvironmentFixture};
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let repository = RepositorySpec::remote("https://github.com/org/repo.git").expect("repository spec");
+    let key = repository.key();
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = directory.path().join("engine.sqlite");
+    let open = || Arc::new(Service::open(&file, "home", decided_registry().expect("kinds")).expect("the store"));
+    let adopted = |branch: &str| {
+        CheckoutSpec::Observed(ObservedCheckoutSpec {
+            repo_ref: key.clone(),
+            host_ref: "host-a".to_string(),
+            r#ref: branch.to_string(),
+            path: format!("/repos/{branch}"),
+            is_main: branch == "main",
+        })
+    };
+    let unread = {
+        let service = open();
+        let checkouts = CheckoutFixture::over("home", service.store());
+        checkouts.put_ready("read", &adopted("main"), None);
+        checkouts.put_ready("unread", &adopted("feature"), None)
+    };
+    let mut later = LaterBuild::over(&file, decided_registry().expect("kinds"));
+    let record = later.record("checkout", &unread);
+    later.write("checkout", &record, &[("state", Cell::Text("zz"))]);
+    drop(later);
+
+    let service = open();
+    let environments = EnvironmentFixture::over("home", service.store());
+    let clones = CloneFixture::over("home", service.store());
+    let checkouts = CheckoutFixture::over("home", service.store())
+        .serving(Arc::clone(&environments.environments) as _, Arc::clone(&clones.clones) as _);
+    let observer = RepositoryObserver::new(DiscoveredCheckouts::default(), checkouts.reads.clone());
+    let status = observer.observe(&key.to_string(), &repository).await.expect("the status");
+    let listed: Vec<_> = status.checkouts_by_host.values().flatten().map(|checkout| checkout.checkout_ref.as_str()).collect();
+    assert_eq!(listed, ["read"]);
+    assert_eq!(status.default_branch.as_deref(), Some("main"));
+    assert!(matches!(&status.diagnostics[..], [said] if said.contains(&unread) && said.contains("zz")), "{:?}", status.diagnostics);
+}

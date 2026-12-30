@@ -71,6 +71,7 @@ mod stored_corpus;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod unreadable_checkouts;
 mod unreadable_records;
 mod unsaved_conversations;
 mod unstarted_convoys;

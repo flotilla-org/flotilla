@@ -31,11 +31,7 @@ use flotilla_resources::{
     CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{
-    read::{EngineRead, Record},
-    reads::carry,
-    Identity, Kind, KindCode, ReadError as Unread, Text,
-};
+use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, ReadError as Unread, Text};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel, ConvoySpec},
@@ -393,26 +389,27 @@ fn supersedes(
 
 /// The checkouts of `repository`'s `branch` that have not ended, at every home.
 pub(super) fn on_branch(read: &impl EngineRead, repository: &str, branch: &str) -> Result<Vec<Identity>, Unread> {
-    live_of(read, repository, |held| Ok(held.get(CheckoutRequest::BRANCH)? == branch))
+    live_of(read, repository, |held| held == branch)?.into_iter().map(|held| held.state.map(|_| held.checkout)).collect()
 }
 
-/// The checkouts of `repository` that have not ended and that `wanted` takes, at every home, from the
-/// index of the live ones: no ended checkout is looked at. One of a state this build does not
-/// declare is in no such index, and refuses the answer.
-pub(super) fn live_of<'r, R: EngineRead>(
-    read: &'r R,
-    repository: &str,
-    wanted: impl Fn(&Record<CheckoutRequest, R::Held<'r>>) -> Result<bool, Unread>,
-) -> Result<Vec<Identity>, Unread> {
+/// A checkout that has not ended, or whose `state` does not read, so that it may not have.
+pub(super) struct Live {
+    pub(super) checkout: Identity,
+    state: Result<LifecycleLabel, Unread>,
+}
+
+/// The checkouts of `repository` that have not ended and whose branch `wanted` takes, at every home,
+/// from the index of the live ones: no ended checkout is looked at. One of a state this build does
+/// not declare is in no such index, and is added to them.
+pub(super) fn live_of(read: &impl EngineRead, repository: &str, wanted: impl Fn(&str) -> bool) -> Result<Vec<Live>, Unread> {
     let mut checkouts = Vec::new();
     for held in read.walk(CheckoutRequest::live())?.chain(read.undeclared()?) {
         let held = held?;
-        if held.get(CheckoutRequest::REPOSITORY)? == repository && wanted(&held)? {
-            held.get(CheckoutRequest::STATE)?;
-            checkouts.push(held.identity());
+        if held.get(CheckoutRequest::REPOSITORY)? == repository && wanted(held.get(CheckoutRequest::BRANCH)?) {
+            checkouts.push(Live { checkout: held.identity(), state: held.get(CheckoutRequest::STATE) });
         }
     }
-    checkouts.sort_unstable();
+    checkouts.sort_unstable_by(|left, right| left.checkout.cmp(&right.checkout));
     Ok(checkouts)
 }
 

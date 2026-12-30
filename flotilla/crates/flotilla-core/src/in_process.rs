@@ -2495,15 +2495,15 @@ impl InProcessDaemon {
     }
 
     /// Whether the engine holds a checkout of `repository` that has not ended, at any home (#3108).
+    /// One that does not read may not have ended.
     async fn repository_has_live_checkouts(&self, repository: &RepositoryKey) -> Result<bool, String> {
         let reads = self.lifecycle_reads();
         let repository = repository.clone();
-        let launches = tokio::task::spawn_blocking(carry(move || {
-            reads.checkouts()?.launches(flotilla_resources::checkout_records::Launches::LiveOf(&repository))
-        }))
-        .await
-        .map_err(|error| error.to_string())??;
-        Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.reading.ended()))
+        let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.live_of(&repository, None)))
+            .await
+            .map_err(|error| error.to_string())??;
+        let live = || flotilla_resources::checkout_records::latest_launches(&launches.found).values().any(|launch| !launch.reading.ended());
+        Ok(!launches.unreadable.is_empty() || live())
     }
 
     async fn resolve_declared_repository(&self, observed: RepositorySpec) -> Result<RepositorySpec, String> {
@@ -4974,16 +4974,36 @@ impl InProcessDaemon {
                     .map(|source| source.object.spec.key())
                     .collect::<BTreeSet<_>>();
                 let reads = self.lifecycle_reads();
-                let held = tokio::task::spawn_blocking(carry(move || {
+                let (held, unreadable) = tokio::task::spawn_blocking(carry(move || {
                     let checkouts = reads.checkouts()?;
-                    let mut held = Vec::new();
+                    let (mut held, mut unreadable) = (Vec::new(), Vec::new());
                     for repository in &repositories {
-                        held.extend(checkouts.of_repository(repository)?);
+                        let launches = checkouts.of_repository(repository)?;
+                        held.extend(launches.found);
+                        unreadable.extend(launches.unreadable.into_iter().map(|launch| (repository.to_string(), launch)));
                     }
-                    Ok::<_, String>(flotilla_resources::checkout_records::latest_launches(held))
+                    Ok::<_, String>((flotilla_resources::checkout_records::latest_launches(held), unreadable))
                 }))
                 .await
                 .map_err(|error| error.to_string())??;
+                // One that does not read is listed by its launch's name, so that it stands beside
+                // another launch of its checkout and never for it.
+                for (repository, launch) in &unreadable {
+                    items.insert(
+                        (String::new(), launch.name.clone()),
+                        CliListRow {
+                            repo: Some(repository.clone()),
+                            reference: launch.name.clone(),
+                            name: launch.texts.get("branch").unwrap_or(&launch.name).clone(),
+                            status: "unreadable".to_string(),
+                            provider: None,
+                        },
+                    );
+                }
+                let unread = unreadable
+                    .iter()
+                    .map(|(_, launch)| flotilla_resources::checkout_records::launched(&launch.name))
+                    .collect::<BTreeSet<_>>();
                 for (name, checkout) in &held {
                     let status = match &checkout.reading {
                         flotilla_protocol::LifecycleReading::Ready { .. } => "ready",
@@ -5002,7 +5022,7 @@ impl InProcessDaemon {
                     });
                 }
                 for checkout in self.discovered_checkouts.all() {
-                    if held.contains_key(&checkout.name) {
+                    if held.contains_key(&checkout.name) || unread.contains(checkout.name.as_str()) {
                         continue;
                     }
                     items.entry((String::new(), checkout.name.clone())).or_insert(CliListRow {
@@ -5183,7 +5203,12 @@ impl InProcessDaemon {
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;
-        let worked_in = flotilla_resources::checkout_records::latest_launches(launches)
+        for unread in &launches.unreadable {
+            if unread.texts.get("path").is_none_or(|path| cwd.starts_with(path)) {
+                tracing::warn!(%session, checkout = %unread, "a checkout the turn may have worked in is not inspected");
+            }
+        }
+        let worked_in = flotilla_resources::checkout_records::latest_launches(launches.found)
             .into_values()
             .filter(|checkout| checkout.reading.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
         for checkout in worked_in {
