@@ -7882,8 +7882,10 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   ws->sidebar->rect = rect;
   F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws, dim_2f32(rect)));
+  // What takes over is said above the footer.
+  F32 failure_height = ws->notices_in_title_bar ? 0 : Min(uishell_notices_failure_height(ws, dim_2f32(rect).x), dim_2f32(rect).y - footer_height);
   Rng2F32 panels_rect = rect;
-  panels_rect.y1 -= footer_height;
+  panels_rect.y1 -= footer_height + failure_height;
   ws->sidebar->pin_before = 0;
   if(mount.arrangement->root != &rd_nil_arrangement_panel)
   {
@@ -7907,7 +7909,8 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     }
     rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0);
   }
-  uishell_sidebar_footer_ui(r2f32p(rect.x0, panels_rect.y1, rect.x1, rect.y1), split);
+  if(failure_height > 0) { uishell_notices_failure_ui(ws, r2f32p(rect.x0, panels_rect.y1, rect.x1, panels_rect.y1 + failure_height)); }
+  uishell_sidebar_footer_ui(r2f32p(rect.x0, rect.y1 - footer_height, rect.x1, rect.y1), split);
   // These are control-surface edges, not outer workspace edges. The panel
   // resolver omits its boundary; the control host owns the top and resize seam.
   F32 border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
@@ -8562,6 +8565,25 @@ rd_window_frame(void)
     B32 sidebar_shown = dim_2f32(control_surface_rect).x > control_surface_border && dim_2f32(control_surface_rect).y > control_surface_border;
     uishell_notices_frame(ws);
     uishell_notices_list_ui(ws);
+    ws->notices_in_title_bar = !sidebar_shown || cfg_node_child_from_string(window, str8_lit("control_split_collapsed")) != &cfg_nil_node;
+    // Where they come up from: the sidebar's footer with the failure over it,
+    // or the title bar with the failure under it.
+    Rng2F32 notices_edge = control_surface_rect;
+    if(ws->notices_in_title_bar)
+    {
+      notices_edge = top_bar_rect;
+      notices_edge.y1 += uishell_notices_failure_height(ws, dim_2f32(content_rect).x);
+      uishell_notices_popup_ui(ws, window_rect, notices_edge);
+      uishell_notices_failure_ui(ws, r2f32p(content_rect.x0, content_rect.y0, content_rect.x1, notices_edge.y1));
+      content_rect.y0 = notices_edge.y1;
+      control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
+    }
+    else
+    {
+      Vec2F32 dim = dim_2f32(control_surface_rect);
+      notices_edge.y0 = Max(notices_edge.y0, notices_edge.y1 - uishell_sidebar_footer_height(ws, dim) - uishell_notices_failure_height(ws, dim.x));
+      uishell_notices_popup_ui(ws, window_rect, notices_edge);
+    }
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
     uishell_sidebar_cards_ui(ws, sidebar_shown || dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
 
@@ -9292,7 +9314,8 @@ rd_window_frame(void)
     // niche), or the full owner-drawn menu bar (leading niche — tabs inset past
     // it). overflow when the bar + tabs are both wide is a future concern.
     B32 compact_menu_bar = rd_setting_b32_from_name(str8_lit("compact_menu_bar"));
-    B32 tabs_in_title_bar = rd_setting_b32_from_name(str8_lit("tabs_in_title_bar"));
+    // Not while the failure is said between the title bar and the panels.
+    B32 tabs_in_title_bar = rd_setting_b32_from_name(str8_lit("tabs_in_title_bar")) && !(ws->notices.failing && ws->notices_in_title_bar);
     ProfScope("build top bar")
     {
       F32 workspace_path_w = 0;
@@ -9414,7 +9437,7 @@ rd_window_frame(void)
           cfg_node_child_from_string(window, str8_lit("control_split_collapsed")) != &cfg_nil_node ? 1 : 2};
         F32 count_w = 0;
         ws->chrome_niche[RD_ChromeElementKind_NoticeCount] = RD_ChromeNiche_Hidden;
-        if(!sidebar_shown && ws->notices.count)
+        if(ws->notices_in_title_bar && ws->notices.count)
         {
           UIShell_Look look = uishell_look();
           count_w = uishell_count_width(&look, ws->notices.count, 0) + look.space_s;
@@ -9637,7 +9660,7 @@ rd_window_frame(void)
             {
               F32 y = floor_f32((bar_h - look.control_h)/2);
               UI_Signal sig = uishell_count(&look, r2f32p(0, y, count_w, y + look.control_h), ws->notices.count, 0, uishell_notices_list_is_open(), uishell_notices_count_key());
-              if(ui_pressed(sig)) { uishell_notices_list_toggle(sig.box->key, 0); }
+              if(ui_pressed(sig)) { uishell_notices_list_toggle(ws, sig.box->key); }
               wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
             }
           }

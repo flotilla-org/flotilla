@@ -55,14 +55,17 @@ there, and Dismiss.
 **The pop-up** is for what the person just did: an error of a command they ran,
 an activation refused, a word from the sidebar. It comes up from the count's
 corner, stays seven seconds (longer under the pointer), and shrinks into the
-count. A newer one takes its place. What the app does by itself (saving its
+count. A newer one takes its place. Try again runs the command again, for the
+last command that failed. It doesn't cover a failure that takes over. What the app does by itself (saving its
 files) and what an automation client asks for are only listed.
 
 **A failure that takes over** is said in words above the footer until it is
 over, or across the top of the window with the sidebar hidden. It has no
-Dismiss, isn't counted, and no other notice hides it. Rows of a fleet out of
-reach are dimmed meanwhile. Details opens the list, which then begins with why.
-Losing the fleet is the only one today.
+Dismiss, isn't counted, and no other notice hides it: the pop-up and the list
+open beside it. The sidebar's rows from a fleet out of reach are dimmed
+meanwhile. Details opens the list, which then begins with why. Across the
+window it lies between the title bar and the panels, so tabs in the title bar
+are drawn on their panels until it is over. Losing the fleet is the only one today.
 
 ## Time
 

@@ -98,6 +98,47 @@ uishell_notices_diag_sidebar(UIShell_NoticesDiagnostic *d, B32 shown)
   uishell_arrange_diag_frames(&d->a, 4);
 }
 
+// How the one fleet stands. A diagnostic's window reads none of its own.
+internal void
+uishell_notices_diag_fleet(UIShell_NoticesDiagnostic *d, B32 connected)
+{
+  wheelhouse_notices_fleet(uishell_notices()->store, uishell_notice_text(str8_lit("diagnostic")), uishell_notice_text(str8_lit("feta")),
+                           uishell_notice_text(str8_lit("flotillad's Tender publication was withdrawn.")), connected, uishell_notices_now());
+  UIShell_SidebarState *state = d->a.ws->sidebar;
+  wheelhouse_provider_set_stale(state->core, uishell_sidebar_text(str8_lit("diagnostic")), !connected, 0);
+  uishell_sidebar_refresh(state);
+  uishell_arrange_diag_frames(&d->a, 2);
+}
+
+// How many of the boxes in the sidebar that say `text` are dimmed, of how many.
+internal U32
+uishell_notices_diag_dimmed(UIShell_NoticesDiagnostic *d, String8 text, U32 *of)
+{
+  U32 dimmed = 0;
+  *of = 0;
+  UI_Box *root = d->a.ws->ui->root;
+  for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
+  {
+    if(!(b->flags & UI_BoxFlag_DrawText) || !str8_match(ui_box_display_string(b), text, 0) || !contains_2f32(d->a.ws->sidebar->rect, center_2f32(b->rect))) { continue; }
+    *of += 1;
+    for(UI_Box *in = b; !ui_box_is_nil(in); in = in->parent) { if(in->transparency > 0.3f) { dimmed += 1; break; } }
+  }
+  return dimmed;
+}
+
+// Every line `root` shows, with a space between them.
+internal String8
+uishell_notices_diag_words(Arena *arena, UI_Box *root)
+{
+  String8List lines = {0};
+  for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
+  {
+    if(b->flags & UI_BoxFlag_DrawText) { str8_list_push(arena, &lines, str8_skip_chop_whitespace(ui_box_display_string(b))); }
+  }
+  StringJoin space = {.sep = str8_lit(" ")};
+  return str8_list_join(arena, &lines, &space);
+}
+
 // Each state the design has, in both themes, with a narrow sidebar and a wide
 // one.
 internal void
@@ -131,6 +172,20 @@ uishell_notices_diag_pictures(UIShell_NoticesDiagnostic *d, RD_PanelAddress pane
     uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
     uishell_notices_diag_picture(d, "2-list");
     uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
+
+    uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
+    uishell_notices_diag_picture(d, "3-just-failed");
+    uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
+    uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
+
+    uishell_notices_diag_fleet(d, 1);
+    uishell_notices_diag_fleet(d, 0);
+    uishell_notices_diag_wait(d, 6*1000000);
+    uishell_notices_diag_picture(d, "4-fleet-lost");
+    uishell_notices_diag_sidebar(d, 0);
+    uishell_notices_diag_picture(d, "6-hidden-fleet-lost");
+    uishell_notices_diag_sidebar(d, 1);
+    uishell_notices_diag_fleet(d, 1);
 
     CFG_Node *view = uishell_sidebar_region_view(window, key);
     uishell_cmd("close_tab", .window = ws->cfg_id, .panel = rd_panel_from_cfg(view), .tab = rd_view_address_from_cfg(view));
@@ -171,6 +226,13 @@ uishell_notices_diagnostics(void)
   RD_ViewAddress text = rd_view_address_from_cfg(rd_fixture_view(panel, str8_lit("text"), str8_zero(), 1));
   rd_panel_focus_mark(panel);
   uishell_arrange_diag_frames(&d->a, 8);
+  // Rows a fleet gave.
+  {
+    String8List lines = str8_split(scratch.arena, str8_cstring((char *)uishell_sidebar_fixture_patches), (U8 *)"\n", 1, 0);
+    for(String8Node *n = lines.first; n; n = n->next)
+    { wheelhouse_apply_patch_json(ws->sidebar->core, 0, uishell_sidebar_text(str8_lit("diagnostic")), uishell_sidebar_text(n->string), 0); }
+    uishell_sidebar_refresh(ws->sidebar);
+  }
   uishell_notices_dismiss_all();
   uishell_arrange_diag_frames(&d->a, 3);
 
@@ -195,24 +257,16 @@ uishell_notices_diagnostics(void)
   uishell_notices_diag_wait(d, 120*1000000);
   uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
   UI_Box *menu = ws->ui->ctx_menu_root;
-  String8 joined = {0};
+  String8 joined = uishell_notices_diag_words(scratch.arena, menu);
   U32 cut = 0;
   if(uishell_notices_list_is_open())
   {
-    String8List parts = {0};
     for(UI_Box *b = menu; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, menu).next)
     {
       if(!(b->flags & UI_BoxFlag_DrawText)) { continue; }
-      str8_list_push(scratch.arena, &parts, ui_box_display_string(b));
       cut += b->display_fruns.dim.x > dim_2f32(b->rect).x + 1;
     }
-    StringJoin join = {.sep = str8_lit(" ")};
-    joined = str8_list_join(scratch.arena, &parts, &join);
   }
-  // Wrapped, so any run of spaces is one.
-  String8List pieces = str8_split(scratch.arena, joined, (U8 *)" ", 1, 0);
-  StringJoin one_space = {.sep = str8_lit(" ")};
-  joined = str8_list_join(scratch.arena, &pieces, &one_space);
   NoticesCheck(str8_find_needle(joined, 0, words, 0) < joined.size && str8_find_needle(joined, 0, str8_lit("This view has no dock."), 0) < joined.size && cut == 0,
                "the list has each notice in full (%u lines cut)", cut);
   NoticesCheck(str8_find_needle(joined, 0, str8_lit("From Tools by version, 2 min ago"), 0) < joined.size, "the list says where a notice came from, and when");
@@ -254,6 +308,79 @@ uishell_notices_diagnostics(void)
   uishell_notices_diag_sidebar(d, 1);
   uishell_notices_dismiss_all();
   uishell_arrange_diag_frames(&d->a, 3);
+
+  //- What a person just did, and failed, pops up; what anything else did doesn't.
+  {
+    UI_Box *popup = &ui_nil_box;
+#define PopUp() (popup = uishell_notices_diag_in(d, ws->ui->root, "###notices_popup_menu"))
+    uishell_notice_post(ws->cfg_id, str8_lit("Tools"), (UIShell_NoticePlace){0}, str8_lit("Something by itself."), 0);
+    uishell_arrange_diag_frames(&d->a, 2);
+    NoticesCheck(ui_box_is_nil(PopUp()) && ws->notices.count == 1, "what happened by itself is only counted");
+    uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
+    footer = uishell_notices_diag_footer(d);
+    String8 said = uishell_notices_diag_words(scratch.arena, PopUp());
+    NoticesCheck(str8_match(said, str8_lit("This view has no dock. From Toggle View Dock, just now Try again"), 0) && popup->rect.y1 <= footer->rect.y0 && ws->notices.count == 2,
+                 "a command that failed pops up above the footer (%.*s)", str8_varg(said));
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, popup, str8_lit("Try again")));
+    NoticesCheck(!ui_box_is_nil(PopUp()) && ws->notices.count == 2, "Try again runs it again, and it says so once more");
+    d->a.mouse = center_2f32(popup->rect);
+    uishell_notices_diag_wait(d, 1000000);
+    uishell_notices_diag_wait(d, 7*1000000);
+    NoticesCheck(!ui_box_is_nil(PopUp()), "it stays under the pointer");
+    d->a.mouse = v2f32(-10000, -10000);
+    uishell_arrange_diag_frames(&d->a, 2);
+    uishell_notices_diag_wait(d, 8*1000000);
+    NoticesCheck(ui_box_is_nil(PopUp()) && ws->notices.count == 2, "it goes by itself, and stays counted");
+    uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
+    uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
+    NoticesCheck(ui_box_is_nil(PopUp()) && uishell_notices_list_is_open(), "opening the list takes it down");
+    uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
+#undef PopUp
+  }
+
+  //- A fleet out of reach takes over, until it is back.
+  for(U32 hidden = 0; hidden < 2; hidden += 1)
+  {
+    uishell_notices_dismiss_all();
+    uishell_notices_diag_sidebar(d, !hidden);
+    char *where = hidden ? "sidebar hidden" : "sidebar shown";
+#define Failure() uishell_notices_diag_root(d, "###notices_failure")
+    F32 panel_top = uishell_arrange_diag_panel(&d->a, panel)->rect.y0;
+    uishell_notices_diag_fleet(d, 1);
+    uishell_notices_diag_fleet(d, 0);
+    String8 row = str8_lit("Example workspace");
+    U32 rows = 0, own = 0;
+    NoticesCheck(ui_box_is_nil(Failure()) && uishell_notices_diag_dimmed(d, row, &rows) == 0, "a fleet gone for a moment says nothing (%s)", where);
+    uishell_notices_diag_wait(d, 6*1000000);
+    uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
+    UI_Box *failure = Failure(), *popup = uishell_notices_diag_in(d, ws->ui->root, "###notices_popup_menu");
+    String8 said = uishell_notices_diag_words(scratch.arena, failure);
+    NoticesCheck(str8_find_needle(said, 0, str8_lit("Not connected to the fleet since 14:0"), 0) < said.size && str8_find_needle(said, 0, str8_lit("What you see is from then."), 0) < said.size,
+                 "then it is said in words (%s: %.*s)", where, str8_varg(said));
+    NoticesCheck(ui_box_is_nil(uishell_notices_diag_text(d, failure, str8_lit("Dismiss"))) && !ui_box_is_nil(popup) && dim_2f32(intersect_2f32(popup->rect, failure->rect)).y <= 0,
+                 "it can't be dismissed, and a pop-up doesn't cover it (%s)", where);
+    if(hidden)
+    { NoticesCheck(dim_2f32(failure->rect).x > dim_2f32(client).x*0.9f && failure->rect.y1 <= uishell_arrange_diag_panel(&d->a, panel)->rect.y0, "across the window, above the panels"); }
+    else
+    {
+      NoticesCheck(failure->rect.y1 <= uishell_notices_diag_footer(d)->rect.y0 && contains_2f32(ws->sidebar->rect, center_2f32(failure->rect)), "in the sidebar, above the footer");
+      U32 dimmed = uishell_notices_diag_dimmed(d, row, &rows), own_dimmed = uishell_notices_diag_dimmed(d, str8_lit("Workspace"), &own);
+      NoticesCheck(rows != 0 && dimmed == rows && own != 0 && own_dimmed == 0, "the fleet's rows are dimmed (%u of %u), and the person's own aren't (%u of %u)", dimmed, rows, own_dimmed, own);
+    }
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, failure, str8_lit("Details")));
+    Rng2F32 list = ws->ui->ctx_menu_root->rect;
+    said = uishell_notices_diag_words(scratch.arena, ws->ui->ctx_menu_root);
+    NoticesCheck(uishell_notices_list_is_open() && str8_match(str8_prefix(said, 65), str8_lit("flotillad's Tender publication was withdrawn. From feta Try again"), 0) && dim_2f32(intersect_2f32(list, Failure()->rect)).y <= 0,
+                 "Details opens the list beside it, why first (%s: %.*s)", where, str8_varg(said));
+    uishell_notices_dismiss_all();
+    uishell_arrange_diag_frames(&d->a, 3);
+    NoticesCheck(!ui_box_is_nil(Failure()) && uishell_notices_list_is_open(), "dismissing every notice leaves it (%s)", where);
+    uishell_notices_diag_fleet(d, 1);
+    uishell_arrange_diag_frames(&d->a, 2);
+    NoticesCheck(ui_box_is_nil(Failure()) && !uishell_notices_list_is_open() && uishell_arrange_diag_panel(&d->a, panel)->rect.y0 == panel_top, "it goes when the fleet is back (%s)", where);
+#undef Failure
+  }
+  uishell_notices_diag_sidebar(d, 1);
 
   //- Arranging: a section that was closed comes back, and one is made.
   {

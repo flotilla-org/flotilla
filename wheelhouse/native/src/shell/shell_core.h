@@ -807,6 +807,9 @@ struct RD_WindowState
 
   // What this frame shows of the notices (uishell_notices.c).
   WheelhouseNoticesShown notices;
+  // The sidebar, whose footer has the count, is hidden.
+  B32 notices_in_title_bar;
+  Rng2F32 notices_popup_rect;
 
   // Its fingers, once one has touched it, and the pointer they leave behind.
   WheelhouseTouch *touch;

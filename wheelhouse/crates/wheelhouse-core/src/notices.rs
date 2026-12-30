@@ -198,7 +198,7 @@ impl Notices {
         let mut due = None;
         let mut at = |us: u64| due = Some(due.map_or(us, |d: u64| d.min(us)));
         let mut shown = Shown { count: self.listed_now().count(), ..Shown::default() };
-        self.pop = self.pop.filter(|pop| now.us < pop.until_us + SHRINK_US && self.notices.iter().any(|n| n.id == pop.id));
+        self.pop = self.pop.filter(|pop| (pointed || now.us < pop.until_us + SHRINK_US) && self.notices.iter().any(|n| n.id == pop.id));
         if let Some(pop) = &mut self.pop {
             if pointed {
                 pop.until_us = pop.until_us.max(now.us + POP_US / 2);
@@ -446,6 +446,8 @@ mod tests {
         let first = n.post(just_done("no"), at(0));
         assert_eq!(n.frame(at(7), false, true).shrunk, 0.0);
         assert_eq!(n.frame(at(10), false, false).popup, first);
+        // However late the frame.
+        assert_eq!(n.frame(at(60), false, true).popup, first);
         let second = n.post(just_done("not that either"), at(10));
         assert_eq!(n.frame(at(10), false, false).popup, second);
         n.dismiss(second);

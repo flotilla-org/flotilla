@@ -10,7 +10,7 @@ internal UIShell_Notices *
 uishell_notices(void)
 {
   UIShell_Notices *n = &uishell_notices_state;
-  if(!n->store) { n->store = wheelhouse_notices_create(); }
+  if(!n->store) { n->store = wheelhouse_notices_create(); n->again_arena = arena_alloc(); }
   return n;
 }
 
@@ -53,7 +53,7 @@ uishell_notice_text(String8 s)
   return (WheelhouseText){s.str, s.size};
 }
 
-internal void
+internal U64
 uishell_notice_post(CFG_ID window, String8 from, UIShell_NoticePlace place, String8 text, B32 just_done)
 {
   UIShell_Notices *n = uishell_notices();
@@ -65,6 +65,7 @@ uishell_notice_post(CFG_ID window, String8 from, UIShell_NoticePlace place, Stri
   if(id > n->last_id || just_done) { rd_request_frame(); }
   n->last_id = Max(n->last_id, id);
   scratch_end(scratch);
+  return id;
 }
 
 ////////////////////////////////
@@ -116,7 +117,15 @@ uishell_notice_log_error(String8 text)
     just_done = uishell_notices_person_acting();
   }
   if(from.size == 0) { from = str8_lit("Wheelhouse"); }
-  uishell_notice_post(regs->window, from, place, text, just_done);
+  U64 id = uishell_notice_post(regs->window, from, place, text, just_done);
+  if(just_done && id)
+  {
+    arena_clear(n->again_arena);
+    n->again.name = push_str8_copy(n->again_arena, rd_state->running_cmd->name);
+    n->again.regs = push_array(n->again_arena, UIShell_Regs, 1);
+    n->again.regs[0] = uishell_regs_copy(n->again_arena, rd_state->running_cmd->regs);
+    n->again_id = id;
+  }
   scratch_end(scratch);
 }
 
@@ -142,14 +151,22 @@ uishell_notices_list_is_open(void)
   return ui_ctx_menu_is_open(uishell_notices_list_key());
 }
 
-// Opens the list over the box `anchor` in the footer, or under it at the
-// window's top; closes it when it is open.
-internal void
-uishell_notices_list_toggle(UI_Key anchor, B32 above)
+internal UI_Key
+uishell_notices_failure_key(void)
 {
+  return ui_key_from_string(ui_key_zero(), str8_lit("###notices_failure"));
+}
+
+// Opens the list by the box `beside`, or by the failure, which it must not
+// cover: over it with the sidebar shown, else under it. Closes it when open.
+internal void
+uishell_notices_list_toggle(RD_WindowState *ws, UI_Key beside)
+{
+  UI_Key anchor = ws->notices.failing ? uishell_notices_failure_key() : beside;
   if(uishell_notices_list_is_open()) { ui_ctx_menu_close(); }
-  else if(above) { ui_ctx_menu_open_above(uishell_notices_list_key(), anchor); }
-  else { ui_ctx_menu_open(uishell_notices_list_key(), anchor, v2f32(0, dim_2f32(ui_box_from_key(anchor)->rect).y)); }
+  else if(!ws->notices_in_title_bar) { ui_ctx_menu_open_above(uishell_notices_list_key(), anchor); }
+  // The window's edge keeps it in.
+  else { ui_ctx_menu_open(uishell_notices_list_key(), anchor, v2f32(ws->notices.failing ? 10000.f : 0, dim_2f32(ui_box_from_key(anchor)->rect).y)); }
   rd_request_frame();
 }
 
@@ -193,6 +210,25 @@ uishell_notices_list_rows(UIShell_Look *l, RD_WindowState *ws, UI_Box *parent, F
   WheelhouseNotices *store = uishell_notices()->store;
   WheelhouseNoticeTime now = uishell_notices_now();
   F32 y = 0, pad = l->space_m;
+  // What takes over is first, by fleet, and can't be dismissed.
+  WheelhouseText name = {0}, why = {0};
+  U64 lost = 0;
+  for(; ws->notices.failing && wheelhouse_notices_lost(store, lost, now, &name, &why); lost += 1)
+  {
+    String8 id = push_str8f(ui_build_arena(), "lost_%I64u", lost);
+    if(lost != 0)
+    {
+      if(parent) { uishell_menu_rule(l, parent, &y, id); }
+      else { y += 2*l->space_xs; }
+    }
+    UIShell_NoticeRow row = {.text = why.len ? push_str8_copy(ui_build_arena(), str8((U8 *)why.data, why.len)) : str8_lit("It doesn't answer."), .links = {str8_lit("Try again")}, .link_count = 1};
+    row.from = push_str8f(ui_build_arena(), "From %S", str8((U8 *)name.data, name.len));
+    U64 clicked = 1;
+    y += l->space_xs;
+    y += uishell_notice(l, parent, v2f32(pad, y), w - 2*pad, &row, id, &clicked);
+    y += l->space_xs;
+    if(clicked == 0) { uishell_subscriptions_retry(); }
+  }
   WheelhouseNotice notice = {0};
   U64 dismissed = 0;
   for(U64 i = 0; wheelhouse_notices_get(store, i, now, &notice); i += 1)
@@ -200,7 +236,7 @@ uishell_notices_list_rows(UIShell_Look *l, RD_WindowState *ws, UI_Box *parent, F
     UIShell_NoticePlace place = uishell_notice_place(&notice);
     UIShell_NoticeRow row = uishell_notice_row(&notice, &place);
     String8 id = push_str8f(ui_build_arena(), "notice_%I64u", notice.id);
-    if(i != 0)
+    if(i + lost != 0)
     {
       if(parent) { uishell_menu_rule(l, parent, &y, id); }
       else { y += 2*l->space_xs; }
@@ -226,7 +262,9 @@ uishell_notices_frame(RD_WindowState *ws)
   WheelhouseNotices *store = uishell_notices()->store;
   B32 listing = uishell_notices_list_is_open();
   if(listing) { wheelhouse_notices_listed(store); }
-  ws->notices = wheelhouse_notices_frame(store, uishell_notices_now(), listing, 0);
+  B32 pointed = dim_2f32(ws->notices_popup_rect).x > 0 && contains_2f32(ws->notices_popup_rect, ui_mouse());
+  ws->notices = wheelhouse_notices_frame(store, uishell_notices_now(), listing, pointed);
+  uishell_notices()->failing = ws->notices.failing;
   if(ws->notices.due_us && rd_state->frame_replay.notice_time.us == 0) { rd_request_frame_at(ws->notices.due_us); }
 }
 
@@ -238,7 +276,7 @@ uishell_notices_list_ui(RD_WindowState *ws)
   UIShell_Look look = uishell_look(), *l = &look;
   UI_CtxMenuCompact(uishell_notices_list_key())
   {
-    if(ws->notices.count == 0) { ui_ctx_menu_close(); }
+    if(ws->notices.count == 0 && !ws->notices.failing) { ui_ctx_menu_close(); }
     Vec2F32 window = dim_2f32(wm_window_facts(ws->os)->client_rect);
     F32 w = floor_f32(Min(l->px*30, window.x - 2*l->space_m));
     F32 h = uishell_notices_list_rows(l, ws, 0, w), shown = floor_f32(Min(h, window.y*0.7f));
@@ -253,6 +291,87 @@ uishell_notices_list_ui(RD_WindowState *ws)
     uishell_notices_list_rows(l, ws, list, w);
     UI_Parent(list) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(h, 1)) { ui_spacer(ui_px(h, 1)); }
     ui_signal_from_box(list);
+  }
+}
+
+////////////////////////////////
+//~ What takes over
+
+// Its height `w` wide, or 0 when nothing does.
+internal F32
+uishell_notices_failure_height(RD_WindowState *ws, F32 w)
+{
+  if(!ws->notices.failing) { return 0; }
+  UIShell_Look look = uishell_look();
+  WheelhouseText words = wheelhouse_notices_failure(uishell_notices()->store);
+  return uishell_failure(&look, 0, v2f32(0, 0), w - 2*look.space_xs, str8((U8 *)words.data, words.len), str8_lit("Trying again"), str8_lit("Details"), ui_key_zero(), 0) + 2*look.space_xs;
+}
+
+internal void
+uishell_notices_failure_ui(RD_WindowState *ws, Rng2F32 rect)
+{
+  if(!ws->notices.failing) { return; }
+  UIShell_Look look = uishell_look();
+  WheelhouseText words = wheelhouse_notices_failure(uishell_notices()->store);
+  B32 details = 0;
+  uishell_failure(&look, ui_top_parent(), v2f32(rect.x0 + look.space_xs, rect.y0 + look.space_xs), dim_2f32(rect).x - 2*look.space_xs, str8((U8 *)words.data, words.len),
+                  str8_lit("Trying again"), str8_lit("Details"), uishell_notices_failure_key(), &details);
+  if(details) { uishell_notices_list_toggle(ws, uishell_notices_failure_key()); }
+}
+
+////////////////////////////////
+//~ The pop-up
+
+// Over `edge`, the footer and what is above it, or under it at the window's
+// top: it comes from the count's corner, and goes back into it. Built before
+// what it lies over.
+internal void
+uishell_notices_popup_ui(RD_WindowState *ws, Rng2F32 window, Rng2F32 edge)
+{
+  WheelhouseNoticesShown *shown = &ws->notices;
+  ws->notices_popup_rect = r2f32p(0, 0, 0, 0);
+  // One about no window shows where the person is.
+  RD_WindowState *about = rd_window_state_from_cfg__existing(cfg_node_from_id(shown->popup_window));
+  if(shown->popup == 0 || (about == &rd_nil_window_state ? ws->cfg_id != rd_state->last_focused_window : about != ws)) { return; }
+  // Without animations it is there, then only the count is.
+  B32 moves = rd_state->menu_animation_rate < 1.f;
+  if(!moves && shown->shrunk > 0) { return; }
+  UIShell_Notices *n = uishell_notices();
+  WheelhouseNotice notice = {0};
+  U64 i = 0;
+  while(wheelhouse_notices_get(n->store, i, uishell_notices_now(), &notice) && notice.id != shown->popup) { i += 1; }
+  if(notice.id != shown->popup) { return; }
+  UIShell_Look look = uishell_look(), *l = &look;
+  UIShell_NoticePlace place = uishell_notice_place(&notice);
+  UIShell_NoticeRow row = uishell_notice_row(&notice, &place);
+  // What to do about it now; the list has the rest.
+  row.link_count = n->again_id == notice.id;
+  row.links[0] = str8_lit("Try again");
+  F32 pad = l->space_m, w = floor_f32(Min(l->px*24, dim_2f32(window).x - 2*l->space_s));
+  F32 h = uishell_notice(l, 0, v2f32(0, 0), w - 2*pad, &row, str8_lit("popup"), 0) + 2*l->space_s;
+  UI_Box *count = ui_box_from_key(uishell_notices_count_key());
+  B32 below = ws->notices_in_title_bar;
+  Vec2F32 corner = v2f32(edge.x1, below ? edge.y0 : edge.y1);
+  Rng2F32 from = ui_box_is_nil(count) ? r2f32(corner, corner) : count->rect;
+  F32 x1 = Clamp(window.x0 + l->space_s + w, from.x1, window.x1 - l->space_s);
+  F32 y0 = below ? edge.y1 + l->space_xs : edge.y0 - l->space_xs - h;
+  Rng2F32 full = r2f32p(x1 - w, y0, x1, y0 + h);
+  F32 open = ui_anim(ui_key_from_stringf(ui_key_zero(), "notices_popup_%I64u", notice.id), 1.f, .initial = 0.f, .rate = rd_state->menu_animation_rate);
+  open = Min(open, 1.f - Clamp(0.f, shown->shrunk, 1.f));
+  Rng2F32 rect = r2f32(mix_2f32(from.p0, full.p0, open), mix_2f32(from.p1, full.p1, open));
+  UI_Box *box = uishell_menu(l, ui_state->root, rect, str8_lit("notices_popup"));
+  U64 clicked = row.link_count;
+  // Its words are where they end up, and the box opens over them.
+  uishell_notice(l, box, v2f32(pad, l->space_s), w - 2*pad, &row, str8_lit("popup"), &clicked);
+  ui_signal_from_box(box);
+  if(open >= 1.f) { ws->notices_popup_rect = full; }
+  if(clicked < row.link_count)
+  {
+    // It says so again if it fails again.
+    wheelhouse_notices_dismiss(n->store, notice.id);
+    n->again_id = 0;
+    uishell_push_stored_cmd(n->again.name, n->again.regs);
+    rd_request_frame();
   }
 }
 

@@ -3528,6 +3528,8 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_px(r->height-4.f, 1)) UI_CornerRadius(3.f) UI_ChildLayoutAxis(Axis2_X)
   {
     // A group header's row is its entry (what its label button was before).
+    // As it was when its fleet was last reached.
+    if(r->node.stale && uishell_notices()->failing) { ui_set_next_transparency(0.45f); }
     r->row = ui_build_box_from_stringf(flags, r->project ? "###entry_%S" : "###sidebar_row_%S", r->key);
     if(r->project) { ui_box_equip_display_string(r->row, push_str8f(arena, "###entry_%S", r->key)); }
   }

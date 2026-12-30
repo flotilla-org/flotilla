@@ -67,6 +67,8 @@ struct UIShell_Look
   Vec4F32 on_primary;
   // Text that says why something can't be done.
   Vec4F32 refusal;
+  // The theme's red as it is, for marks and edges.
+  Vec4F32 bad;
   // The ring of the box Tab and the arrow keys have reached.
   Vec4F32 focus;
 };

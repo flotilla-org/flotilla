@@ -285,11 +285,12 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     F32 room = dim.x - 2*pad - uishell_shortcuts.count*(l->control_h + (arranging ? l->space_s : 0));
     // Arranging, what can be added comes before what there is to read.
     B32 brief = arranging || uishell_count_width(l, shown->count, 0) > room;
-    if(shown->count && (!arranging || uishell_count_width(l, shown->count, 1) + 2*l->control_h < room))
+    // While the sidebar slides away the title bar has it already.
+    if(shown->count && !ws->notices_in_title_bar && (!arranging || uishell_count_width(l, shown->count, 1) + 2*l->control_h < room))
     {
       count_x -= uishell_count_width(l, shown->count, brief);
       UI_Signal sig = uishell_count(l, r2f32p(count_x, y.min, dim.x - pad, y.max), shown->count, brief, uishell_notices_list_is_open(), uishell_notices_count_key());
-      if(ui_pressed(sig)) { uishell_notices_list_toggle(root->key, 1); }
+      if(ui_pressed(sig)) { uishell_notices_list_toggle(ws, root->key); }
     }
     F32 x = uishell_footer_shortcuts_ui(l, root, pad, y, arranging);
     if(arranging)

@@ -35,13 +35,20 @@ struct UIShell_Notices
   // that logged them (UIShell_NoticesFrom).
   String8 from;
   String8 from_file;
+  // The last command of the person's that failed, for its notice's Try again.
+  Arena *again_arena;
+  UIShell_Cmd again;
+  U64 again_id;
+  // Rows from a fleet out of reach are dimmed.
+  B32 failing;
 };
 
 internal UIShell_Notices *uishell_notices(void);
 internal WheelhouseNoticeTime uishell_notices_now(void);
 
 // Adds a notice. `just_done`: it answers what the person just did.
-internal void uishell_notice_post(CFG_ID window, String8 from, UIShell_NoticePlace place, String8 text, B32 just_done);
+// Returns its ID.
+internal U64 uishell_notice_post(CFG_ID window, String8 from, UIShell_NoticePlace place, String8 text, B32 just_done);
 // The log's hook for user errors, once its outermost scope has them.
 internal void uishell_notice_log_error(String8 text);
 // Whether the command being run is the person's: none an app writes its files
