@@ -215,9 +215,17 @@ ft_status ft_input_client_describe(const ft_input_client *client, ft_input_confi
 ft_status ft_input_client_send(ft_input_client *client, const ft_input_event *event, uint64_t *sequence);
 ft_status ft_input_client_poll(ft_input_client *client, ft_input_status *out);
 ft_status ft_input_client_reset(ft_input_client *client);
-/* Close starts orderly cleanup, observed through poll. Destroy disconnects and
- * joins only the transport worker, never asserts executor cleanup completed. */
+/* Close starts orderly cleanup, observed through poll, and cancels every event the
+ * source has not executed. Destroy disconnects and joins only the transport
+ * worker, never asserts executor cleanup completed. */
 void ft_input_client_close(ft_input_client *client);
+/* ABI 0.21. Close once every accepted send has an outcome, so that a viewer's last
+ * input is not lost. Refuses further sends and returns at once; poll until CLOSED.
+ * The caller sets the time limit: a stopped source never settles. */
+void ft_input_client_finish(ft_input_client *client);
+/* Accepted sends with no outcome yet, not counting those a client reset cancelled.
+ * After CLOSED or a caller's time limit, these are lost. */
+uint64_t ft_input_client_unsettled(const ft_input_client *client);
 void ft_input_client_destroy(ft_input_client **client);
 #endif
 #ifdef __cplusplus

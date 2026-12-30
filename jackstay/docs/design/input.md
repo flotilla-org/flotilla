@@ -402,6 +402,14 @@ or closure with whether cleanup was confirmed. Graceful `close` waits for no wor
 itself; poll observes cleanup completion. `destroy` ends and joins the network
 worker without pretending the peer executor has cleaned up.
 
+`close` cancels every event the executor has not run yet. A viewer that exits
+calls `ft_input_client_finish` instead: it refuses further sends and closes once
+every accepted send has an outcome (completed, refused or superseded). It returns
+at once; the viewer polls for closure and sets the time limit, because a stopped
+executor never settles. `ft_input_client_unsettled` counts the sends still without
+an outcome, which the viewer reports as lost. Sends cancelled by a client `reset`
+are not counted or waited for.
+
 The host must associate media and input endpoints with the same selected target
 and authorize both. Supplying an input socket path alone is not proof that it
 controls a particular media publication. The library starts no public listener
