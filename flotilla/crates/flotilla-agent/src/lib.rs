@@ -9,6 +9,7 @@ pub mod account_access;
 pub mod adapter;
 pub mod attachable;
 pub mod hooks;
+pub mod mcp;
 pub mod process;
 pub mod prompts;
 pub mod store;

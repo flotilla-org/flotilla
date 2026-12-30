@@ -128,6 +128,7 @@ PROGRAMS = {
     'flotilla': '//flotilla:flotilla-bin-flotilla',
     'flotillad': '//flotilla:flotillad-bin-flotillad',
     'flotilla-table': '//flotilla:flotilla-table-bin-flotilla-table',
+    'flotilla-mcp': '//flotilla:flotilla-mcp-bin-flotilla-mcp',
     'flotilla-fake-forge': '//flotilla:flotilla-fake-forge-bin-flotilla-fake-forge',
     'drydockd': '//drydock:drydock-bin-drydockd',
     'drydock-host': '//drydock:drydock-host-bin-drydock-host',
@@ -227,7 +228,7 @@ def stage_generation(root, binaries, tools, guest_tools=None):
     generation = root / 'generation'
     (generation / 'bin').mkdir(parents=True)
     (generation / 'lib').mkdir()
-    for name in ('flotilla', 'flotillad', 'flotilla-table', 'drydockd', 'drydock-host', 'flotilla-fake-forge'):
+    for name in ('flotilla', 'flotillad', 'flotilla-table', 'flotilla-mcp', 'drydockd', 'drydock-host', 'flotilla-fake-forge'):
         link_or_copy(binaries[name], generation / 'bin' / name)
     shutil.copytree(binaries['drydock-host-typescript'], generation / 'share/flotilla/drydock-host-typescript')
     wrapper = generation / 'bin/drydock-host-typescript'

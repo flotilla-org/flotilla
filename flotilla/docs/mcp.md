@@ -10,7 +10,7 @@ server; in Claude Code's `.mcp.json`:
 
 It is the `flotilla-mcp` sibling binary (#4249): `flotilla` runs it from its own directory and
 passes the daemon it resolved, so `flotilla` itself carries no MCP code.
-Hosts ship it; vessels and the crew harness config follow in #5022.
+Hosts and vessels ship it, and [a crew's harness is launched with it](#a-crews-harness).
 It serves [the daemon the command names](configuration.md#the-daemon-a-client-uses), this host's or a
 fleet's through this machine's Tender, and refuses one reached over `ssh://`. It starts no daemon.
 
@@ -119,6 +119,38 @@ unknown. The name must be one the fleet's designation lists as a person, else ea
 refused and says so. It is the agent's claim, not proof: it grants nothing, and no permission check
 reads it. It is set when the session is made and does not change: a conversation that returns with
 another `--for` keeps the first.
+
+## A crew's harness
+
+Each Claude Code and Codex crew is launched with `flotilla mcp` as the server `flotilla_crew` (#5022), on
+a new launch and on a resumed one:
+
+| Launch | How it is named |
+| --- | --- |
+| Claude Code in a terminal | [`--mcp-config`](https://code.claude.com/docs/en/cli-reference) |
+| Claude Code through its Fearnought feeder | the feeder's `--mcp-servers`, the Agent SDK's `mcpServers` |
+| Codex in a terminal | [`-c mcp_servers.flotilla_crew=…`](https://learn.chatgpt.com/docs/config-file/config-reference) |
+| Codex through its Fearnought feeder | the feeder's `--config`, the same `-c` on `codex app-server` |
+
+It is part of the launch: no settings file is written, and the servers a person or a repository
+configured still load. The name differs from `flotilla`, which [a person's own](#verbs-as-mcp-tools)
+may have: that one stays beside it. A server that cannot start is reported by the harness, and the agent starts without
+it. A feeder older than the option ignores it, and starts without the tools: rebuild the crew image.
+
+Codex gives a server only the variables its config lists, so the launch lists the crew's claims and
+those that find the daemon: a crew on its daemon's own host then calls as itself, not as the user.
+
+**When a tool runs.** The tools have no more reach than the crew's `flotilla` command. Codex runs one unasked
+where it runs commands unasked and outside its sandbox, as an unattended terminal crew's are. Elsewhere it
+asks, and a feeder crew, which nobody can be asked for, is refused unless its Codex home turns the
+sandbox off: the sandbox keeps its commands from the daemon's socket too.
+
+**An administrator's fixed servers.** Claude Code exits when it is given a server beside a
+[`managed-mcp.json`](https://code.claude.com/docs/en/managed-mcp), so where that file is, a crew is
+launched without flotilla's.
+
+**Sub-agents** may inherit the tools. The crew brief's rule covers them: only the crew's top-level
+session calls them.
 
 ## Tools
 

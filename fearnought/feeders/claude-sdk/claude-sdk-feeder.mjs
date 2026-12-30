@@ -6,13 +6,14 @@
 //   npm ci --prefix feeders/claude-sdk
 //   node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] | --session ID)
 //     [--permission-mode default|acceptEdits|plan|...] [--model M] [--claude PATH]
-//     [--settings user,project,local] [--settings-file FILE] [--trace FILE]
+//     [--settings user,project,local] [--settings-file FILE] [--mcp-servers JSON] [--trace FILE]
 //
 // Its session is Claude Code's own, as in a terminal: its system prompt, the
 // settings, CLAUDE.md, skills, agents and commands it loads from its home and
 // working directory, and the `claude` on PATH, or `--claude`'s, where there is
 // one. `--settings` names fewer sources (`--settings ''` none), and
 // `--settings-file` a settings file laid over them, as `claude --settings` does.
+// `--mcp-servers` adds MCP servers, a JSON object by name, beside the ones it loads.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, appendFileSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -31,6 +32,7 @@ const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1
 let cwd = opt('--cwd') ?? process.cwd();
 const permissionMode = opt('--permission-mode') ?? 'default';
 const sources = opt('--settings');
+const mcpServers = opt('--mcp-servers') && JSON.parse(opt('--mcp-servers'));
 // The Claude Code a terminal here would run, so one version serves both; the
 // SDK's own only where there is none.
 function claudeOnPath() {
@@ -626,6 +628,7 @@ const session = query({ prompt: prompts(), options: {
   // Left out, the SDK loads every source, as Claude Code does.
   ...(sources === undefined ? {} : { settingSources: sources.split(',').filter(Boolean) }),
   ...(opt('--settings-file') ? { settings: opt('--settings-file') } : {}),
+  ...(mcpServers ? { mcpServers } : {}),
   ...(claude ? { pathToClaudeCodeExecutable: claude } : {}),
   ...(resumed ? { resume: threadId } : { sessionId: threadId }),
   ...(opt('--model') ? { model: opt('--model') } : {}),
