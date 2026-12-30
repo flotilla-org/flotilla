@@ -159,7 +159,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         .expect("owner heartbeat");
     let mesh = spawn_in_memory_request_mesh(vec![owner.clone(), requester.clone()]).await.unwrap();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "source owner replicated", || async {
-        flotilla_observation::forge_observation::source_owner(&source_ownership(&requester), "flotilla", &source).await
+        flotilla_observation::forge_observation::source_owner(&requester.forge_ownership(), "flotilla", &source).await
             == Ok(Some(owner.node_id().clone()))
     })
     .await;
@@ -183,7 +183,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
                 namespace: "flotilla".into(),
                 change_requests: reads.listed(),
                 convoys: daemon.lifecycle_reads(),
-                ownership: source_ownership(daemon),
+                ownership: daemon.forge_ownership(),
             },
             daemon.node_id().to_string(),
             source,

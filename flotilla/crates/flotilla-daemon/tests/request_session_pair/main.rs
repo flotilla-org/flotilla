@@ -119,18 +119,6 @@ fn convoy_record_name(daemon: &InProcessDaemon, role: &str) -> String {
     convoys_at(daemon).into_iter().find(|convoy| convoy.role() == role).expect("convoy should exist").launch.name
 }
 
-/// Who `daemon` judges observes each forge source, as its observers do.
-fn source_ownership(daemon: &InProcessDaemon) -> flotilla_observation::forge_observation::SourceOwnership {
-    let reads = daemon.resource_reads();
-    flotilla_observation::forge_observation::SourceOwnership {
-        home: daemon.node_id().clone(),
-        forges: reads.listed(),
-        projects: reads.listed(),
-        repositories: reads.keyed(),
-        hosts: reads.listed(),
-    }
-}
-
 fn test_config_store(config_dir: std::path::PathBuf) -> Arc<ConfigStore> {
     test_config_store_with_floor(config_dir, None)
 }

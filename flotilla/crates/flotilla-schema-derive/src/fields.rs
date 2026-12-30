@@ -190,14 +190,18 @@ impl<'a> Field<'a> {
 
     /// The field's handle, an associated const of the struct that edges write and reads in place
     /// read by: a `StateOf` for a state field, a `ColumnOf` for another column-shaped field, a
-    /// `RecordsOf` or `HistoryOf` for a records or history field, and none for a spec collection,
-    /// which changes only by a spec edit. It is named `called`; `at` is the row's column it begins at, and `table` how many
+    /// `RecordsOf` or `HistoryOf` for a records or history field, a `MapOf` for a map, which is only
+    /// read by it, and none for another spec collection: a spec edit alone changes either. It is named `called`; `at` is the row's column it begins at, and `table` how many
     /// tables after the row's own its table would be.
     pub(crate) fn handle(&self, called: &str, at: &TokenStream, table: &TokenStream) -> Option<TokenStream> {
         let (schema, via, name, ty, vis) = (schema(), self.via(), &self.name, self.ty, self.vis);
         let handle = format_ident!("{called}", span = self.ident.span());
         let inner = || shape::first_arg(ty).unwrap_or(ty);
         let (doc, ty, value) = match self.shape {
+            FieldShape::Child(Collection::Map) => {
+                let (key, value) = shape::map_args(ty).unwrap_or((ty, ty));
+                ("map", quote!(#schema::MapOf<Self, #key, #value>), quote!(#schema::MapOf::placed(#table)))
+            }
             FieldShape::Child(_) => return None,
             FieldShape::Records => {
                 let inner = inner();

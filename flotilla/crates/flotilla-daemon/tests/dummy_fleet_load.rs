@@ -966,13 +966,7 @@ async fn load_baseline() {
                 for (index, home) in fleet.homes.iter().enumerate() {
                     let source = flotilla_protocol::IssueSource { service: catalog_forge_url(), scope: catalog::DUMMY_REPOSITORY.into() };
                     let reads = home.daemon.resource_reads();
-                    let ownership = flotilla_observation::forge_observation::SourceOwnership {
-                        home: home.daemon.node_id().clone(),
-                        forges: reads.listed(),
-                        projects: reads.listed(),
-                        repositories: reads.keyed(),
-                        hosts: reads.listed(),
-                    };
+                    let ownership = home.daemon.forge_ownership();
                     let owner = flotilla_observation::forge_observation::source_owner(&ownership, NAMESPACE, &source).await;
                     println!("observer home={index} owner={owner:?}");
                     let hosts = reads.listed::<Host>().local(NAMESPACE).await.expect("liveness hosts");

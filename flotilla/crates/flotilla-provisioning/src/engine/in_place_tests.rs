@@ -25,6 +25,7 @@ use super::{
     clone_actuator::{environment_host, environment_host_name},
     controller::Backing,
     environment_actuator::{latest_label_of, live},
+    hosts::observer,
     image_builds::builder_home,
     provenance::{declaring_roots, reading_generation},
     reads::{backing_of, failures_of, label_of},
@@ -37,7 +38,7 @@ use crate::stored::{
     checkout::{CheckoutKind, CheckoutRequest, Source},
     decided_registry,
     environment::{EnvironmentKind, EnvironmentRequest, Recipe},
-    host::{Connection, HostRecord},
+    host::{Condition, Connection, HostObservation, HostRecord, Value},
     image_build::{Architecture, Delivery, ImageBuildDemand, Reservation},
     manifest_root::{ManifestRoot, RootSpec, RootState},
     Holder,
@@ -420,4 +421,49 @@ fn an_accounts_records_tell_whose_they_are() {
         refused(open_at(read, &requester("c"), &access(), HERE), "state");
         assert_eq!(named(bindings_of(read, "c", HERE)), names(&[(&first, HERE)]), "{backend}");
     });
+}
+
+// Behaviour: a daemon's Host is an observer's candidate, heard from where it has an observation, and
+// withdrawn by a false condition that blocks forge observation, whatever it does to admission. An
+// SSH host is none.
+#[test]
+fn an_observers_host_tells_what_withdraws_it() {
+    let host = |connection| HostRecord {
+        display_name: "h".into(),
+        connection,
+        image_builds: None,
+        max_vessels: None,
+        single_tenant: false,
+        units: BTreeMap::new(),
+    };
+    let condition = |value, blocks_readiness, blocks_forge_observation| Condition {
+        value,
+        reason: "r".into(),
+        message: "m".into(),
+        blocks_readiness,
+        blocks_forge_observation,
+    };
+    let fine = || condition(Value::True, true, true);
+    let heard = chrono::DateTime::from_timestamp(5, 0);
+    let all = [Value::True, Value::False, Value::Unknown]
+        .into_iter()
+        .flat_map(|value| [(value, false, false), (value, false, true), (value, true, false), (value, true, true)]);
+    for (value, readiness, forges) in all {
+        let conditions = BTreeMap::from([("a".into(), fine()), ("b".into(), condition(value, readiness, forges)), ("c".into(), fine())]);
+        let held = Held::default()
+            .plain(HERE, "own", host(Connection::Daemon))
+            .plain(THERE, "new", host(Connection::Daemon))
+            .plain(HERE, "ssh", host(Connection::SshHost { owning_daemon: "own".into() }))
+            .plain(HERE, "own", HostObservation { conditions, ..HostObservation::default() })
+            .plain(HERE, "ssh", HostObservation::default())
+            .held();
+        on_both_states!(&mut held.states(), |backend, read| {
+            let found = observer(read, "own", HERE, || heard).expect("it reads").expect("a daemon's");
+            let withdrawn = value == Value::False && forges;
+            assert_eq!((found.home.as_str(), found.heard, found.withdrawn), (HERE, heard, withdrawn), "{value:?} {backend}");
+            let new = observer(read, "new", THERE, || heard).expect("it reads").expect("a daemon's");
+            assert_eq!((new.home.as_str(), new.heard, new.withdrawn), (THERE, None, false), "{backend}");
+            assert_eq!(observer(read, "ssh", HERE, || heard), Ok(None), "{backend}");
+        });
+    }
 }

@@ -127,14 +127,7 @@ impl EngineHome {
 
     /// Which forge sources this home observes, as the daemon judges them.
     pub fn ownership(&self) -> SourceOwnership {
-        let reads = self.surface();
-        SourceOwnership {
-            home: flotilla_protocol::NodeId::new(&self.host),
-            forges: reads.listed(),
-            projects: reads.listed(),
-            repositories: reads.keyed(),
-            hosts: reads.listed(),
-        }
+        self.home.engine.source_ownership()
     }
 
     /// What this home's change request observer reads.

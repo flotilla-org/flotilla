@@ -31,7 +31,7 @@ use crate::stored::repository::{RepositoryRecord, VerificationProvenance};
 use chrono::{DateTime, Utc};
 
 const KIND: &str = "Repository";
-const CODE: KindCode = <RepositoryRecord as Kind>::CODE;
+pub(crate) const CODE: KindCode = <RepositoryRecord as Kind>::CODE;
 
 /// How often a write that loses a race to another writer of its name reads and tries again.
 const WRITE_ATTEMPTS: usize = 3;

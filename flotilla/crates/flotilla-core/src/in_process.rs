@@ -876,6 +876,8 @@ pub struct DaemonState {
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
     change_request_observer: flotilla_observation::change_request_observer::ChangeRequestRefresher,
     issue_observer: flotilla_observation::issue_observer::IssueRefresher,
+    /// Which home observes each forge source: every reader of it shares the elections it holds.
+    forge_ownership: flotilla_observation::forge_observation::SourceOwnership,
     /// The crew commands running, which a stop waits for: each writes this daemon's store.
     crew_commands: tokio_util::task::TaskTracker,
     repos: Arc<RwLock<HashMap<flotilla_protocol::RepoIdentity, RepoState>>>,
@@ -1633,7 +1635,7 @@ impl InProcessDaemon {
 
         let repos = Arc::new(RwLock::new(repos));
         // One per host: every provider this daemon builds shares its forge read cache.
-        let ownership = source_ownership(&resource_reads, &local_node_id);
+        let ownership = source_ownership(&resource_reads, &local_node_id, Arc::clone(&engine.hosts) as _);
         let forge_reads =
             flotilla_observation::forge_observation::ForgeReads::new(ownership.clone(), DEFAULT_PROVISIONING_NAMESPACE.into())
                 .with_clock(Arc::clone(&clock));
@@ -1933,6 +1935,7 @@ impl InProcessDaemon {
             hosts,
             change_request_observer,
             issue_observer,
+            forge_ownership: ownership,
             crew_commands: tokio_util::task::TaskTracker::new(),
             resource_reads,
             attentions,
@@ -1963,7 +1966,7 @@ impl InProcessDaemon {
             Arc::clone(&engine.observations) as Arc<dyn flotilla_resources::observation_records::ObservationRecords>
         )?;
         engine.owners.install(Arc::new(flotilla_observation::forge_observation::DaemonOwners::new(
-            ownership,
+            daemon.forge_ownership(),
             Arc::clone(&daemon.provisioning_namespace),
         )))?;
         daemon.install_observation_records(engine.observations, engine.observation_failures)?;
@@ -2846,6 +2849,11 @@ impl InProcessDaemon {
         Arc::clone(&self.attentions) as _
     }
 
+    /// Which home observes each forge source, as this daemon's observers judge it.
+    pub fn forge_ownership(&self) -> flotilla_observation::forge_observation::SourceOwnership {
+        self.forge_ownership.clone()
+    }
+
     /// The Host port the planners read (#4413): the engine's Host records.
     pub fn host_records(&self) -> Arc<dyn flotilla_resources::host_records::HostRecords> {
         self.hosts.clone()
@@ -3611,9 +3619,8 @@ impl InProcessDaemon {
         let namespace = self.provisioning_namespace().await;
         let Ok((repository, _)) = self.repository_address_of(&namespace, repo_ref).await else { return };
         let Some((service, scope)) = flotilla_resources::address::stored_service_scope(&repository) else { return };
-        let ownership = source_ownership(&self.resource_reads(), self.node_id());
         let source = flotilla_protocol::IssueSource { service, scope };
-        flotilla_observation::forge_observation::elected_elsewhere(&ownership, &namespace, &source, home).await
+        flotilla_observation::forge_observation::elected_elsewhere(&self.forge_ownership, &namespace, &source, home).await
     }
 
     /// Repository `repo_ref`'s address, from the first of its remotes the namespace's Forges
@@ -6728,13 +6735,15 @@ fn message_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_engin
 fn source_ownership(
     reads: &flotilla_read_surface::ResourceReads,
     home: &NodeId,
+    hosts: Arc<dyn flotilla_resources::host_records::ObserverHosts>,
 ) -> flotilla_observation::forge_observation::SourceOwnership {
     flotilla_observation::forge_observation::SourceOwnership {
         home: home.clone(),
         forges: reads.listed(),
         projects: reads.listed(),
         repositories: reads.keyed(),
-        hosts: reads.listed(),
+        hosts,
+        elections: Arc::default(),
     }
 }
 
