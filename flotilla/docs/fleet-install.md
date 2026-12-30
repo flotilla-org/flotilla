@@ -70,7 +70,8 @@ follower continues as the new generation's installer. It:
 2. reads the channel file with a conditional GET on the Forgejo raw-file API;
 3. when this platform's generation differs from current and the sequence is
    newer, runs the install path, then posts the result to the ntfy topic
-   `fleet-status`: `HEALTHY`, or `UNHEALTHY` with the tail of the install log;
+   `fleet-status`: `HEALTHY`, with any [`ATTENTION` lines](#host-refusal-and-startup-confirmation) of the
+   install, or `UNHEALTHY` with the tail of the install log;
 4. waits for the next message, and reads the channel again on each one.
 
 A dropped stream ends the process and its service manager reconnects it after
@@ -494,7 +495,8 @@ be fetched it names and exits 0, since what was last applied stands.
 Confirmation takes either as a running build: it prints each as
 `fleet-install: ATTENTION: …`, keeps the new generation and goes on. It prints
 what the daemon has recorded by then; run `flotilla fleet check` later for a
-refusal the new build makes after it.
+refusal the new build makes after it. The follower's `HEALTHY` status carries
+these lines, or, when they are too long for ntfy, how many there are.
 
 Normal health confirmation waits 90 seconds, allowing the daemon's first
 60-second pending-phase warning to arrive. A structured
