@@ -21,6 +21,8 @@ pub mod fleet_members;
 mod fulfilment_probe;
 mod image_build;
 mod kind_reads;
+#[cfg(unix)]
+pub mod load_only;
 mod notify;
 mod resource_limits;
 pub mod resource_manifest;

@@ -73,7 +73,12 @@ impl Store {
     /// The store at `path` as it is now, to read alone: a running daemon may be writing it, and
     /// nothing is created or written. It writes as no home, so every home in it is another's.
     pub fn inspect(path: &Path, kinds: KindRegistry) -> Result<Store, StoreError> {
-        Ok(Store::over(Core::over(SqliteLog::inspect(path)?, path, "", kinds, StoreOptions::default(), None)?))
+        Store::inspect_as(path, "", kinds)
+    }
+
+    /// [`Store::inspect`], as `home`: what a daemon of that home reads, every write refused.
+    pub fn inspect_as(path: &Path, home: &str, kinds: KindRegistry) -> Result<Store, StoreError> {
+        Ok(Store::over(Core::over(SqliteLog::inspect(path)?, path, home, kinds, StoreOptions::default(), None)?))
     }
 
     /// Reads every kept snapshot and every entry of the file, as a build is checked to before a
