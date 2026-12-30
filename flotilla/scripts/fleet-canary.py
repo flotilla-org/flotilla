@@ -806,6 +806,9 @@ def main(argv=None):
     environment = isolated_environment(args.release, root)
 
     def interrupt(signum, _frame):
+        # The first signal stops the canary; no other may cut its cleanup short.
+        for other in STOPS:
+            signal.signal(other, lambda *_: None)
         raise Interrupted(signum)
     before = {signum: signal.signal(signum, interrupt) for signum in STOPS}
     result = 1
@@ -842,9 +845,9 @@ def probe(args, root, commands, log):
         result = 128 + error.signum
         print(f'fleet-install: canary stopped by {error}; removing what it made', file=sys.stderr)
     finally:
-        # A second signal must not cut the cleanup short.
+        # Nor may one that comes once the probe has its result.
         for signum in STOPS:
-            signal.signal(signum, signal.SIG_IGN)
+            signal.signal(signum, lambda *_: None)
         for what, clean in (('', canary.stop),
                             (' Cleat', lambda: commands.reap_host_cleat(root, args.release / 'bin/cleat'))):
             try:

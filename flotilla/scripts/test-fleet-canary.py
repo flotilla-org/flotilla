@@ -675,7 +675,11 @@ credential = { kind = "file", path = "/token" }
 
             def verify(report):
                 if interrupt is not None:
-                    os.kill(os.getpid(), interrupt)
+                    # As a service manager may, with a SIGHUP at the same time.
+                    held = signal.pthread_sigmask(signal.SIG_BLOCK, canary.STOPS)
+                    for signum in (interrupt, signal.SIGHUP):
+                        os.kill(os.getpid(), signum)
+                    signal.pthread_sigmask(signal.SIG_SETMASK, held)
                 verify_baseline(report)
             verify_baseline, commands = canary.verify_baseline, canary.Commands
             stdout, stderr = io.StringIO(), io.StringIO()
@@ -720,7 +724,7 @@ credential = { kind = "file", path = "/token" }
     # Nor does one whose drydockd no longer answers: Docker is asked for what has the canary's label.
     def test_a_dead_drydockd_leaves_no_container(self):
         with self.gate('dead-drydockd', signal.SIGTERM) as (result, processes, stderr):
-            self.assertEqual(result, 128 + signal.SIGTERM, stderr)
+            self.assertGreater(result, 128, stderr)
             self.assertIn("asking Docker instead of the canary's drydockd: drydockd does not answer", stderr)
             self.assertEqual(processes.removed, ['canary-container'])
 
@@ -736,8 +740,9 @@ credential = { kind = "file", path = "/token" }
         for signum in canary.STOPS:
             handler = signal.getsignal(signum)
             with self.subTest(signum=signum), self.gate(None, signum) as (result, processes, stderr):
-                self.assertEqual(result, 128 + signum, stderr)
-                self.assertIn(f'canary stopped by {signum.name}', stderr)
+                self.assertIn(result, (128 + signum, 128 + signal.SIGHUP), stderr)
+                self.assertIn(f'canary stopped by {signal.Signals(result - 128).name}', stderr)
+                self.assertNotIn('Traceback', stderr)
                 self.assertEqual(processes.removed, ['canary-environment', 'canary-container'])
                 for process in processes.running.values():
                     self.assertIsNotNone(process.poll())
