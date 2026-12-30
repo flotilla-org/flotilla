@@ -37,7 +37,8 @@ fn holds_login(value: &Value) -> bool {
     }
 }
 
-fn cleared(value: &Value) -> Value {
+/// `value` with the login of each URL in its texts taken out ([`without_logins`]).
+pub(crate) fn cleared(value: &Value) -> Value {
     match value {
         Value::String(text) => Value::String(without_logins(text).into_owned()),
         Value::Array(items) => items.iter().map(cleared).collect(),

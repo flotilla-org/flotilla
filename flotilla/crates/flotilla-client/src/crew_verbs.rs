@@ -214,6 +214,11 @@ impl Ask {
         Self::project("project.fleet", project, json!({ "convoy": convoy }))
     }
 
+    /// Every project's convoys, asked on the caller's own.
+    pub fn every_convoy() -> Self {
+        Self::project("project.convoys", None, json!({}))
+    }
+
     pub fn stalls(full: bool) -> Self {
         Self::project("project.stalls", None, json!({ "full": full }))
     }
