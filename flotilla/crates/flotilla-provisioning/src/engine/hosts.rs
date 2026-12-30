@@ -40,7 +40,7 @@ use flotilla_resources::{
     ownership::Ownership,
     unreadable::UnreadableRecord,
     CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus,
-    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
+    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
     ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
     PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
@@ -311,9 +311,6 @@ fn capabilities(connection: &HostConnection, observation: &HostObservation) -> B
         (CREDENTIAL_EXPIRY_CAPABILITY.to_owned(), json!(expiry)),
         (IMAGE_DIGESTS_CAPABILITY.to_owned(), json!(images)),
     ]);
-    if let Some(login) = observation.codex_central_login {
-        capabilities.insert(CODEX_CENTRAL_LOGIN_CAPABILITY.to_owned(), json!(login));
-    }
     if let HostConnection::SshHost { owning_daemon, .. } = connection {
         capabilities.extend([
             (SSH_HOST_CAPABILITY.to_owned(), json!(true)),
