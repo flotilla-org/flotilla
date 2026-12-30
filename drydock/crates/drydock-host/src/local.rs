@@ -8,7 +8,10 @@
 //! vessel to them.
 mod scope;
 use crate::{
-    kit::vessels::{self, AGENT, Found, Grant, LOG, Machine, RECORD, Record, SOCKET, SUSPENDED, Vessels, internal, unavailable},
+    kit::{
+        journal,
+        vessels::{self, AGENT, Found, Grant, LOG, Machine, RECORD, Record, SOCKET, SUSPENDED, Vessels, internal, unavailable},
+    },
     module::*,
 };
 use async_trait::async_trait;
@@ -33,10 +36,14 @@ const PID: &str = "agent.pid";
 const SCOPE: &str = "agent.scope";
 
 pub fn registry() -> Registry {
-    BTreeMap::from([("local".into(), Arc::new(LocalModule) as Arc<dyn Module>)])
+    BTreeMap::from([("local".into(), Arc::new(LocalModule::default()) as Arc<dyn Module>)])
 }
 
-pub struct LocalModule;
+#[derive(Default)]
+pub struct LocalModule {
+    /// The `journalctl` that reads this machine's journal, instead of the one on the PATH.
+    pub journalctl: Option<PathBuf>,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +69,7 @@ impl Module for LocalModule {
         if !root.is_absolute() {
             return Err(refused("local root must be an absolute path"));
         }
-        Ok(Arc::new(Vessels::new(name, Local { root, agent: settings.agent })))
+        Ok(Arc::new(Vessels::new(name, Local { root, agent: settings.agent, journalctl: self.journalctl.clone() })))
     }
 }
 
@@ -85,6 +92,7 @@ fn agent_build(configured: Option<&Path>) -> std::result::Result<PathBuf, String
 struct Local {
     root: PathBuf,
     agent: Option<PathBuf>,
+    journalctl: Option<PathBuf>,
 }
 
 impl Local {
@@ -288,6 +296,9 @@ impl Machine for Local {
     async fn open(&self, path: &Path) -> Result<ByteStream> {
         let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| unavailable(format!("{}: {e}", path.display())))?;
         Ok(Box::new(stream))
+    }
+    async fn oomd_kill(&self, ended: &EndedUnit) -> Result<Option<String>> {
+        journal::read(self.journalctl.as_deref(), ended).await
     }
 }
 
@@ -495,7 +506,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("agent");
         std::fs::write(&agent, "#!/bin/sh\nhead -c 9000 /dev/zero | tr '\\0' x\necho 'the token file is missing' >&2\nexit 1\n").unwrap();
-        let machine = || Local { root: dir.path().join("vessels"), agent: Some(agent.clone()) };
+        let machine = || Local { root: dir.path().join("vessels"), agent: Some(agent.clone()), journalctl: None };
         let id = vessels::environment_id("local", "failing");
         let record = serde_json::from_str("{}").unwrap();
         machine().create(&id, &record, &Credentials::default()).await.unwrap();

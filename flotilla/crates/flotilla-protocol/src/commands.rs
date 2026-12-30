@@ -475,6 +475,23 @@ pub struct ExplainedLaunch {
     pub reason: Option<String>,
 }
 
+/// A vessel whose environment stopped or disappeared under it, as `convoy explain` shows it: its
+/// work goes on in its next launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedVesselLoss {
+    /// The work the vessel serves.
+    pub vessel: String,
+    /// The launch that was lost, `<convoy>-<work>#<n>`.
+    pub launch: String,
+    pub lost_at: chrono::DateTime<chrono::Utc>,
+    /// Why, where its home recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When the launch that replaced it was requested; none before one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaunched_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// A kind's vessel slots on one host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedSlots {
@@ -511,6 +528,10 @@ pub struct ConvoyExplanation {
     /// relaunch in place. Additive: absent from an older build's explanation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<ExplainedLaunch>,
+    /// Its vessel launches that were lost, oldest first. Additive: absent from an older build's
+    /// explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vessel_losses: Vec<ExplainedVesselLoss>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environment_observations: std::collections::BTreeMap<String, crate::environment::EnvironmentRuntimeObservation>,
     pub namespace: String,

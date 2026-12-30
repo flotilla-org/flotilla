@@ -183,7 +183,7 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     let LifecycleReading::Lost { reason: Some(message) } = reading() else {
         panic!("the launch ends lost with its cause: {:?}", reading());
     };
-    assert!(message.contains("host oomd") && message.contains("exit code 137") && message.contains("/hulls/work/flotilla"), "{message}");
+    assert!(message.contains("systemd-oomd") && message.contains("exit code 137") && message.contains("/hulls/work/flotilla"), "{message}");
     // The convoy's work and crew read interrupted from the lost launch.
     let convoys = daemon.lifecycle_reads();
     let interrupted = convoy_reads::held(convoys.as_ref(), &convoy).expect("convoy");

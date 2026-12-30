@@ -65,11 +65,13 @@ A Rust module is two types:
   `ways_in`, `prepare`, `provision`, `list`, `inspect`, `destroy`, `reach` and
   `relay`. Optional ports (`Exec`, `GuestFiles`, `SuspendResume`, `QuotaOperation`,
   `UsageOperation`, `ExportOperation`, `PushAccessOperation`, `VendorEvents`,
-  `Streams`) are separate traits, returned from `operations()` when the vendor
+  `Streams`, `Journal`) are separate traits, returned from `operations()` when the vendor
   has them. `Streams`, with `capabilities.carries`, makes the provider a parent:
   it opens streams to endpoints on its machine for the instances whose
   `parent` it is. A parent that names an environment needs no port: drydockd
-  carries those streams through the environment's vessel agent. A module
+  carries those streams through the environment's vessel agent. `Journal`
+  reads the journal of the provider's machine, for what drydockd adds to an
+  inspect whose `resources` name a `killed_unit`. A module
   whose instances can be given their endpoint by drydockd, so that they can
   have a parent, says so with `Module::takes_endpoint` and reads
   `ProviderConfiguration::endpoint`. One that can be carried into an

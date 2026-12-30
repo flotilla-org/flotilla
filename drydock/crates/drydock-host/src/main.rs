@@ -9,7 +9,7 @@ async fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut registry = reference::registry();
     registry.insert("daytona".into(), std::sync::Arc::new(drydock_host::daytona::DaytonaModule));
-    registry.insert("docker_engine".into(), std::sync::Arc::new(drydock_host::docker_engine::DockerEngineModule));
+    registry.insert("docker_engine".into(), std::sync::Arc::new(drydock_host::docker_engine::DockerEngineModule::default()));
     registry.insert("docker_sandboxes".into(), std::sync::Arc::new(drydock_host::docker_sandboxes::DockerSandboxesModule::new()?));
     registry.insert("e2b".into(), std::sync::Arc::new(drydock_host::e2b::E2bModule::new()));
     #[cfg(target_os = "linux")]
@@ -17,7 +17,7 @@ async fn main() -> std::io::Result<()> {
     #[cfg(windows)]
     registry.insert("hyperv".into(), std::sync::Arc::new(drydock_host::hyperv::HyperVModule));
     #[cfg(unix)]
-    registry.insert("local".into(), std::sync::Arc::new(drydock_host::local::LocalModule));
+    registry.insert("local".into(), std::sync::Arc::new(drydock_host::local::LocalModule::default()));
     registry.insert("runtime".into(), std::sync::Arc::new(drydock_host::runtime::RuntimeModule));
     registry.insert("archil".into(), std::sync::Arc::new(drydock_host::archil::ArchilModule::new()?));
     registry.insert("sail".into(), std::sync::Arc::new(drydock_host::sail::SailModule::new()?));

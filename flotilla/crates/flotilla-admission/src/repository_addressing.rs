@@ -128,6 +128,10 @@ pub async fn local_checkouts_with_lifecycle_reads(
 ) -> Result<Vec<ResourceObject<Checkout>>, String> {
     let mut checkouts =
         discovered.views(namespace).into_iter().map(|checkout| (checkout.metadata.name.clone(), checkout)).collect::<BTreeMap<_, _>>();
+    // One that does not read is still the engine's (#5339), and is not read by name.
+    for unread in reads.unreadable(&record_codes(reads, &[RecordSet::Checkouts]))? {
+        checkouts.remove(LaunchName::launch_of(&unread.name));
+    }
     let engine = reads.checkouts()?;
     let live = flotilla_resources::checkout_records::latest_launches(engine.launches(Launches::Live)?);
     // The engine's checkout of a name, in any state, wins over the observation of it: an ended
@@ -139,10 +143,6 @@ pub async fn local_checkouts_with_lifecycle_reads(
         }
     }
     checkouts.retain(|name, _| !held.contains(name));
-    // One that does not read is still the engine's (#5339).
-    for unread in reads.unreadable(&record_codes(reads, &[RecordSet::Checkouts]))? {
-        checkouts.remove(LaunchName::launch_of(&unread.name));
-    }
     let ready = live.into_values().filter(|record| record.reading.is_ready()).collect::<Vec<_>>();
     // The environments those checkouts stand on that run directly on this host.
     let mut local_environments = BTreeSet::new();
@@ -243,6 +243,9 @@ fn is_local_direct_environment(spec: &flotilla_resources::EnvironmentSpec, local
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use flotilla_engine_store::{store::StoreHandle, stream::Service};
     use flotilla_provisioning_testkit::Ending;
     use flotilla_resources::discovered_checkouts::DiscoveredCheckout;
     use flotilla_resources::{InputMeta, ObservedCheckoutSpec, ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, RepositorySpec};
@@ -316,9 +319,12 @@ mod tests {
 
     /// The engine's checkouts, served with its environments: `host-direct` runs directly on `host`.
     fn engine_on(host: &str) -> flotilla_provisioning_testkit::CheckoutFixture {
+        engine_over(host, flotilla_provisioning_testkit::CheckoutFixture::default().store)
+    }
+
+    /// [`engine_on`], over `store`.
+    fn engine_over(host: &str, store: Arc<StoreHandle>) -> flotilla_provisioning_testkit::CheckoutFixture {
         use flotilla_resources::{EnvironmentSpec, HostDirectEnvironmentSpec};
-        use std::sync::Arc;
-        let store = flotilla_provisioning_testkit::CheckoutFixture::default().store;
         let environments = flotilla_provisioning_testkit::EnvironmentFixture::over("home", Arc::clone(&store));
         let clones = flotilla_provisioning_testkit::CloneFixture::over("home", Arc::clone(&store));
         environments.request(
@@ -603,6 +609,46 @@ mod tests {
         .is_none());
         engine.finish(&launch, Ending::Lost(live.to_str().expect("path")));
         assert!(local_checkouts_with_lifecycle_reads(&observed, "test", "local", reads).await.expect("lost").is_empty());
+    }
+
+    // Behaviour (#5339): an engine checkout this build cannot decode still wins over the discovery of
+    // its name, and costs the host's other checkouts nothing.
+    #[tokio::test]
+    async fn an_unreadable_checkout_with_a_discovered_namesake_costs_itself_alone() {
+        use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+        let registry = || flotilla_provisioning::stored::decided_registry().expect("registry");
+        let key = RepositoryKey("github.com/acme/widgets".into());
+        let temp = tempfile::tempdir().expect("directory");
+        let path = temp.path().join("decided.sqlite");
+        let unread = {
+            let service = Service::open(&path, "home", registry()).expect("store");
+            let engine = engine_over("local", service.store());
+            let worktree = flotilla_resources::CheckoutWorktreeSpec {
+                repo_ref: key.clone(),
+                env_ref: "host-direct".into(),
+                r#ref: "main".into(),
+                base_ref: None,
+                target_path: "/work/unread".into(),
+                clone_ref: "source".into(),
+            };
+            let launch = engine.request("unread", &CheckoutSpec::Worktree(worktree), None);
+            engine.finish(&launch, Ending::Ready("/work/unread"));
+            launch
+        };
+        let mut later = LaterBuild::over(&path, registry());
+        let record = later.record("checkout", &unread);
+        later.write("checkout", &record, &[("state", Cell::Text("zz"))]);
+        drop(later);
+
+        let service = Service::open(&path, "home", registry()).expect("store");
+        let engine = engine_over("local", service.store());
+        let discovered = DiscoveredCheckouts::default();
+        for name in ["unread", "other"] {
+            checkout().discovered(&discovered).name(name).path(&format!("/found/{name}")).key(key.clone()).call();
+        }
+        let read = local_checkouts_with_lifecycle_reads(&discovered, "test", "local", engine.reads.as_ref()).await;
+        let names = read.expect("the others are read").into_iter().map(|checkout| checkout.metadata.name).collect::<Vec<_>>();
+        assert_eq!(names, ["other"]);
     }
 
     // Behaviour: the checkouts on this host are read whatever number of others ended here: what

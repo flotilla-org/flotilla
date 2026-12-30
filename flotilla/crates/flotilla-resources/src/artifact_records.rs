@@ -12,6 +12,10 @@ use crate::{engine_records::Record, Artifact};
 pub trait ArtifactRecords: Send + Sync {
     /// The artifact named `name`.
     async fn artifact(&self, name: &str) -> Result<Option<Record<Artifact>>, String>;
+
+    /// The names of this home's artifacts whose body is `digest`, or any where none is given, and is
+    /// not recorded uploaded. One that does not read is left out.
+    fn awaiting_upload(&self, digest: Option<&str>) -> Result<Vec<String>, String>;
 }
 
 /// What a write of an artifact names.

@@ -3158,6 +3158,89 @@
         }
       }
     },
+    "/v1/providers/{provider}/oomd-kill": {
+      "post": {
+        "tags": [
+          "host"
+        ],
+        "operationId": "oomd_kill",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Opaque provider",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Drydock-Credential",
+            "in": "header",
+            "description": "Opaque provider credential for this request only, passed as-is; never stored or logged",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndedUnit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The machine's journal's words that systemd-oomd killed the unit; null when it says no such thing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Loopback bearer authentication required; not used on managed UDS"
+          },
+          "402": {
+            "$ref": "#/components/responses/Error402"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "424": {
+            "$ref": "#/components/responses/Error424"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/v1/providers/{provider}/prepare": {
       "post": {
         "tags": [
@@ -4078,6 +4161,22 @@
           }
         ],
         "description": "Where a vessel's captured egress goes, on drydock's machine: a CONNECT\nproxy."
+      },
+      "EndedUnit": {
+        "type": "object",
+        "description": "A systemd unit whose processes were killed, and when.",
+        "required": [
+          "unit",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "unit": {
+            "type": "string"
+          }
+        }
       },
       "Enforcement": {
         "type": "string",
@@ -5867,6 +5966,10 @@
             "type": "boolean",
             "description": "Writes a file into a guest: how drydock puts the agent in a vessel on\n[`BootstrapRoute::Upload`]."
           },
+          "journal": {
+            "type": "boolean",
+            "description": "Reads the journal of the provider's machine, for the environments that\nrun there."
+          },
           "pause": {
             "type": "boolean",
             "description": "Pauses an environment in place; resume continues it."
@@ -6995,6 +7098,13 @@
             "format": "int64",
             "description": "The exit code of its main process, once it has exited."
           },
+          "killed_unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The systemd unit it ran in, once its main process was killed and its\nengine does not say why."
+          },
           "memory_bytes": {
             "type": [
               "integer",
@@ -7011,6 +7121,13 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "oomd_kill": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The words of its machine's journal that systemd-oomd killed that unit,\nas it does when the machine or a slice runs short of memory. Server\nonly, and absent where the journal says nothing or cannot be read."
           },
           "out_of_memory": {
             "type": [

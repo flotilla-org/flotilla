@@ -222,6 +222,15 @@ pub struct Operations<'a> {
     pub streams: Option<&'a dyn Streams>,
     /// Present exactly when some declared storage kind attaches while running.
     pub mounts: Option<&'a dyn Mounts>,
+    pub journal: Option<&'a dyn Journal>,
+}
+/// Reads the journal of the provider's machine, for its own environments and
+/// those of the instances it is the parent of.
+#[async_trait]
+pub trait Journal: Send + Sync {
+    /// The journal's words that systemd-oomd killed `ended`; none when it
+    /// says no such thing.
+    async fn oomd_kill(&self, ended: &EndedUnit, c: &Credentials) -> Result<Option<String>>;
 }
 /// Attaches storage to a running environment and detaches it. Detaching
 /// never deletes the storage.
@@ -320,6 +329,7 @@ impl From<Operations<'_>> for Ports {
             push_access: p.push_access.is_some(),
             feed: p.feed.is_some(),
             streams: p.streams.is_some(),
+            journal: p.journal.is_some(),
         }
     }
 }

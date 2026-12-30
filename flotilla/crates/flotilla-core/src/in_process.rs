@@ -2851,6 +2851,11 @@ impl InProcessDaemon {
         self.resource_reads.listed::<R>()
     }
 
+    /// The artifacts as the engine holds them.
+    pub fn artifact_records(&self) -> Arc<dyn flotilla_resources::artifact_records::ArtifactRecords> {
+        Arc::clone(&self.artifacts)
+    }
+
     /// The Forge port: keyed and indexed reads of the declared forges, with no listing.
     pub fn forge_records(&self) -> Arc<dyn flotilla_resources::forge_records::ForgeRecords> {
         self.forges.clone()

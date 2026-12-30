@@ -24,7 +24,7 @@ use flotilla_resources::convoy_notes::NotePatch;
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::host_records::HostRecords;
 use flotilla_resources::*;
-use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector};
+use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector, PreparedSnapshots};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -338,7 +338,9 @@ impl ConvoyReconciler {
             return Ok(());
         }
         if let Some(collector) = &self.prepared_snapshot_gc {
-            collector.collect(convoy.name()).await?;
+            if let Some(admission) = &convoy.launch.admission {
+                collector.release(convoy.name(), &PreparedSnapshots::of(admission)).await?;
+            }
         }
         engine.memory().forget(convoy.name());
         Ok(())

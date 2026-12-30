@@ -219,6 +219,8 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     /// One try at tearing `name`'s backing down; an absent backing is done. `identity` is the one
     /// it was realised under, if it was. A failure says why the thing is not gone.
     async fn release(&self, name: &str, request: &K::Request, identity: Option<&str>) -> Result<(), Cause>;
+    /// `name` ended with nothing left to tear down, so no release follows.
+    fn vanished(&self, _name: &str) {}
     /// The kinds of the records [`Actuator::dependencies`], [`Actuator::usability`] and
     /// [`Actuator::release_blockers`] name.
     fn followed(&self) -> Vec<KindCode>;
@@ -1133,7 +1135,10 @@ where
                 true
             }
             Ok(false) => {
-                self.write(runner, name, Step::Vanished { cause }).await;
+                // Told before this controller starts anything after `name`, so nothing newer is dropped.
+                if self.write(runner, name, Step::Vanished { cause }).await.is_none() {
+                    self.actuator.vanished(name);
+                }
                 false
             }
             // Observed again: the finding is found again.
