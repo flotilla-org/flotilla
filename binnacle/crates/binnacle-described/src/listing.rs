@@ -24,7 +24,6 @@ pub struct ListedTable {
     pub title: Option<String>,
     /// A line on what it holds.
     pub description: Option<String>,
-    pub kind: Option<String>,
     pub foreign_keys: Vec<ForeignKey>,
 }
 
@@ -40,7 +39,6 @@ impl ListedTable {
             name: text("name")?,
             title: text("title"),
             description: text("description"),
-            kind: text("kind"),
             foreign_keys: (json.get("foreignKeys").and_then(Json::as_array).into_iter())
                 .flatten()
                 .map(ForeignKey::from_json)
@@ -51,11 +49,7 @@ impl ListedTable {
     fn to_json(&self) -> Json {
         let keys: Vec<Json> = self.foreign_keys.iter().map(ForeignKey::to_json).collect();
         let mut json = json!({"name": self.name, "foreignKeys": keys});
-        for (name, value) in [
-            ("title", &self.title),
-            ("description", &self.description),
-            ("kind", &self.kind),
-        ] {
+        for (name, value) in [("title", &self.title), ("description", &self.description)] {
             if let Some(value) = value {
                 json[name] = json!(value);
             }

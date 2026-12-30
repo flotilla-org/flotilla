@@ -368,7 +368,7 @@ fn a_facet_with_no_presentation_groups_on_its_own() {
 #[test]
 fn a_listing_says_what_each_table_is_where_its_server_does() {
     let listing = Listing::from_json(&json!({"kinds": [], "tables": [
-        {"name": "quays", "title": "Quays", "description": "Where ships tie up.", "kind": "Quay"},
+        {"name": "quays", "title": "Quays", "description": "Where ships tie up."},
         {"name": "ship_berths", "foreignKeys": [
             {"fields": ["quay"], "reference": {"resource": "quays", "fields": ["code"]}, "relation": "parent"}]},
         {"title": "Nameless"},

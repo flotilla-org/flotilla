@@ -153,7 +153,7 @@ fn a_description_and_the_listing_are_shaped_as_recorded() {
         listing,
         json!({
             "kinds": [{"kind": "Host", "root": "hosts", "tables": ["hosts"]}],
-            "tables": [{"name": "hosts", "kind": "Host", "foreignKeys": []}],
+            "tables": [{"name": "hosts", "foreignKeys": []}],
         })
     );
 }

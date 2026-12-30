@@ -925,19 +925,11 @@ fn serve(mut conn: Conn, shared: Arc<Shared>) {
     let _ = match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["tables"] => {
             let state = shared.lock();
-            let kind = |t: &FakeTable| {
-                let mut kind: String = t.name.trim_end_matches('s').to_owned();
-                if let Some(first) = kind.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                kind
-            };
             let described = (state.tables.iter())
                 .map(|t| ListedTable {
                     name: t.name.clone(),
                     title: t.says.as_ref().map(|(title, _)| title.clone()),
                     description: t.says.as_ref().map(|(_, holds)| holds.clone()),
-                    kind: Some(kind(t)),
                     foreign_keys: t.schema.foreign_keys.clone(),
                 })
                 .collect();
@@ -949,7 +941,11 @@ fn serve(mut conn: Conn, shared: Arc<Shared>) {
                 .take();
             let kinds: Vec<serde_json::Value> = (state.tables.iter())
                 .map(|t| {
-                    let mut listed = json!({"kind": kind(t), "root": t.name, "tables": [t.name]});
+                    let mut kind: String = t.name.trim_end_matches('s').to_owned();
+                    if let Some(first) = kind.get_mut(..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    let mut listed = json!({"kind": kind, "root": t.name, "tables": [t.name]});
                     if t.schema.subject.is_some() {
                         listed["subjects"] = json!([t.name]);
                     }

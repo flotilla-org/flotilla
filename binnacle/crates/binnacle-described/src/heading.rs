@@ -8,6 +8,7 @@
 /// assert_eq!(heading("status.finished_at"), "Status finished at");
 /// assert_eq!(heading("metadata.resourceVersion"), "Metadata resource version");
 /// assert_eq!(heading("hostID"), "Host ID");
+/// assert_eq!(heading("status.podIPs"), "Status pod IPs");
 /// ```
 pub fn heading(name: &str) -> String {
     let mut out = String::with_capacity(name.len() + 4);
@@ -15,7 +16,10 @@ pub fn heading(name: &str) -> String {
         let chars: Vec<char> = part.chars().collect();
         let upper = |i: usize| chars.get(i).is_some_and(|c| c.is_uppercase());
         for (i, &c) in chars.iter().enumerate() {
-            let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+            let lower = |i: usize| chars.get(i).is_some_and(|c| c.is_lowercase());
+            // A lone `s` after a run of capitals is its plural, not a word.
+            let plural = i > 0 && upper(i - 1) && chars.get(i + 1) == Some(&'s') && !lower(i + 2);
+            let next_lower = lower(i + 1) && !plural;
             // A word starts after a lower-case letter or a digit, and at the
             // last of a run of capitals: `HTTPServer` is `HTTP server`.
             let starts = i == 0 || (upper(i) && (!upper(i - 1) || next_lower));
