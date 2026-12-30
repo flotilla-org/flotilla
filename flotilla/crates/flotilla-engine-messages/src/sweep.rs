@@ -675,7 +675,10 @@ impl MessagePrimitives {
         for name in index.looked_at(now) {
             times.looked += 1;
             index.due.remove(&name);
-            if let Err(error) = self.look(&name, &judge, index, &mut report, times).await {
+            let looked = self.look(&name, &judge, index, &mut report, times).await;
+            // Its reply, if it has one, is found again at the next look.
+            self.world().update(|world| world.reply.remove(&Ref::new(name.as_str())));
+            if let Err(error) = looked {
                 index.due.insert(name);
                 return Err(error);
             }
@@ -768,8 +771,11 @@ impl MessagePrimitives {
                 tracing::warn!(message_name = %name, %newer, %error, "a successor's name is not a message address");
             }
             if let Ok(by) = parsed {
-                self.world().update(|world| world.supersession.put(&Ref::new(newer.as_str()), Supersedes { older: name.to_owned() }));
-                match inbox.drop(name, DropReason::Superseded { by }).await {
+                let successor = Ref::new(newer.as_str());
+                self.world().update(|world| world.supersession.put(&successor, Supersedes { older: name.to_owned() }));
+                let dropped = inbox.drop(name, DropReason::Superseded { by }).await;
+                self.world().update(|world| world.supersession.remove(&successor));
+                match dropped {
                     Ok(()) => {
                         report.superseded += 1;
                         return Ok(());
@@ -803,7 +809,6 @@ impl MessagePrimitives {
             }
             _ => now,
         };
-        self.world().update(|world| world.applied_through.put(&Ref::new(spec.inbox.as_str()), applied));
         if index.replied.contains(name) {
             self.world().update(|world| world.reply.put(&Ref::new(name), ()));
             if spec.expectation == Expectation::Reply && matches!(state, MessageState::Awaiting { .. }) {
@@ -905,7 +910,11 @@ impl MessagePrimitives {
                 report.awaiting_heard.extend(unheard);
                 return Ok(());
             }
-            if drop_message(inbox, name, DropReason::Expired).await {
+            let consumers = Ref::new(spec.inbox.as_str());
+            self.world().update(|world| world.applied_through.put(&consumers, applied));
+            let expired = drop_message(inbox, name, DropReason::Expired).await;
+            self.world().update(|world| world.applied_through.remove(&consumers));
+            if expired {
                 report.expired += 1;
                 return Ok(());
             }

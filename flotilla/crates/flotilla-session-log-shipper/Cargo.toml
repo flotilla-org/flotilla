@@ -11,6 +11,7 @@ flotilla-agent-connector = {workspace = true}
 async-trait = {workspace = true}
 chrono = {workspace = true, features = ["clock", "serde"]}
 bytes = {workspace = true}
+rigging-alloc = {workspace = true}
 futures = {workspace = true}
 # `aws` is not used here, and once kept Cargo's feature sets alike; Buck builds object_store with it whatever this says.
 object_store = {workspace = true, features = ["aws"]}
@@ -28,7 +29,6 @@ flotilla-provider-runtime = {workspace = true}
 flotilla-relay-store-testkit = {workspace = true}
 flotilla-resources = {workspace = true}
 hegeltest = {workspace = true}
-rigging-alloc = {workspace = true}
 tempfile = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util", "macros", "rt"]}
 tracing-subscriber = {workspace = true}

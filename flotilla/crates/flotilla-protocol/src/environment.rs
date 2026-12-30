@@ -1,5 +1,6 @@
 use std::{fmt, path::PathBuf, str::FromStr};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::qualified_path::HostId;
@@ -418,14 +419,14 @@ token_env_vars: []
 }
 
 /// Hard limits in bytes; `swap_bytes` excludes RAM (unlike Docker's CLI flag).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct EnvironmentMemoryLimits {
     pub memory_bytes: u64,
     pub swap_bytes: u64,
 }
 
 /// Persisted evidence, shared by environment, vessel, convoy and explain.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct EnvironmentRuntimeObservation {
     /// Inspected CPU configuration; absent in previous-generation records (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -455,7 +456,7 @@ pub struct EnvironmentRuntimeObservation {
     pub exit_code: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct EnvironmentTermination {
     pub exit_code: i32,
     /// Inferred from the conventional 128+signal exit status, not waitpid evidence.
@@ -467,7 +468,7 @@ pub struct EnvironmentTermination {
     pub evidence: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvironmentExitCause {
     CgroupOom,

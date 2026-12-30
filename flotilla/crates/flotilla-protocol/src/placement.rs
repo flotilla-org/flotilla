@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -142,7 +143,7 @@ mod tests {
 
 /// Limits actually configured at provisioning or terminal launch; absence means
 /// unknown, rather than unlimited. These are configuration facts, not usage.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub struct ConfiguredResourceLimits {
     /// Hard CPU quota, independent of relative scheduling weight.
     pub cpus: Option<usize>,

@@ -11,8 +11,9 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{identify, LogRole, SessionLogs, ThreadId};
 use flotilla_connector_claude_code::ClaudeCode;
 use flotilla_connector_codex::Codex;
-use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Listed, ListedKind, VesselFiles};
-use rigging_alloc::{counted, Counts};
+use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Listed, ListedKind, SourceFile, VesselFiles};
+use futures::StreamExt;
+use rigging_alloc::{counted, held, Counts};
 
 #[global_allocator]
 static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
@@ -44,6 +45,78 @@ impl VesselFiles for Home {
     async fn read(&self, _path: &Path, _limit: u64) -> io::Result<Option<Vec<u8>>> {
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+/// One file of `len` bytes, sent in pieces of 64 KiB, and never ended.
+struct Sent {
+    len: usize,
+}
+
+#[async_trait]
+impl VesselFiles for Sent {
+    async fn list(&self, _path: &Path) -> io::Result<Option<Vec<Listed>>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    async fn follow(&self, _path: &Path, offset: u64) -> io::Result<Followed> {
+        const PIECE: usize = 64 * 1024;
+        let len = self.len;
+        let pieces = (offset as usize..len).step_by(PIECE).map(move |at| (at, PIECE.min(len - at)));
+        let sent = pieces.map(|(at, len)| Ok((at..at + len).map(byte).collect()));
+        Ok(futures::stream::iter(sent).chain(futures::stream::pending()).boxed())
+    }
+
+    async fn read(&self, _path: &Path, _limit: u64) -> io::Result<Option<Vec<u8>>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// The byte at `at` of a [`Sent`] file.
+fn byte(at: usize) -> u8 {
+    (at % 251) as u8
+}
+
+/// What `flotilla memory` says followed logs hold.
+fn said() -> i64 {
+    held::report().parts.iter().find(|part| part.name == "session log bytes to ship").map_or(0, |part| part.bytes)
+}
+
+// Behaviour: a followed log whose bytes are shipped holds none of them, one with an unfinished last
+// line holds about that line, and `flotilla memory` says so. Every read has the file's own bytes.
+#[test]
+fn a_caught_up_log_holds_no_bytes() {
+    const CHUNK: usize = 256 * 1024;
+    const LEFT: usize = 100;
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+    let len = 5 * CHUNK + 1_000;
+    let file = SourceFile { path: "log".into(), len: len as u64 };
+    let follow = Follow::new(Arc::new(Sent { len }), "/home", Codex.latest().files(), ThreadId::new(THREAD).expect("a thread"));
+    let read = |at: usize, want: usize| runtime.block_on(follow.read(&file, at as u64, want)).expect("the file's bytes");
+    let release = |at: usize| runtime.block_on(follow.release(&file, at as u64));
+    let (_, before) = held::grown(|| {
+        drop(read(0, 1));
+        release(1);
+    });
+    println!("with one piece begun: {before} bytes");
+    let ((), grown) = held::grown(|| {
+        let mut at = 1;
+        while at < len - LEFT {
+            // A chunk ends at its last finished line, short of what was read.
+            let bytes = read(at, CHUNK);
+            assert!(bytes.iter().enumerate().all(|(n, held)| *held == byte(at + n)), "from {at}");
+            at = (at + bytes.len() - LEFT).max(at + 1);
+            release(at);
+        }
+        assert_eq!(at, len - LEFT);
+    });
+    let unfinished = before + grown;
+    println!("caught up but for {LEFT} bytes: {unfinished} bytes held, {} said", said());
+    assert!((LEFT as i64..4_096).contains(&unfinished), "{unfinished}");
+    assert!((LEFT as i64..4_096).contains(&said()), "{}", said());
+    let ((), grown) = held::grown(|| release(len));
+    println!("caught up: {} bytes held, {} said", unfinished + grown, said());
+    assert!(unfinished + grown < 1_024, "{}", unfinished + grown);
+    assert_eq!(said(), 0);
 }
 
 /// What one look at the thread's transcript allocates, the listing it is given included: the first,

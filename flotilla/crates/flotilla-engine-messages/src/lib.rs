@@ -1515,6 +1515,14 @@ impl MessagePrimitives {
         Ok(())
     }
 
+    /// Lets go of ended crew session `session` as a consumer: it takes no more receipts.
+    pub async fn unregister(&self, session: &str) -> Result<(), String> {
+        let consumer = self.consumer(session);
+        self.inbox.unregister_async(consumer.clone()).await.map_err(|error| error.to_string())?;
+        self.consumers.lock().expect("consumers").remove(&consumer);
+        Ok(())
+    }
+
     /// The person consumer's identity at this home (#3938).
     pub fn person(&self) -> Receiver {
         Receiver { kind: ConsumerKind::Person, id: PERSON.into(), host: self.home.as_str().into() }
@@ -1751,8 +1759,11 @@ impl MessagePrimitives {
     }
 
     async fn fail(&self, message: &str, reason: &str) -> Result<(), String> {
-        self.world.update(|world| world.delivery_failure.put(&flotilla_state_machines::Ref::new(message), ()));
-        match self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await {
+        let failure = flotilla_state_machines::Ref::new(message);
+        self.world.update(|world| world.delivery_failure.put(&failure, ()));
+        let dropped = self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await;
+        self.world.update(|world| world.delivery_failure.remove(&failure));
+        match dropped {
             Err(error) if !sweep::already_ended(&error) => Err(error.to_string()),
             _ => Ok(()),
         }
@@ -2382,9 +2393,11 @@ impl MessagePrimitives {
     /// Already ended is no error.
     pub async fn supersede(&self, older: &str, newer: &str, withdraw: bool) {
         let Ok(by) = newer.parse::<Address>() else { return };
-        self.world
-            .update(|world| world.supersession.put(&flotilla_state_machines::Ref::new(newer), Supersedes { older: older.to_owned() }));
-        match self.inbox.drop(older, DropReason::Superseded { by: by.clone() }).await {
+        let successor = flotilla_state_machines::Ref::new(newer);
+        self.world.update(|world| world.supersession.put(&successor, Supersedes { older: older.to_owned() }));
+        let dropped = self.inbox.drop(older, DropReason::Superseded { by: by.clone() }).await;
+        self.world.update(|world| world.supersession.remove(&successor));
+        match dropped {
             Ok(()) => {}
             // #4851: ended already, as by the sweep that follows the successor in the log.
             Err(error) if sweep::already_ended(&error) => {

@@ -1441,6 +1441,8 @@ named storage or on the host saves the write, and nothing depends on it.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
+A stream leaves the table once its shipping ends; `flotilla session-log list`
+shows what the stores hold.
 
 When a running crew has a conversation that its host is not saving, a person is
 told in the inbox: one message for the host, from the fleet's `vessels` role,
