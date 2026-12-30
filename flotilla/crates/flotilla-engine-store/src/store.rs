@@ -8,10 +8,10 @@
 use std::{io, path::Path};
 
 use flotilla_schema::{
-    engine::{DurableError, LogError},
+    engine::{DurableError, EntryLog, LogError},
     KindRegistry,
 };
-use flotilla_schema_sqlite::moving::settle as settle_store;
+use flotilla_schema_sqlite::{moving::settle as settle_store, SqliteLog};
 pub use flotilla_schema_sqlite::{
     AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, Cursor, Earlier, Hold, HoldTimer, InChange, Kept, Loaded,
     LogCheck, LogReads, Malformed, MemoryHeld, MemoryReading, MemoryRow, NeedsReceipts, Page, Read, Reader, Replayed, ResourceId, Snapshot,
@@ -33,6 +33,19 @@ pub const EARLIER_FILE: &str = "decided.sqlite";
 /// Opens the store at `path`, homed at `home` and holding `kinds`, creating it when there is none.
 pub fn open(path: &Path, home: &str, kinds: KindRegistry) -> Result<stream::Service, StoreError> {
     stream::Service::open(path, home, kinds)
+}
+
+/// The store at `path` as `home` reads it, nothing created and every write refused
+/// ([`LogError::ReadOnly`]).
+pub fn load(path: &Path, home: &str, kinds: KindRegistry) -> Result<stream::Service, StoreError> {
+    Ok(stream::Service::over(Store::inspect_as(path, home, kinds)?))
+}
+
+/// The homes whose logs the store at `path` holds and never heard from another host: a host's own
+/// log is the one it writes and does not hear.
+pub fn unheard_homes(path: &Path) -> Result<Vec<String>, StoreError> {
+    let logs = SqliteLog::inspect(path)?.logs()?;
+    Ok(logs.into_iter().filter(|log| log.heard_at.is_none()).map(|log| log.name).collect())
 }
 
 /// Moves the store an earlier build kept in `state_dir` to [`FILE`], once: none when there is

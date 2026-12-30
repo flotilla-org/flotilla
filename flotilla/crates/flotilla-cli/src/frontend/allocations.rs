@@ -20,6 +20,8 @@ use crate::cli::args::AllocationsSubCommand;
 use crate::cli::args::{AllocationsArgs, Cli};
 
 #[cfg(unix)]
+pub mod stacks;
+#[cfg(unix)]
 mod symbols;
 
 #[cfg(unix)]
@@ -27,6 +29,9 @@ pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: O
     use super::daemon_http::{request, request_json, Method};
 
     super::connection::reset_sigpipe();
+    if let Some(AllocationsSubCommand::Show { file, allocated, top }) = &args.command {
+        return show(file, if *allocated { stacks::Which::Allocated } else { stacks::Which::Held }, *top, format);
+    }
     let daemon = cli.daemon_endpoint().map_err(|error| eyre!(error))?;
     const RECORDING: &str = "/v1/allocations/recording";
     match args.command {
@@ -45,7 +50,7 @@ pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: O
             println!("{}", recorded(&profile, &output));
             return named;
         }
-        None => {}
+        Some(AllocationsSubCommand::Show { .. }) | None => {}
     }
     let answer = request_json(&daemon, Method::GET, "/v1/allocations", "its allocations").await.map_err(|error| eyre!(error))?;
     match format {
@@ -58,6 +63,22 @@ pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: O
 #[cfg(not(unix))]
 pub async fn run_allocations_command(_cli: &Cli, _args: AllocationsArgs, _format: OutputFormat) -> Result<()> {
     Err(color_eyre::eyre::eyre!("a daemon's allocations are read over its socket, which this platform has none of"))
+}
+
+/// Prints the stacks of the recording in `file`.
+#[cfg(unix)]
+fn show(file: &Path, which: stacks::Which, top: usize, format: OutputFormat) -> Result<()> {
+    let recorded = std::fs::read(file).wrap_err_with(|| format!("read {}", file.display()))?;
+    let profile = Profile::from_file(&recorded).wrap_err_with(|| format!("{} is no recording of allocations", file.display()))?;
+    if !profile.mapping.iter().any(|mapping| mapping.has_functions) {
+        return Err(eyre!("{} names no functions: `flotilla allocations stop` could not find the daemon's symbols", file.display()));
+    }
+    let stacks = stacks::stacks(&profile, which);
+    match format {
+        OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&stacks)?),
+        OutputFormat::Human => print!("{}", stacks::listing(&stacks, which, top)),
+    }
+    Ok(())
 }
 
 /// Names a profile's calls from `symbols`, which must be of the daemon's own build, or else from

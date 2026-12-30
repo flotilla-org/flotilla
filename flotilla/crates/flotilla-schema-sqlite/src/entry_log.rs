@@ -227,7 +227,7 @@ impl SqliteLog {
     }
 
     /// The log file at `path` as it is now, to read alone: a running daemon may be writing it.
-    /// Nothing is created, and every write is refused as to a closed log.
+    /// Nothing is created, and every write is refused ([`LogError::ReadOnly`]).
     pub fn inspect(path: &Path) -> Result<SqliteLog, LogError> {
         let readers = Readers::inspect(path, &ENGINE_LOG, Options::default()).map_err(Failed::from)?;
         let metas = Mutex::new(readers.read(load_metas)?);
@@ -282,7 +282,7 @@ impl SqliteLog {
     /// Hands the writer a job: its answer comes once the job's commit lands.
     fn enqueue<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<mpsc::Receiver<Result<T, LogError>>, LogError> {
         let (reply, answer) = mpsc::sync_channel(1);
-        self.written().ok_or(LogError::Closed)?.send(job(reply)).map_err(|_| LogError::Closed)?;
+        self.written().ok_or(LogError::ReadOnly)?.send(job(reply)).map_err(|_| LogError::Closed)?;
         Ok(answer)
     }
 

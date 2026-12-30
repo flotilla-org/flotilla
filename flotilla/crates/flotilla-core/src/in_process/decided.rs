@@ -9,9 +9,10 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_engine_store::store;
+use flotilla_engine_store::{store, stream::Service};
 use flotilla_provider_runtime::available_space::system_available_space_probe;
 use flotilla_provisioning::engine::decided::{open_ports, DecidedPorts};
+use flotilla_resources::Clock;
 
 use super::{ComposedEngine, EngineIdentity, EngineOpener};
 
@@ -53,6 +54,31 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
         store::open(&path, &home, registry)
             .map_err(|error| format!("open decided store {}: {error}{}", path.display(), store::remedy(&error)))?,
     );
+    serve(service, own_host, identity.clock)
+}
+
+/// The opener of a daemon that only loads: the store at `state_dir` as it is, homed at this daemon's
+/// node id. Nothing in `state_dir` is created or moved, and the store refuses every write.
+pub fn loader(state_dir: impl Into<PathBuf>) -> EngineOpener {
+    let state_dir = state_dir.into();
+    Box::new(move |identity: EngineIdentity| {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || load(&state_dir, identity)))
+                .await
+                .map_err(|error| error.to_string())?
+        }) as futures::future::BoxFuture<'static, _>
+    })
+}
+
+fn load(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine, String> {
+    let registry = registry().map_err(|error| format!("decided store registry: {error:?}"))?;
+    let path = state_dir.join(ENGINE_STORE);
+    let service = store::load(&path, identity.node_id.as_str(), registry).map_err(|error| format!("load {}: {error}", path.display()))?;
+    serve(Arc::new(service), identity.host_id.to_string(), identity.clock)
+}
+
+/// The ports serving the store's kinds.
+fn serve(service: Arc<Service>, own_host: String, clock: Arc<dyn Clock>) -> Result<ComposedEngine, String> {
     flotilla_engine_convoys::convoys::declare_carried(&service);
     let DecidedPorts {
         records,
@@ -70,7 +96,7 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
         manifest_roots,
         standing_roles,
         hosts,
-    } = open_ports(&service, &own_host, identity.clock)?;
+    } = open_ports(&service, &own_host, clock)?;
     Ok(ComposedEngine {
         service,
         records,
