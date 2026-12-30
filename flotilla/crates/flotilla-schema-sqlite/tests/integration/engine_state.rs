@@ -17,8 +17,8 @@ use rusqlite::Connection;
 
 pub(crate) use crate::fixtures::states::{apply_all, changes_of, entries_of, Documents};
 use crate::fixtures::{
-    addr, message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise, Referral,
-    Resource, Service, TerminalSession, Ticket, Vessel, LOCAL,
+    addr, message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise,
+    Referral, Resource, Service, TerminalSession, Ticket, Vessel, LOCAL,
 };
 
 /// The backends, each empty, for `kinds`.
