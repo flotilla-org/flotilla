@@ -290,6 +290,12 @@ impl PromptRecord {
         self.joins(&[typed]).is_some()
     }
 
+    /// Whether the prompt has the whole of `text` in it, but for what a composer rewrites ([`kept`]).
+    pub fn holds(&self, text: &str) -> bool {
+        let text = kept(text);
+        !text.is_empty() && self.text.as_deref().is_some_and(|prompt| kept(prompt).contains(&text))
+    }
+
     /// The indexes of those of `texts` that, joined in order, are this prompt; none where no
     /// joining of them is.
     pub fn joins(&self, texts: &[impl AsRef<str>]) -> Option<Vec<usize>> {
@@ -410,5 +416,23 @@ pub trait SessionLogs: Send + Sync {
     /// nothing of a prompt that waits or was dropped, is evidence beside its hooks and screen.
     fn records_taken_up(&self) -> bool {
         self.records_prompts()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour (#5923): a prompt holds a text it has the whole of, however a composer respaced it, and
+    // no text it has only part of; an empty text, or a prompt whose text is not known, says nothing.
+    #[test]
+    fn a_prompt_holds_only_a_text_it_has_whole() {
+        let prompt =
+            |text: Option<&str>| PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: text.map(str::to_owned), at: None };
+        let given = prompt(Some("# Brief\r\n\r\nFix the issue.\n\n## Your capabilities\n"));
+        assert!(given.holds("# Brief\n\nFix the issue.\n"));
+        assert!(!given.holds("# Brief\n\nFix the issue.\nAnd the next one.\n"));
+        assert!(!given.holds(" \n"));
+        assert!(!prompt(None).holds("# Brief"));
     }
 }

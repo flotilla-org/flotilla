@@ -171,6 +171,12 @@ pub(super) struct BriefedCrew<'a> {
     pub credential_refs: &'a BTreeSet<String>,
 }
 
+/// What [`complete_brief`] added to the brief `assigned`, making it `complete`: what a crew that holds
+/// `assigned` is still to be told.
+pub(super) fn added<'a>(assigned: &str, complete: &'a str) -> &'a str {
+    complete.strip_prefix(assigned).unwrap_or(complete).trim()
+}
+
 /// Adds to a brief what its crew's launch knows: the crew's capabilities, read with the endpoints
 /// `env` names, why the vessel it replaces was lost, and what its role already delivered, so a crew
 /// launched again does not repeat either.
