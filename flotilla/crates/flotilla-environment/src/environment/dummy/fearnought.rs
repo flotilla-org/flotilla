@@ -7,7 +7,8 @@
 //! file, which the next session there starts with. Its thread's events are served as a stream, as
 //! the real server's are: a turn ends as soon as it is taken up, unless a line of its prompt,
 //! [`UNTIL_DONE`], has it last until [`DONE`] is steered into it; a run queued meanwhile waits for
-//! its end.
+//! its end. One whose first prompt has the line [`LOST`] never takes it up: its transcript
+//! says it was queued and no more, as Claude Code's does of a prompt whose agent was killed first.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -30,6 +31,8 @@ const HARNESS: &str = "dummy";
 /// The line of a prompt that has its turn last until [`DONE`] is steered into it.
 const UNTIL_DONE: &str = "until done";
 const DONE: &str = "done";
+/// The line of a prompt that a new thread never takes up.
+const LOST: &str = "lost before it was taken up";
 
 /// The servers a backing runs, by their directory in it, and where this host reaches each: a
 /// standing forward, there before its server starts.
@@ -265,7 +268,7 @@ impl Feeders {
     /// Has feeder `index` take up what waits for it, until a turn lasts or nothing does.
     fn take_up(self: &Arc<Self>, index: usize) -> Result<(), String> {
         loop {
-            let (message, transcript, memory, thread) = {
+            let (message, transcript, memory, thread, resumed) = {
                 let mut entries = self.entries();
                 let feeder = &mut entries[index];
                 if feeder.stopped || feeder.working {
@@ -276,12 +279,18 @@ impl Feeders {
                 feeder.emit("RunStarted", json!({ "runId": "run" }));
                 feeder.status("running");
                 feeder.prompted(&message);
-                (message, feeder.transcript.clone(), feeder.memory.clone(), feeder.thread.clone())
+                let resumed = feeder.argv.iter().any(|arg| arg == "--resume");
+                (message, feeder.transcript.clone(), feeder.memory.clone(), feeder.thread.clone(), resumed)
             };
             self.written.send_modify(|written| *written += 1);
-            self.append(&transcript, &json!({ "type": "user", "sessionId": thread, "message": message }).to_string())?;
-            self.append(&memory, &format!("- a run of {thread}"))?;
             let text = message["content"].as_str().unwrap_or_default();
+            let lost = !resumed && text.lines().any(|line| line == LOST);
+            let line = match lost {
+                true => json!({ "type": "queue-operation", "operation": "enqueue", "sessionId": thread, "content": text }),
+                false => json!({ "type": "user", "sessionId": thread, "message": message }),
+            };
+            self.append(&transcript, &line.to_string())?;
+            self.append(&memory, &format!("- a run of {thread}"))?;
             if text.lines().any(|line| line == UNTIL_DONE) {
                 return Ok(());
             }

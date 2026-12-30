@@ -2241,7 +2241,7 @@ fn read_convoy(reads: &dyn crate::ports::LifecycleReads, name: &str) -> Result<C
     Ok((convoys, vessels, crew_sessions::of_convoy(reads, name)?))
 }
 
-fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
+pub(crate) fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
     match phase {
         ResourceConvoyPhase::Pending => ConvoyPhase::Pending,
         ResourceConvoyPhase::Active => ConvoyPhase::Active,

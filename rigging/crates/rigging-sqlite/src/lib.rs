@@ -42,5 +42,5 @@ mod store;
 mod value;
 
 pub use error::Error;
-pub use store::{Database, Read, Row, Store, Write};
+pub use store::{BytesAt, Database, Read, Row, Store, Write};
 pub use value::{FromValue, ToValue, Value, ValueRef};

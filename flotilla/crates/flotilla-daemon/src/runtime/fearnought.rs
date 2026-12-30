@@ -30,7 +30,7 @@ use async_trait::async_trait;
 use conversation_events::{Event, Page, Role};
 use flotilla_agent::{
     account_access::{CLAUDE_LOGIN_MISSING, CLAUDE_OAUTH_TOKEN_FILE_ENV},
-    adapter::{may_run_unattended, AgentAdapter, AgentAdapterRegistry, CLAUDE_CODE_ACCOUNT_STATE, TRUSTED_IMPLICIT_STANCE},
+    adapter::{may_run_unattended, restart_notice, AgentAdapter, AgentAdapterRegistry, CLAUDE_CODE_ACCOUNT_STATE, TRUSTED_IMPLICIT_STANCE},
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_credentials::crew_git_identity_environment;
@@ -65,7 +65,7 @@ use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch, DeliveredHarness},
     account_access::AccountLaunch,
     agent_exit::{exited_at_every_launch, gave_up},
-    crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
+    crew_launch::{added, brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
     environments::gone_or_silent,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
@@ -664,6 +664,15 @@ impl FearnoughtServers {
         let home = self.state.launched_home(&record.environment, &env, |environment| {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });
+        let mut brief = TerminalBrief { content: brief_body(&self.state, &record.brief).await?, ..record.brief.clone() };
+        let briefed = BriefedCrew {
+            session: launched(&record.name),
+            vessel: &vessel,
+            seat: CardSeat { role: &role, cwd: &record.cwd, env_ref: &record.environment },
+            credential_refs: &requirement.credential_refs,
+        };
+        let assigned = brief.content.clone();
+        complete_brief(&self.state, &briefed, &env, &mut brief.content).await;
         if rebuilt.is_none() {
             let agent = match &place.at {
                 At::Host { .. } => self.state.vessel_agent(&record.environment, None).await?,
@@ -679,20 +688,14 @@ impl FearnoughtServers {
                 shape: &record.shape,
                 version: version.as_deref(),
                 home: home.as_deref(),
+                brief: &assigned,
+                notice: restart_notice(&brief.path, added(&assigned, &brief.content)),
             };
             *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await);
         }
         let (resume, project) = rebuilt
             .as_ref()
             .map_or((None, None), |rebuilt| (rebuilt.resume.as_ref().map(|resumed| resumed.thread.clone()), rebuilt.project()));
-        let mut brief = TerminalBrief { content: brief_body(&self.state, &record.brief).await?, ..record.brief.clone() };
-        let briefed = BriefedCrew {
-            session: launched(&record.name),
-            vessel: &vessel,
-            seat: CardSeat { role: &role, cwd: &record.cwd, env_ref: &record.environment },
-            credential_refs: &requirement.credential_refs,
-        };
-        complete_brief(&self.state, &briefed, &env, &mut brief.content).await;
         let mut args = Vec::new();
         if let Some(adapter) = &adapter {
             for root in self.roots(record) {
@@ -732,7 +735,8 @@ impl FearnoughtServers {
             At::Vessel(_) => plan.program.clone(),
         };
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
-        let prompt = adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief));
+        let notice = rebuilt.as_ref().and_then(|rebuilt| rebuilt.resume.as_ref()?.notice.clone());
+        let prompt = notice.unwrap_or_else(|| adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief)));
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });

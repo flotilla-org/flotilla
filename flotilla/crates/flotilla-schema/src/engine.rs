@@ -17,11 +17,10 @@ pub mod snapshot;
 mod state;
 
 pub use durable::{
-    replay_logs, save_snapshot, snapshot_documents, start_logs, Clock, Durable, DurableError, DurableOptions, Running, Saved, ScratchState,
-    Started,
+    keep_snapshot_documents, replay_logs, save_snapshot, start_logs, Clock, Durable, DurableError, DurableOptions, Running, Saved, Started,
 };
 pub use log::{
-    about_text, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page, PageLimit,
-    Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
+    about_text, AppendListener, Batch, DraftPart, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page,
+    PageLimit, Queued, ReadPart, SavedSnapshot, SnapshotDraft, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
 };
 pub use state::{DocumentSource, EngineState, StateError, StateRecord, Why};

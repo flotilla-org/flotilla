@@ -191,7 +191,8 @@ impl Store {
     }
 
     /// Takes a snapshot of every log now, whatever has been written since its last, and keeps it as
-    /// a due one is: read back and compared before an older one goes.
+    /// a due one is: each record read back and compared, and what is on disk checked, before an older
+    /// one goes.
     pub fn snapshot_now(&self) -> Result<Vec<Saved>, StoreError> {
         self.core.snapshot(|_| true)
     }

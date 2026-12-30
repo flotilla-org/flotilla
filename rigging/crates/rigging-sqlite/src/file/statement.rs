@@ -1,6 +1,6 @@
 //! Statements over a `rusqlite` connection.
 
-use std::ops::ControlFlow;
+use std::{io, ops::ControlFlow};
 
 use rusqlite::{
     CachedStatement, Connection, ErrorCode, ffi,
@@ -8,7 +8,7 @@ use rusqlite::{
 };
 
 use crate::{
-    Error, Row, ToValue, ValueRef,
+    BytesAt, Error, Row, ToValue, ValueRef,
     store::{Columns, Each, Transaction},
 };
 
@@ -118,7 +118,36 @@ impl Transaction for Open<'_> {
         self.still_open()?;
         self.conn.execute_batch(sql).map_err(error)
     }
+
+    fn bytes(&self, BytesAt { table, column, row }: BytesAt<'_>) -> Result<Box<dyn io::Read + '_>, Error> {
+        self.still_open()?;
+        Ok(Box::new(self.conn.blob_open("main", table, column, row, true).map_err(error)?))
+    }
+
+    fn fill(&self, BytesAt { table, column, row }: BytesAt<'_>, from: &mut dyn io::Read) -> Result<(), Error> {
+        self.still_open()?;
+        let mut blob = self.conn.blob_open("main", table, column, row, false).map_err(error)?;
+        let mut left = blob.len();
+        let mut piece = vec![0; PIECE.min(left.max(1))];
+        loop {
+            let read = from.read(&mut piece).map_err(|source| Error::Io { what: format!("read what fills {table}.{column}"), source })?;
+            if read > left || (read == 0 && left > 0) {
+                return Err(Error::Sql(format!("what fills {table}.{column} is not the {} bytes it holds", blob.len())));
+            }
+            if read == 0 {
+                return blob.close().map_err(error);
+            }
+            io::Write::write_all(&mut blob, &piece[..read]).map_err(|source| match source.downcast::<rusqlite::Error>() {
+                Ok(source) => error(source),
+                Err(source) => Error::Io { what: format!("fill {table}.{column}"), source },
+            })?;
+            left -= read;
+        }
+    }
 }
+
+/// Bytes [`Open::fill`] holds at a time.
+const PIECE: usize = 256 * 1024;
 
 struct Bound<'a>(ValueRef<'a>);
 

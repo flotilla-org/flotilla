@@ -20,7 +20,7 @@ use std::{
 };
 
 use flotilla_agent::adapter::ResumedThread;
-use flotilla_agent_connector::{log_set, LogRole, MemoryKey, SessionLog, ShapeId, StreamKey, ThreadId};
+use flotilla_agent_connector::{log_set, LogRole, MemoryKey, PromptFate, PromptRecord, SessionLog, ShapeId, StreamKey, ThreadId};
 use flotilla_engine_messages::{CrewSeat, EarlierThread};
 use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice;
@@ -34,6 +34,7 @@ use object_store::ObjectStore;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use super::typed_prompt::Reading;
 use super::{
     session_lineage,
     session_logs::{memory_key, AgentFiles, CrewLaunch, Stores, Waiting, CLOSE_BOUND},
@@ -60,6 +61,11 @@ pub(super) struct Launching<'a> {
     pub version: Option<&'a str>,
     /// The harness home it runs with.
     pub home: Option<&'a str>,
+    /// Its brief, as it is before what each launch adds to it: the same for every launch given the
+    /// same work.
+    pub brief: &'a str,
+    /// What a thread that holds `brief` is told in its place.
+    pub notice: String,
 }
 
 /// What a launch starts its harness with, its home rebuilt.
@@ -144,7 +150,16 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
     };
     match earlier {
         Ok(Some(earlier)) => match home.resumable(state, earlier, resumes).await {
-            Ok(Some((resumed, project))) => (rebuilt.resume, rebuilt.thread_project) = (Some(resumed), project),
+            Ok(Some((mut resumed, project))) => {
+                match home.was_given(&resumed.thread, launching.brief).await {
+                    Ok(true) => resumed.notice = Some(launching.notice.clone()),
+                    Ok(false) => info!(%launch, thread = %resumed.thread, "the thread does not hold the launch's brief, and is given it"),
+                    Err(error) => {
+                        info!(%launch, thread = %resumed.thread, %error, "whether the thread holds the launch's brief is not known, so it is given it")
+                    }
+                }
+                (rebuilt.resume, rebuilt.thread_project) = (Some(resumed), project);
+            }
             Ok(None) => {}
             Err(reason) => new_thread(reason),
         },
@@ -288,7 +303,7 @@ impl Home<'_> {
             project = self.restore_thread(&thread).await.map_err(|reason| format!("{harness}:{thread} could not be restored: {reason}"))?;
         }
         info!(%launch, harness = %self.harness, %thread, started_by = %earlier.started_by, in_place = self.in_place, "the launch continues its crew's earlier thread");
-        Ok(Some((ResumedThread { thread, started_by: earlier.started_by }, project)))
+        Ok(Some((ResumedThread { thread, started_by: earlier.started_by, notice: None }, project)))
     }
 
     fn project(&self, path: &str) -> Option<String> {
@@ -306,6 +321,22 @@ impl Home<'_> {
         }
         let follow = Follow::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
         Ok(follow.transcript().await.map_err(|error| error.to_string())?.map(|file| file.path))
+    }
+
+    /// Whether `thread`, as its transcript in the home records it, was given the whole of `brief` in a
+    /// prompt its harness took up. A brief too long for a prompt is read from its file, which no
+    /// transcript is taken to show.
+    async fn was_given(&self, thread: &ThreadId, brief: &str) -> Result<bool, String> {
+        let (Some(path), Some(log)) = (self.path, self.log) else { return Err("the launch names no harness home".into()) };
+        if self.agent.follows_files() != Ok(true) {
+            return Err("the vessel's agent lists no files".into());
+        }
+        let follow = Follow::new(Arc::new(AgentFiles(Arc::clone(&self.agent))), path, log.files(), thread.clone());
+        let file = follow.transcript().await.map_err(|error| error.to_string())?.ok_or("the home has no transcript of it")?;
+        let (mut reading, mut held) = (Reading::default(), false);
+        let holds = |prompt: PromptRecord| matches!(prompt.fate, PromptFate::TakenUp { .. }) && prompt.holds(brief);
+        while !held && reading.read_on(&follow, &file, log, &mut |prompt| held |= holds(prompt)).await? {}
+        Ok(held)
     }
 
     /// Puts what a resume of `thread` needs in the home, and returns the project directory it is

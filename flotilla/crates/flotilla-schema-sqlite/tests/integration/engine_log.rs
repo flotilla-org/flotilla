@@ -7,7 +7,7 @@ use std::{
 };
 
 use flotilla_schema::{
-    engine::{Batch, Entry, EntryLog, History, LogError, PageLimit, SnapshotPart, SnapshotRefusal},
+    engine::{snapshot::PartSink, Batch, Entry, EntryLog, History, LogError, PageLimit, SnapshotDraft, SnapshotPart, SnapshotRefusal},
     Hash, Timestamp,
 };
 use flotilla_schema_sqlite::{SharedOptions, SqliteLog, WalPolicy, ENGINE_LOG_DDL};
@@ -209,6 +209,16 @@ fn writes_waiting_together_share_one_commit_and_each_succeeds_or_fails_alone() {
     }
 }
 
+/// `parts` as a log is given them.
+pub(crate) fn draft_of(log: &SqliteLog, parts: &[SnapshotPart]) -> SnapshotDraft {
+    let mut draft = log.draft_snapshot().expect("draft");
+    for part in parts {
+        draft.begin(&part.kind).expect("begin");
+        draft.write(&part.body).expect("write");
+    }
+    draft
+}
+
 fn part(kind: &str, body: &[u8]) -> SnapshotPart {
     SnapshotPart { kind: kind.into(), body: body.to_vec() }
 }
@@ -222,9 +232,9 @@ fn snapshots_load_as_saved_and_a_missing_or_damaged_part_refuses_one() {
     let temp = TempLog::new();
     let log = temp.open();
     let parts = vec![part("k1", b"first kind"), part("k2", b"second kind")];
-    log.save_snapshot(LOCAL, 10, Timestamp(5), parts.clone()).expect("save");
-    log.save_snapshot(LOCAL, 20, Timestamp(6), parts.clone()).expect("save");
-    log.save_snapshot(LOCAL, 30, Timestamp(7), parts.clone()).expect("save");
+    log.save_snapshot(LOCAL, 10, Timestamp(5), draft_of(&log, &parts)).expect("save");
+    log.save_snapshot(LOCAL, 20, Timestamp(6), draft_of(&log, &parts)).expect("save");
+    log.save_snapshot(LOCAL, 30, Timestamp(7), draft_of(&log, &parts)).expect("save");
     assert_eq!(log.info(LOCAL).expect("info").expect("held").next, 31);
     assert_eq!(log.load_snapshot(LOCAL, 30).expect("load").parts, parts);
     log.retain_snapshots(LOCAL, 2).expect("retain");
@@ -261,7 +271,7 @@ fn a_document_goes_only_when_neither_state_nor_an_entry_names_it() {
     assert_eq!(collect(&log, &|_| false).expect("collect"), 0, "every document is named by an entry");
     assert_eq!(log.remove_record(LOCAL, "ms", "m1").expect("remove"), 0, "no snapshot is past the record yet");
     assert_eq!(log.info(LOCAL).expect("info").expect("held").floor, 0);
-    log.save_snapshot(LOCAL, next - 1, Timestamp(1), Vec::new()).expect("a snapshot past both");
+    log.save_snapshot(LOCAL, next - 1, Timestamp(1), draft_of(&log, &[])).expect("a snapshot past both");
     let removed = log.remove_record(LOCAL, "ms", "m2").expect("remove") + log.remove_record(LOCAL, "ms", "m1").expect("remove");
     assert!(removed >= 2, "the records' entries go: {removed}");
     assert_eq!(documents(&log), 0);

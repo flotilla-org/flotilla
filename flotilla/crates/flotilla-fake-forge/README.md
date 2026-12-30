@@ -23,6 +23,8 @@ The library also answers `gh` as GitHub does (`github::GitHub`), from the same f
 and at the size of GitHub's replies: a program that hands it `gh`'s arguments and
 prints the answer lets flotilla's GitHub providers run with no network. The load
 test uses it (`flotilla-daemon`'s `dummy_fleet_load`, `FLOTILLA_LOAD_EDGES=github`).
+`GitHub::webhook` gives the webhook GitHub sends of a change to it, unsigned, made from GitHub's
+published examples (`fixtures/github-webhooks`).
 
 ## Running
 

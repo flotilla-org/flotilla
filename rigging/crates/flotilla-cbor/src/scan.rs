@@ -38,6 +38,17 @@ pub(crate) fn item_len(bytes: &[u8], limits: &Limits) -> Result<Option<usize>, E
     }
 }
 
+/// The head `bytes` start with and how many bytes it takes, or `None` while it is still arriving.
+pub(crate) fn head(bytes: &[u8]) -> Result<Option<(Header, usize)>, Error> {
+    const NONE: Limits = Limits { max_message: 0, max_depth: 0, max_elements: 0, max_byte_string: 0 };
+    let mut scanner = Scanner::new(bytes, &NONE);
+    match scanner.head() {
+        Ok(header) => Ok(Some((header, scanner.pos))),
+        Err(error) if error.kind() == ErrorKind::Truncated => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn over(kind: ErrorKind, count: usize, limit: usize) -> Error {
     Error::detail(kind, format!("{count}, limit {limit}"))
 }

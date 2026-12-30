@@ -22,6 +22,7 @@ use futures::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use super::invoke::{Homes, NotRun};
+use crate::server::tables::login::cleared;
 use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 /// This host's crew operations and reads, where the verb route runs the verb. Two verbs may still
@@ -44,6 +45,12 @@ impl RoutedCommands {
             _ => None,
         })
     }
+}
+
+/// `fleet` as a crew is served it: a URL's login is in none of its texts, as in no table's.
+fn without_logins(fleet: &FleetListResponse) -> Result<FleetListResponse, String> {
+    let fleet = serde_json::to_value(fleet).map_err(|error| error.to_string())?;
+    serde_json::from_value(cleared(&fleet)).map_err(|error| error.to_string())
 }
 
 #[async_trait]
@@ -108,6 +115,11 @@ impl ConvoyCommands for RoutedCommands {
     async fn fleet(&self, project: &str, convoy: Option<&str>) -> Result<FleetListResponse, String> {
         let projections = self.daemon.projections_actions().await;
         projections.read.fleet_request(&projections.namespace, Some(project), None, convoy).await
+    }
+
+    async fn every_convoy(&self) -> Result<FleetListResponse, String> {
+        let projections = self.daemon.projections_actions().await;
+        without_logins(&projections.read.every_convoy(&projections.namespace).await?)
     }
 
     async fn stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {

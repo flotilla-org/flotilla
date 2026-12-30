@@ -5,7 +5,10 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -26,8 +29,8 @@ use serde_json::{json, Value};
 use crate::crew_away_from_home::{convoy_address, crew_on};
 
 const CREDENTIAL: &str = "work-app";
-const GRANTED: &str = "acme/app";
-const HOSTED: &str = "other/site";
+pub(crate) const GRANTED: &str = "acme/app";
+pub(crate) const HOSTED: &str = "other/site";
 /// Nothing listens here: the daemon's own event relay connection, which these tests do not use, is
 /// refused at once, and token requests go to the stand-in.
 const RELAY: &str = "http://127.0.0.1:1";
@@ -35,7 +38,7 @@ const HOST: &str = "host gh login";
 
 /// GitHub, and flotilla.work minting for it.
 #[derive(Default)]
-struct World {
+pub(crate) struct World {
     host_gh: Mutex<HostGh>,
     /// Whether the host's `gh` is signed in.
     signed_in: bool,
@@ -49,11 +52,13 @@ struct World {
     relay: Mutex<Relay>,
     /// The identity whose requests GitHub answers with its rate limit.
     limited: Mutex<Option<String>>,
+    /// The checks of pull request 7 fail.
+    red: AtomicBool,
 }
 
 /// How the host's own `gh` behaves as a program.
 #[derive(Default, Clone, Copy, PartialEq)]
-enum HostGh {
+pub(crate) enum HostGh {
     #[default]
     Answers,
     /// Its version probe alone does not finish, as on a host too loaded to run it in time.
@@ -65,7 +70,7 @@ enum HostGh {
 }
 
 #[derive(Default, Clone)]
-enum Relay {
+pub(crate) enum Relay {
     #[default]
     Mints,
     Refuses(u16, &'static str),
@@ -81,6 +86,11 @@ impl World {
 
     fn set_host_gh(&self, host_gh: HostGh) {
         *self.host_gh.lock().expect("host gh") = host_gh;
+    }
+
+    /// Pull request 7's checks end, failed or not.
+    pub(crate) fn end_checks(&self, red: bool) {
+        self.red.store(red, Ordering::SeqCst);
     }
 
     fn revoke_minted(&self) {
@@ -136,8 +146,9 @@ impl World {
         if args.last() == Some(&".default_branch") {
             return Ok(answer("main\n".into()));
         }
+        let conclusion = if self.red.load(Ordering::SeqCst) { "FAILURE" } else { "SUCCESS" };
         let body = if args.contains(&"graphql") {
-            graphql()
+            graphql(conclusion)
         } else if line.contains("/issues?") {
             json!([{"number": 5, "title": "An issue", "state": "open", "updated_at": "2026-12-01T00:00:00Z"}])
         } else if line.contains("/pulls/7") {
@@ -148,7 +159,7 @@ impl World {
         } else if line.contains("/pulls?") {
             json!([pull()])
         } else if line.contains("/check-runs") {
-            json!({"check_runs": []})
+            json!({"check_runs": [{"conclusion": conclusion.to_lowercase()}]})
         } else if line.contains("/status") {
             json!({"statuses": []})
         } else {
@@ -165,9 +176,9 @@ fn pull() -> Value {
     })
 }
 
-fn graphql() -> Value {
+fn graphql(conclusion: &str) -> Value {
     let none = json!({"nodes": [], "pageInfo": {"hasPreviousPage": false, "hasNextPage": false}});
-    let check = json!({"databaseId": 1, "name": "test", "url": null, "conclusion": "SUCCESS", "status": "COMPLETED"});
+    let check = json!({"databaseId": 1, "name": "test", "url": null, "conclusion": conclusion, "status": "COMPLETED"});
     json!({"data": {"rateLimit": {"cost": 1}, "repository": {"pr7": {
         "title": "The work", "state": "OPEN", "isDraft": false, "headRefOid": "a".repeat(40), "reviewDecision": "APPROVED",
         "mergeable": "MERGEABLE", "author": {"login": "crew"}, "reviewRequests": none, "comments": none, "reviews": none,
@@ -238,7 +249,7 @@ impl CommandRunner for HostCommands {
 impl HttpClient for World {
     async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
         let url = request.url().to_string();
-        assert!(url.starts_with(&format!("{RELAY}/i/lab/github/tokens")), "an unexpected request: {url}");
+        assert!(url.starts_with("http://127.0.0.1:") && url.contains("/i/lab/github/tokens"), "an unexpected request: {url}");
         let body: Value = serde_json::from_slice(request.body().and_then(reqwest::Body::as_bytes).expect("a body")).expect("JSON");
         self.requests.lock().expect("requests").push(body.clone());
         let relay = self.relay.lock().expect("relay").clone();
@@ -261,9 +272,9 @@ impl HttpClient for World {
     }
 }
 
-struct Projects {
-    daemon: TestDaemon,
-    world: Arc<World>,
+pub(crate) struct Projects {
+    pub(crate) daemon: TestDaemon,
+    pub(crate) world: Arc<World>,
     _dir: tempfile::TempDir,
 }
 
@@ -273,6 +284,11 @@ impl Projects {
     }
 
     async fn start_with_gh(signed_in: bool, relay: Relay, host_gh: HostGh) -> Self {
+        Self::start_with_events_from(RELAY, signed_in, relay, host_gh).await
+    }
+
+    /// [`Self::start_with_gh`], the daemon's event relay at `endpoint`.
+    pub(crate) async fn start_with_events_from(endpoint: &str, signed_in: bool, relay: Relay, host_gh: HostGh) -> Self {
         // The daemon's event relay builds a TLS client of its own, as flotillad's `main` prepares.
         rigging_tls::install_default_provider();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -282,7 +298,7 @@ impl Projects {
         init_git_repo_with_remote(&upstream, "https://github.com/acme/app");
         let world = Arc::new(World { signed_in, relay: Mutex::new(relay), host_gh: Mutex::new(host_gh), ..World::default() });
         let settings = format!(
-            "host_name = \"reader\"\n\n[relay]\nendpoint = \"{RELAY}\"\ninstall_id = \"lab\"\nconsumer_token_file = \"{}\"\n",
+            "host_name = \"reader\"\n\n[relay]\nendpoint = \"{endpoint}\"\ninstall_id = \"lab\"\nconsumer_token_file = \"{}\"\n",
             consumer.display()
         );
         let daemon = TestDaemon::builder()
@@ -324,7 +340,7 @@ impl Projects {
         Self { daemon, world, _dir: dir }
     }
 
-    async fn default_branch(&self, repository: &str) {
+    pub(crate) async fn default_branch(&self, repository: &str) {
         let key = remote(repository).key().to_string();
         self.daemon
             .wait("a default branch", |repository: &ResourceObject<Repository>| {
@@ -336,7 +352,12 @@ impl Projects {
 
     /// Starts a convoy of `project`, on `change_request` or a branch of its own.
     async fn convoy(&self, name: &str, project: &str, change_request: Option<&str>) -> CommandValue {
-        let mut start = catalog::dispatch(name, CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND);
+        self.convoy_of(CrewMix::Coder.workflow_name(), name, project, change_request).await
+    }
+
+    /// [`Self::convoy`], of `workflow`.
+    pub(crate) async fn convoy_of(&self, workflow: &str, name: &str, project: &str, change_request: Option<&str>) -> CommandValue {
+        let mut start = catalog::dispatch(name, workflow, DUMMY_FULFILMENT_KIND);
         let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
         intent.project_ref = project.into();
         if change_request.is_some() {

@@ -1149,7 +1149,7 @@ export_file(
 
 rust_library(
     name = "flotilla-agent",
-    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/agent-sdk-rate-limit-allowed.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/agent-sdk-rate-limit-rejected.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-updated.json", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**", "crates/flotilla-agent/tests/**", "crates/flotilla-agent/benches/**"]),
+    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/restart-notice.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/agent-sdk-rate-limit-allowed.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/agent-sdk-rate-limit-rejected.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-updated.json", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**", "crates/flotilla-agent/tests/**", "crates/flotilla-agent/benches/**"]),
     crate = "flotilla_agent",
     crate_root = "crates/flotilla-agent/src/lib.rs",
     edition = "2021",
@@ -1211,7 +1211,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-agent-unittest",
-    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/restart-notice.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**"]),
     crate = "flotilla_agent",
     crate_root = "crates/flotilla-agent/src/lib.rs",
     edition = "2021",
@@ -1287,7 +1287,7 @@ rust_test(
 
 rust_binary(
     name = "flotilla-agent-example-stage_codex_crew",
-    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/restart-notice.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**"]),
     crate = "stage_codex_crew",
     crate_root = "crates/flotilla-agent/examples/stage_codex_crew.rs",
     edition = "2021",
@@ -1357,7 +1357,7 @@ rust_binary(
 
 rustfmt_check(
     name = "flotilla-agent-rustfmt",
-    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/restart-notice.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-agent/examples/stage_codex_crew.rs", "crates/flotilla-agent/src/lib.rs"],
     },
@@ -14033,7 +14033,7 @@ export_file(
 
 rust_library(
     name = "flotilla-fake-forge",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**", "crates/flotilla-fake-forge/tests/**", "crates/flotilla-fake-forge/benches/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**", "crates/flotilla-fake-forge/tests/**", "crates/flotilla-fake-forge/benches/**"]),
     crate = "flotilla_fake_forge",
     crate_root = "crates/flotilla-fake-forge/src/lib.rs",
     edition = "2021",
@@ -14106,7 +14106,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-fake-forge-unittest",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     crate = "flotilla_fake_forge",
     crate_root = "crates/flotilla-fake-forge/src/lib.rs",
     edition = "2021",
@@ -14197,7 +14197,7 @@ rust_test(
 
 rust_binary(
     name = "flotilla-fake-forge-bin-flotilla-fake-forge",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**", "crates/flotilla-fake-forge/tests/**", "crates/flotilla-fake-forge/benches/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**", "crates/flotilla-fake-forge/tests/**", "crates/flotilla-fake-forge/benches/**"]),
     crate = "flotilla_fake_forge",
     crate_root = "crates/flotilla-fake-forge/src/main.rs",
     edition = "2021",
@@ -14278,7 +14278,7 @@ output_path(
 
 rust_test(
     name = "flotilla-fake-forge-bin-flotilla-fake-forge-unittest",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     crate = "flotilla_fake_forge",
     crate_root = "crates/flotilla-fake-forge/src/main.rs",
     edition = "2021",
@@ -14372,7 +14372,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-fake-forge-test-fixture_conformance",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     crate = "fixture_conformance",
     crate_root = "crates/flotilla-fake-forge/tests/fixture_conformance.rs",
     edition = "2021",
@@ -14466,7 +14466,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-fake-forge-test-github",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     crate = "github",
     crate_root = "crates/flotilla-fake-forge/tests/github.rs",
     edition = "2021",
@@ -14560,7 +14560,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-fake-forge-test-install_script",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     crate = "install_script",
     crate_root = "crates/flotilla-fake-forge/tests/install_script.rs",
     edition = "2021",
@@ -14654,7 +14654,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-fake-forge-test-seed_generation",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     crate = "seed_generation",
     crate_root = "crates/flotilla-fake-forge/tests/seed_generation.rs",
     edition = "2021",
@@ -14748,7 +14748,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-fake-forge-rustfmt",
-    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_run.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/check_suite.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issue_comment.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/issues.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request.json", "crates/flotilla-fake-forge/fixtures/github-webhooks/pull_request_review.json", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs", "crates/flotilla-store-testkit/tests/fixtures/stored-records/**", "scripts/rehearsal/install-fake-forge.sh", "crates/flotilla-forgejo-providers/src/fixtures/**"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-fake-forge/src/lib.rs", "crates/flotilla-fake-forge/src/main.rs", "crates/flotilla-fake-forge/tests/fixture_conformance.rs", "crates/flotilla-fake-forge/tests/github.rs", "crates/flotilla-fake-forge/tests/install_script.rs", "crates/flotilla-fake-forge/tests/seed_generation.rs"],
     },
@@ -22065,6 +22065,7 @@ rust_library(
         "//third-party:rand_core",
         "//third-party:rusqlite",
         "//third-party:serde",
+        "//third-party:tempfile",
         "//third-party:thiserror",
         "//third-party:tracing",
     ],
@@ -22309,6 +22310,84 @@ rust_test(
 )
 
 rust_test(
+    name = "flotilla-schema-sqlite-test-snapshot_memory",
+    srcs = glob(["crates/flotilla-schema-sqlite/**", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-schema-sqlite/target/**", "crates/flotilla-schema-sqlite/**/node_modules/**"]),
+    crate = "snapshot_memory",
+    crate_root = "crates/flotilla-schema-sqlite/tests/snapshot_memory.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "snapshot_memory",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "flotilla-schema-sqlite",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "-Wunexpected_cfgs",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(coverage)",
+    ],
+    deps = [
+        "//flotilla:flotilla-address",
+        "//flotilla:flotilla-build-features",
+        "//flotilla:flotilla-build-features-base",
+        "//flotilla:flotilla-build-features-hmac",
+        "//flotilla:flotilla-build-features-os",
+        "//flotilla:flotilla-build-features-sqlite",
+        "//flotilla:flotilla-build-features-tracing",
+        "//flotilla:flotilla-build-features-types",
+        "//flotilla:flotilla-log-testkit",
+        "//flotilla:flotilla-quint-testkit",
+        "//flotilla:flotilla-schema",
+        "//flotilla:flotilla-schema-sqlite-testkit",
+        "//flotilla:flotilla-state-machines",
+        "//rigging:flotilla-cbor",
+        "//rigging:rigging-alloc",
+        "//rigging:rigging-condition",
+        "//rigging:rigging-sqlite",
+        "//third-party:chrono",
+        "//third-party:equivalent",
+        "//third-party:hegeltest",
+        "//third-party:imbl",
+        "//third-party:libc",
+        "//third-party:rand_core",
+        "//third-party:rusqlite",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+        "//third-party:tracing",
+        ":flotilla-schema-sqlite",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("flotilla-schema-sqlite"),
+    use_content_based_paths = not incremental("flotilla-schema-sqlite"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
     name = "flotilla-schema-sqlite-test-state_memory",
     srcs = glob(["crates/flotilla-schema-sqlite/**", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-schema-sqlite/target/**", "crates/flotilla-schema-sqlite/**/node_modules/**"]),
     crate = "state_memory",
@@ -22390,7 +22469,7 @@ rustfmt_check(
     name = "flotilla-schema-sqlite-rustfmt",
     srcs = glob(["crates/flotilla-schema-sqlite/**", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-schema-sqlite/target/**", "crates/flotilla-schema-sqlite/**/node_modules/**"]),
     roots = {
-        "2021": ["crates/flotilla-schema-sqlite/src/lib.rs", "crates/flotilla-schema-sqlite/tests/integration/main.rs", "crates/flotilla-schema-sqlite/tests/quint_replay.rs", "crates/flotilla-schema-sqlite/tests/state_memory.rs"],
+        "2021": ["crates/flotilla-schema-sqlite/src/lib.rs", "crates/flotilla-schema-sqlite/tests/integration/main.rs", "crates/flotilla-schema-sqlite/tests/quint_replay.rs", "crates/flotilla-schema-sqlite/tests/snapshot_memory.rs", "crates/flotilla-schema-sqlite/tests/state_memory.rs"],
     },
     config = "rustfmt.toml",
 )

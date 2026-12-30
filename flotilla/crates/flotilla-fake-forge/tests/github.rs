@@ -8,7 +8,10 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_change_request::ChangeRequestTracker;
-use flotilla_fake_forge::{github::GitHub, CheckState, FakeForge, ForgeSettings, ItemEdit, NewIssue, NewPull, RepoRef, SystemClock};
+use flotilla_fake_forge::{
+    github::{webhook::About, GitHub, CHECK_RUNS},
+    CheckState, FakeForge, ForgeSettings, ItemEdit, NewIssue, NewPull, NewReview, RepoRef, ReviewState, SystemClock,
+};
 use flotilla_forge_github::github::GhApiClient;
 use flotilla_github_providers::{change_request::GitHubChangeRequest, issue_tracker::GitHubIssueProvider};
 use flotilla_issue_tracker::IssueProvider;
@@ -152,6 +155,74 @@ async fn issues_are_read_a_page_at_a_time_without_the_pull_requests_among_them()
     forge.edit(&repository, 11, edit).expect("an edit");
     let edited = issues.fetch_by_id(&IssueRef { source, id: "11".into() }).await.expect("the issue");
     assert_eq!(edited.title, "Said better");
+}
+
+#[tokio::test]
+async fn a_commits_checks_pend_until_the_last_of_them_has_ended() {
+    let (forge, repository, gh) = github(1, 0);
+    let changes = changes(&gh);
+    let head = forge.push_head(&repository, 1).expect("a push").pull.expect("a pull request").head_sha;
+    for (created, passed, state, seen) in [
+        (0, 0, None, None),
+        (1, 0, Some(CheckState::Pending), Some(ObservedChecks::Pending)),
+        (CHECK_RUNS, 5, Some(CheckState::Pending), Some(ObservedChecks::Pending)),
+        (CHECK_RUNS, CHECK_RUNS, Some(CheckState::Failure), Some(ObservedChecks::Fail)),
+    ] {
+        gh.github.set_check_runs(&head, created, passed);
+        if let Some(state) = state {
+            forge.set_checks(&repository, 1, state).expect("checks");
+        }
+        let observed = changes.observe_bound(&[1], &Default::default(), None).await.expect("observed");
+        assert_eq!(observed[&1].as_ref().expect("observed").checks.value, seen, "{created} created, {passed} passed");
+    }
+}
+
+/// Every field `example` has that `sent` lacks.
+fn lacking(example: &serde_json::Value, sent: &serde_json::Value, at: &str) -> Vec<String> {
+    let Some(example) = example.as_object() else { return Vec::new() };
+    let fields = example.iter().flat_map(|(name, value)| match sent.get(name) {
+        Some(sent) if sent.is_null() => Vec::new(),
+        Some(sent) => lacking(value, sent, &format!("{at}/{name}")),
+        None => vec![format!("{at}/{name}")],
+    });
+    fields.collect()
+}
+
+#[test]
+fn a_webhook_has_what_the_forge_holds_in_every_field_of_githubs_example() {
+    let (forge, repository, gh) = github(2, 1);
+    let review = NewReview { user: "reviewer".into(), state: ReviewState::Approved, body: "It holds.".into() };
+    let review = forge.add_review(&repository, 2, review).expect("a review");
+    let comment = forge.add_comment(&repository, 2, "reviewer", "What of a restart?").expect("a comment");
+    forge.set_checks(&repository, 2, CheckState::Failure).expect("checks");
+    let head = forge.pull(&repository, 2).expect("the second").pull.expect("a pull request").head_sha;
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/github-webhooks");
+    // Each webhook, and of what it says: where, and what.
+    let sent = [
+        (2, About::Pull, "synchronize", vec![("/pull_request/head/sha", head.as_str()), ("/pull_request/head/ref", "work-2")]),
+        (2, About::Review(&review), "submitted", vec![("/review/state", "approved"), ("/review/user/login", "reviewer")]),
+        (2, About::Comment(&comment), "created", vec![("/comment/body", "What of a restart?")]),
+        (2, About::CheckRun(CHECK_RUNS), "completed", vec![("/check_run/conclusion", "failure"), ("/check_run/head_sha", &head)]),
+        (2, About::CheckRun(1), "completed", vec![("/check_run/conclusion", "success")]),
+        (2, About::CheckSuite, "completed", vec![("/check_suite/conclusion", "failure"), ("/check_suite/head_branch", "work-2")]),
+        (3, About::Issue, "labeled", vec![("/issue/title", "Issue 1"), ("/label/name", "ready")]),
+    ];
+    for (number, about, action, says) in sent {
+        let webhook = gh.github.webhook(&repository, number, about, action).expect("a webhook");
+        let example = std::fs::read(examples.join(format!("{}.json", webhook.event))).expect("the example");
+        let example = serde_json::from_slice(&example).expect("the example");
+        assert_eq!(lacking(&example, &webhook.body, ""), Vec::<String>::new(), "{}", webhook.event);
+        for (at, value) in says.into_iter().chain([("/action", action), ("/repository/full_name", REPOSITORY)]) {
+            assert_eq!(webhook.body.pointer(at).and_then(|value| value.as_str()), Some(value), "{} {at}", webhook.event);
+        }
+        // Where the relay's rules for GitHub find what each is about.
+        let numbered =
+            ["/pull_request/number", "/check_run/pull_requests/0/number", "/check_suite/pull_requests/0/number", "/issue/number"];
+        let named = numbered.iter().find_map(|at| webhook.body.pointer(at)?.as_u64());
+        assert_eq!(named, Some(number), "{}", webhook.event);
+        assert_eq!(webhook.body.pointer("/issue/pull_request").is_some(), matches!(about, About::Comment(_)), "{}", webhook.event);
+        assert!(!webhook.body.to_string().contains("Codertocat"), "{} is of the example's repository", webhook.event);
+    }
 }
 
 #[test]

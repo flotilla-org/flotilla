@@ -635,6 +635,15 @@ pub struct AgentLaunchRequest {
 pub struct ResumedThread {
     pub thread: ThreadId,
     pub started_by: String,
+    /// What the thread is told in place of the launch's brief ([`restart_notice`]), where it is seen
+    /// to hold that brief already. None gives it the brief.
+    pub notice: Option<String>,
+}
+
+/// What a crew whose program is started again on a conversation that holds its brief is told: that
+/// this is no new work, where its brief is, and `now`, what its launch adds to the brief.
+pub fn restart_notice(brief_path: &str, now: &str) -> String {
+    prompts::render(prompts::RESTART_NOTICE, minijinja::context! { brief_path, now })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1041,6 +1050,7 @@ impl CliAgentAdapter {
     fn command(&self, request: &AgentLaunchRequest) -> Result<(String, BTreeMap<String, String>), String> {
         let launcher = flotilla_protocol::agent_choice::launcher(self.flavor.id())
             .ok_or_else(|| format!("no connector launches {}", self.flavor.id()))?;
+        let notice = request.resume.as_ref().and_then(|resumed| resumed.notice.clone());
         let plan = launcher.launch(
             &ShapeId::new(TUI_SHAPE),
             &LaunchRequest {
@@ -1050,7 +1060,7 @@ impl CliAgentAdapter {
                 args: self.host_args(),
                 resume: request.resume.as_ref().map(|resumed| resumed.thread.clone()),
                 project: request.project.clone(),
-                prompt: Some(self.deliver_brief(&request.brief)),
+                prompt: Some(notice.unwrap_or_else(|| self.deliver_brief(&request.brief))),
                 ..LaunchRequest::default()
             },
         )?;
@@ -2849,6 +2859,11 @@ mod tests {
     /// A crew relaunched with its earlier thread, through its adapter as the terminal runtime
     /// launches it.
     fn relaunched(adapter: &str, environment: Vec<(String, String)>) -> super::AgentLaunchPlan {
+        relaunched_told(adapter, environment, None)
+    }
+
+    /// [`relaunched`], its thread told `notice` in place of the brief.
+    fn relaunched_told(adapter: &str, environment: Vec<(String, String)>, notice: Option<String>) -> super::AgentLaunchPlan {
         let env = EnvironmentBag::new()
             .with(EnvironmentAssertion::binary("claude", "/tools/claude"))
             .with(EnvironmentAssertion::binary("codex", "/tools/codex"));
@@ -2871,6 +2886,7 @@ mod tests {
                 resume: Some(super::ResumedThread {
                     thread: super::ThreadId::new("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10").expect("a thread id"),
                     started_by: "terminal-work-coder#1".into(),
+                    notice,
                 }),
                 project: None,
             })
@@ -2903,6 +2919,21 @@ mod tests {
             plan.command
         );
         assert!(!plan.command.contains("--session-id"), "{}", plan.command);
+    }
+
+    // Behaviour (#5923): a crew whose earlier thread holds its brief is told that it was restarted, not
+    // given the brief again; it is told where the brief is, and what its launch adds to the brief.
+    #[test]
+    fn a_relaunched_crew_whose_thread_holds_its_brief_is_told_it_was_restarted() {
+        for (adapter, environment) in [("claude-code", bound_claude("/homes/coder/claude")), ("codex", Vec::new())] {
+            let news = format!("{}\n\n- `pr` (pr): #7", super::KEPT_PROMISES_HEADING);
+            let notice = super::restart_notice(".flotilla/briefs/coder.md", &news);
+            let command = relaunched_told(adapter, environment, Some(notice)).command;
+            assert!(!command.contains("Implement the issue."), "{adapter}: {command}");
+            for told in ["restarted your agent program", "This is not new work", "`.flotilla/briefs/coder.md`", &news] {
+                assert!(command.contains(told), "{adapter}, {told}: {command}");
+            }
+        }
     }
 
     // Behaviour (#4742): Claude Code takes a project directory name of at most 64 of
@@ -2956,8 +2987,13 @@ mod tests {
                 .expect("the command runs");
             String::from_utf8(out.stdout).expect("utf-8")
         };
-        let resumed =
-            || Some(super::ResumedThread { thread: super::ThreadId::new(thread).expect("a thread id"), started_by: format!("{crew}#1") });
+        let resumed = || {
+            Some(super::ResumedThread {
+                thread: super::ThreadId::new(thread).expect("a thread id"),
+                started_by: format!("{crew}#1"),
+                notice: None,
+            })
+        };
 
         let written = run(&launch(1, None));
         assert!(written.len() <= 64 && written.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{written}");

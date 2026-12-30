@@ -14,7 +14,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use flotilla_agent_connector::{PromptFate, PromptRecord, ThreadId};
+use flotilla_agent_connector::{PromptFate, PromptRecord, SessionLog, ThreadId};
 use flotilla_messaging::without_endings;
 use flotilla_resources::{
     agent_activity::{held_in, lines},
@@ -53,7 +53,7 @@ pub(super) struct Transcript {
 
 /// How far a transcript is read.
 #[derive(Default)]
-struct Reading {
+pub(super) struct Reading {
     file: Option<ReadFile>,
     /// Where each transcript already there is read from; any other, from its start.
     from: BTreeMap<String, u64>,
@@ -86,7 +86,7 @@ impl Reading {
 
     /// Takes `bytes` of the transcript at `path` from offset `start`, but for those read already,
     /// and shows `see` each prompt its finished lines record.
-    fn take(&mut self, launch: &CrewLaunch, path: &str, start: u64, bytes: &[u8], see: &mut (dyn FnMut(PromptRecord) + Send)) {
+    fn take(&mut self, log: &dyn SessionLog, path: &str, start: u64, bytes: &[u8], see: &mut (dyn FnMut(PromptRecord) + Send)) {
         let file = self.file(path);
         if start > file.end() {
             file.line = start;
@@ -98,11 +98,35 @@ impl Reading {
         let lines: Vec<u8> = file.unfinished.drain(..finished).collect();
         file.line += finished as u64;
         for line in lines.split(|byte| *byte == b'\n') {
-            self.turn = launch.log().turn_under_way(line).or(self.turn);
-            if let Some(record) = launch.log().prompt(line) {
+            self.turn = log.turn_under_way(line).or(self.turn);
+            if let Some(record) = log.prompt(line) {
                 see(record);
             }
         }
+    }
+}
+
+impl Reading {
+    /// Reads the next part of `file`, showing `see` each prompt it records: false once all of it, as
+    /// long as it was listed with, is read.
+    pub(super) async fn read_on(
+        &mut self,
+        follow: &Follow,
+        file: &SourceFile,
+        log: &dyn SessionLog,
+        see: &mut (dyn FnMut(PromptRecord) + Send),
+    ) -> Result<bool, String> {
+        let from = self.file(&file.path).end();
+        if from >= file.len {
+            return Ok(false);
+        }
+        let bytes = follow.read(file, from, READ_BYTES).await.map_err(|error| error.to_string())?;
+        if bytes.is_empty() {
+            return Err(format!("{} ended before the length it was listed with", file.path));
+        }
+        self.take(log, &file.path, from, &bytes, see);
+        follow.release(file, from + bytes.len() as u64).await;
+        Ok(true)
     }
 }
 
@@ -174,18 +198,8 @@ impl Transcript {
     /// Reads on to where the transcript ends now: whether there is one.
     async fn catch_up(&self, reading: &mut Reading, see: &mut (dyn FnMut(PromptRecord) + Send)) -> Result<bool, String> {
         let Some((_, follow, file)) = self.find().await? else { return Ok(false) };
-        loop {
-            let from = reading.file(&file.path).end();
-            if from >= file.len {
-                return Ok(true);
-            }
-            let bytes = follow.read(&file, from, READ_BYTES).await.map_err(|error| error.to_string())?;
-            if bytes.is_empty() {
-                return Err(format!("{} ended before the length it was listed with", file.path));
-            }
-            reading.take(&self.launch, &file.path, from, &bytes, see);
-            follow.release(&file, from + bytes.len() as u64).await;
-        }
+        while reading.read_on(&follow, &file, self.launch.log(), see).await? {}
+        Ok(true)
     }
 
     /// Reads the thread's log as the first fleet store that holds it has it.
@@ -195,7 +209,7 @@ impl Transcript {
         for (_, store) in self.state.session_log_stores.get().into_iter().flatten() {
             let generations = flotilla_session_log_shipper::read(store.as_ref(), &key).await.map_err(|error| error.to_string())?;
             for generation in &generations {
-                reading.take(&self.launch, &generation.file, generation.start, &generation.bytes, see);
+                reading.take(self.launch.log(), &generation.file, generation.start, &generation.bytes, see);
             }
             if !generations.is_empty() {
                 return Ok(());
@@ -705,7 +719,7 @@ async fn followed(prompt: &Weak<TypedPrompt>) -> Result<(), String> {
         let Ok(transcript) = &prompt.transcript else { return Ok(()) };
         let mut reading = prompt.reading.lock().await;
         let PromptReading { transcript: read, judged } = &mut *reading;
-        read.take(&transcript.launch, &path, at, &bytes, &mut |record| prompt.see(&record, judged));
+        read.take(transcript.launch.log(), &path, at, &bytes, &mut |record| prompt.see(&record, judged));
         prompt.note_busy(read);
         at += bytes.len() as u64;
         if prompt.standing() == Standing::TakenUp {

@@ -1113,6 +1113,7 @@ every 15 minutes, and the daemon warns once.
 
 `flotilla_forge_calls_total` in `/metrics` counts the calls made to forges by the
 job that made them (`caller`): `pr_event_read` and `issue_event_read` for events,
+`pr_submission_read` for the pull requests crews submit against their promises,
 `pr_observer_bound_batch` and `issue_observer_read` for the regular checks and
 `branch probes` for the branch lookups.
 
@@ -1463,6 +1464,14 @@ last launch's log was never shipped, as a cloud sandbox's is not: no harness
 version is observed there. Lines written after the last flush of a vessel that
 was lost are not in the stores, and so not in the resumed thread. A home kept in
 named storage or on the host saves the write, and nothing depends on it.
+
+A crew whose resumed thread already has its brief, as the thread's transcript
+records it, is told that it was restarted instead of being given the brief again.
+It is also told its capabilities now, why its last vessel was lost, and which
+promises its role has kept. It is given the whole brief when it starts a new
+thread, when its transcript does not show that it took up this brief, and when
+that cannot be known: OpenCode's transcripts are not read for prompts, and a brief
+over 64 KiB is given as the path of its file.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.

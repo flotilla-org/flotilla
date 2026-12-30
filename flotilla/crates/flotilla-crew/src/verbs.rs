@@ -13,7 +13,7 @@
 //! `project.artifact`); the convoy's crew, a crew's card and address book are read through it
 //! (`convoy.crew`, `convoy.capabilities`, `convoy.contacts`); and a project's supervisor rules on a
 //! stalled seat (`convoy.supervise`) and reads its project (`project.explain`, `project.fleet`,
-//! `project.stalls`). Each answers with a [`CommandValue`], as JSON, which a client prints as it
+//! `project.stalls`). Any crew lists every project's convoys (`project.convoys`). Each answers with a [`CommandValue`], as JSON, which a client prints as it
 //! prints a command's.
 //!
 //! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, `message.relaunch`, #5002) send and
@@ -96,6 +96,11 @@ pub trait ConvoyCommands: Send + Sync {
     /// `project`'s convoys and their crews, or its `convoy`'s alone.
     async fn fleet(&self, project: &str, convoy: Option<&str>) -> Result<FleetListResponse, String> {
         let _ = (project, convoy);
+        unserved("fleets are read")
+    }
+
+    /// Every project's convoys, as the `convoys` table lists them, and their crews.
+    async fn every_convoy(&self) -> Result<FleetListResponse, String> {
         unserved("fleets are read")
     }
 

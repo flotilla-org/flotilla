@@ -15,8 +15,9 @@ flotilla convoy start --project PROJECT --issue NUMBER --name NAME --instruction
 The child reads the issue's body and your instruction, and nothing else of your
 context. Flotilla records you as the crew that started it.
 
-Its question reaches you as a message naming the command that answers it, and
-its report arrives when it ends. Carry on, or yield at the turn boundary: do not
+Its question reaches you as a message naming the `convoy_resume` tool and the
+command that does the same: either one answers the child, as its next turn. Its
+report arrives when it ends. Carry on, or yield at the turn boundary: do not
 poll. You can also look at it, send it more, or stop it:
 
 ```sh
