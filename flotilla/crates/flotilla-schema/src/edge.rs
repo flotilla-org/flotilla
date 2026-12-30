@@ -162,6 +162,35 @@ pub struct HistoryOf<O, R> {
     owner: PhantomData<fn() -> (O, R)>,
 }
 
+type MapRow<O, K, V> = fn() -> (O, K, V);
+
+/// A map field of rows of `O`, a `V` under each `K`: read in place, and written only by a spec edit.
+pub struct MapOf<O, K, V> {
+    table: usize,
+    owner: PhantomData<MapRow<O, K, V>>,
+}
+
+impl<O, K, V> MapOf<O, K, V> {
+    /// The handle of the table `table` after its owner's row's own.
+    #[doc(hidden)]
+    pub const fn placed(table: usize) -> MapOf<O, K, V> {
+        MapOf { table, owner: PhantomData }
+    }
+
+    /// How many tables after its owner's row's own its table is.
+    pub fn table(&self) -> usize {
+        self.table
+    }
+}
+
+impl<O, K, V> Clone for MapOf<O, K, V> {
+    fn clone(&self) -> MapOf<O, K, V> {
+        *self
+    }
+}
+
+impl<O, K, V> Copy for MapOf<O, K, V> {}
+
 macro_rules! table_handle {
     ($handle:ident, $role:expr) => {
         impl<O, R> $handle<O, R> {

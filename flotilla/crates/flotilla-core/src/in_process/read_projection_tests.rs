@@ -515,7 +515,7 @@ mod tests {
             let registry = flotilla_projections::host_registry::HostRegistry::new(node, summary);
             let environments =
                 EnvironmentManager::from_local_state(environment_id, host_id, Arc::clone(&runner), EnvironmentBag::new(), Arc::new(vec![]));
-            let ownership = crate::in_process::source_ownership(&resources, &node_id);
+            let ownership = home.engine.source_ownership();
             let refresher = ChangeRequestRefresher::new(
                 flotilla_observation::change_request_observer::ChangeRequestObserverReads {
                     namespace: "flotilla".to_owned(),

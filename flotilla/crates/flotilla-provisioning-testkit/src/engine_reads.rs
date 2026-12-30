@@ -57,17 +57,17 @@ impl EngineReads {
         serve(&surface, Arc::clone(&ports.observations) as _);
         // Forge sources are this home's as the daemon judges them: every source no other home's
         // observer holds.
-        let ownership = SourceOwnership {
-            home: flotilla_protocol::NodeId::new(home),
-            forges: surface.listed(),
-            projects: surface.listed(),
-            repositories: surface.keyed(),
-            hosts: surface.listed(),
-        };
+        let ownership = source_ownership(&surface, &ports, home);
         let judged = DaemonOwners::new(ownership, Arc::new(std::sync::RwLock::new(namespace.to_owned())));
         ports.owners.install(Arc::new(judged)).expect("owners installed once");
         let engine = EngineFixture::over_service(&service);
         Self { reads: surface, service, ports, engine, _dir: dir }
+    }
+
+    /// What judges which home observes a forge source, as the composition root wires it; its clones
+    /// share the elections made.
+    pub fn source_ownership(&self) -> SourceOwnership {
+        source_ownership(&self.reads, &self.ports, self.home())
     }
 
     /// The lifecycle readings: vessels, terminal sessions and what the Convoy path composes with.
@@ -98,6 +98,17 @@ impl EngineReads {
     /// A second handle on this home's Repository port, for a test that wraps the port it installs.
     pub fn repository_port(&self) -> EngineRepositories {
         EngineRepositories::open(Arc::clone(&self.service), Arc::new(PausedClock::start())).expect("the engine's Repository port")
+    }
+}
+
+fn source_ownership(surface: &ResourceReads, ports: &DecidedPorts, home: &str) -> SourceOwnership {
+    SourceOwnership {
+        home: flotilla_protocol::NodeId::new(home),
+        forges: surface.listed(),
+        projects: surface.listed(),
+        repositories: surface.keyed(),
+        hosts: Arc::clone(&ports.hosts) as _,
+        elections: Arc::default(),
     }
 }
 

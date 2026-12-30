@@ -493,3 +493,31 @@ async fn a_new_launch_waits_for_its_own_lines() {
     assert_eq!(stored.len(), 2);
     assert_eq!((stored[1].start, stored[1].bytes.as_slice()), (earlier.len() as u64 * 3, b"resumed\n".as_slice()));
 }
+
+/// Hands on the span each look at the transcript is made in.
+struct Spanned(tokio::sync::mpsc::UnboundedSender<Option<&'static str>>);
+
+#[async_trait]
+impl ByteSource for Spanned {
+    async fn transcript(&self) -> io::Result<Option<SourceFile>> {
+        let _ = self.0.send(tracing::Span::current().metadata().map(|span| span.name()));
+        Ok(None)
+    }
+
+    async fn read(&self, _file: &SourceFile, _offset: u64, _len: usize) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+// Behaviour: what ships a stream runs in the span it was spawned in, so what it allocates counts
+// for that operation.
+#[tokio::test(start_paused = true)]
+async fn a_stream_is_shipped_in_the_span_that_spawned_it() {
+    let _spans = tracing::subscriber::set_default(tracing_subscriber::registry());
+    let (spans, mut looked) = tokio::sync::mpsc::unbounded_channel();
+    let stream = Stream::open(Arc::new(InMemory::new()), key(), "a-session", 1).await.unwrap();
+    let _shipping = tracing::info_span!("shipper").in_scope(|| spawn(stream, Arc::new(Spanned(spans)), Settings::default()));
+    for _ in 0..2 {
+        assert_eq!(looked.recv().await, Some(Some("shipper")));
+    }
+}

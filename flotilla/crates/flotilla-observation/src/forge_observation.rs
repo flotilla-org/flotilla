@@ -16,10 +16,11 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
+    host_records::{ObserverHost, ObserverHosts},
     normalize_issue_source,
     ownership::{placed_home, OwnerRule, Owners, Ownership, Subject},
-    resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, Host, HostStatus, IssueSourceResolution, Project, ProjectSpec,
-    Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    resolve_project_issue_sources_from_inventory, Clock, Forge, ForgeSpec, IssueSourceResolution, Project, ProjectSpec, Repository,
+    ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use futures::{stream::BoxStream, StreamExt};
@@ -87,15 +88,31 @@ fn canonical_source(source: &IssueSource) -> IssueSource {
 }
 
 /// What judges a forge source's observer: this home, the declarations naming the source, and the
-/// daemon Hosts that may observe it.
+/// daemon Hosts that may observe it. Its clones share the elections made: a daemon composes one.
 #[derive(Clone)]
 pub struct SourceOwnership {
     pub home: NodeId,
     pub forges: Arc<dyn KindListed<Forge>>,
     pub projects: Arc<dyn KindListed<Project>>,
     pub repositories: Arc<dyn KindKeyed<Repository>>,
-    pub hosts: Arc<dyn KindListed<Host>>,
+    pub hosts: Arc<dyn ObserverHosts>,
+    pub elections: Arc<Elections>,
 }
+
+/// The election of each source, by namespace, while the records and heartbeats it was made from
+/// stand.
+#[derive(Default)]
+pub struct Elections(Mutex<HeldElections>);
+
+#[derive(Default)]
+struct HeldElections {
+    /// [`ObserverHosts::told`] as it stood before the first of these elections was made.
+    told: u64,
+    of: BTreeMap<String, BTreeMap<IssueSource, Elected>>,
+}
+
+/// An election's outcome; the error says that no home is ready.
+type Elected = Result<Election, &'static str>;
 
 impl std::fmt::Debug for SourceOwnership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -110,7 +127,7 @@ impl SourceOwnership {
             self.forges.changes().await?,
             self.projects.changes().await?,
             self.repositories.changes().await?,
-            self.hosts.changes().await?,
+            self.hosts.changes().await.map_err(ResourceError::other)?,
         ])
         .boxed())
     }
@@ -127,12 +144,6 @@ impl SourceOwnership {
 enum ObserverHealth {
     Ready,
     Unready,
-}
-
-// Admission readiness is independent of observation. Liveness is checked by
-// the election heartbeat limit; only explicit forge-affecting faults withdraw it.
-fn observer_ready(status: &HostStatus) -> bool {
-    !status.conditions.iter().any(|condition| condition.blocks_forge_observation())
 }
 
 /// What declares a source's observer: the forges, each Project with its declaration (its earliest
@@ -221,6 +232,7 @@ pub async fn source_owner(ownership: &SourceOwnership, namespace: &str, source: 
 }
 
 /// A source's observer as [`source_owner`] elects it.
+#[derive(Clone)]
 pub(crate) struct Election {
     pub(crate) owner: Option<NodeId>,
     /// When the heartbeat that elected another home goes stale. Silence writes nothing, so no
@@ -236,31 +248,50 @@ impl Election {
     }
 }
 
+/// `source`'s election: the one held, until a record an election reads changes, a silent home is
+/// heard from again, or the elected heartbeat lapses. It is made under the lock, so those who ask
+/// together share one.
 pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Election, String> {
+    let mut held = ownership.elections.0.lock().await;
+    // Read before the records, so a change during the election makes the next one anew.
+    let told = ownership.hosts.told()?.get();
+    if held.told != told {
+        *held = HeldElections { told, of: BTreeMap::new() };
+    }
+    if let Some(elected) = held.of.get(namespace).and_then(|of| of.get(source)) {
+        let lapsed = |election: &Election| election.until.is_some_and(|until| until <= flotilla_resources::clock::now());
+        if !elected.as_ref().is_ok_and(lapsed) {
+            return elected.clone().map_err(str::to_owned);
+        }
+    }
+    let elected = elect_anew(ownership, namespace, source).await?;
+    held.of.entry(namespace.to_owned()).or_default().insert(source.clone(), elected.clone());
+    elected.map_err(str::to_owned)
+}
+
+async fn elect_anew(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Elected, String> {
     let now = flotilla_resources::clock::now();
     let preferred = declarations(ownership, namespace).await?.preferred_observer(source).map(|(_, home)| home);
     let local = ownership.home.clone();
     let mut candidates = BTreeMap::new();
     let mut hosts = false;
-    for host in ownership.hosts.sources(namespace).await.map_err(|e| e.to_string())? {
-        if !matches!(host.object.spec.connection, flotilla_resources::HostConnection::Daemon) {
-            continue;
-        }
+    for ObserverHost { home, heard, withdrawn } in ownership.hosts.observers()? {
         hosts = true;
-        let root = ownership.origin(&host.provenance);
-        let status = host.object.status.as_ref();
-        let health = match status.and_then(|status| status.heartbeat_at) {
-            Some(at) if status.is_some_and(observer_ready) && now.signed_duration_since(at) < HEARTBEAT_MAX_AGE => ObserverHealth::Ready,
+        let root = NodeId::new(home);
+        // Admission readiness does not bear on observing: only a stale heartbeat or a fault that
+        // affects forges does.
+        let health = match heard {
+            Some(at) if !withdrawn && now.signed_duration_since(at) < HEARTBEAT_MAX_AGE => ObserverHealth::Ready,
             Some(_) => ObserverHealth::Unready,
             // No first heartbeat: not a candidate, unless it is this daemon's own Host.
-            None if root == local && status.is_none_or(observer_ready) => ObserverHealth::Ready,
+            None if root == local && !withdrawn => ObserverHealth::Ready,
             None if root == local => ObserverHealth::Unready,
             None => continue,
         };
         // Newer heartbeat evidence wins. For equal timestamps, positive
         // Unready evidence wins conservatively; a duplicate Ready row must
         // not resurrect an explicitly unready origin (ADR 0057).
-        let candidate = (status.and_then(|status| status.heartbeat_at), health);
+        let candidate = (heard, health);
         let entry = candidates.entry(root).or_insert(candidate);
         if candidate > *entry {
             *entry = candidate;
@@ -278,12 +309,12 @@ pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: 
             .map(|at| at + HEARTBEAT_MAX_AGE),
     };
     if let Some(preferred) = preferred.as_ref().filter(|home| ready(home)) {
-        return Ok(elected(preferred));
+        return Ok(Ok(elected(preferred)));
     }
     if preferred.is_none() && !hosts {
-        return Ok(Election { owner: None, until: None });
+        return Ok(Ok(Election { owner: None, until: None }));
     }
-    candidates.keys().find(|home| ready(home)).map(elected).ok_or_else(|| NO_READY_FORGE_OBSERVER.into())
+    Ok(candidates.keys().find(|home| ready(home)).map(elected).ok_or(NO_READY_FORGE_OBSERVER))
 }
 
 /// Waits until `at` on the daemon's clock; forever without one.
@@ -555,7 +586,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flotilla_provisioning_testkit::{replicate_home, EngineReads};
-    use flotilla_resources::{InputMeta, IssueSourceBindingSpec, ProjectSpec};
+    use flotilla_resources::{Host, InputMeta, IssueSourceBindingSpec, ProjectSpec};
     use flotilla_store_testkit::VirtualClock;
 
     use super::*;
@@ -576,7 +607,7 @@ mod tests {
     /// `home`'s forge reads; the engine keeps its store open.
     fn reads_at(home: &str) -> (ForgeReads, EngineReads) {
         let engine = EngineReads::open(home);
-        (ForgeReads::new(ownership(&engine, home), NS.into()), engine)
+        (ForgeReads::new(ownership(&engine), NS.into()), engine)
     }
     fn clocked_reads(home: &str) -> (ForgeReads, Arc<VirtualClock>, EngineReads) {
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now()));
@@ -593,7 +624,7 @@ mod tests {
     }
     /// The forge source's owner as `home` judges it.
     async fn owner_at(home: &EngineReads, source: &IssueSource) -> Option<NodeId> {
-        source_owner(&ownership(home, home.home()), NS, source).await.unwrap()
+        source_owner(&ownership(home), NS, source).await.unwrap()
     }
 
     /// Writes on `home`'s own Host whether a fault keeps it from observing forges.
@@ -769,7 +800,7 @@ mod tests {
         own_host(&owner, NS, "owner", true).await;
         replicate(&owner, &peer);
         assert_eq!(owner_at(&peer, &source()).await, Some(NodeId::new("owner")));
-        let reads = ForgeReads::new(ownership(&peer, "peer"), NS.into());
+        let reads = ForgeReads::new(ownership(&peer), NS.into());
         let forge = CountingForge::new(Ok(42));
         assert_eq!(forge.issue(&reads).await.unwrap(), 42);
         assert_eq!(forge.calls(), 1);
@@ -818,7 +849,7 @@ mod tests {
         // Only a host that has sent a heartbeat is a candidate (Q3): the owner has.
         own_host(&owner, NS, "owner", true).await;
         replicate(&owner, &peer);
-        let reads = ForgeReads::new(ownership(&peer, "peer"), NS.into());
+        let reads = ForgeReads::new(ownership(&peer), NS.into());
         assert_eq!(
             reads
                 .read::<u32, _, _>(&source(), ForgeReadRequest::Changes { since: "cursor".into(), count: 50 }, || async {
@@ -879,7 +910,7 @@ mod tests {
         own_host(&preferred, NS, "preferred", true).await;
         replicate(&preferred, &other);
         own_host(&other, NS, "other", true).await;
-        let ownership = ownership(&other, "other");
+        let ownership = ownership(&other);
         let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
         for _ in 0..10 {
             assert!(tokio::time::timeout(std::time::Duration::from_secs(120), &mut elsewhere).await.is_err(), "it is heard from");
@@ -904,7 +935,7 @@ mod tests {
         replicate(&preferred, &other);
         own_host(&other, NS, "other", true).await;
         set_forge_fault(&other, "other", true).await;
-        let ownership = ownership(&other, "other");
+        let ownership = ownership(&other);
         let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
         assert!(tokio::time::timeout(std::time::Duration::from_secs(3600), &mut elsewhere).await.is_err(), "none is ready");
         assert_eq!(source_owner(&ownership, NS, &source).await.expect_err("none is ready"), NO_READY_FORGE_OBSERVER);
@@ -923,13 +954,37 @@ mod tests {
         own_host(&preferred, NS, "preferred", true).await;
         replicate(&preferred, &other);
         own_host(&other, NS, "other", true).await;
-        let ownership = ownership(&other, "other");
+        let ownership = ownership(&other);
         let mut elsewhere = std::pin::pin!(elected_elsewhere(&ownership, NS, &source, "preferred"));
         let second = std::time::Duration::from_secs(1);
         assert!(tokio::time::timeout(second, &mut elsewhere).await.is_err());
         set_forge_fault(&preferred, "preferred", true).await;
         replicate(&preferred, &other);
         tokio::time::timeout(second, elsewhere).await.expect("told by the record");
+    }
+
+    // Behaviour: a held election stands until a record an election reads is written, and not
+    // a moment longer: the next to ask after the write is answered from it.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_election_ends_with_a_write_of_what_it_was_made_from() {
+        let preferred = EngineReads::open("preferred");
+        let other = EngineReads::open("other");
+        let source = source();
+        own_host(&preferred, NS, "preferred", true).await;
+        replicate(&preferred, &other);
+        own_host(&other, NS, "other", true).await;
+        let ownership = ownership(&other);
+        let owner = || async { source_owner(&ownership, NS, &source).await.expect("an owner").expect("one is ready") };
+        assert_eq!(owner().await, NodeId::new("other"), "the lowest home, with none preferred");
+        declare_at(&preferred, &source).await;
+        replicate(&preferred, &other);
+        assert_eq!(owner().await, NodeId::new("preferred"), "a declaration");
+        set_forge_fault(&preferred, "preferred", true).await;
+        replicate(&preferred, &other);
+        assert_eq!(owner().await, NodeId::new("other"), "a Host's fault");
+        set_forge_fault(&preferred, "preferred", false).await;
+        replicate(&preferred, &other);
+        assert_eq!(owner().await, NodeId::new("preferred"), "its recovery");
     }
 
     // Behaviour (owner ruling, Q3): two ready candidates with no preference between them go to the
@@ -945,44 +1000,6 @@ mod tests {
         replicate(&beta, &alpha);
         for asker in [&alpha, &beta] {
             assert_eq!(owner_at(asker, &source).await, Some(NodeId::new("alpha")));
-        }
-    }
-
-    // Admission readiness and condition names never affect observer eligibility.
-    // A false observation-blocking condition withdraws even an admission-ready host.
-    #[hegel::test]
-    fn observer_readiness_is_independent_of_admission(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        let ready = tc.draw(gs::booleans());
-        // Empty, duplicate, arbitrary names, both classification bits and
-        // healthy/failed values; check after each appended condition.
-        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
-        let mut status = HostStatus { ready, ..Default::default() };
-        let mut withdrawn = false;
-        assert!(observer_ready(&status));
-        for _ in 0..count {
-            let admission = tc.draw(gs::booleans());
-            let observation = tc.draw(gs::booleans());
-            let value = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let value = [
-                flotilla_resources::ConditionValue::False,
-                flotilla_resources::ConditionValue::True,
-                flotilla_resources::ConditionValue::Unknown,
-            ][value];
-            let name = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            withdrawn |= observation && value == flotilla_resources::ConditionValue::False;
-            status.conditions.push(
-                flotilla_resources::HostCondition::builder()
-                    .condition_type(["Archive", "CapabilityRegression", "Unknown"][name])
-                    .reason("arbitrary")
-                    .message("test fault")
-                    .observed_at(fixed_time())
-                    .value(value)
-                    .blocks_readiness(admission)
-                    .blocks_forge_observation(observation)
-                    .build(),
-            );
-            assert_eq!(observer_ready(&status), !withdrawn);
         }
     }
 
@@ -1044,8 +1061,7 @@ mod forgejo_tests {
             source.scope.clone(),
         );
         let engine = flotilla_provisioning_testkit::EngineReads::open("owner");
-        let reads =
-            ForgeReads::new(crate::test_support::ownership(&engine, "owner"), flotilla_provisioning_testkit::ENGINE_NAMESPACE.into());
+        let reads = ForgeReads::new(crate::test_support::ownership(&engine), flotilla_provisioning_testkit::ENGINE_NAMESPACE.into());
         let request = ForgeReadRequest::Branch { branch: "work".into() };
         let error = reads.read_typed(&source, request.clone(), || provider.find_change_request_by_branch("work")).await.expect_err("quota");
         let expected = DateTime::from_timestamp(1893456000, 0).expect("deadline");

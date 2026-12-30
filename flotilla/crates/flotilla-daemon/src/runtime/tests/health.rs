@@ -444,13 +444,7 @@ async fn capability_regression_keeps_live_forge_observer() {
         .expect("heartbeat");
     let surface = daemon.resource_reads();
     let status = surface.keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
-    let ownership = flotilla_observation::forge_observation::SourceOwnership {
-        home: daemon.node_id().clone(),
-        forges: surface.listed(),
-        projects: surface.listed(),
-        repositories: surface.keyed(),
-        hosts: surface.listed(),
-    };
+    let ownership = daemon.forge_ownership();
     assert!(!status.ready);
     assert!(status.heartbeat_is_fresh(flotilla_resources::clock::now()));
     let source = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "test/repo".into() };
