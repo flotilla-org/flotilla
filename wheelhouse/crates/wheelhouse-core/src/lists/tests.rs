@@ -200,3 +200,21 @@ fn a_setting_says_where_its_value_comes_from_and_whether_this_device_differs() {
     let row = row(&list, "font_size");
     assert_eq!((list.text(&row.value), row.from, row.here, row.reverts), ("13", "You", Here::Nothing, false));
 }
+
+#[test]
+fn tables_found_by_label_come_before_those_found_by_what_they_hold() {
+    let mut list = List::default();
+    list.begin("quay");
+    for (owner, label, about) in [
+        (1, "Berths", "Linked to Quays"),
+        (1, "Quays", ""),
+        (1, "Ships", "The ships at each quay"),
+        (1, "Quay log", ""),
+        (1, "Moods", ""),
+        (2, "Quays", "Another server's"),
+    ] {
+        list.table(Item { owner, id: label, label, about });
+    }
+    let labels: Vec<_> = list.rows().iter().map(|row| (row.owner, list.text(&row.label))).collect();
+    assert_eq!(labels, [(1, "Quays"), (1, "Quay log"), (1, "Berths"), (1, "Ships"), (2, "Quays")]);
+}

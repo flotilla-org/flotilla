@@ -3,13 +3,65 @@
 
 use serde_json::{Value as Json, json};
 
-use crate::message::DecodeError;
+use crate::heading::heading;
+use crate::message::{DecodeError, ForeignKey};
 
 /// The tables a server lists, as `GET /tables` answers with
-/// `application/json`: `{"kinds": [...]}`.
+/// `application/json`: `{"kinds": [...], "tables": [...]}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
     pub kinds: Vec<ListedKind>,
+    /// What each table says of itself, in the server's order, from a server
+    /// that says.
+    pub described: Vec<ListedTable>,
+}
+
+/// One table as a server lists it: enough to choose it by, and to join it to
+/// another without reading either's description.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListedTable {
+    pub name: String,
+    pub title: Option<String>,
+    /// A line on what it holds.
+    pub description: Option<String>,
+    pub kind: Option<String>,
+    pub foreign_keys: Vec<ForeignKey>,
+}
+
+impl ListedTable {
+    /// What to call it: its title, else its name as words.
+    pub fn heading(&self) -> String {
+        self.title.clone().unwrap_or_else(|| heading(&self.name))
+    }
+
+    fn from_json(json: &Json) -> Option<ListedTable> {
+        let text = |name: &str| json.get(name).and_then(Json::as_str).map(String::from);
+        Some(ListedTable {
+            name: text("name")?,
+            title: text("title"),
+            description: text("description"),
+            kind: text("kind"),
+            foreign_keys: (json.get("foreignKeys").and_then(Json::as_array).into_iter())
+                .flatten()
+                .map(ForeignKey::from_json)
+                .collect(),
+        })
+    }
+
+    fn to_json(&self) -> Json {
+        let keys: Vec<Json> = self.foreign_keys.iter().map(ForeignKey::to_json).collect();
+        let mut json = json!({"name": self.name, "foreignKeys": keys});
+        for (name, value) in [
+            ("title", &self.title),
+            ("description", &self.description),
+            ("kind", &self.kind),
+        ] {
+            if let Some(value) = value {
+                json[name] = json!(value);
+            }
+        }
+        json
+    }
 }
 
 /// One kind a server lists: its tables, and which of them are subject
@@ -62,7 +114,11 @@ impl Listing {
                 })
             })
             .collect();
-        Ok(Listing { kinds })
+        let described = (object.get("tables").and_then(Json::as_array).into_iter())
+            .flatten()
+            .filter_map(ListedTable::from_json)
+            .collect();
+        Ok(Listing { kinds, described })
     }
 
     /// Reads a listing from JSON bytes.
@@ -72,7 +128,7 @@ impl Listing {
     }
 
     /// The listing as JSON, as a server answers: a kind's `subjects` and
-    /// `facets` only where it has some.
+    /// `facets`, and its `tables`, only where it has some.
     pub fn to_json(&self) -> Json {
         let kinds = (self.kinds.iter())
             .map(|k| {
@@ -89,7 +145,16 @@ impl Listing {
                 kind
             })
             .collect::<Vec<Json>>();
-        json!({ "kinds": kinds })
+        let mut json = json!({ "kinds": kinds });
+        if !self.described.is_empty() {
+            json["tables"] = (self.described.iter().map(ListedTable::to_json)).collect();
+        }
+        json
+    }
+
+    /// What `table` says of itself, if the server lists it so.
+    pub fn table(&self, table: &str) -> Option<&ListedTable> {
+        self.described.iter().find(|t| t.name == table)
     }
 
     /// Every table listed, kind by kind.

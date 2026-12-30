@@ -393,6 +393,40 @@ pub struct ForeignKey {
     pub relation: Option<Relation>,
 }
 
+impl ForeignKey {
+    /// Reads a foreign key from its JSON object.
+    pub fn from_json(json: &Json) -> ForeignKey {
+        let reference = json.get("reference");
+        ForeignKey {
+            fields: names(json.get("fields")),
+            resource: (reference.and_then(|r| r.get("resource")))
+                .and_then(Json::as_str)
+                .filter(|r| !r.is_empty())
+                .map(String::from),
+            reference_fields: names(reference.and_then(|r| r.get("fields"))),
+            relation: (json.get("relation").and_then(Json::as_str)).map(Relation::from_name),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut key = serde_json::json!({
+            "fields": texts(&self.fields),
+            "reference": {
+                "resource": self.resource.clone().unwrap_or_default(),
+                "fields": texts(&self.reference_fields),
+            },
+        });
+        if let Some(relation) = &self.relation {
+            key["relation"] = Json::String(relation.name().into());
+        }
+        key
+    }
+}
+
+fn texts(names: &[String]) -> Json {
+    Json::Array(names.iter().cloned().map(Json::String).collect())
+}
+
 /// One name or a list of them, as Frictionless allows.
 fn names(json: Option<&Json>) -> Vec<String> {
     match json {
@@ -427,18 +461,7 @@ impl Schema {
             .and_then(Json::as_array)
             .into_iter())
         .flatten()
-        .map(|fk| {
-            let reference = fk.get("reference");
-            ForeignKey {
-                fields: names(fk.get("fields")),
-                resource: (reference.and_then(|r| r.get("resource")))
-                    .and_then(Json::as_str)
-                    .filter(|r| !r.is_empty())
-                    .map(String::from),
-                reference_fields: names(reference.and_then(|r| r.get("fields"))),
-                relation: (fk.get("relation").and_then(Json::as_str)).map(Relation::from_name),
-            }
-        })
+        .map(ForeignKey::from_json)
         .collect();
         // A subject naming a field the table lacks, or a `kind` that is not
         // text, is none; one without a `kind` (or with an empty one) reads
@@ -478,23 +501,7 @@ impl Schema {
         let fields = (self.fields.iter())
             .map(|f| Json::Object(f.properties.clone()))
             .collect();
-        let texts =
-            |names: &[String]| Json::Array(names.iter().cloned().map(Json::String).collect());
-        let foreign_keys = (self.foreign_keys.iter())
-            .map(|fk| {
-                let mut key = serde_json::json!({
-                    "fields": texts(&fk.fields),
-                    "reference": {
-                        "resource": fk.resource.clone().unwrap_or_default(),
-                        "fields": texts(&fk.reference_fields),
-                    },
-                });
-                if let Some(relation) = &fk.relation {
-                    key["relation"] = Json::String(relation.name().into());
-                }
-                key
-            })
-            .collect();
+        let foreign_keys = self.foreign_keys.iter().map(ForeignKey::to_json).collect();
         let mut object = Map::new();
         object.insert("fields".into(), Json::Array(fields));
         object.insert("primaryKey".into(), texts(&self.primary_key));

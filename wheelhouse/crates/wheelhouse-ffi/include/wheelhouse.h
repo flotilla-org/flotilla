@@ -618,6 +618,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Something to say about the rows after it, which does nothing.
 #define WHEELHOUSE_LIST_NOTICE 7
 
+// A table a server lists; its id is the link that opens it.
+#define WHEELHOUSE_LIST_TABLE 8
+
 // How a row's value is shown and changed.
 #define WHEELHOUSE_LIST_NO_CONTROL 0
 
@@ -2640,7 +2643,7 @@ typedef void (*WheelhouseListSaved)(void *host, WheelhouseText name, WheelhouseS
 typedef struct {
   // The same for as long as the row stands for the same thing; never 0.
   uint64_t key;
-  // WHEELHOUSE_LIST_COMMAND to _FILE.
+  // WHEELHOUSE_LIST_COMMAND to _TABLE.
   uint32_t kind;
   // WHEELHOUSE_LIST_NO_CONTROL to _HOST_ACTION.
   uint32_t control;
@@ -6588,7 +6591,7 @@ size_t wheelhouse_table_count(void);
 WheelhouseText wheelhouse_table_name(size_t index);
 
 // Writes what a tab over the table name names says (a described table's
-// table name, not its link; a canned table's own name) to out, at most cap
+// name as words, not its link; a canned table's own name) to out, at most cap
 // bytes and cut at a character boundary, and returns how many it wrote:
 // zero for text that isn't UTF-8, or a NULL out.
 size_t wheelhouse_table_title(WheelhouseText name, uint8_t *out, size_t cap);
@@ -6849,9 +6852,46 @@ char *wheelhouse_tables_provider_status(const WheelhouseTablesProvider *provider
 // `link` is valid text for the call.
 uint32_t wheelhouse_table_link_is_subscribed(WheelhouseText link);
 
+// Which subscription a link that names no server names: its ID, empty for
+// the first, borrowed from `link`.
+//
+// # Safety
+// `link` is valid text for the call, and for as long as the answer is read.
+WheelhouseText wheelhouse_table_link_source(WheelhouseText link);
+
+// Adds the tables the provider's server lists to `list` as
+// WHEELHOUSE_LIST_TABLE rows of `owner`: those linked to one of the `count`
+// links `open` first (wheelhouse-tables' `Provider::offers`). `source` is
+// what links name the provider by. Returns 0 until it has read its listing.
+//
+// # Safety
+// `provider` is NULL or a live handle, `list` a live one, and the texts are
+// valid for the call.
+uint32_t wheelhouse_tables_provider_offer(const WheelhouseTablesProvider *provider,
+                                          WheelhouseText source,
+                                          uint64_t owner,
+                                          const WheelhouseText *open,
+                                          size_t count,
+                                          WheelhouseList *list);
+
+// Moves whenever what wheelhouse_tables_provider_offer adds may be other
+// tables. 0 for NULL, and until the listing has come.
+//
+// # Safety
+// `provider` is NULL or a live handle.
+uint64_t wheelhouse_tables_provider_listings(const WheelhouseTablesProvider *provider);
+
+// The title of the table `link` names, borrowed until the next poll: empty
+// where its server gives none.
+//
+// # Safety
+// `provider` is NULL or a live handle; `link` is valid text for the call.
+WheelhouseText wheelhouse_tables_provider_title(const WheelhouseTablesProvider *provider,
+                                                WheelhouseText link);
+
 // As wheelhouse_table_open, for a link that names no server: the table is
 // read where the provider reads. NULL until its flotillad has said who is
-// reading, which wakes the host, and for any other link.
+// reading and what it lists, which wakes the host, and for any other link.
 //
 // # Safety
 // `provider` is NULL or a live handle; `link` is valid text for the call.

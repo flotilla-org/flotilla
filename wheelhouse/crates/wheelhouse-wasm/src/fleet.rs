@@ -14,9 +14,7 @@ use tsify::Tsify;
 use wheelhouse_core::sidebar::Workspace;
 use wheelhouse_core::state::KEY_DISPLAY_LABEL;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, Sidebar, WorkspaceId};
-use wheelhouse_tables::{
-    inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket,
-};
+use wheelhouse_tables::{inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket};
 
 use crate::conversation::{Conversation, ConversationView, Follow};
 use crate::hub::{Hub, Reader};

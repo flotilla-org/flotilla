@@ -92,6 +92,13 @@ with it. A dismissal that failed, or that the fleet says is done while the
 convoy is still failed, is one of the sidebar's errors, the newest first, until the
 convoy goes, it is dismissed again, or `wheelhouse_clear_errors`.
 
+`wheelhouse_tables_provider_offer` adds the tables a subscription's server
+lists to a list, those linked to the open links it is given first;
+`wheelhouse_tables_provider_listings` counts the listings that differed, so a
+host fills its list again only then. `wheelhouse_tables_provider_title` is what
+the listing calls the table of a link, and `wheelhouse_table_link_source` the
+subscription a link names.
+
 ## Records
 
 The core owns the Dashboard's and each workspace's logical state, and hands

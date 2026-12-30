@@ -364,3 +364,22 @@ fn a_facet_with_no_presentation_groups_on_its_own() {
     assert_eq!(keys, [None, Some("conversation")]);
     assert!(groups.iter().all(|g| g.routes.len() == 1));
 }
+
+#[test]
+fn a_listing_says_what_each_table_is_where_its_server_does() {
+    let listing = Listing::from_json(&json!({"kinds": [], "tables": [
+        {"name": "quays", "title": "Quays", "description": "Where ships tie up.", "kind": "Quay"},
+        {"name": "ship_berths", "foreignKeys": [
+            {"fields": ["quay"], "reference": {"resource": "quays", "fields": ["code"]}, "relation": "parent"}]},
+        {"title": "Nameless"},
+    ]}))
+    .unwrap();
+    let quays = listing.table("quays").unwrap();
+    assert_eq!(quays.heading(), "Quays");
+    assert_eq!(quays.description.as_deref(), Some("Where ships tie up."));
+    let berths = listing.table("ship_berths").unwrap();
+    assert_eq!(berths.heading(), "Ship berths");
+    assert_eq!(berths.foreign_keys[0].resource.as_deref(), Some("quays"));
+    assert_eq!(listing.described.len(), 2);
+    assert_eq!(Listing::from_json(&listing.to_json()).unwrap(), listing);
+}

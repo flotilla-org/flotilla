@@ -366,6 +366,8 @@ struct UIShell_ListRow
   B32 bad;
   B32 reverts;
   B32 writes_code_default;
+  // It can open in a workspace of its own.
+  B32 opens_apart;
   // Every other row.
   B32 shaded;
   B32 last;
@@ -388,6 +390,7 @@ struct UIShell_ListRowSignal
   // What `here` offers was taken.
   B32 here;
   B32 writes_code_default;
+  B32 opens_apart;
   // Its switch or slider was moved, to `along`.
   B32 moves;
   F32 along;

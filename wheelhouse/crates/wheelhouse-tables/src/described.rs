@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use std::borrow::Cow;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use binnacle_core::{Axis, Grid, Key, ParamValue};
-use binnacle_described::{decoded, DescribedSource, Received, Scope, Verbs};
+use binnacle_described::{decoded, Column, DescribedSource, Listing, Received, Scope, Verbs};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 use rigging_verbs::for_person;
@@ -36,22 +37,35 @@ pub struct Link {
     pub list: Option<List>,
     /// It keeps the rows of whoever is reading.
     pub own: bool,
+    /// Which subscription it is read from, as [`Link::source`]; `None` for a
+    /// link that names its server.
+    pub source: Option<String>,
+    /// What its server lists beside it, once a provider has read that.
+    pub listing: Arc<Listing>,
 }
 
-/// What a link starts with that names no server: the flotillad subscribed to.
+/// What a link starts with that names no server: the flotillad subscribed
+/// to, or another subscription by its ID after the colon.
 const SUBSCRIBED: &str = "flotilla:";
 
 impl Link {
-    /// Reads `flotilla:/tables/{table}[?query]`, which a saved workspace can
+    /// Reads `flotilla:[subscription]/tables/{table}[?query]`, which a saved workspace can
     /// keep as it names no socket; `reader` is who is reading. A
     /// `reader={field}` keeps the rows whose field names them.
     pub fn subscribed(link: &str, reader: &str) -> Option<Link> {
-        Link::names_subscribed(link).then(|| Link::read(link, Some(reader)))?
+        let source = Link::source(link)?.to_owned();
+        Some(Link { source: Some(source), ..Link::read(link, Some(reader))? })
+    }
+
+    /// The subscription a link names by its ID, empty for the first; `None`
+    /// for a link that names a server.
+    pub fn source(link: &str) -> Option<&str> {
+        link.split_once("/tables/")?.0.strip_prefix(SUBSCRIBED).filter(|id| !id.contains('/'))
     }
 
     /// Whether `link` is one [`Link::subscribed`] reads.
     pub fn names_subscribed(link: &str) -> bool {
-        link.split_once("/tables/").is_some_and(|(base, _)| base == SUBSCRIBED)
+        Link::source(link).is_some()
     }
 
     /// The table a link that names no server names.
@@ -101,7 +115,7 @@ impl Link {
             }
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
-        Some(Link { table, namespace, wheres, list: listed.then_some(list), own })
+        Some(Link { table, namespace, wheres, list: listed.then_some(list), own, source: None, listing: Arc::default() })
     }
 
     fn scope(&self) -> Scope {

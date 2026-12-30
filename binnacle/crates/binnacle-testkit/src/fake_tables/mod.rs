@@ -48,8 +48,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use binnacle_described::{
-    Encoding, Message, Row, RowsMessage, Schema, TableMessage, Wire, deterministic_cbor,
-    encode_cbor_item, encode_json_line,
+    Encoding, ListedTable, Listing, Message, Row, RowsMessage, Schema, TableMessage, Wire,
+    deterministic_cbor, encode_cbor_item, encode_json_line,
 };
 use serde_json::json;
 
@@ -925,13 +925,31 @@ fn serve(mut conn: Conn, shared: Arc<Shared>) {
     let _ = match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["tables"] => {
             let state = shared.lock();
+            let kind = |t: &FakeTable| {
+                let mut kind: String = t.name.trim_end_matches('s').to_owned();
+                if let Some(first) = kind.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                kind
+            };
+            let described = (state.tables.iter())
+                .map(|t| ListedTable {
+                    name: t.name.clone(),
+                    title: t.says.as_ref().map(|(title, _)| title.clone()),
+                    description: t.says.as_ref().map(|(_, holds)| holds.clone()),
+                    kind: Some(kind(t)),
+                    foreign_keys: t.schema.foreign_keys.clone(),
+                })
+                .collect();
+            let tables = Listing {
+                described,
+                ..Listing::default()
+            }
+            .to_json()["tables"]
+                .take();
             let kinds: Vec<serde_json::Value> = (state.tables.iter())
                 .map(|t| {
-                    let mut kind: String = t.name.trim_end_matches('s').to_owned();
-                    if let Some(first) = kind.get_mut(..1) {
-                        first.make_ascii_uppercase();
-                    }
-                    let mut listed = json!({"kind": kind, "root": t.name, "tables": [t.name]});
+                    let mut listed = json!({"kind": kind(t), "root": t.name, "tables": [t.name]});
                     if t.schema.subject.is_some() {
                         listed["subjects"] = json!([t.name]);
                     }
@@ -941,7 +959,8 @@ fn serve(mut conn: Conn, shared: Arc<Shared>) {
                     listed
                 })
                 .collect();
-            let body = serde_json::to_vec(&json!({ "kinds": kinds })).expect("JSON");
+            let body =
+                serde_json::to_vec(&json!({ "kinds": kinds, "tables": tables })).expect("JSON");
             drop(state);
             http::respond(&mut conn, 200, json, &body)
         }

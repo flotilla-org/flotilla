@@ -63,8 +63,10 @@ pub(crate) type Facts = BTreeMap<String, MetadataValue>;
 
 /// Every table is read in Flotilla's namespace, which flotillad's resource
 /// tables keep its records in.
+pub(crate) const NAMESPACE: &str = "flotilla";
+
 fn scope() -> Scope {
-    Scope::new("flotilla")
+    Scope::new(NAMESPACE)
 }
 
 /// What an entity is: its kind and its address.

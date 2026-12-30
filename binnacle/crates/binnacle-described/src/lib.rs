@@ -34,7 +34,7 @@ pub use answer::{VerbAnswer, not_done, std_random};
 pub use event::{Event, Unserved};
 pub use facet::{Endpoint, Facet, Relation};
 pub use heading::heading;
-pub use listing::{ListedKind, Listing};
+pub use listing::{ListedKind, ListedTable, Listing};
 pub use message::{
     Category, DEFAULT_MAX_ITEM, DecodeError, Decoder, Encoding, Field, FieldType, ForeignKey,
     Message, Row, RowsMessage, Schema, Subject, TableMessage, address_kind, decode_cbor_item,
