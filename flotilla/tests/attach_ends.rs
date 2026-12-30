@@ -8,7 +8,10 @@ use std::{
     io::Read,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{fs::PermissionsExt, process::ExitStatusExt},
+        unix::{
+            fs::PermissionsExt,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -92,7 +95,7 @@ impl Drop for Served {
 
 /// A terminal: the end a terminal program holds, and the end its programs run on.
 struct Terminal {
-    master: OwnedFd,
+    _master: OwnedFd,
     slave: OwnedFd,
 }
 
@@ -106,7 +109,7 @@ impl Terminal {
             // A child holding the master would keep the terminal open.
             libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
             libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC);
-            Self { master: OwnedFd::from_raw_fd(master), slave: OwnedFd::from_raw_fd(slave) }
+            Self { _master: OwnedFd::from_raw_fd(master), slave: OwnedFd::from_raw_fd(slave) }
         }
     }
 
@@ -137,6 +140,11 @@ impl Attaching {
     }
 
     fn run(home: &Path, tender: &Path, input: Input, args: &[&str]) -> Self {
+        Self::run_ignoring(None, home, tender, input, args)
+    }
+
+    /// As [`Self::run`], started to ignore the signal `ignored`.
+    fn run_ignoring(ignored: Option<libc::c_int>, home: &Path, tender: &Path, input: Input, args: &[&str]) -> Self {
         for left in ["opened", "said"] {
             let _ = std::fs::remove_file(home.join(left));
         }
@@ -154,6 +162,15 @@ impl Attaching {
             None => {
                 command.stdin(Stdio::piped()).stdout(Stdio::null());
             }
+        }
+        if let Some(signal) = ignored {
+            // SAFETY: signal is async-signal-safe, as what runs between fork and exec must be.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::signal(signal, libc::SIG_IGN);
+                    Ok(())
+                })
+            };
         }
         let child = command.spawn().expect("flotilla runs");
         Self { child, terminal, home: home.to_owned(), case: format!("{args:?} on a {input:?}") }
@@ -387,7 +404,7 @@ async fn an_attach_whose_session_ends_leaves_the_terminal_as_it_found_it() {
 #[tokio::test(start_paused = true)]
 async fn input_piped_in_before_it_closed_reaches_the_client() {
     let crewed = Crewed::start().await;
-    let home = home("cat > \"$HOME/typed\"");
+    let home = home("cat > \"$HOME/read\"; sleep 0.2; mv \"$HOME/read\" \"$HOME/typed\"");
     let socket = home.path().join("d.sock");
     let _served = Served::at(socket.clone(), &crewed.daemon);
     let mut attaching = Attaching::start(home.path(), &socket, &crewed.tender(), Input::Pipe, &[&crewed.convoy]);
@@ -399,4 +416,22 @@ async fn input_piped_in_before_it_closed_reaches_the_client() {
         pause().await;
     }
     assert_eq!(std::fs::read_to_string(home.path().join("typed")).expect("the client ran"), "make test\n", "{}", attaching.said());
+}
+
+// Behaviour: a hang-up that an attach was started to ignore, as under `nohup`, does not end it.
+#[tokio::test(start_paused = true)]
+async fn a_signal_an_attach_was_started_to_ignore_does_not_end_it() {
+    let crewed = Crewed::start().await;
+    let home = home(&format!("{OPENED}\nexec sleep 600"));
+    let socket = home.path().join("d.sock");
+    let _served = Served::at(socket.clone(), &crewed.daemon);
+    let named = ["--socket", socket.to_str().expect("a path"), "attach", &crewed.convoy];
+    let mut attaching = Attaching::run_ignoring(Some(libc::SIGHUP), home.path(), &crewed.tender(), Input::Terminal, &named);
+    attaching.client().await;
+    // SAFETY: a signal to a child not yet waited for.
+    unsafe { assert_eq!(libc::kill(attaching.child.id() as libc::pid_t, libc::SIGHUP), 0) };
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(1))).await.expect("a moment");
+    assert!(attaching.child.try_wait().expect("its status").is_none(), "it still runs");
+    let told = Told::Signal(libc::SIGTERM);
+    assert_ended_by(attaching.end(told).await, told, "started to ignore a hang-up");
 }

@@ -293,8 +293,14 @@ pub mod told {
             RECEIVED.store(0, Ordering::SeqCst);
             WAKE.store(wake.into_raw_fd(), Ordering::SeqCst);
             // SAFETY: the handler only calls what a handler may.
-            let previous =
-                SIGNALS.map(|signal| unsafe { libc::signal(signal, receive as extern "C" fn(libc::c_int) as libc::sighandler_t) });
+            let previous = SIGNALS.map(|signal| unsafe {
+                let previous = libc::signal(signal, receive as extern "C" fn(libc::c_int) as libc::sighandler_t);
+                // One this process was started to ignore, as under `nohup`, stays ignored.
+                if previous == libc::SIG_IGN {
+                    libc::signal(signal, libc::SIG_IGN);
+                }
+                previous
+            });
             Ok(Self { previous, received, _held: held })
         }
 
@@ -322,6 +328,9 @@ pub mod told {
 
     /// How long input left unread when the input closed is kept for a client yet to open.
     const UNREAD_KEPT: Duration = Duration::from_secs(10);
+
+    /// How long a client that has read a closed input to its end has to deal with it and end by itself.
+    const READ_OUT: Duration = Duration::from_millis(500);
 
     /// Resolves once this process's input closes: its terminal went away, or the last writer of its
     /// pipe or socket did, and what they wrote was read. An input with no other end, as a file, does
@@ -367,6 +376,7 @@ pub mod told {
             while unread(input) && closed.elapsed() < UNREAD_KEPT {
                 std::thread::sleep(Duration::from_millis(50));
             }
+            std::thread::sleep(READ_OUT);
         }
         true
     }
