@@ -296,7 +296,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session");
     let reviewer_id = reviewer.crew_id().expect("reviewer identity").to_owned();
     assert_eq!(reviewer.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
-    // Each has shown that it takes input.
+    // It has shown that it takes input.
     daemon.crew_progress().working(reviewer.launch().name());
     pool.set_captured_screen(reviewer.name(), "› Ask Codex to do anything").await;
     wait_until(|| {
@@ -312,6 +312,8 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     .await;
 
     pool.set_captured_screen(reviewer.name(), "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
+    // The coder is done with its brief before it is handed anything more.
+    super::engine_turns::finish_brief(&daemon, coder.launch().name()).await;
     // The reviewer declares a follow-up obligation and reassigns it with the hand-back, so the
     // reopened coder owes it and remains live across the daemon restart.
     promise(
@@ -348,7 +350,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("running coder handoff should be accepted in its durable inbox")
         .metadata
         .name;
-    daemon.crew_progress().working(coder.launch().name());
     pool.set_captured_screen(&coder_name, "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
