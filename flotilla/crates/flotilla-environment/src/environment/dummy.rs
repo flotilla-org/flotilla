@@ -507,7 +507,10 @@ impl DummyEnvironmentProvider {
     /// daemons; the next one forwards them again as it takes each backing back.
     #[cfg(unix)]
     pub fn end_forwards(&self) {
-        self.handles().values().for_each(|handle| handle.agent.forwards.end());
+        for handle in self.handles().values() {
+            handle.agent.forwards.end();
+            handle.agent.unconnected.store(true, Ordering::Release);
+        }
     }
 
     /// While `dropped`, the daemon's link to `environment`'s backing is down, as while the drydockd
@@ -683,6 +686,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         let held = self.backing(id.as_str()).ok_or_else(|| format!("the dummy vendor holds no backing for {id}"))?;
         // As a drydock does, which hands a sandbox over with its agent connected.
         held.agent.hello().await?;
+        held.agent.unconnected.store(false, Ordering::Release);
         Ok(held)
     }
 
@@ -878,6 +882,8 @@ struct DummyAgentState {
     forwards: forwards::Forwards,
     /// What [`VesselAgent::extend_environment`] added for the vessel's commands.
     environment: Mutex<BTreeMap<String, String>>,
+    /// Whether a daemon started since has yet to connect to it, as it does on adopting its vessel.
+    unconnected: AtomicBool,
     /// Whether it leaves the daemon's hellos unanswered.
     silent: tokio::sync::watch::Sender<bool>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
@@ -987,6 +993,8 @@ impl super::VesselAgent for DummyVesselAgent {
         self.state.reach()?;
         // Its sender lives in `self.state`, so the wait ends only with the hold.
         let _ = self.state.holding_directories.subscribe().wait_for(|held| !held).await;
+        // A link that dropped meanwhile carries no answer.
+        self.state.reach()?;
         if self.runner.files().contains_key(path) {
             return Err(format!("{} is not a directory", path.display()).into());
         }
@@ -1191,7 +1199,16 @@ impl ProvisionedEnvironment for DummyEnvironment {
             match vendor {
                 VANISHED => super::ObservationState::Gone { cause: Some(super::GoneCause::EvictedByProvider) },
                 STOPPED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::PausedByProvider) },
-                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: Some(super::StoppedCause::GuestHalted) },
+                // A drydockd's Docker engine states no cause beside the kill itself.
+                KILLED_FOR_MEMORY => {
+                    let cause = self.descriptor.is_none().then_some(super::StoppedCause::GuestHalted);
+                    super::ObservationState::Stopped { cause }
+                }
+                // As a drydock's: a running vessel whose connected agent is not ready is Unknown.
+                _ if self.descriptor.is_some() && !self.agent.unconnected.load(Ordering::Acquire) => match self.agent.hello().await {
+                    Ok(()) => super::ObservationState::Running,
+                    Err(message) => super::ObservationState::Unknown { reason: super::UnknownReason::ProviderApiError { message } },
+                },
                 _ => super::ObservationState::Running,
             }
         };

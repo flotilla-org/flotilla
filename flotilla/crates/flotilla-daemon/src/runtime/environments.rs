@@ -458,13 +458,7 @@ async fn judge_cloud_environment(
             ObservationState::Running => {
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
-                    match handle.reach_agent().await {
-                        Ok(_) => state.agent_answers(&id),
-                        Err(reason) => {
-                            state.agent_silent(&id, &reason.to_string());
-                            warn!(environment = %environment.name, %reason, "environment's agent does not answer; will retry");
-                        }
-                    }
+                    look_at_agent(state, &id, handle.as_ref()).await;
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {
@@ -490,12 +484,32 @@ async fn judge_cloud_environment(
                 mark_lost_environment(state, &id, &how_it_ended(state, &id, &ended)).await
             }
             ObservationState::Unknown { reason } => {
+                // A drydock says so of a running vessel whose agent does not answer, for which launches
+                // wait: each look counts towards telling a person.
+                if held == Held::Yes {
+                    look_at_agent(state, &id, handle.as_ref()).await;
+                }
                 let message = format!("environment {id} observation unknown: {reason:?}");
                 warn!(environment = %environment.name, %message, "environment liveness unknown; will retry");
                 Err(message)
             }
         },
         None => mark_lost_environment(state, &id, &missing(state, &id)).await,
+    }
+}
+
+/// Records whether the agent of environment `id` answers `handle` now.
+async fn look_at_agent(
+    state: &ControllerRuntimeState,
+    id: &EnvironmentId,
+    handle: &dyn flotilla_environment::environment::ProvisionedEnvironment,
+) {
+    match handle.reach_agent().await {
+        Ok(_) => state.agent_answers(id),
+        Err(reason) => {
+            state.agent_silent(id, &reason.to_string());
+            warn!(environment = %id, %reason, "environment's agent does not answer; will retry");
+        }
     }
 }
 
@@ -508,7 +522,8 @@ fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flot
 }
 
 /// How environment `env_id`, now `ended`, came to: its termination where one was observed, which
-/// names the cause, or else the cause its provider states and what is known beside it.
+/// names the cause, or else the cause its provider states and what is known beside it. A cause
+/// nothing states is said to be unknown.
 fn how_it_ended(
     state: &ControllerRuntimeState,
     env_id: &EnvironmentId,
@@ -521,8 +536,13 @@ fn how_it_ended(
         ObservationState::Running | ObservationState::Unknown { .. } => ("stopped", None),
     };
     let observed = last_observed(state, env_id);
-    let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "its provider stated no cause".to_owned()));
-    let why = cause.into_iter().chain(observed.ending()).collect::<Vec<_>>().join("; ");
+    let known = observed.ending();
+    if observed.termination.is_none() && cause.is_none() && observed.out_of_memory == Some(true) {
+        let known = known.unwrap_or_default();
+        return format!("environment {env_id} {ended}: {known}; its provider did not say whether that stopped it");
+    }
+    let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "cause unknown, its provider stated none".to_owned()));
+    let why = cause.into_iter().chain(known).collect::<Vec<_>>().join("; ");
     format!("environment {env_id} {ended}: {why}")
 }
 
@@ -598,6 +618,28 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         warn!(environment = %id, %error, "a crew session's environment is gone, but its loss is not recorded; the next pass judges it");
     }
     Some(reason)
+}
+
+/// Why a crew's launch that failed in environment `env_ref` waits rather than fails: its backing is
+/// gone, or its agent does not answer. A container being killed drops its connections before its
+/// provider says it stopped, so a silent agent leaves the question to the next
+/// provisioned-environments pass. None where the environment runs and answers.
+pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
+    if let Some(gone) = backing_gone_now(state, env_ref).await {
+        return Some(gone);
+    }
+    let id = EnvironmentId::new(env_ref);
+    let handle = state
+        .provisioned_environments
+        .lock()
+        .await
+        .values()
+        .find(|active| active.handle.id() == &id)
+        .map(|active| active.handle.clone())?;
+    if let Err(reason) = handle.reach_agent().await {
+        state.agent_silent(&id, &reason.to_string());
+    }
+    state.waits_for_agent(env_ref)
 }
 
 /// Ends environment `env_id` Lost. `message` is the positive fact that says so: its provider

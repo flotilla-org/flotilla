@@ -1,9 +1,7 @@
 # Wheelhouse roadmap
 
 Current as of 2 November 2026. This page is the entry point for Wheelhouse's
-direction and work order. [Map issue #17](https://github.com/flotilla-org/wheelhouse/issues/17)
-holds the broader destination and decisions; the linked issues hold acceptance
-criteria. The design and validation notes below explain the current implementation.
+direction and work order. The linked issues hold acceptance criteria. The design and validation notes below explain the current implementation.
 
 ## Current shape
 

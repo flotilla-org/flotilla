@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_agent::adapter::{CAPABILITIES_HEADING, KEPT_PROMISES_HEADING};
+use flotilla_agent::adapter::{CAPABILITIES_HEADING, KEPT_PROMISES_HEADING, LOST_VESSELS_HEADING};
 use flotilla_capability_contract::{credential_card, CredentialCapability, SessionCapabilitySource};
 use flotilla_resources::account_access::AccountRecords;
 use flotilla_resources::convoy::engine::{recorded, EngineConvoyPath};
@@ -14,6 +14,7 @@ use flotilla_resources::convoy::promises::{self, PromiseState};
 use flotilla_resources::convoy_reads::{self, ConvoyRead};
 use flotilla_resources::crew_sessions::{self, CrewLaunch, CrewSession, CrewState};
 use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::relaunches;
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_resources::{
     message_record_name, vessel_placement_pin, vessel_reads, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec, FulfilmentKind,
@@ -98,6 +99,25 @@ pub fn kept_promises(
         .collect::<String>();
     Ok((!kept.is_empty())
         .then(|| format!("{KEPT_PROMISES_HEADING}\n\nA crew in your role kept these before you. Do not deliver them again.\n\n{kept}")))
+}
+
+/// What a crew launched aboard vessel `vessel` is told of the vessels its own replaces: when each
+/// stopped and why, as its host recorded it. `None` for a vessel that replaces no lost one.
+pub fn lost_vessels(reads: &dyn LifecycleReads, vessel: &VesselRecord) -> Result<Option<String>, String> {
+    let told = relaunches::losses_before(reads, vessel)?
+        .iter()
+        .map(|loss| {
+            let reason = loss.reason.as_deref().unwrap_or("cause unknown, its host recorded none");
+            format!("- {}: {reason}\n", loss.at.to_rfc3339())
+        })
+        .collect::<String>();
+    Ok((!told.is_empty()).then(|| {
+        format!(
+            "{LOST_VESSELS_HEADING}\n\nThis vessel replaces one that was lost, whether or not a crew had started in it. When each was lost, and why:\n\n{told}\n\
+             Work that was not pushed may be gone with it: look in your checkout and at its branch's remote. Where memory ran out, do not run the command that was running again as it was: \
+             run it narrower (fewer jobs, fewer test threads, named tests), and one at a time.\n"
+        )
+    }))
 }
 
 /// What a card is read from besides its session: the session's convoy and, for a crew, the work

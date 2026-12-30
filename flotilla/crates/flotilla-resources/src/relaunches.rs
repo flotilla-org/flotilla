@@ -144,6 +144,45 @@ pub fn crew_launches(reads: &dyn LifecycleReads, convoy: &str, home: Option<&str
     ))
 }
 
+/// Why `launch` was lost, as its environment recorded it, or else as its own record says; `None`
+/// where it was not lost.
+pub fn loss_of(reads: &dyn LifecycleReads, launch: &VesselRecord) -> Result<Option<VesselLoss>, String> {
+    let LifecycleReading::Lost { reason } = &launch.reading else { return Ok(None) };
+    let recorded = reads.environments()?.held(&launch.name)?.into_iter().find_map(|environment| match environment.reading {
+        LifecycleReading::Lost { reason } if environment.home == launch.home => reason,
+        _ => None,
+    });
+    Ok(Some(VesselLoss { at: launch.since, reason: recorded.or_else(|| reason.clone()) }))
+}
+
+/// A vessel launch that was lost: when, and why where its home recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VesselLoss {
+    pub at: DateTime<Utc>,
+    pub reason: Option<String>,
+}
+
+/// The losses that led to `launch`: its work's launches just before it, back to the last that ended
+/// otherwise, oldest first.
+pub fn losses_before(reads: &dyn LifecycleReads, launch: &VesselRecord) -> Result<Vec<VesselLoss>, String> {
+    let requested = |launch: &VesselRecord| (launch.requested_at, launch.launch_number(), launch.home.clone());
+    let mut earlier: Vec<VesselRecord> = reads
+        .vessels()?
+        .of_convoy(&launch.convoy)?
+        .into_iter()
+        .filter(|other| (&other.convoy_home, &other.launch_of) == (&launch.convoy_home, &launch.launch_of))
+        .filter(|other| requested(other) < requested(launch))
+        .collect();
+    earlier.sort_by_key(|other| std::cmp::Reverse(requested(other)));
+    let mut losses = Vec::new();
+    for other in &earlier {
+        let Some(loss) = loss_of(reads, other)? else { break };
+        losses.push(loss);
+    }
+    losses.reverse();
+    Ok(losses)
+}
+
 /// Whether a vessel launch that ended closed its crew launch: any end but Lost.
 fn closes(launch: &VesselRecord) -> bool {
     launch.reading.ended() && !matches!(launch.reading, LifecycleReading::Lost { .. })

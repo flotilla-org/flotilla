@@ -1,6 +1,7 @@
 //! Flotilla process policy and helper scripts over Rigging's shared runtime.
 pub mod blocking_probe;
 pub mod observation_error;
+pub mod reply_field;
 pub mod weak_registry;
 pub use observation_error::ObservationError;
 pub mod execution_context;
