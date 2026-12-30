@@ -23,8 +23,8 @@ use std::{
 use flotilla_resources::{
     crew_sessions,
     lifecycle_reads::{LifecycleReads, RecordChange},
-    WorkflowSnapshot,
 };
+use rigging_alloc::held::{Figure, HeapBytes, Tree};
 use tracing::{info_span, Instrument};
 
 use crate::{
@@ -39,21 +39,13 @@ pub enum Touched {
     Nothing,
     /// The records of convoy `0`'s launches: its sessions here are routed again.
     Convoy(String),
-    /// A record of convoy `convoy`'s launches that routing reads only in part changed, to `facts`,
-    /// or is gone (`None`): its sessions here are routed again unless what routing reads of the
-    /// record is as the last change reported it.
-    Record { convoy: String, record: RecordKey, facts: Option<Box<RoutingFacts>> },
+    /// A record of convoy `convoy`'s launches that routing reads only in part changed: its sessions
+    /// here are routed again unless what routing reads of the record is as the last change reported it.
+    Record { convoy: String, reported: Reported },
     /// Session `name`, crew of `convoy` in `role` when its vessel names one, held `here` or at
-    /// another home. Where its launch was read, `facts` holds the launch's key and what routing
-    /// reads of it (`None` once it is gone): the change touches nothing while that is as the last
-    /// change reported it.
-    Session {
-        name: String,
-        convoy: Option<String>,
-        role: Option<String>,
-        here: bool,
-        facts: Option<(RecordKey, Option<Box<RoutingFacts>>)>,
-    },
+    /// another home. Where its launch was read, `reported` holds what routing reads of it: the change
+    /// touches nothing while that is as the last change reported it.
+    Session { name: String, convoy: Option<String>, role: Option<String>, here: bool, reported: Option<Reported> },
     /// What any session's holding may turn on.
     Everything,
 }
@@ -61,13 +53,24 @@ pub enum Touched {
 /// A record routing reads in part: its kind, its name and its home.
 pub type RecordKey = (&'static str, String, String);
 
+/// What a change found of a record routing reads in part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    pub record: RecordKey,
+    /// What routing reads of it; none once it is gone.
+    pub facts: Option<Box<RoutingFacts>>,
+    /// It ended: what routing reads of it changes no more, so nothing is kept to compare with.
+    pub ended: bool,
+}
+
 /// What role routing reads of a record it reads only in part: a change that leaves this as it was
 /// changes no holding ([`RoleRouting`](crate::ports::RoleRouting)).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub enum RoutingFacts {
     /// A convoy launch's project, the standing role it was ensured for, the seats of its frozen
-    /// workflow and whether it ended; not its progress, which every handoff changes.
-    Convoy { project: String, standing: Option<(String, String)>, ended: bool, seats: Box<WorkflowSnapshot> },
+    /// workflow, each its vessel and its role, and whether it ended; not its progress, which every
+    /// handoff changes.
+    Convoy { project: String, standing: Option<(String, String)>, ended: bool, seats: Vec<(String, String)> },
     /// A vessel launch's work: routing reads which launches a work has, never a launch's state.
     Vessel { convoy: String, convoy_home: String, launch_of: String },
     /// A session launch's vessel and role, whether it runs an agent, what it runs as
@@ -91,7 +94,13 @@ pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Tou
             let key: RecordKey = ("CrewSession", name.clone(), home.clone());
             let Some(launch) = crew_sessions::launch(reads, name, Some(home))? else {
                 let session = flotilla_resources::terminal_records::launched(name).to_owned();
-                return Ok(Touched::Session { name: session, convoy: None, role: None, here: home == here, facts: Some((key, None)) });
+                return Ok(Touched::Session {
+                    name: session,
+                    convoy: None,
+                    role: None,
+                    here: home == here,
+                    reported: Some(Reported { record: key, facts: None, ended: true }),
+                });
             };
             let holder = match launch.vessel() {
                 Some(vessel) => reads.joins()?.read(reads, |joins| joins.holder(vessel, home).map(|holder| holder.convoy.clone()))?,
@@ -99,41 +108,50 @@ pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Tou
                 None if home != here => return Ok(Touched::Nothing),
                 None => None,
             };
+            let ended = launch.reading().ended();
             let facts = RoutingFacts::Session {
                 vessel: launch.vessel().map(str::to_owned),
                 role: launch.role().to_owned(),
                 agent: launch.is_agent(),
                 session_id: launch.identity().map(str::to_owned),
-                ended: launch.reading().ended(),
+                ended,
             };
             Touched::Session {
                 name: launch.session().to_owned(),
                 convoy: holder,
                 role: Some(launch.role().to_owned()),
                 here: home == here,
-                facts: Some((key, Some(Box::new(facts)))),
+                reported: Some(Reported { record: key, facts: Some(Box::new(facts)), ended }),
             }
         }
         RoutingChange::Convoy(RecordChange::Changed { name, home }) => {
-            let facts = reads.convoys()?.get(name, Some(home))?.map(|record| {
+            let found = reads.convoys()?.get(name, Some(home))?;
+            let ended = found.as_ref().is_none_or(|record| record.ended.is_some());
+            let facts = found.map(|record| {
+                let seats = record.workflow().vessels.iter();
+                let seats = seats.flat_map(|vessel| vessel.crew.iter().map(|member| (vessel.name.clone(), member.role.clone())));
                 Box::new(RoutingFacts::Convoy {
                     project: record.project.clone(),
                     standing: record.standing_role().map(|(project, role)| (project.to_owned(), role.to_owned())),
-                    ended: record.ended.is_some(),
-                    seats: Box::new(record.workflow().clone()),
+                    ended,
+                    seats: seats.collect(),
                 })
             });
-            Touched::Record { convoy: name.clone(), record: ("Convoy", name.clone(), home.clone()), facts }
+            let record = ("Convoy", name.clone(), home.clone());
+            Touched::Record { convoy: name.clone(), reported: Reported { record, facts, ended } }
         }
         RoutingChange::Vessel(RecordChange::Changed { name, home }) => match reads.vessels()?.get(name, Some(home))? {
-            Some(record) => Touched::Record {
-                convoy: record.convoy.clone(),
-                record: ("Vessel", name.clone(), home.clone()),
-                facts: Some(Box::new(RoutingFacts::Vessel {
-                    convoy: record.convoy.clone(),
-                    convoy_home: record.convoy_home.clone(),
-                    launch_of: record.launch_of.clone(),
-                })),
+            Some(vessel) => Touched::Record {
+                convoy: vessel.convoy.clone(),
+                reported: Reported {
+                    record: ("Vessel", name.clone(), home.clone()),
+                    facts: Some(Box::new(RoutingFacts::Vessel {
+                        convoy: vessel.convoy.clone(),
+                        convoy_home: vessel.convoy_home.clone(),
+                        launch_of: vessel.launch_of.clone(),
+                    })),
+                    ended: vessel.reading.ended(),
+                },
             },
             // A launch's name is never used again, so a gone one names no convoy to route.
             None => Touched::Everything,
@@ -188,8 +206,9 @@ pub struct RoutingChanges {
     unwatched: std::sync::atomic::AtomicUsize,
     wake: Arc<tokio::sync::Notify>,
     /// What routing reads of each record it reads in part, as its last change reported it; a
-    /// record leaves when it is gone, and all leave when every session is routed again.
-    seen: Mutex<BTreeMap<RecordKey, Box<RoutingFacts>>>,
+    /// record leaves when it ends or is gone, and all leave when every session is routed again.
+    seen: Mutex<Tree<RecordKey, Box<RoutingFacts>>>,
+    held: Arc<Figure>,
 }
 
 impl RoutingChanges {
@@ -200,6 +219,7 @@ impl RoutingChanges {
             unwatched: Default::default(),
             wake,
             seen: Mutex::default(),
+            held: Figure::new("role routing"),
         })
     }
 
@@ -207,37 +227,48 @@ impl RoutingChanges {
         self.dirty.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn seen(&self) -> std::sync::MutexGuard<'_, BTreeMap<RecordKey, Box<RoutingFacts>>> {
-        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Whether routing last read `reported` as it is now, so that its change touches no holding.
+    /// Keeps it for the next change, unless it ended: one after that is taken as touching, and
+    /// finds no session of it running.
+    fn as_seen(&self, Reported { record, facts, ended }: Reported) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = facts.is_some() && seen.get(&record) == facts.as_ref();
+        match facts {
+            Some(facts) if !ended => {
+                if !same {
+                    seen.insert(record, facts);
+                }
+            }
+            _ => drop(seen.remove(&record)),
+        }
+        self.held.set(seen.heap_bytes(), seen.len());
+        same
+    }
+
+    fn forget_seen(&self) {
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Tree::default();
+        self.held.set(0, 0);
     }
 
     /// Records what a change touched, and wakes the reader when it touched anything.
     pub fn touched(&self, touched: Touched) {
         let touched = match touched {
-            Touched::Record { convoy, record, facts } => {
-                let mut seen = self.seen();
-                match facts {
-                    // As routing last read it: the change touches no holding.
-                    Some(facts) if seen.get(&record) == Some(&facts) => return,
-                    Some(facts) => drop(seen.insert(record, facts)),
-                    None => drop(seen.remove(&record)),
+            Touched::Record { convoy, reported } => {
+                if self.as_seen(reported) {
+                    return;
                 }
                 Touched::Convoy(convoy)
             }
-            Touched::Session { name, convoy, role, here, facts: Some((record, facts)) } => {
-                let mut seen = self.seen();
-                match facts {
-                    // As routing last read it: the change touches no holding.
-                    Some(facts) if seen.get(&record) == Some(&facts) => return,
-                    Some(facts) => drop(seen.insert(record, facts)),
-                    None => drop(seen.remove(&record)),
+            Touched::Session { name, convoy, role, here, reported: Some(reported) } => {
+                if self.as_seen(reported) {
+                    return;
                 }
-                Touched::Session { name, convoy, role, here, facts: None }
+                Touched::Session { name, convoy, role, here, reported: None }
             }
             Touched::Everything => {
                 // Every session is routed from what is held then: each record's next change is
                 // compared with nothing, so none is missed whatever a reopened watch skipped.
-                self.seen().clear();
+                self.forget_seen();
                 Touched::Everything
             }
             touched => touched,
@@ -499,7 +530,7 @@ mod tests {
 
     fn session(name: &str, convoy: &str) -> Touched {
         let role = name.split_once('-').map(|(_, role)| role.to_owned());
-        Touched::Session { name: name.into(), convoy: Some(convoy.into()), role, here: true, facts: None }
+        Touched::Session { name: name.into(), convoy: Some(convoy.into()), role, here: true, reported: None }
     }
 
     // A refresh routes only the sessions of the convoys a change to a convoy touched, a standing
@@ -531,7 +562,7 @@ mod tests {
             convoy: Some("beta#1".into()),
             role: Some("coder".into()),
             here: false,
-            facts: None,
+            reported: None,
         });
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["b-coder"])]);
@@ -554,18 +585,10 @@ mod tests {
 
     /// Convoy launch `name`'s change, held here, with what routing reads of it.
     fn convoy_change(name: &str, ended: bool, seats: usize) -> Touched {
-        let seats = WorkflowSnapshot {
-            cascade: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            stall_nudges: Default::default(),
-            supervision: None,
-            vessels: (0..seats)
-                .map(|n| flotilla_resources::VesselRequirement::builder().name(format!("work-{n}")).crew(Vec::new()).build())
-                .collect(),
-        };
-        let facts = RoutingFacts::Convoy { project: "lab".into(), standing: None, ended, seats: Box::new(seats) };
-        Touched::Record { convoy: name.into(), record: ("Convoy", name.into(), "home".into()), facts: Some(Box::new(facts)) }
+        let seats = (0..seats).map(|n| (format!("work-{n}"), "coder".into())).collect();
+        let facts = RoutingFacts::Convoy { project: "lab".into(), standing: None, ended, seats };
+        let record = ("Convoy", name.into(), "home".into());
+        Touched::Record { convoy: name.into(), reported: Reported { record, facts: Some(Box::new(facts)), ended } }
     }
 
     // A convoy change that leaves what routing reads as it was (its progress, which each handoff
@@ -598,15 +621,18 @@ mod tests {
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its ending is read");
 
-        changes.touched(Touched::Record { convoy: "alpha#1".into(), record: ("Convoy", "alpha#1".into(), "home".into()), facts: None });
+        changes.touched(Touched::Record {
+            convoy: "alpha#1".into(),
+            reported: Reported { record: ("Convoy", "alpha#1".into(), "home".into()), facts: None, ended: true },
+        });
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "its leaving routes");
 
-        changes.touched(convoy_change("alpha#1", true, 1));
+        changes.touched(convoy_change("alpha#1", false, 1));
         changes.reopened();
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![None]);
-        changes.touched(convoy_change("alpha#1", true, 1));
+        changes.touched(convoy_change("alpha#1", false, 1));
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "a reopened follower forgets what it saw");
     }
@@ -637,12 +663,16 @@ mod tests {
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![None]);
 
-        let touched = |facts| Touched::Session {
+        let touched = |facts: Option<Box<RoutingFacts>>| Touched::Session {
             name: "a-coder".into(),
             convoy: Some("alpha#1".into()),
             role: Some("coder".into()),
             here: true,
-            facts: Some((("TerminalSession", "a-coder#1".into(), "home".into()), facts)),
+            reported: Some(Reported {
+                record: ("TerminalSession", "a-coder#1".into(), "home".into()),
+                ended: !matches!(facts.as_deref(), Some(RoutingFacts::Session { ended: false, .. })),
+                facts,
+            }),
         };
         changes.touched(touched(session_change(Some("sid"), false)));
         held.refresh(&bindings, &roles).await.expect("refresh");
@@ -663,6 +693,41 @@ mod tests {
         changes.touched(touched(session_change(None, true)));
         held.refresh(&bindings, &roles).await.expect("refresh");
         assert_eq!(bindings.routes(), vec![names(&["a-coder"])], "a session seen again after it left routes");
+    }
+
+    // What is kept to compare a change with is let go of as its record ends, a vessel's without
+    // routing anything, and changes to ended records bring none of it back.
+    #[tokio::test]
+    async fn nothing_is_kept_of_ended_records() {
+        let changes = RoutingChanges::new(Arc::new(tokio::sync::Notify::new()));
+        changes.take();
+        let vessel = |n: usize, ended| Touched::Record {
+            convoy: format!("convoy-{n}#1"),
+            reported: Reported {
+                record: ("Vessel", format!("convoy-{n}-work#1"), "home".into()),
+                facts: Some(Box::new(RoutingFacts::Vessel {
+                    convoy: format!("convoy-{n}#1"),
+                    convoy_home: "home".into(),
+                    launch_of: format!("convoy-{n}-work"),
+                })),
+                ended,
+            },
+        };
+        for n in 0..100 {
+            changes.touched(convoy_change(&format!("convoy-{n}#1"), false, 3));
+            changes.touched(vessel(n, false));
+        }
+        assert_eq!(changes.take().convoys.len(), 100);
+        assert!(changes.held.bytes() > 0);
+        for n in 0..100 {
+            changes.touched(vessel(n, true));
+        }
+        assert!(changes.take().convoys.is_empty(), "routing does not read whether a vessel ended");
+        for _ in 0..2 {
+            (0..100).for_each(|n| changes.touched(convoy_change(&format!("convoy-{n}#1"), true, 3)));
+        }
+        assert_eq!(changes.take().convoys.len(), 100, "a convoy's ending is read");
+        assert_eq!((changes.held.bytes(), changes.seen.lock().expect("seen").len()), (0, 0));
     }
 
     // A follower that stopped leaves no change to follow for its kind: every refresh routes every

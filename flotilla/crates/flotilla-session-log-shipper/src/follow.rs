@@ -2,6 +2,7 @@
 //! transcript is found by the connector's declared log files, and its bytes come by following it.
 
 use std::{
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError},
@@ -10,6 +11,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_agent_connector::{identify, LogFilePattern, LogRole, ThreadId};
 use futures::{stream::BoxStream, StreamExt};
+use rigging_alloc::held::{Claim, Figure, HeapBytes};
 use tokio::sync::Mutex;
 
 use crate::source::{ByteSource, SourceFile};
@@ -66,6 +68,7 @@ pub struct Follow {
     thread: ThreadId,
     found: StdMutex<Found>,
     following: Mutex<Option<Following>>,
+    waiting: Arc<Figure>,
 }
 
 /// Where the transcript was found.
@@ -82,15 +85,77 @@ struct Found {
 /// ends.
 struct Following {
     path: String,
-    /// Where in the file `bytes` starts.
+    /// Where in the file `held` starts.
     base: u64,
-    bytes: Vec<u8>,
+    held: Held,
+    /// What `held` takes, in `flotilla memory`.
+    claim: Claim,
     follow: Followed,
+}
+
+/// Bytes in the pieces the follow sent them in. Letting go of them frees them: a log that is caught
+/// up holds none, and one whose last line is unfinished about that line.
+#[derive(Default)]
+struct Held {
+    pieces: VecDeque<Vec<u8>>,
+    /// How much of the first piece is let go of.
+    skip: usize,
+    len: usize,
+}
+
+impl Held {
+    fn push(&mut self, piece: Vec<u8>) {
+        if !piece.is_empty() {
+            self.len += piece.len();
+            self.pieces.push_back(piece);
+        }
+    }
+
+    /// Up to `len` bytes from `at`.
+    fn copy(&self, at: usize, len: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.len.saturating_sub(at).min(len));
+        let mut before = self.skip + at;
+        for piece in &self.pieces {
+            let wanted = piece.get(before..).unwrap_or_default();
+            before = before.saturating_sub(piece.len());
+            bytes.extend_from_slice(&wanted[..wanted.len().min(len - bytes.len())]);
+            if bytes.len() == len {
+                break;
+            }
+        }
+        bytes
+    }
+
+    /// Lets go of the first `len` bytes. What is left of a piece is copied out once it is no more
+    /// than half of it, so a large piece is not kept for a short end, and is not copied each time.
+    fn release(&mut self, len: usize) {
+        self.len -= len;
+        self.skip += len;
+        while let Some(piece) = self.pieces.pop_front_if(|piece| piece.len() <= self.skip) {
+            self.skip -= piece.len();
+        }
+        match self.pieces.front_mut() {
+            Some(piece) if self.skip * 2 >= piece.len() => {
+                *piece = piece[self.skip..].to_vec();
+                self.skip = 0;
+            }
+            Some(_) => {}
+            None => self.pieces = VecDeque::new(),
+        }
+    }
 }
 
 impl Follow {
     pub fn new(files: Arc<dyn VesselFiles>, home: impl Into<PathBuf>, patterns: &'static [LogFilePattern], thread: ThreadId) -> Self {
-        Self { files, home: home.into(), patterns, thread, found: StdMutex::default(), following: Mutex::new(None) }
+        Self {
+            files,
+            home: home.into(),
+            patterns,
+            thread,
+            found: StdMutex::default(),
+            following: Mutex::new(None),
+            waiting: Figure::new("session log bytes to ship"),
+        }
     }
 
     /// The thread's transcript written last. The home is there before its harness names a thread, so
@@ -214,15 +279,16 @@ impl ByteSource for Follow {
             Some(open) if open.path == file.path && open.base <= offset => open,
             _ => {
                 let follow = self.files.follow(&self.home.join(&file.path), offset).await?;
-                Following { path: file.path.clone(), base: offset, bytes: Vec::new(), follow }
+                Following { path: file.path.clone(), base: offset, held: Held::default(), claim: self.waiting.claim(0, 1), follow }
             }
         };
         let open = following.insert(open);
         let skip = usize::try_from(offset - open.base).unwrap_or(usize::MAX);
-        while open.bytes.len() < skip.saturating_add(want) {
+        while open.held.len < skip.saturating_add(want) {
             let failed = match open.follow.next().await {
                 Some(Ok(bytes)) => {
-                    open.bytes.extend_from_slice(&bytes);
+                    open.held.push(bytes);
+                    open.claim.set(open.held.pieces.heap_bytes());
                     continue;
                 }
                 Some(Err(error)) => error,
@@ -231,14 +297,14 @@ impl ByteSource for Follow {
             *following = None;
             return Err(failed);
         }
-        let bytes = &open.bytes[skip..];
-        Ok(bytes[..bytes.len().min(len)].to_vec())
+        Ok(open.held.copy(skip, len))
     }
 
     async fn release(&self, file: &SourceFile, offset: u64) {
         if let Some(open) = self.following.lock().await.as_mut().filter(|open| open.path == file.path && open.base < offset) {
-            let released = usize::try_from(offset - open.base).unwrap_or(usize::MAX).min(open.bytes.len());
-            open.bytes.drain(..released);
+            let released = usize::try_from(offset - open.base).unwrap_or(usize::MAX).min(open.held.len);
+            open.held.release(released);
+            open.claim.set(open.held.pieces.heap_bytes());
             open.base += released as u64;
         }
     }

@@ -6,12 +6,10 @@
 //! the facts fixed when its current launch was realised. Nothing here is stored in this shape.
 
 use crate::lifecycle_reads::RecordChange;
-use std::{
-    collections::HashMap,
-    sync::{Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentRuntimeObservation, LifecycleReading};
+use rigging_alloc::held::{Figure, HeapBytes, Table};
 
 use crate::{EnvironmentProviderDescriptor, EnvironmentSpec};
 
@@ -116,9 +114,16 @@ pub trait EnvironmentRecords: Send + Sync {
 /// termination), by environment name, held in memory: local observations, never replicated
 /// (owner's ruling, #3108). An environment's last observation outlives its teardown until the
 /// daemon restarts, so an explanation can show what it last used.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct EnvironmentObservations {
-    held: Mutex<HashMap<String, EnvironmentRuntimeObservation>>,
+    held: Mutex<Table<String, EnvironmentRuntimeObservation>>,
+    figure: Arc<Figure>,
+}
+
+impl Default for EnvironmentObservations {
+    fn default() -> Self {
+        Self { held: Mutex::default(), figure: Figure::new("environment observations") }
+    }
 }
 
 impl EnvironmentObservations {
@@ -147,6 +152,7 @@ impl EnvironmentObservations {
             }
         }
         held.insert(name.to_owned(), merged.clone());
+        self.figure.set(held.heap_bytes(), held.len());
         Some(merged)
     }
 }

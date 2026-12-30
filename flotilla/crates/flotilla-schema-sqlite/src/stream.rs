@@ -530,7 +530,7 @@ impl CommitSignal {
     }
 
     pub(crate) fn listen(&self, listener: Weak<CommitListener>) {
-        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+        add(&self.listeners, listener);
     }
 }
 
@@ -570,8 +570,16 @@ impl HeardSignal {
     }
 
     pub(crate) fn listen(&self, listener: Weak<HeardListener>) {
-        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+        add(&self.listeners, listener);
     }
+}
+
+/// Adds `listener` in place of those gone: a home that hears from no other tells none of them, so
+/// they are not found gone there.
+fn add<L: ?Sized>(listeners: &Mutex<Vec<Weak<L>>>, listener: Weak<L>) {
+    let mut listeners = listeners.lock().unwrap_or_else(PoisonError::into_inner);
+    listeners.retain(|listener| listener.strong_count() > 0);
+    listeners.push(listener);
 }
 
 /// Synchronous observation after a serving attempt; callbacks must not block.
@@ -703,6 +711,19 @@ mod tests {
             unread: false,
             tables: Vec::new(),
         }
+    }
+
+    // Behaviour: a listener gone is let go of at the next one's coming, though none is ever told.
+    #[test]
+    fn listeners_gone_are_let_go_of() {
+        let signal = HeardSignal::default();
+        let kept: Arc<HeardListener> = Arc::new(|_| {});
+        signal.listen(Arc::downgrade(&kept));
+        for _ in 0..100 {
+            let passing: Arc<HeardListener> = Arc::new(|_| {});
+            signal.listen(Arc::downgrade(&passing));
+        }
+        assert_eq!(signal.listeners.lock().unwrap().len(), 2, "the one kept, and the last");
     }
 
     // Splitting rows cannot repair an invalid byte string. Refuse before sending even
