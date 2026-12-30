@@ -87,10 +87,13 @@ fn views(table: &str) -> Result<Vec<(&'static str, Layout<JsonId, JsonId>)>> {
 
 /// How `source` presents: its built-in `default` view (or binnacle's generic one) laid over
 /// binnacle's default Layout, then patched by the command-line flags. `--view` names a built-in
-/// view of the table.
+/// view of the table. A format a program reads starts from every plain column, keys included.
 fn layout(source: &mut DescribedSource, table: &str, flags: &Flags) -> Result<Layout<JsonId, JsonId>> {
     let views = views(table)?;
-    let generic = source.default_layout();
+    let generic = match flags.format {
+        Some(Format::Tsv | Format::Json | Format::Jsonl) => source.data_layout(),
+        Some(Format::Aligned) | None => source.default_layout(),
+    };
     // `DescribedSource::presentation` with no user Layout, without holding the source.
     let present = |name: &str| {
         let view = views.iter().find(|(view, _)| *view == name).map(|(_, layout)| layout.clone());

@@ -91,23 +91,22 @@ impl DescribedSource {
         let name = |c: &Column| JsonId::from(c.name());
         let hidden = hidden.into_iter().map(name).collect();
         let leading = leading.into_iter().map(|(_, c)| name(c)).collect();
-        Layout {
-            view: Some(LayoutView {
-                cols: AxisView {
-                    hidden,
-                    ..AxisView::default()
-                },
-                ..LayoutView::default()
-            }),
-            pins: Some(Pins {
-                cols: EdgePins {
-                    leading,
-                    ..EdgePins::default()
-                },
-                ..Pins::default()
-            }),
-            ..Layout::default()
-        }
+        opening(hidden, leading)
+    }
+
+    /// The Layout for writing the table out as data, which a program reads by
+    /// field name: only the Nested columns hidden, and the keys, then the
+    /// columns with role `state`, leading.
+    pub fn data_layout(&self) -> Layout<JsonId, JsonId> {
+        let name = |c: &Column| JsonId::from(c.name());
+        let has = |c: &Column, role: &str| c.field().has_role(role);
+        let columns = self.columns();
+        let hidden = (columns.iter()).filter(|c| c.nested()).map(name).collect();
+        let leading = (columns.iter().filter(|c| has(c, "key")))
+            .chain(columns.iter().filter(|c| !has(c, "key") && has(c, "state")))
+            .map(name)
+            .collect();
+        opening(hidden, leading)
     }
 
     /// How the table is presented: the generic [`default_layout`], then
@@ -229,6 +228,27 @@ impl DescribedSource {
         {
             kept.searches = Searched::Shown;
         }
+    }
+}
+
+/// The Layout with columns `hidden`, and `leading` pinned.
+fn opening(hidden: Vec<JsonId>, leading: Vec<JsonId>) -> Layout<JsonId, JsonId> {
+    Layout {
+        view: Some(LayoutView {
+            cols: AxisView {
+                hidden,
+                ..AxisView::default()
+            },
+            ..LayoutView::default()
+        }),
+        pins: Some(Pins {
+            cols: EdgePins {
+                leading,
+                ..EdgePins::default()
+            },
+            ..Pins::default()
+        }),
+        ..Layout::default()
     }
 }
 

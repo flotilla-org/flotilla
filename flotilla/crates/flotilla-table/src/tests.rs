@@ -82,11 +82,11 @@ fn convoys_print_with_the_view_files_columns_and_sort() {
 
     let tsv = printed(&mut convoys("convoys"), "convoys", &["--format", "tsv"]);
     let lines: Vec<&str> = tsv.lines().collect();
-    assert_eq!(lines[0], "spec.title\tspec.role\tstatus.phase\tmetadata.name\tmetadata.namespace\tmetadata.creationTimestamp\tspec.project_ref\tstatus.message\thost");
+    assert_eq!(lines[0], "metadata.name\tstatus.phase\tmetadata.namespace\tmetadata.creationTimestamp\tspec.project_ref\tspec.title\tspec.role\tstatus.message\thost");
     assert_eq!(names(&tsv), NEWEST_FIRST, "{tsv}");
-    let landing: Vec<&str> = lines.iter().find(|line| line.contains("convoy-1b2e")).unwrap().split('\t').collect();
-    assert_eq!(landing[..5], ["", "verbs-table-4197", "Landing", "convoy-1b2e#4", "flotilla"]);
-    assert!(landing[5].starts_with("20") && landing[5].ends_with('Z'), "raw RFC 3339: {landing:?}");
+    let landing: Vec<&str> = lines.iter().find(|line| line.starts_with("convoy-1b2e")).unwrap().split('\t').collect();
+    assert_eq!(landing[..3], ["convoy-1b2e#4", "Landing", "flotilla"]);
+    assert!(landing[3].starts_with("20") && landing[3].ends_with('Z'), "raw RFC 3339: {landing:?}");
 
     let json: Json = serde_json::from_str(&printed(&mut convoys("convoys"), "convoys", &["--format", "json"])).expect("json");
     // The global `--json` asks for the same; an explicit `--format` wins.
@@ -126,16 +126,26 @@ fn flags_patch_the_view() {
 
 #[test]
 fn a_table_with_no_view_file_prints_binnacles_default_view() {
-    // The same rows under a table name with no view file: the nested columns, the address and
-    // the key a caption stands for hidden, the caption and state columns leading, the rest in the
-    // description's order, the rows as served.
+    // The same rows under a table name with no view file: the nested columns hidden, the key
+    // and state columns leading, the rest in the description's order, the rows as served.
     let text = printed(&mut convoys("vessels"), "vessels", &["--format", "tsv"]);
     let header: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
-    assert_eq!(header[..4], ["spec.title", "spec.role", "status.phase", "metadata.namespace"], "{text}");
+    assert_eq!(header[..4], ["metadata.name", "status.phase", "address", "metadata.namespace"], "{text}");
     assert_eq!(header.last(), Some(&"unreadable"), "{text}");
     assert!(!header.contains(&"spec.issues") && !header.contains(&"ensure_admission"), "{text}");
-    let roles: Vec<&str> = text.lines().skip(1).map(|line| line.split('\t').nth(1).unwrap()).collect();
-    assert_eq!(roles, ["table-pilot-4106", "verbs-table-4197", "presentations-4207", "roll-r912", "trial-fleet-4171", ""], "{text}");
+    let mut served = NEWEST_FIRST;
+    served.sort();
+    assert_eq!(names(&text), served, "{text}");
+
+    // A script that reads a whole table finds its rows by their keys, whatever a reader is shown.
+    for format in ["tsv", "json", "jsonl"] {
+        let text = printed(&mut convoys("vessels"), "vessels", &["--format", format]);
+        assert!(["metadata.name", "metadata.namespace", "address"].iter().all(|key| text.contains(key)), "{format}: {text}");
+    }
+    let text = printed(&mut convoys("vessels"), "vessels", &["--format", "aligned"]);
+    let header: Vec<&str> = text.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(header[..3], ["Title", "Role", "Phase"], "{text}");
+    assert!(!header.contains(&"Name") && !header.contains(&"Address"), "{text}");
 }
 
 #[test]
