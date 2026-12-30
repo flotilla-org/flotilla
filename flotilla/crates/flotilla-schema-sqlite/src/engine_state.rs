@@ -10,7 +10,7 @@ mod reading;
 mod seek;
 mod sqlite;
 
-pub(crate) use codec::{row_documents, Codec, Held, RecordExtras};
+pub(crate) use codec::{part_refused, row_documents, Codec, Held, RecordExtras};
 pub use flat::FlatRow;
 pub(crate) use flat::{kind_code, CodeColumns, Flat, PackedCell};
 pub use memory::MemoryState;

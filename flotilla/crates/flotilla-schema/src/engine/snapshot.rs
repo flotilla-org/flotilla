@@ -206,7 +206,7 @@ impl<'s> PartWriter<'s> {
         }
         self.left =
             self.left.checked_sub(1).ok_or_else(|| SnapshotDocumentError::from(io::Error::other("a record more than the part said")))?;
-        Ok(self.put(&bytes)?)
+        self.put(&bytes)
     }
 
     pub fn end(self) -> Result<(), SnapshotDocumentError> {

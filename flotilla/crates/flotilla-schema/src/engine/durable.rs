@@ -194,7 +194,10 @@ pub fn keep_snapshot_documents<L: EntryLog>(
                 if !knows(kind) {
                     return Err(format!("kind {kind} is not known"));
                 }
-                part_documents(part, &mut |hash| drop(unused.remove(&hash))).map_err(|error| error.to_string())
+                let mut keep = |hash| {
+                    unused.remove(&hash);
+                };
+                part_documents(part, &mut keep).map_err(|error| error.to_string())
             });
             if read.is_err() {
                 return Ok(false);

@@ -19,7 +19,7 @@ use flotilla_schema::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{
-    codec::{row_documents, Codec, Extras, Held},
+    codec::{part_refused, row_documents, Codec, Extras, Held},
     flat::{CodeColumns, Flat},
 };
 use crate::{
@@ -407,7 +407,7 @@ impl EngineState for SqliteState {
             if records.is_empty() && deleted.is_empty() {
                 continue;
             }
-            self.codec.write_held(log, kind, records, &deleted, to)?;
+            self.codec.write_held(kind, records, &deleted, to).map_err(|error| part_refused(log, kind.as_str(), error))?;
         }
         Ok(())
     }

@@ -533,7 +533,7 @@ fn a_part_written_a_record_at_a_time_is_the_document_whole() {
         assert_eq!((document.records.len(), document.deleted.len()), (300, 300), "{backend}");
         assert!(document.encode().expect("encode") == part.body, "{backend}: the same bytes");
         let mut named = BTreeSet::new();
-        part_documents(&part.body[..], &mut |hash| drop(named.insert(hash))).expect("documents");
+        part_documents(&part.body[..], &mut |hash| named.extend([hash])).expect("documents");
         assert!(!named.is_empty());
         assert_eq!(named, state.documents(LOCAL).expect("the state's documents"), "{backend}");
         assert!(part_documents(&part.body[..part.body.len() - 1], &mut |_| {}).is_err(), "{backend}: a part cut short is refused");

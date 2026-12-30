@@ -904,7 +904,8 @@ impl MemoryState {
                 let name = read.record.name.clone();
                 self.schema.pack(read).open(*kind, &name)
             };
-            self.schema.codec.write(log, *kind, undeclared, held.records.iter().map(open), deleted, keep, to)?;
+            let written = self.schema.codec.write(*kind, undeclared, held.records.iter().map(open), deleted, keep, to);
+            written.map_err(|error| part_refused(log, kind.as_str(), error))?;
         }
         keep_unknown(None, to)
     }

@@ -233,7 +233,7 @@ impl Codec {
         let plans = document.tables.iter().map(|table| plan(sql, table)).collect::<Vec<_>>();
         let mut records = BTreeMap::new();
         for record in document.records {
-            let held = read_record(kind, sql, &document.tables, &plans, record).map_err(&refuse)?;
+            let held = read_record(kind, sql, &document.tables, &plans, record).map_err(refuse)?;
             records.insert(held.record.name.clone(), keep(held));
         }
         let deleted = document.deleted.into_iter().map(|deleted| (deleted.n, deleted.s)).collect();
@@ -245,47 +245,44 @@ impl Codec {
     /// kept as `keep` keeps it, as a start does, and refused unless it is then written the same.
     pub(crate) fn write<'n>(
         &self,
-        log: &str,
         kind: KindCode,
         undeclared: impl IntoIterator<Item = RecordExtras>,
         records: impl ExactSizeIterator<Item = Held>,
         deleted: impl ExactSizeIterator<Item = (&'n str, u64)>,
         keep: impl Fn(Held) -> Held,
         to: &mut dyn PartSink,
-    ) -> Result<(), StateError> {
-        let refuse = |error: SnapshotDocumentError| part_refused(log, kind.as_str(), error);
-        let sql = self.kinds.get(&kind).ok_or_else(|| StateError::storage(format!("kind {kind} is not known")))?;
+    ) -> Result<(), SnapshotDocumentError> {
+        let sql = self.kinds.get(&kind).ok_or_else(|| io::Error::other(format!("kind {kind} is not known")))?;
         let layout = Layout::of(sql, undeclared);
         let plans: Vec<_> = layout.tables.iter().map(|table| plan(sql, table)).collect();
         let deleted = deleted.map(|(n, s)| SnapshotDeleted { n: n.to_owned(), s });
-        let mut part = PartWriter::begin(to, kind.as_str(), &layout.tables, deleted, records.len()).map_err(refuse)?;
+        let mut part = PartWriter::begin(to, kind.as_str(), &layout.tables, deleted, records.len())?;
         for held in records {
             let again = |read| {
                 let read = read_record(kind, sql, &layout.tables, &plans, read).map_err(io::Error::other)?;
                 Ok(layout.record(keep(read)))
             };
-            part.record(&layout.record(held), again).map_err(refuse)?;
+            part.record(&layout.record(held), again)?;
         }
-        part.end().map_err(refuse)
+        part.end()
     }
 
-    /// [`Codec::write`], of `records` in name order held in their row form.
+    /// [`Codec::write`] of `records` in name order held in their row form.
     pub(crate) fn write_held(
         &self,
-        log: &str,
         kind: KindCode,
         records: Vec<Held>,
         deleted: &BTreeMap<String, u64>,
         to: &mut dyn PartSink,
-    ) -> Result<(), StateError> {
+    ) -> Result<(), SnapshotDocumentError> {
         let undeclared: Vec<_> = records.iter().map(|held| held.extras.retained(&held.record.rows)).collect();
         let deleted = deleted.iter().map(|(name, position)| (name.as_str(), *position));
-        self.write(log, kind, undeclared, records.into_iter(), deleted, |read| read, to)
+        self.write(kind, undeclared, records.into_iter(), deleted, |read| read, to)
     }
 }
 
 /// Why `log`'s part of `kind` was not written.
-pub(super) fn part_refused(log: &str, kind: &str, error: SnapshotDocumentError) -> StateError {
+pub(crate) fn part_refused(log: &str, kind: &str, error: SnapshotDocumentError) -> StateError {
     StateError::Snapshot { log: log.to_owned(), kind: kind.to_owned(), reason: error.to_string() }
 }
 

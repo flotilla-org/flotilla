@@ -28,7 +28,7 @@ use flotilla_schema::{
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{
-    engine_state::{row_documents, Codec, Held, MemoryState, RecordExtras},
+    engine_state::{part_refused, row_documents, Codec, Held, MemoryState, RecordExtras},
     line::now,
     shared::log_predates_changes,
     table_store::{Read, Store},
@@ -480,7 +480,8 @@ fn write_log(
         let mut parts: Vec<SnapshotPart> = Vec::with_capacity(kinds.len());
         for (kind, (mut records, deleted)) in kinds {
             records.sort_by(|left, right| left.record.name.cmp(&right.record.name));
-            codec.write_held(home, kind, records, &deleted, &mut parts).map_err(StoreError::from)?;
+            let written = codec.write_held(kind, records, &deleted, &mut parts);
+            written.map_err(|error| part_refused(home, kind.as_str(), error)).map_err(StoreError::from)?;
         }
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));
         write(vec![LogStep::Replace(FullCopy { log: home.to_owned(), position, saved_at: now(), parts, documents, carried: Vec::new() })])?;
