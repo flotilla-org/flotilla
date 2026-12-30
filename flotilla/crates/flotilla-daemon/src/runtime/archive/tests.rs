@@ -124,6 +124,15 @@ impl Harness {
     }
 }
 
+// Behaviour: the archive's blocking work counts for the operation its pass runs in.
+#[tokio::test]
+async fn the_archives_blocking_work_keeps_its_name() {
+    use flotilla_schema::reads::{attributed, caller, current_name};
+    let harness = Harness::new();
+    let name = attributed(caller("archive shipper"), harness.shipper.blocking(|_, _| Ok(current_name()))).await;
+    assert_eq!(name.as_deref(), Ok("archive shipper"));
+}
+
 fn message_code() -> KindCode {
     Resource::<Message>::CODE
 }

@@ -50,7 +50,10 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     terminal_records::AgentLaunch,
 };
-use flotilla_schema::{Describe, RowWriter, TableSet};
+use flotilla_schema::{
+    reads::{attributed, caller},
+    Describe, RowWriter, TableSet,
+};
 use flotilla_session_log_shipper::{
     read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError,
     Settings, Shipping, Stream, StreamSummary, VesselFiles,
@@ -105,7 +108,7 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Sto
     }
     let stores: Vec<&str> = logs.stores.iter().map(|(location, _)| location.as_str()).collect();
     info!(stores = %stores.join(", "), "session log shipper started");
-    Some(tokio::spawn(ship(logs)))
+    Some(tokio::spawn(attributed(caller("session log shipper"), ship(logs))))
 }
 
 async fn ship(mut logs: Shippers) {
@@ -1135,6 +1138,8 @@ impl Shippers {
                 streams.shipped.iter().filter(|(_, shipped)| shipped.session == session).map(|(name, _)| name.clone()).collect();
             for name in names {
                 self.shipments.close_left(&mut streams, &name);
+                // A turn begun after a revert is written to another transcript.
+                streams.shipped.get(&name).into_iter().flat_map(|shipped| shipped.shipping.values()).for_each(Shipping::acted);
             }
         }
         if matches!(activity, Activity::Idle | Activity::Interrupted | Activity::NeedsInput) {
