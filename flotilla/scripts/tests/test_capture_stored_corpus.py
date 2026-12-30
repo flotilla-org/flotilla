@@ -64,6 +64,7 @@ RECORD = {
         "host_ref": "11111111-2222-3333-4444-555555555555",
         "commit": "0123456789abcdef0123456789abcdef01234567",
         "subject": "forge:github.com/repo:secret-org%2Fsecret-repo/cr:42",
+        "artifact_addresses": [f"convoy:secret-convoy/role:secret-role/artifact:report/{end}:secret-subject" for end in ("about", "of")],
         "endpoint": "secret-host:8080",
         "crew_by_role": {"secret-role": {"phase": "Running"}, "secret-host": {"phase": "Done"}},
         "observed_at": "2026-12-22T11:38:47.123456Z",
@@ -132,6 +133,8 @@ class MaskingTest(unittest.TestCase):
         # An address stays canonical (ADR 0066): a public forge and a change request's number are
         # kept, and a repository stays owner%2Fname.
         self.assertRegex(spec["subject"], r"^forge:github\.com/repo:m[0-9a-f]{8}%2Fm[0-9a-f]{8}/cr:42$")
+        for artifact, end in zip(spec["artifact_addresses"], ("about", "of")):
+            self.assertRegex(artifact, rf"^convoy:m[0-9a-f]{{8}}/role:m[0-9a-f]{{8}}/artifact:\w+/{end}:m[0-9a-f]{{8}}$")
 
     def test_equal_strings_mask_equally_so_references_still_agree(self):
         spec = self.masked["spec"]

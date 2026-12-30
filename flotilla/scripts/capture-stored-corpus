@@ -120,11 +120,11 @@ PREFIXED_DIGEST = re.compile(r"(sha256|sha512|sha1|blake3):([0-9a-f]{16,128})")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 URL = re.compile(r"([a-z][a-z0-9+.-]*)://([^/?#\s]*)([^?#\s]*)(\?[^#\s]*)?(#\S*)?")
 IMAGE = re.compile(r"([a-z0-9.-]+(?::[0-9]+)?/)?([a-z0-9._/-]+)(?::([A-Za-z0-9._-]+))?(?:@(sha256:[0-9a-f]{64}))?")
-# The ADR 0066 address segment kinds, the artifact subject token `of`, and the message address
-# kinds.
+# The ADR 0066 address segment kinds, the artifact subject tokens `about` and `of` (shim
+# `address-of-qualifier`), and the message address kinds.
 ADDRESS_KINDS = "|".join((
     "account", "artifact", "checkout", "comment", "commit", "convoy", "cr", "fleet", "forge", "host", "issue",
-    "message", "project", "provider", "ref", "repo", "role", "session", "terminal", "usage", "vessel", "of",
+    "message", "project", "provider", "ref", "repo", "role", "session", "terminal", "usage", "vessel", "about", "of",
     "principal", "system", "person", "service",
 ))
 ADDRESS = re.compile(rf"(?:{ADDRESS_KINDS}):[^/\s]*(?:/(?:{ADDRESS_KINDS}):[^/\s]*)*")

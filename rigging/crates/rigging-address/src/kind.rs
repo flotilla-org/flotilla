@@ -69,8 +69,8 @@ const fn is_kind(token: &str) -> bool {
 pub enum Qualifier {
     /// `about:`, the spelling every publisher writes.
     About,
-    /// `of:`, which flotilla's artifact addresses still use. Reserved so that every reader finds
-    /// their kind; nothing new writes it.
+    /// `of:`, which flotilla's artifact addresses ended in before `about:`. Reserved so that every
+    /// reader finds the kind of one it still holds; nothing writes it.
     Of,
 }
 

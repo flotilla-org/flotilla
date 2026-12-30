@@ -12,7 +12,7 @@
 //! each may hold, forges, lenient input and record names.
 //!
 //! - Canonical text parses with no lookups ([`Address::from_str`]) and refuses
-//!   any other spelling, but for an artifact's `about:`, read as its `of:`.
+//!   any other spelling, but for an artifact's `of:`, read as its `about:`.
 //!   Text compared without parsing it goes through [`respell`] first.
 //! - Typed input (short forms, URLs, hosts, mixed case) goes through
 //!   [`resolve`], which may need a [`ForgeLookup`].
@@ -43,7 +43,7 @@ mod tests;
 
 use std::fmt;
 
-pub use address::{Address, Segment};
+pub use address::{held_subject, Address, Segment};
 pub use completion::{complete, CompletionError};
 pub use condition::{Condition, FieldPath, Operator, Template, Variable};
 pub use forge::{BuiltinForges, Forge, ForgeKind, ForgeLookup, GITHUB_FORGE_ID, GITHUB_HOSTS};
@@ -75,11 +75,11 @@ pub enum Error {
         value: String,
         reason: &'static str,
     },
-    /// `of:` anywhere but directly after an `artifact:` segment.
-    OfNotAfterArtifact,
-    /// A segment after an artifact's `of:` subject.
-    OfNotLast,
-    /// An `artifact:` segment with no `of:` subject.
+    /// `about:` anywhere but directly after an `artifact:` segment.
+    AboutNotAfterArtifact,
+    /// A segment after an artifact's `about:` subject.
+    AboutNotLast,
+    /// An `artifact:` segment with no `about:` subject.
     ArtifactWithoutSubject,
     /// An `artifact:` segment under a host's role, which is an inbox with no artifact slots.
     ArtifactUnderHostRole,
@@ -112,9 +112,9 @@ impl fmt::Display for Error {
             Error::Shape { kind, parent: None } => write!(f, "an address cannot start with `{kind}`"),
             Error::Shape { kind, parent: Some(parent) } => write!(f, "`{kind}` cannot follow `{parent}` in an address"),
             Error::InvalidValue { kind, value, reason } => write!(f, "invalid {kind} `{value}`: {reason}"),
-            Error::OfNotAfterArtifact => f.write_str("`of:` is valid only directly after an `artifact:` segment"),
-            Error::OfNotLast => f.write_str("an artifact's `of:` subject ends its address"),
-            Error::ArtifactWithoutSubject => f.write_str("an artifact address ends with `of:<subject>`"),
+            Error::AboutNotAfterArtifact => f.write_str("`about:` is valid only directly after an `artifact:` segment"),
+            Error::AboutNotLast => f.write_str("an artifact's `about:` subject ends its address"),
+            Error::ArtifactWithoutSubject => f.write_str("an artifact address ends with `about:<subject>`"),
             Error::ArtifactUnderHostRole => f.write_str("a host's role has no artifact slots"),
             Error::RepositoryNeedsForge => f.write_str("a repository is built with its forge, which decides its case"),
             Error::UnresolvedForge(name) => write!(f, "`{name}` does not resolve to a Forge"),
@@ -132,12 +132,12 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<rigging_address::Error> for Error {
-    /// The format's errors as flotilla has always told them: `of:` is its one qualifier, and
+    /// The format's errors as flotilla has always told them: `about:` is its one qualifier, and
     /// every kind it reads is one of its own.
     fn from(error: rigging_address::Error) -> Self {
         match error {
             rigging_address::Error::InvalidKind(token) => Error::UnknownKind(token),
-            rigging_address::Error::QualifierNotLast => Error::OfNotLast,
+            rigging_address::Error::QualifierNotLast => Error::AboutNotLast,
             rigging_address::Error::InvalidValue { kind, value, reason } => match kind.parse() {
                 Ok(kind) => Error::InvalidValue { kind, value, reason },
                 Err(unknown) => unknown,

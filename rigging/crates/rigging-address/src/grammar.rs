@@ -19,6 +19,12 @@ pub trait Grammar {
         read
     }
 
+    /// The spelling a qualifier's `subject` is held in, where it is another: for a publisher whose
+    /// subjects have more than one, whether an address is built or parsed.
+    fn held_subject(&self, _subject: &str) -> Option<String> {
+        None
+    }
+
     /// Whether a segment of `kind` may follow `parent`, or start an address when there is none.
     fn may_follow(&self, _parent: Option<&Address>, _kind: Kind<'_>) -> Result<(), Self::Error> {
         Ok(())

@@ -71,11 +71,12 @@ impl Address {
 
     /// [`Address::qualified`] under `grammar`, in the qualifier it writes.
     pub fn qualified_with<G: Grammar>(&self, subject: &str, grammar: &G) -> Result<Self, G::Error> {
-        self.clone().qualify(grammar.qualifier(), subject.to_owned(), grammar)
+        let subject = grammar.held_subject(subject).unwrap_or_else(|| subject.to_owned());
+        self.clone().qualify(grammar.qualifier(), subject, grammar)
     }
 
     /// Parses canonical text under `grammar`. Any other spelling is refused, but for a qualifier
-    /// the grammar holds as the other ([`Grammar::held_as`]).
+    /// or a subject the grammar holds as another ([`Grammar::held_as`], [`Grammar::held_subject`]).
     pub fn parse_with<G: Grammar>(text: &str, grammar: &G) -> Result<Self, G::Error> {
         let mut address = Self::empty();
         let mut respelled = false;
@@ -88,8 +89,9 @@ impl Address {
             address = match Qualifier::read(token) {
                 Some(read) => {
                     let held = grammar.held_as(read);
-                    respelled = held != read;
-                    address.qualify(held, value, grammar)?
+                    let subject = grammar.held_subject(&value);
+                    respelled = held != read || subject.is_some();
+                    address.qualify(held, subject.unwrap_or(value), grammar)?
                 }
                 None => address.push(Kind::read(token)?, value, grammar)?,
             };

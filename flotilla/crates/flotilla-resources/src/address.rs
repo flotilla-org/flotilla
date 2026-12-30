@@ -583,7 +583,7 @@ mod tests {
         assert_eq!(leaf_record_name(&artifact, &[]), artifact_slot_record_name("demo", "coder", "decision-ledger", "demo"));
         assert_eq!(
             leaf_address(&artifact, &[]).map(|address| address.to_string()).as_deref(),
-            Ok("convoy:demo/role:coder/artifact:decision-ledger/of:demo")
+            Ok("convoy:demo/role:coder/artifact:decision-ledger/about:demo")
         );
         assert!(leaf_address(&LeafAddress::Vessel { name: "work".into() }, &[]).is_err());
         assert!(leaf_address(&LeafAddress::Work { convoy: "demo".into(), work: "work".into() }, &[]).is_err());

@@ -33,13 +33,13 @@ struct Shape;
 impl Grammar for Shape {
     type Error = Error;
 
-    fn qualifier(&self) -> Qualifier {
-        Qualifier::Of
+    /// Shim `address-of-qualifier`: `of:`, which an earlier build wrote, is read as `about:`.
+    fn held_as(&self, _read: Qualifier) -> Qualifier {
+        Qualifier::About
     }
 
-    /// Shim `address-about-qualifier`: `about:`, which a later build writes, is read as `of:`.
-    fn held_as(&self, _read: Qualifier) -> Qualifier {
-        Qualifier::Of
+    fn held_subject(&self, subject: &str) -> Option<String> {
+        held_subject(subject)
     }
 
     fn may_follow(&self, address: Option<&rigging_address::Address>, kind: OpenKind<'_>) -> Result<(), Error> {
@@ -80,7 +80,7 @@ impl Grammar for Shape {
         if address.map(kind_of) == Some(Kind::Artifact) {
             Ok(())
         } else {
-            Err(Error::OfNotAfterArtifact)
+            Err(Error::AboutNotAfterArtifact)
         }
     }
 
@@ -92,6 +92,20 @@ impl Grammar for Shape {
     }
 }
 
+/// The one spelling of an artifact's `subject`, where it is another. A subject that is an
+/// artifact's own address keeps the `of:` it was always held with: an artifact's record is named
+/// by its subject's text ([`crate::record_name`]), in every build and in every store.
+pub fn held_subject(subject: &str) -> Option<String> {
+    // The text of a subject already so holds no `about`, unless in some value.
+    if !subject.contains("about") {
+        return None;
+    }
+    let address = subject.parse::<Address>().ok().filter(|address| address.about().is_some())?;
+    // A canonical value has no bare `/`, so this is the qualifier.
+    let held = address.as_str().replacen("/about:", "/of:", 1);
+    (held != subject).then_some(held)
+}
+
 /// The kind of an address checked by [`Shape`].
 fn kind_of(address: &rigging_address::Address) -> Kind {
     Kind::try_from(address.kind()).expect("flotilla's grammar admits only its own kinds")
@@ -101,7 +115,7 @@ fn kind_of(address: &rigging_address::Address) -> Kind {
 ///
 /// An address is a list of typed segments, each valid after the one before
 /// it (see [`Kind::may_follow`]). An artifact address ends with its subject,
-/// `artifact:<kind>/of:<subject>`. The canonical text is computed once, when
+/// `artifact:<kind>/about:<subject>`. The canonical text is computed once, when
 /// the address is built, and is the address's identity: equality, ordering
 /// and hashing all use it, so ordering matches the byte order a stored prefix
 /// scan sees.
@@ -177,7 +191,7 @@ impl Address {
         self.extend(kind, value)
     }
 
-    /// An artifact slot under this role: `…/artifact:<kind>/of:<subject>`.
+    /// An artifact slot under this role: `…/artifact:<kind>/about:<subject>`.
     ///
     /// When the subject is itself an address, pass its canonical text; it is
     /// encoded as one value (ADR 0066 §8).
@@ -189,7 +203,7 @@ impl Address {
         self.0.child_with(kind.token(), value, &Shape).map(Self)
     }
 
-    /// The segments in order, excluding an artifact's `of` subject.
+    /// The segments in order, excluding what an artifact is about.
     pub fn segments(&self) -> Vec<Segment<'_>> {
         let typed = |kind| Kind::try_from(kind).expect("flotilla's grammar admits only its own kinds");
         self.0.segments().into_iter().map(|segment| Segment { kind: typed(segment.kind()), value: segment.value() }).collect()
@@ -215,8 +229,8 @@ impl Address {
         matches!(self.kind(), Kind::ChangeRequest | Kind::Issue).then(|| self.name().parse().expect("validated number"))
     }
 
-    /// An artifact address's subject, decoded.
-    pub fn of(&self) -> Option<&str> {
+    /// What an artifact's address says it is about, decoded.
+    pub fn about(&self) -> Option<&str> {
         self.0.about()
     }
 
@@ -291,7 +305,7 @@ impl FromStr for Address {
     type Err = Error;
 
     /// Parses canonical text, with no lookups. Any other spelling is refused,
-    /// but for an artifact's `about:`, read as its `of:`; lenient input goes
+    /// but for an artifact's `of:`, read as its `about:`; lenient input goes
     /// through [`crate::resolve`].
     ///
     /// Without a lookup the parser knows only the built-in `github` forge's
