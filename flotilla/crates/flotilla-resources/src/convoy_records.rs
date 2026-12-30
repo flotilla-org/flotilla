@@ -221,6 +221,9 @@ pub struct CrewNotes {
     pub stall_report: Option<String>,
 }
 
+/// What seats wait for, as a person reads it, by work, then role.
+pub type Waiting = BTreeMap<String, BTreeMap<String, String>>;
+
 /// What the convoy's home observes of one launch, in memory (owner's ruling: local observations
 /// stay local, #3108). Traced where each changes; empty after a restart.
 #[derive(Debug, Clone, Default, PartialEq, HeapBytes)]
@@ -234,6 +237,9 @@ pub struct ConvoyNotes {
     /// about it ([`SeatRecord::stalled`]); what the judge saw and how far it has escalated is the
     /// home's own.
     pub stalls: crate::Stalls,
+    /// What each seat left idle waits for that will give it its next turn, by work, then role: its
+    /// change request's checks, or a person's reply. Such a seat is not stalled (#5617).
+    pub waiting: Waiting,
     /// When the home last scanned the convoy's branches for subjects, which paces the next scan.
     pub branch_subject_scan_at: Option<DateTime<Utc>>,
     pub branch_subject_scan_error: Option<String>,
@@ -251,6 +257,19 @@ impl ConvoyNotes {
     /// The launch waits for capacity on a host its placement chose.
     pub fn waits_for_capacity(&self) -> bool {
         self.stalls.about(None).is_some_and(|stall| stall.cause == Some(crate::StallCause::Capacity))
+    }
+
+    /// What seat `(work, role)` waits for: what the stall judge found, or, once it declared a stall
+    /// that is with a person, that person's ruling on what it reported.
+    pub fn waiting_for(&self, work: &str, role: &str) -> Option<String> {
+        let with_person = || {
+            let stall = self.stalls.about(Some((work, role)))?;
+            let told =
+                stall.source == crate::StallEvidenceSource::Crew && stall.rung == crate::StallRung::Operator && stall.supervisor.is_none();
+            let report = self.crew.get(work)?.get(role)?.stall_report.as_ref();
+            told.then(|| format!("a person: {}", report.unwrap_or(&stall.evidence)))
+        };
+        self.waiting.get(work).and_then(|roles| roles.get(role)).cloned().or_else(with_person)
     }
 
     /// The launch's delivery is held on a crew turn not yet delivered.

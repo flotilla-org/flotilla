@@ -230,7 +230,7 @@ pub use manifest_root::{
 };
 pub use message::{
     message_record_name, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec, MessageStatus,
-    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, STALL_KIND,
+    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, REPLY_KIND, STALL_KIND,
 };
 pub use message_inbox::{
     convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
