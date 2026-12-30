@@ -254,7 +254,7 @@ impl Election {
 pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Election, String> {
     let mut held = ownership.elections.0.lock().await;
     // Read before the records, so a change during the election makes the next one anew.
-    let told = ownership.hosts.told().get();
+    let told = ownership.hosts.told()?.get();
     if held.told != told {
         *held = HeldElections { told, of: BTreeMap::new() };
     }

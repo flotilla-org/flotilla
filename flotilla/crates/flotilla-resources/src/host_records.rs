@@ -80,7 +80,7 @@ pub trait ObserverHosts: Send + Sync {
     /// Counts each write of a Host or of a declaration an election reads (Forge, Project,
     /// Repository and what they are made of), and each home heard from again after it had gone
     /// silent, which writes nothing.
-    fn told(&self) -> Told;
+    fn told(&self) -> Result<Told, String>;
     /// One item each time the Hosts may have changed.
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String>;
 }

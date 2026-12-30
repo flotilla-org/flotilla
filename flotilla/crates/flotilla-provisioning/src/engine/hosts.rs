@@ -18,7 +18,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, OnceLock,
     },
 };
 
@@ -338,8 +338,9 @@ pub struct EngineHosts {
     /// What [`EngineHosts::follow`] finds changed, for the planners' wakes.
     host_changes: tokio::sync::broadcast::Sender<RecordChange>,
     _host_changes_held: rigging_alloc::held::Claim,
-    /// The writes of the records an observer's election reads: see [`ObserverHosts::told`].
-    election_writes: Counted,
+    /// The writes of the records an observer's election reads, counted from the first election: a store
+    /// is opened without its views. See [`ObserverHosts::told`].
+    election_writes: OnceLock<Counted>,
     /// How many times [`EngineHosts::follow`] found hosts heard from again.
     heard_again: Arc<AtomicU64>,
     /// Held across a write's read and its edit, so the observers at this home write one at a time.
@@ -364,10 +365,8 @@ impl EngineHosts {
         let (host_changes, _host_changes_held) =
             rigging_alloc::held::made("record changes being told", || tokio::sync::broadcast::channel(HOST_CHANGES).0);
         let reads = StoreReads::new(service.store());
-        let elects = [HOST, OBSERVATION, ForgeDefinition::CODE, repositories::CODE].into_iter().chain(projects::READ_FROM);
-        let election_writes = reads.views().map_err(|error| error.to_string())?.count(elects);
         Ok(Self {
-            election_writes,
+            election_writes: OnceLock::new(),
             heard_again: Arc::default(),
             changes: SharedChanges::new(Arc::clone(&service), [HOST, OBSERVATION], "hosts"),
             host_changes,
@@ -733,9 +732,17 @@ impl ObserverHosts for EngineHosts {
         Ok(observers)
     }
 
-    fn told(&self) -> Told {
-        let (writes, again) = (self.election_writes.clone(), Arc::clone(&self.heard_again));
-        Told::new(move || writes.current().saturating_add(again.load(Ordering::SeqCst)))
+    fn told(&self) -> Result<Told, String> {
+        let writes = match self.election_writes.get() {
+            Some(writes) => writes.clone(),
+            None => {
+                let kinds = [HOST, OBSERVATION, ForgeDefinition::CODE, repositories::CODE].into_iter().chain(projects::READ_FROM);
+                let counted = self.reads.views().map_err(|error| error.to_string())?.count(kinds);
+                self.election_writes.get_or_init(|| counted).clone()
+            }
+        };
+        let again = Arc::clone(&self.heard_again);
+        Ok(Told::new(move || writes.current().saturating_add(again.load(Ordering::SeqCst))))
     }
 
     async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
