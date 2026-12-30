@@ -86,6 +86,7 @@ pub fn is_transient(exit_code: Option<i32>, reason: &str) -> bool {
         "no such host",
         "tls handshake timeout",
         "cannot connect to the docker daemon",
+        "failed to connect to the docker api",
         "network is unreachable",
         "service unavailable",
         "code = unavailable",

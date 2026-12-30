@@ -48,6 +48,37 @@ refuses a `daemon.toml` whose publication has no scope.
 Metrics: flotillad sends none. `[metrics]` makes it serve `/metrics` on loopback, for a
 scraper on the same host. `[tracing]` is where it sends traces.
 
+## The engine that builds images
+
+flotillad builds and pulls crews' images on the Docker engine this account's own `docker`
+commands reach, rootless or not: the one `DOCKER_HOST` or `DOCKER_CONTEXT` names in
+flotillad's environment, else the account's current context, which `docker context use`
+sets. There is no setting of flotilla's for it. `docker context inspect`, run as
+flotillad's user, says which it is. It is read when flotillad finds Docker, so restart
+flotillad after changing it.
+
+A build runs with a private Docker configuration that holds only its registry login, and is
+given the engine's endpoint. The TLS certificates of a context are not in it, so a context
+for a remote engine over TLS cannot build images here.
+
+flotillad keeps one Buildx builder of its own. One made on another engine is removed and made
+again, without its build cache. Its container on the former engine stays if that engine does
+not answer. A build that no engine answers says which endpoint it tried and what chose it.
+
+## Removing an agent from a host
+
+A host is held to the agent adapters it has had. When one is missing, `flotilla host list` shows
+the host degraded and names it, and no crew is placed to run directly on the host. Crews in
+images bring their own agents, and are placed as before.
+
+```sh
+flotilla host <name> refresh            # after installing the agent again
+flotilla host <name> accept-adapters    # after removing it on purpose
+```
+
+`accept-adapters` holds the host to the adapters it has now, and prints those it dropped. An
+adapter whose program has not answered counts as missing.
+
 ## The memory drydock grants
 
 drydockd refuses a provision that does not fit its machine's memory

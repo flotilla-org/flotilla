@@ -62,6 +62,13 @@ pub enum EnvironmentAssertion {
         name: String,
         path: DaemonHostPath,
     },
+    /// Where the commands of the program `name` reach its server, and what chose it, in words an
+    /// operator can look up.
+    ServiceEndpoint {
+        name: String,
+        endpoint: String,
+        source: String,
+    },
 }
 
 impl EnvironmentAssertion {
@@ -266,6 +273,14 @@ impl EnvironmentBag {
     pub fn find_socket(&self, name: &str) -> Option<&DaemonHostPath> {
         self.assertions.iter().find_map(|a| match a {
             EnvironmentAssertion::SocketAvailable { name: n, path, .. } if n == name => Some(path),
+            _ => None,
+        })
+    }
+
+    /// The endpoint the program `name` reaches its server at, and what chose it.
+    pub fn find_service_endpoint(&self, name: &str) -> Option<(&str, &str)> {
+        self.assertions.iter().find_map(|a| match a {
+            EnvironmentAssertion::ServiceEndpoint { name: n, endpoint, source } if n == name => Some((endpoint.as_str(), source.as_str())),
             _ => None,
         })
     }

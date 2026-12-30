@@ -91,6 +91,10 @@ impl CommandRunner for Boundary {
                 }
                 Ok(CommandOutput { stdout: "Docker version 27.0.0".into(), stderr: String::new(), exit_code: Some(0) })
             }
+            ("docker", ["context", "inspect"]) => {
+                let stdout = r#"[{"Name":"default","Endpoints":{"docker":{"Host":"unix:///var/run/docker.sock"}}}]"#.into();
+                Ok(CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+            }
             ("docker", _) => Err("no Docker daemon".into()),
             _ => NoPrProcessRunner.run_output(cmd, args, cwd, label).await,
         }

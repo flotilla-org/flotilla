@@ -87,7 +87,7 @@ use self::credential_delivery::CredentialDelivery;
 use self::credentials::{RuntimeSessionCapabilities, RuntimeWorkCredentialReconciler};
 use self::discovery::{build_local_profile, probe_local_provider_registry};
 use self::docker::DockerControllerRuntime;
-use self::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, RuntimeHealth};
+use self::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, OwnAdapters, RuntimeHealth};
 use self::ports::{
     ChainedForgeDefaultBranchResolver, GhForgeDefaultBranchResolver, GitForgeDefaultBranchResolver, RoutingCheckoutRuntime,
     RoutingCloneRuntime, RuntimeOperatorReconciler, StoreReadTokens,
@@ -472,6 +472,16 @@ impl DaemonRuntime {
 
         let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone(), host_images);
         let local_host_reads = local_host.subscribe();
+        daemon.install_adapter_acceptance(Arc::new(
+            OwnAdapters::builder()
+                .daemon(Arc::downgrade(&daemon))
+                .namespace(options.namespace.clone())
+                .host(local_host_reads.clone())
+                .credential_store(Arc::clone(&credential_store))
+                .health(health.clone())
+                .runtime_health(runtime_health.clone())
+                .build(),
+        ))?;
         let mut tasks = lifecycle_followers;
         tasks.push(
             LocalHostFollower::builder()

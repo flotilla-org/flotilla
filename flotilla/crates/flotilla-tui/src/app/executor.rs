@@ -162,6 +162,9 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         CommandValue::Refreshed { repos, .. } => {
             info!(count = repos.len(), "refresh completed");
         }
+        CommandValue::HostAdaptersAccepted { host, dropped, .. } => {
+            info!(%host, ?dropped, "accepted the host's agent adapters");
+        }
         CommandValue::CheckoutCreated { branch, .. } => {
             info!(%branch, "created checkout");
         }

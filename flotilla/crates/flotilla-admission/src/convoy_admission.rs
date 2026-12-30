@@ -77,8 +77,8 @@ use crate::preview::{Machine, MachineClashes, PreviewLog};
 use crate::project_ops::{self, RepositoriesNotReady};
 use crate::support::{
     authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
-    host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name,
-    resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
+    host_generation, is_ssh_host, missing_agents_refusal, named_placement_host, placement_host_not_ready_reason, placement_target_host,
+    prepared_snapshot_name, resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
 };
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_resources::{capabilities::CapabilityDeclarations, vessel_records::UNITS_UNLESS_SAID};
@@ -3380,10 +3380,12 @@ impl AdmissionReadContext<'_> {
                 }
                 _ => facts.and_then(|facts| facts.free_vessel_slots),
             };
+            let missing_agents =
+                host.and_then(|host| host.status.as_ref()).and_then(|status| missing_agents_refusal(&kind, &host_ref, status));
             let host_ready = host.and_then(|host| host.status.as_ref()).is_some_and(|status| {
                 let mut status = status.clone();
                 status.apply_heartbeat_readiness(self.runtime.clock.now());
-                status.ready
+                status.ready && missing_agents.is_none()
             });
             let sleeping_until = host.and_then(|host| host.status.as_ref()).and_then(|status| status.sleeping_until);
             // A sleeping host may queue work for its wake-up time. A host
@@ -3395,7 +3397,9 @@ impl AdmissionReadContext<'_> {
                     &host_ref,
                     host.and_then(|host| host.status.as_ref()),
                     self.runtime.clock.now(),
-                ) {
+                )
+                .or(missing_agents)
+                {
                     rejected.push(refusal(reason));
                     continue;
                 }
@@ -5060,6 +5064,9 @@ pub async fn validate_workflow_credentials_for_admission(
     if !status.ready && !allow_unready {
         return Err(placement_host_not_ready_reason(&placement.metadata.name, &host_label, &generation, &status));
     }
+    if let Some(refusal) = missing_agents_refusal(placement, &host_label, &status).filter(|_| !allow_unready) {
+        return Err(refusal);
+    }
     let held = status.held_credentials().map_err(|error| {
         format!(
             "placement `{}` host `{host_label}` generation `{generation}` has invalid held-credential capability: {error}",
@@ -5525,6 +5532,9 @@ pub async fn placement_agent_adapters(
         status.apply_heartbeat_readiness(flotilla_resources::clock::now());
         if !status.ready && !allow_unready {
             return Err(placement_host_not_ready_reason(&placement.metadata.name, &host_label, &generation, &status));
+        }
+        if let Some(refusal) = missing_agents_refusal(placement, &host_label, &status).filter(|_| !allow_unready) {
+            return Err(refusal);
         }
         let mut available_adapters = status.agent_adapters().map_err(|error| {
             format!(

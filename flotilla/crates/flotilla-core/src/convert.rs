@@ -63,6 +63,12 @@ pub fn assertion_to_discovery_entry(assertion: &EnvironmentAssertion) -> Discove
             detail.insert("path".into(), path.as_path().display().to_string());
             "socket_available"
         }
+        EnvironmentAssertion::ServiceEndpoint { name, endpoint, source } => {
+            detail.insert("name".into(), name.clone());
+            detail.insert("endpoint".into(), endpoint.clone());
+            detail.insert("source".into(), source.clone());
+            "service_endpoint"
+        }
     };
     DiscoveryEntry { kind: kind.into(), detail }
 }
@@ -92,6 +98,7 @@ pub fn inventory_from_bag(bag: &EnvironmentBag) -> ToolInventory {
                 inventory.env_vars.push(DiscoveryFact { name: key.clone(), detail });
             }
             EnvironmentAssertion::BinaryUnanswered { .. }
+            | EnvironmentAssertion::ServiceEndpoint { .. }
             | EnvironmentAssertion::VcsCheckoutDetected { .. }
             | EnvironmentAssertion::RemoteHost { .. }
             | EnvironmentAssertion::OriginForge { .. }

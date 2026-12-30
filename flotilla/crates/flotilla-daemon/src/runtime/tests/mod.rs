@@ -136,6 +136,8 @@ mod forge_identity;
 mod front_door_publication;
 mod health;
 mod heartbeat;
+#[cfg(unix)]
+mod image_engines;
 mod issue_tracker_credentials;
 #[cfg(unix)]
 mod late_hosts;
