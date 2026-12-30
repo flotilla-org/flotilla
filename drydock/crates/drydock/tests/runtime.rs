@@ -982,7 +982,8 @@ async fn disappearing_operation_port_is_a_typed_refusal() {
     assert!(
         matches!(response.json::<ProtocolError>().await.unwrap(), ProtocolError::Refused { reason } if reason.ends_with("operation port unavailable"))
     );
-    assert!(h.providers().await[0].capabilities.fallback_runner);
+    // The declaration is the module's own, as it is now.
+    assert!(!h.providers().await[0].capabilities.fallback_runner);
 }
 
 // Known progress samples preserve the last stable billing baseline, while

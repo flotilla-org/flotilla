@@ -24,7 +24,10 @@ const GIB: u64 = 1 << 30;
 pub struct Engine {
     /// Each container as its inspect answers.
     pub containers: Arc<Mutex<Vec<Value>>>,
-    /// What `/info` states beside the machine's size and its limits.
+    /// The architecture it runs and its image is for.
+    pub arch: &'static str,
+    /// What `/info` states beside the machine's size and its limits; null for
+    /// an engine that does not answer it yet.
     pub info: Value,
     /// What a container's `/stats` answers.
     pub stats: Value,
@@ -39,6 +42,7 @@ impl Default for Engine {
         let info = json!({"SecurityOptions": [], "CgroupDriver": "systemd"});
         Self {
             containers: Default::default(),
+            arch: "amd64",
             info,
             stats: json!({}),
             owner: (0, 0),
@@ -48,11 +52,12 @@ impl Default for Engine {
     }
 }
 impl Engine {
-    pub fn serve(&self, socket: &Path) {
+    /// Serves until the task is aborted, as when the engine stops.
+    pub fn serve(&self, socket: &Path) -> tokio::task::JoinHandle<()> {
         let app =
             axum::Router::new().fallback(|State(engine): State<Engine>, request: Request| engine.answer(request)).with_state(self.clone());
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
     }
     /// Whether anyone follows its events.
     pub fn followed(&self) -> bool {
@@ -88,7 +93,10 @@ impl Engine {
         let at = |held: &[Value], id: &str| held.iter().position(|c| c["Id"] == id || c["Name"] == id);
         let missing = || (StatusCode::NOT_FOUND, Json(json!({"message": "No such container"}))).into_response();
         match (parts.method.as_str(), &path[..]) {
-            ("GET", ["version"]) => Json(json!({"Os": "linux", "Arch": "amd64"})).into_response(),
+            ("GET", ["version"]) => Json(json!({"Os": "linux", "Arch": self.arch})).into_response(),
+            ("GET", ["info"]) if self.info.is_null() => {
+                (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"message": "starting"}))).into_response()
+            }
             ("GET", ["info"]) => {
                 let mut info = json!({"NCPU": 8, "MemTotal": 10 * GIB, "ContainersRunning": held.len(),
                     "MemoryLimit": true, "CpuCfsQuota": true, "SwapLimit": true});
@@ -103,7 +111,7 @@ impl Engine {
                 Body::from_stream(events.boxed()).into_response()
             }
             ("POST", ["images", "create"]) => StatusCode::OK.into_response(),
-            ("GET", ["images", ..]) => Json(json!({"Id": "sha256:i", "Os": "linux", "Architecture": "amd64"})).into_response(),
+            ("GET", ["images", ..]) => Json(json!({"Id": "sha256:i", "Os": "linux", "Architecture": self.arch})).into_response(),
             ("GET", ["containers", "json"]) => {
                 let row = |c: &Value| {
                     json!({"Id": c["Id"], "ImageID": "sha256:i", "State": c["State"]["Status"], "Labels": c["Config"]["Labels"],

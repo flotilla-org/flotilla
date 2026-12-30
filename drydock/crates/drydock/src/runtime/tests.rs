@@ -278,7 +278,7 @@ mod operation_tests {
                 let mut i = instance("list").await;
                 let own = Arc::get_mut(&mut i).unwrap();
                 own.provider = Arc::new(Slow { inner: own.provider.clone(), takes, declares });
-                own.capabilities = own.provider.capabilities();
+                own.gated = own.provider.capabilities();
                 let declared = i.time_limits();
                 assert_eq!(time_limit(&declared, "prepare"), Some(std::time::Duration::from_secs(allowed)));
                 assert_eq!(time_limit(&declared, "provision"), Some(std::time::Duration::from_secs(600)));
@@ -366,7 +366,7 @@ mod operation_tests {
         let mut i = instance("list").await;
         let i = Arc::get_mut(&mut i).unwrap();
         i.provider = Arc::new(Basic(i.provider.clone(), false));
-        i.capabilities = i.provider.capabilities();
+        i.gated = i.provider.capabilities();
         assert!(
             i.call(Gate::Prepare, None, |p, c| async move {
                 p.prepare(

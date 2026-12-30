@@ -61,17 +61,31 @@ impl Module for RemoteModule {
         let declaration = self.client.provider(name).await.map_err(error)?;
         Ok(Arc::new(RemoteProvider {
             client: self.client.clone(),
-            readiness: std::sync::Mutex::new(declaration.readiness.clone()),
+            stated: std::sync::Mutex::new(Stated {
+                readiness: declaration.readiness.clone(),
+                capabilities: declaration.capabilities.clone(),
+            }),
             declaration,
         }))
     }
 }
 struct RemoteProvider {
     client: Client,
+    /// The host's first declaration, read only for what is fixed once
+    /// configured: name, ports, ways in and limits.
     declaration: ProviderDeclaration,
-    readiness: std::sync::Mutex<Readiness>,
+    stated: std::sync::Mutex<Stated>,
+}
+/// What the host last declared, replaced whole: a provider is never ready
+/// with the capabilities it had before.
+struct Stated {
+    readiness: Readiness,
+    capabilities: Capabilities,
 }
 impl RemoteProvider {
+    fn stated(&self) -> std::sync::MutexGuard<'_, Stated> {
+        self.stated.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     fn host(&self, c: &Credentials) -> Client {
         self.client.clone().credentialed(c.token().cloned())
     }
@@ -82,7 +96,7 @@ impl RemoteProvider {
 #[async_trait]
 impl Provider for RemoteProvider {
     fn capabilities(&self) -> Capabilities {
-        self.declaration.capabilities.clone()
+        self.stated().capabilities.clone()
     }
     fn ways_in(&self) -> Vec<WayIn> {
         // A host that declares none offers drydockd no way in.
@@ -95,7 +109,7 @@ impl Provider for RemoteProvider {
         self.declaration.time_limits.clone()
     }
     fn readiness(&self, c: &Credentials) -> Readiness {
-        let readiness = self.readiness.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let readiness = self.stated().readiness.clone();
         if !matches!(readiness, Readiness::Ready | Readiness::MissingCredential { .. }) {
             return readiness;
         }
@@ -109,11 +123,12 @@ impl Provider for RemoteProvider {
         }
     }
     async fn refresh_readiness(&self, c: &Credentials) {
-        let readiness = match self.host(c).provider(self.name()).await {
-            Ok(declaration) => declaration.readiness,
-            Err(e) => Readiness::Unknown { reason: format!("provider host unavailable: {e}") },
-        };
-        *self.readiness.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = readiness;
+        let answer = self.host(c).provider(self.name()).await;
+        let mut stated = self.stated();
+        match answer {
+            Ok(ProviderDeclaration { readiness, capabilities, .. }) => *stated = Stated { readiness, capabilities },
+            Err(e) => stated.readiness = Readiness::Unknown { reason: format!("provider host unavailable: {e}") },
+        }
     }
     fn operations(&self) -> Operations<'_> {
         let ports = &self.declaration.ports;
