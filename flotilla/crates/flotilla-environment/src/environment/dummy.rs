@@ -428,9 +428,7 @@ impl DummyEnvironmentProvider {
     /// running in it does. False when the vendor holds no such backing.
     pub fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        let mut written = handle.runner.files().get(path).cloned().unwrap_or_default();
-        written.push_str(content);
-        handle.runner.change(DummyFileChange::Wrote { path: path.into(), content: written });
+        handle.runner.append(path, content);
         true
     }
 
@@ -1289,6 +1287,23 @@ impl DummyCommandRunner {
     /// Make `change` and tell the journal.
     fn change(&self, change: DummyFileChange) {
         self.apply(&change);
+        self.changed(change);
+    }
+
+    /// Appends `content` to the file at `path` as one step: of appends made at once, none is lost.
+    fn append(&self, path: &Path, content: &str) {
+        self.make_parents(path);
+        let written = {
+            let mut files = self.files();
+            let held = files.entry(path.to_path_buf()).or_default();
+            held.push_str(content);
+            held.clone()
+        };
+        self.changed(DummyFileChange::Wrote { path: path.into(), content: written });
+    }
+
+    /// Wakes what follows the tree, and tells the journal of `change`, made.
+    fn changed(&self, change: DummyFileChange) {
         self.changed.send_modify(|changes| *changes += 1);
         if let Some(journal) = &self.journal {
             journal(change);
@@ -1361,10 +1376,14 @@ impl DummyCommandRunner {
         self.directories().retain(|directory| !directory.starts_with(path));
     }
 
-    fn store(&self, path: &Path, content: &str) {
+    fn make_parents(&self, path: &Path) {
         if let Some(parent) = path.parent() {
             self.directories().extend(parent.ancestors().map(Path::to_path_buf));
         }
+    }
+
+    fn store(&self, path: &Path, content: &str) {
+        self.make_parents(path);
         self.files().insert(path.to_path_buf(), content.to_string());
     }
 
@@ -1926,6 +1945,32 @@ mod tests {
     // The vendor's journal, as the fleet writes it to disk, holds no secret: provisioning tokens
     // keep their names but not their values, and written files their paths but not their
     // contents. A vendor restored from it holds the same backing, its files present and empty.
+    // Behaviour: appends made at once to one file all land, whole, as a crew's processes' do: a
+    // harness queueing a prompt while its hook runs writes its transcript from both.
+    #[tokio::test]
+    async fn appends_made_at_once_all_land() {
+        const WRITERS: usize = 8;
+        const LINES: usize = 500;
+        let provider = DummyEnvironmentProvider::new(DummyEnvironmentBehaviour::default());
+        let handle = provision(&provider, "one").await.expect("one");
+        let path = Path::new("/home/crew/transcript.jsonl");
+        let line = |writer: usize, line: usize| format!("{writer} {line}");
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let provider = &provider;
+                scope.spawn(move || (0..LINES).for_each(|n| assert!(provider.append("one", path, &format!("{}\n", line(writer, n))))));
+            }
+        });
+        let held = handle.agent().read(path, u64::MAX).await.expect("read").expect("the file");
+        let held = String::from_utf8(held).expect("text");
+        let mut lines: Vec<&str> = held.lines().collect();
+        lines.sort_unstable();
+        let mut written: Vec<String> = (0..WRITERS).flat_map(|writer| (0..LINES).map(move |n| line(writer, n))).collect();
+        written.sort_unstable();
+        assert_eq!(lines.len(), written.len(), "lines were lost");
+        assert_eq!(lines, written);
+    }
+
     #[tokio::test]
     async fn the_journal_keeps_no_token_or_file_content() {
         let journalled = Arc::new(Mutex::new(Vec::new()));

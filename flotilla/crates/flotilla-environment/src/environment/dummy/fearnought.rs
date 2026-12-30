@@ -22,7 +22,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{DummyCommandRunner, DummyFileChange};
+use super::DummyCommandRunner;
 
 /// The dummy connector's harness, whose home rule a feeder's transcript follows.
 const HARNESS: &str = "dummy";
@@ -202,9 +202,8 @@ impl Feeders {
 
     /// Appends `line` to the file at `path` in the backing's tree.
     fn append(&self, path: &Path, line: &str) -> Result<(), String> {
-        let written = format!("{}{line}\n", self.read(path)?.unwrap_or_default());
         let runner = self.runner.upgrade().ok_or("the backing is gone")?;
-        runner.change(DummyFileChange::Wrote { path: path.to_path_buf(), content: written });
+        runner.append(path, &format!("{line}\n"));
         Ok(())
     }
 
