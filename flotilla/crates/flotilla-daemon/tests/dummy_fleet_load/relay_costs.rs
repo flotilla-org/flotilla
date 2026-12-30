@@ -13,7 +13,9 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{commands::CrewPromiseOperation, CommandAction, CrewCommandContext};
 use flotilla_provider_runtime::forge_calls;
 use flotilla_resources::{
-    convoy_reads, crew_sessions, promises::PromiseState, ChangeRequest, ChangeRequestStatus, Issue, IssueStatus, ReadWatchEvent, Resource,
+    convoy_reads, crew_sessions,
+    promises::{PromiseKind, PromiseState},
+    ChangeRequest, ChangeRequestStatus, Issue, IssueStatus, ReadWatchEvent, Resource,
 };
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -206,8 +208,7 @@ fn submit(home: &Home, name: &str, submitted: &'static script::Submitted, log: &
             role: Some(role),
         };
         let reference = format!("https://github.com/{}/{}/pull/{number}", github::OWNER, github::NAME);
-        let operation =
-            CrewPromiseOperation::Submit { promise: None, kind: "pr".into(), reference: reference.clone(), metadata: BTreeMap::new() };
+        let operation = CrewPromiseOperation::Submit { promise: None, kind: "pr".into(), reference, metadata: BTreeMap::new() };
         let at = Utc::now();
         let answer = operator.execute(CommandAction::CrewPromise { context, operation }).await;
         answer.unwrap_or_else(|error| panic!("submit the {} pull request: {error}", submitted.name));
@@ -219,9 +220,10 @@ fn submit(home: &Home, name: &str, submitted: &'static script::Submitted, log: &
         loop {
             // One that ended meanwhile is read by its name too.
             let convoy = convoy_reads::get(reads.as_ref(), &convoy).expect("the convoy").expect("the convoy");
+            // It is held under the change request's address, and not as it was submitted.
             let kept = convoy.promises().any(|promise| {
-                promise.state == PromiseState::Kept
-                    && promise.submissions.last().is_some_and(|submission| submission.reference == reference)
+                let named = promise.submissions.last().is_some_and(|submission| submission.reference.ends_with(&format!("/{number}")));
+                promise.state == PromiseState::Kept && promise.kind == PromiseKind::Pr && named
             });
             if kept {
                 log.lock().expect("what was submitted")[place].kept_after = Some((Utc::now() - at).as_seconds_f64());
