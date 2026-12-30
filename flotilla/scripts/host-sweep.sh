@@ -5,7 +5,8 @@
 #   Cargo) of desk checkouts nobody has built in for FLOTILLA_BUILD_CACHE_RETENTION_DAYS
 #   (14). In a checkout in use, Buck2's daemon removes its own stale outputs
 #   (`clean_stale_*` in the tree's .buckconfig);
-# - session archives older than FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS (30).
+# - session archives older than FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS, only where
+#   that is set: an archive may be the only copy of a crew's conversation.
 #
 # Convoy checkouts are skipped: their teardown removes them whole.
 set -euo pipefail
@@ -15,7 +16,11 @@ days() {
   echo "$((10#${!1:-$2}))"
 }
 cache_days=$(days FLOTILLA_BUILD_CACHE_RETENTION_DAYS 14)
-archive_days=$(days FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS 30)
+archive_days='' archive_plan='session archives kept (FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS is unset or empty)'
+if [[ -n ${FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS:-} ]]; then
+  archive_days=$(days FLOTILLA_SESSION_ARCHIVE_RETENTION_DAYS '')
+  archive_plan="removing session archives older than $archive_days days"
+fi
 state_dir=${XDG_STATE_HOME:-"$HOME/.local/state"}/flotilla
 log_file=${FLOTILLA_SWEEP_LOG:-"$state_dir/host-sweep.log"}
 lock_dir=$state_dir/host-sweep.lock
@@ -47,10 +52,10 @@ caches() {
 
 {
   failed=0 removed=0
-  echo "$(now) host sweep started: build caches unused for $cache_days days, session archives older than $archive_days"
+  echo "$(now) host sweep started: removing build caches unused for $cache_days days; $archive_plan"
   # Archive homes are exactly two directories below the archive root.
   archive_root=${HOME:?}/.local/share/flotilla/session-archive
-  if [[ -d $archive_root ]]; then
+  if [[ -n $archive_days && -d $archive_root ]]; then
     find "$archive_root" -mindepth 2 -maxdepth 2 -type d -mmin +"$((archive_days * 1440))" -exec rm -rf -- {} + || failed=1
   fi
   while IFS= read -r -d '' cache; do
