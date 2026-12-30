@@ -225,6 +225,9 @@ fn it_refuses_a_state_directory_in_use() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    // So that the other test's finding none run means something.
+    assert_ne!(std::fs::read_to_string(host.ran()).unwrap_or_default(), "", "a daemon that runs runs these commands");
+
     let refused = host.load_only().output().expect("flotillad runs");
     assert!(!refused.status.success());
     let error = String::from_utf8(refused.stderr).expect("UTF-8");
