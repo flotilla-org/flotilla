@@ -183,7 +183,8 @@ pub(super) fn configuration(directory: &Path) -> String {
 pub(super) struct Events {
     line: Arc<Line>,
     webhooks: mpsc::UnboundedSender<(Webhook, String)>,
-    away: Option<(watch::Sender<bool>, Duration)>,
+    /// For how long the relay goes away, where it does.
+    away_for: Option<Duration>,
     _serving: Vec<AbortOnDropHandle<()>>,
 }
 
@@ -200,12 +201,11 @@ impl Events {
                 relay
             }
         };
-        let (away, is_away) = watch::channel(false);
         let line = Arc::new(Line {
             relay: relay.clone(),
             lose: (run == Run::Lost).then(lost_change),
             sent: Mutex::default(),
-            away: is_away,
+            away: watch::Sender::new(false),
             did: Arc::clone(did),
             told: Arc::clone(told),
         });
@@ -214,8 +214,7 @@ impl Events {
         let (webhooks, given) = mpsc::unbounded_channel();
         serving.push(AbortOnDropHandle::new(tokio::spawn(send(relay.clone(), given, Arc::clone(&line)))));
         std::fs::write(section(directory), relay.section(address)).expect("the relay's section");
-        let away = (run == Run::Away).then(|| (away, away_for()));
-        Self { line, webhooks, away, _serving: serving }
+        Self { line, webhooks, away_for: (run == Run::Away).then(away_for), _serving: serving }
     }
 
     /// Has GitHub send `webhook`, of the script's change `name`. It waits for no answer.
@@ -224,17 +223,13 @@ impl Events {
     }
 
     /// Takes the relay away and brings it back, where this run does, the script having begun now.
-    pub(super) fn faults(&mut self) -> Option<AbortOnDropHandle<()>> {
-        let (away, long) = self.away.take()?;
-        let did = Arc::clone(&self.line.did);
+    pub(super) fn faults(&self) -> Option<AbortOnDropHandle<()>> {
+        let (away_for, line) = (self.away_for?, Arc::clone(&self.line));
         Some(AbortOnDropHandle::new(tokio::spawn(async move {
             tokio::time::sleep(AWAY_FROM).await;
-            away.send_replace(true);
-            tokio::time::sleep(long).await;
-            away.send_replace(false);
-            count(&did, "times the relay came back", 1);
-            // The line reads it until the run ends.
-            std::future::pending::<()>().await;
+            line.away.send_replace(true);
+            tokio::time::sleep(away_for).await;
+            line.away.send_replace(false);
         })))
     }
 }
@@ -337,7 +332,7 @@ struct Line {
     lose: Option<String>,
     /// Each event sent, by its delivery: the change it is of.
     sent: Mutex<HashMap<String, String>>,
-    away: watch::Receiver<bool>,
+    away: watch::Sender<bool>,
     did: Counts,
     told: Arc<Mutex<Told>>,
 }
@@ -379,7 +374,7 @@ impl Line {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let mut away = self.away.clone();
+        let mut away = self.away.subscribe();
         let (mut heard, mut asked) = (Instant::now(), false);
         loop {
             let passed = tokio::select! {
@@ -588,12 +583,11 @@ mod tests {
         let (did, told) = (Counts::default(), Arc::new(Mutex::new(Told::default())));
         rigging_tls::install_default_provider();
         let (relay, _standing_in) = StandIn::serve(directory.path()).await;
-        let (away, is_away) = watch::channel(false);
         let line = Arc::new(Line {
             relay: relay.clone(),
             lose: Some("merge #2".into()),
             sent: Mutex::default(),
-            away: is_away,
+            away: watch::Sender::new(false),
             did: Arc::clone(&did),
             told: Arc::clone(&told),
         });
@@ -619,7 +613,7 @@ mod tests {
         assert_eq!(subjects, ["cr/github.com/flotilla-load/flotilla/1", "cr/github.com/flotilla-load/flotilla/3"]);
         assert_eq!(came[0].fields["head_ref"], "work");
 
-        away.send_replace(true);
+        line.away.send_replace(true);
         webhooks.send((webhook(4), "merge #4".into())).expect("sent");
         assert_eq!(deliveries(&mut reader).await, []);
         assert!(timeout(Duration::from_millis(200), read(3)).await.is_err(), "no new connection is answered");
@@ -631,7 +625,7 @@ mod tests {
         })
         .await
         .expect("the line saw the reader give up");
-        away.send_replace(false);
+        line.away.send_replace(false);
         let (mut reader, _) = read(3).await.expect("a stream");
         assert_eq!(deliveries(&mut reader).await.len(), 1);
         let did = did.lock().expect("counts").clone();

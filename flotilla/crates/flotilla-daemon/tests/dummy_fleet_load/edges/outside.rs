@@ -272,12 +272,12 @@ async fn edit_issues(forge: Arc<FakeForge>, repository: RepoRef, first_issue: u6
 
 /// Makes the script's changes at their times, from when it is told to begin, and sends the events of
 /// each where there is a relay.
-async fn play(mut github: Playing, mut events: Option<Events>, directory: PathBuf, told: Arc<Mutex<Told>>) {
+async fn play(mut github: Playing, events: Option<Events>, directory: PathBuf, told: Arc<Mutex<Told>>) {
     while !directory.join(BEGIN).exists() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let began = tokio::time::Instant::now();
-    let _faults = events.as_mut().and_then(Events::faults);
+    let _faults = events.as_ref().and_then(Events::faults);
     for step in script::steps() {
         tokio::time::sleep_until(began + step.at).await;
         let (webhook, change) = github.play(step);
