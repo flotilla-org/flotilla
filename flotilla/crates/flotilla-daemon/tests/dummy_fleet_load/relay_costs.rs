@@ -5,7 +5,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -34,10 +33,6 @@ use crate::{
 /// How long the run goes on after the script's last change, for a check that pends or fails to be
 /// noticed without an event.
 const NOTICED: Duration = Duration::from_secs(150);
-/// Where to write all that the runs found, as JSON.
-const REPORT: &str = "FLOTILLA_LOAD_RELAY_REPORT";
-/// Which runs to make, of off, on, lost and away.
-const RUNS: &str = "FLOTILLA_LOAD_RELAY_RUNS";
 /// The jobs that read because of an event.
 const EVENT_READS: [&str; 2] = ["pr_event_read", "issue_event_read"];
 /// The convoys a run needs: one on each pull request and each branch of the script's.
@@ -399,9 +394,8 @@ fn table(runs: &[(Run, edge_costs::Figures)]) -> String {
 /// side in processes of their own, and prints one table of them. It takes about 25 minutes, and
 /// needs `sh` and `curl`; `docs/development.md` says how to run it against a real relay.
 ///
-/// `FLOTILLA_LOAD_RELAY_RUNS` names fewer runs, `FLOTILLA_LOAD_RELAY_LOSE` the changes whose events are
-/// lost, `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` for how long the relay is away, and
-/// `FLOTILLA_LOAD_RELAY_REPORT` a file for what each run found, change by change.
+/// `FLOTILLA_LOAD_RELAY_LOSE` names the changes whose events are lost, and
+/// `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` says for how long the relay is away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "measurement: 25 minutes of the dummy fleet"]
 async fn load_relay() {
@@ -409,8 +403,6 @@ async fn load_relay() {
         edge_costs::run_and_leave_figures().await;
         return;
     }
-    let runs = env_or(RUNS, Run::ALL.map(Run::name).join(","));
-    let runs = runs.split(',').map(|name| Run::named(name.trim())).collect::<Vec<_>>();
     // What is set wrong is said now, and not by a run.
     let relay = relay::Relay::given().map_or("the stand-in relay", |_| "the relay named");
     let (lost, away) = (relay::lost_changes().join(", "), relay::away_for());
@@ -418,23 +410,19 @@ async fn load_relay() {
     let directory = tempfile::tempdir().expect("a directory");
     println!(
         "Runs {} side by side, with {relay}, for about {} minutes in {}. Lost: the events of {lost}. Away: {:.1} minutes.\n",
-        runs.iter().map(|run| run.name()).collect::<Vec<_>>().join(", "),
+        Run::ALL.iter().map(|run| run.name()).collect::<Vec<_>>().join(", "),
         window().as_secs() / 60 + 2,
         directory.path().display(),
         away.as_secs_f64() / 60.0,
     );
     let began = Instant::now();
-    let beside = runs.iter().map(|run| {
+    let beside = Run::ALL.map(|run| {
         let settings = [(SETTING, "github"), (relay::RUN, run.name()), ("FLOTILLA_LOAD_RUNNING", convoys.as_str())];
-        (*run, Beside::start(directory.path(), run.name(), "relay_costs::load_relay", &settings))
+        (run, Beside::start(directory.path(), run.name(), "relay_costs::load_relay", &settings))
     });
     let mut found = Vec::new();
-    for (run, beside) in beside.collect::<Vec<_>>() {
+    for (run, beside) in beside {
         found.push((run, beside.figures().await));
-    }
-    if let Some(report) = std::env::var_os(REPORT).map(PathBuf::from) {
-        let found = found.iter().map(|(run, figures)| (run.name(), figures)).collect::<BTreeMap<_, _>>();
-        std::fs::write(&report, serde_json::to_vec_pretty(&found).expect("JSON")).expect("the report");
     }
     println!("{} crews, {} s.\n\n{}", found[0].1.crews, began.elapsed().as_secs(), table(&found));
     let mut never = Vec::new();
