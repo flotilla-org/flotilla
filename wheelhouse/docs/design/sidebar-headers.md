@@ -138,8 +138,9 @@ has two levels:
   gap, not as a nested section; at an edge, its Views make the new panel
   there together. With one View, the grip's drag is that View's, so a
   one-group section keeps its group rules.
-- **No `+`.** Sections… offers **New section** (an empty section of its own
-  at the sidebar's end, its name field open) above the closed sections. The
+- **No `+`.** While [arranging](arrange-mode.md), **New section** (an empty
+  section of its own at the sidebar's end, its name field open) is under the
+  closed sections, above the sidebar's footer. The
   tray is likely to grow into a palette to drag Views out of.
 
 ## Collapse gives space back

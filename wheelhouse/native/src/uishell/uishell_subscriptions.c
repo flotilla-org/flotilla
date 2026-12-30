@@ -30,7 +30,7 @@
 // Flotilla's own on this machine, or another host's through the Tender
 // Binding of its publication. While the Binding isn't following, the
 // provider's status says how it stands, and a table flotillad refused says
-// so too; the sidebar's footer shows it. Retry Subscriptions opens refused
+// so too: that is a notice (uishell_notices.c), and the first takes over. Retry Subscriptions opens refused
 // tables again. A subscription saved with a daemon endpoint (ssh://...),
 // as older Dashboards have, starts nothing: its status says to subscribe to
 // the host's publication instead, and it is stale, with no entities.
@@ -121,12 +121,21 @@ uishell_subscription_set_status(UIShell_Subscription *s, String8 status)
   rd_request_frame();
 }
 
-// How the footer and the logical state name it: its publication, its
+// How the logical state names it: its publication, its
 // daemon endpoint, or Flotilla for Flotilla's own.
 internal String8
 uishell_subscription_name(UIShell_Subscription *s)
 {
   return s->publication.size ? s->publication : s->daemon.size ? s->daemon : str8_lit("Flotilla");
+}
+
+// The same for a person to read: a publication's fleet and home.
+internal String8
+uishell_subscription_short_name(UIShell_Subscription *s)
+{
+  String8 name = uishell_subscription_name(s), before = str8_lit("/http/");
+  U64 at = str8_find_needle(name, 0, before, 0);
+  return at + before.size < name.size ? str8_skip(name, at + before.size) : name;
 }
 
 // Hands each verb the fleet has answered back to the window that asked for
@@ -162,6 +171,7 @@ internal void
 uishell_subscription_disconnect(UIShell_Subscription *s)
 {
   uishell_subscription_answers(s, 1);
+  wheelhouse_notices_forget_fleet(uishell_notices()->store, uishell_sidebar_text(s->id));
   wheelhouse_tables_provider_stop(s->tables);
   s->tables = 0;
   arena_clear(s->status_arena);
@@ -348,6 +358,30 @@ uishell_subscriptions_poll(void)
     B32 stale = !wheelhouse_tables_provider_connected(s->tables);
     if(stale != s->stale) { uishell_subscription_set_stale(s, stale); }
   }
+  uishell_subscriptions_tell();
+}
+
+// What the person is told of them. A fleet that is out of reach takes over
+// (docs/design/notices.md); what one says while it can be read, such as a
+// table it refused, or that it is saved in a form no longer read, is a notice.
+internal void
+uishell_subscriptions_tell(void)
+{
+  if(!uishell_subscriptions.live) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseNotices *store = uishell_notices()->store;
+  WheelhouseNoticeTime now = uishell_notices_now();
+  WheelhouseNoticePost *posts = push_array(scratch.arena, WheelhouseNoticePost, uishell_subscriptions.count);
+  U64 count = 0;
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
+  {
+    if(s->tables)
+    { wheelhouse_notices_fleet(store, uishell_sidebar_text(s->id), uishell_sidebar_text(uishell_subscription_short_name(s)), uishell_sidebar_text(s->status), !s->stale, now); }
+    if(s->status.size && !(s->tables && s->stale))
+    { posts[count++] = (WheelhouseNoticePost){.text = uishell_sidebar_text(s->status), .from = uishell_sidebar_text(uishell_subscription_short_name(s))}; }
+  }
+  wheelhouse_notices_hold(store, uishell_sidebar_text(str8_lit("subscriptions")), posts, count, now);
+  scratch_end(scratch);
 }
 
 // How the logical state names a provider: its subscription's position in

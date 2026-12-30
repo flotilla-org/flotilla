@@ -34,6 +34,9 @@ struct Log
 {
   Arena *arena;
   LogScope *top_scope;
+  // Given each user error as the outermost scope gets it: one an inner scope
+  // holds goes no further unless its end passes it on.
+  void (*user_error)(String8 string);
 };
 
 ////////////////////////////////
@@ -61,5 +64,7 @@ internal void log_msgf(LogMsgKind kind, char *fmt, ...);
 
 internal void log_scope_begin(void);
 internal LogScopeResult log_scope_end(Arena *arena);
+// Ends the scope, and logs what it held in the one it is in.
+internal LogScopeResult log_scope_end_into_parent(Arena *arena);
 
 #endif // BASE_LOG_H

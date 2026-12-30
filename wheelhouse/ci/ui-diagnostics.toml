@@ -276,6 +276,13 @@ flag = "arrange"
 prefix = "arrange"
 os = ["linux", "macos", "windows"]
 
+# The notices' count, list, pop-up and failure, and the sidebar's footer, by
+# commands and the pointer, with the time given (docs/design/notices.md).
+[[diagnostic]]
+flag = "notices"
+prefix = "notices"
+os = ["linux", "macos", "windows"]
+
 # Fingers on a screen, from the window manager's events on (#5509).
 [[diagnostic]]
 flag = "touch"
