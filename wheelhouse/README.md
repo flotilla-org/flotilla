@@ -3,8 +3,7 @@
 Wheelhouse is a native application for composing workspaces from tabbed panels and embedded views, derived from the RAD Debugger UI stack. The product target is `wheelhouse`; the original debugger repository remains the reference/oracle at `/Users/robert/dev/raddebugger`.
 
 The [roadmap](docs/roadmap.md) records the current feature order, cross-repo
-dependencies, and open reliability work. [Map issue #17](https://github.com/flotilla-org/wheelhouse/issues/17)
-holds the broader destination.
+dependencies, and open reliability work.
 
 The core (`crates/wheelhouse-core` and its C ABI), formerly the separate Andamento
 repository, lives in this repo (#440, #454). The

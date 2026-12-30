@@ -249,8 +249,7 @@ termios `VMIN=0`/`VTIME=0`.
 
 Not yet on Windows: resizing the terminal while an application runs (there is
 no `SIGWINCH`), the launcher's quit supervision after Ctrl-] `q` (the SDL quit
-event is still sent), not waiting for orphaned descendants that hold the
-application's output pipe, and Whiskers.
+event is still sent), and Whiskers.
 
 `zig build test` still fails overall on Windows. Pass the same `-Dsdl2-prefix`
 and `-Dsdl3-prefix` to build and run the runtime, preload and SDL adapter
