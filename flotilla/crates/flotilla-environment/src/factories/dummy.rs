@@ -64,6 +64,11 @@ impl DummyEnvironmentFactory {
         self.provider.runner(environment)
     }
 
+    /// See [`DummyEnvironmentProvider::daemon_runner`].
+    pub fn daemon_runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
+        self.provider.daemon_runner(environment)
+    }
+
     /// A process inside the backing appends to a file: see [`DummyEnvironmentProvider::append`].
     pub fn append(&self, environment: &str, path: &std::path::Path, content: &str) -> bool {
         self.provider.append(environment, path, content)

@@ -302,7 +302,12 @@ impl DummyEnvironmentProvider {
         });
         let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
         DummyEnvironment {
-            commands: Arc::new(DaemonCommands { inner: Arc::clone(&runner), trouble: Mutex::default(), link: Arc::clone(&link) }),
+            commands: Arc::new(DaemonCommands {
+                inner: Arc::clone(&runner),
+                trouble: Mutex::default(),
+                link: Arc::clone(&link),
+                holding_directories: Arc::clone(&self.holding_directories),
+            }),
             runner,
             container_name: format!("flotilla-dummy-{id}"),
             local_image_id: dummy_image_id(&image),
@@ -424,6 +429,12 @@ impl DummyEnvironmentProvider {
         self.backing(environment).map(|handle| Arc::clone(&handle.runner) as Arc<dyn CommandRunner>)
     }
 
+    /// The daemon's way to run a command inside `environment`'s backing, which goes over its
+    /// [link](Self::drop_link). `None` when the vendor holds no such backing.
+    pub fn daemon_runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
+        self.backing(environment).map(|handle| Arc::clone(&handle.commands) as Arc<dyn CommandRunner>)
+    }
+
     /// Appends `content` to the file at `path` inside `environment`'s backing, as a process
     /// running in it does. False when the vendor holds no such backing.
     pub fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
@@ -528,8 +539,9 @@ impl DummyEnvironmentProvider {
         self.refusing.store(refuse, Ordering::Release);
     }
 
-    /// While set, no vessel's agent finishes making a directory: a crew whose directory its launch
-    /// makes is not in its vessel yet.
+    /// While set, no directory the daemon makes in a vessel is finished, by its agent or by a `mkdir`
+    /// run there: a crew whose directory its launch makes is not in its vessel yet, nor is a checkout,
+    /// which is a directory here.
     pub fn hold_directories(&self, hold: bool) {
         self.holding_directories.send_replace(hold);
     }
@@ -800,6 +812,7 @@ struct DaemonCommands {
     inner: Arc<DummyCommandRunner>,
     trouble: Mutex<CommandTrouble>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
+    holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 /// The daemon's link to a backing, which its commands and its agent's operations go over.
@@ -821,6 +834,11 @@ impl Link {
             Link::Gone => Err("the vessel is gone: connection refused".into()),
         }
     }
+}
+
+/// Waits for the end of a vendor's hold: its caller has `holding`, so only that ends the wait.
+async fn released(holding: &tokio::sync::watch::Sender<bool>) {
+    let _ = holding.subscribe().wait_for(|held| !held).await;
 }
 
 /// What the vendor does to the daemon's commands that contain `naming`.
@@ -866,6 +884,11 @@ impl CommandRewrite for DaemonCommands {
 
     async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
         self.reach(&format!("{cmd} {}", args.join(" "))).await?;
+        if cmd == "mkdir" {
+            released(&self.holding_directories).await;
+            // A link that dropped meanwhile carries no answer.
+            self.link.borrow().carries()?;
+        }
         Ok((cmd.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect()))
     }
 }
@@ -991,8 +1014,7 @@ impl super::VesselAgent for DummyVesselAgent {
     /// As the vessel's root, which may make a directory anywhere.
     async fn own_dir(&self, path: &Path) -> Result<(), VesselError> {
         self.state.reach()?;
-        // Its sender lives in `self.state`, so the wait ends only with the hold.
-        let _ = self.state.holding_directories.subscribe().wait_for(|held| !held).await;
+        released(&self.state.holding_directories).await;
         // A link that dropped meanwhile carries no answer.
         self.state.reach()?;
         if self.runner.files().contains_key(path) {
