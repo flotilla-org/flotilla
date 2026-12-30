@@ -19,7 +19,9 @@ use flotilla_state_machines::{
 use hegel::TestCase;
 
 use crate::fixtures::{
-    addr, agent_session, engine, message, origin, registry, restarted, store,
+    addr, agent_session, engine, message, origin, registry, restarted,
+    steps::{count_steps, steps_of},
+    store,
     synthetic::{DossierEdge, DossierEvent, DossierState},
     AgentSession, Dossier, Fixture, GateRead, Message, Payload, Pick, Referral, Resource, LOCAL,
 };
@@ -559,4 +561,51 @@ fn a_messages_delivery_gate_reads_the_receipts_about_it() {
         Some(WriteError::Refused(MessageRefusal::IncorrectReceipt)),
         "the receiver's host is the receipt's home: a deliver naming another host has no receipt"
     );
+}
+
+/// What SQLite's statements took to read the newest of `edits` + 1 entries of one record.
+fn newest_entrys_steps(edits: usize) -> u64 {
+    let mut source = store();
+    let mut write = source.write().expect("write");
+    let mut stamp = write.insert("m", &message::sample(), &origin()).expect("insert");
+    for edit in 0..edits {
+        let current = write.load::<Resource<Message>>(stamp.id).expect("load").expect("present");
+        stamp = write.update(&current, &message::sample_in(addr(&format!("edit-{edit}"))), &origin()).expect("edit");
+    }
+    write.commit().expect("commit");
+    let mut read = source.read().expect("read");
+    let last = read.last_sequence(LOCAL).expect("last");
+    let (entries, steps) = steps_of(|| read.changes(stamp.id, last - 1, 10).expect("history"));
+    assert_eq!(entries.iter().map(|entry| entry.home_seq).collect::<Vec<_>>(), [last]);
+    steps
+}
+
+// Behaviour: a reader that follows one record's entries pays for those after where it stands, not
+// for the ones it has read.
+#[test]
+fn a_records_new_entries_cost_the_same_however_many_came_before() {
+    count_steps();
+    let few = newest_entrys_steps(5);
+    assert!(few > 0, "the statements are counted");
+    assert_eq!(newest_entrys_steps(200), few);
+}
+
+// Behaviour: a name used again once its record is expunged has the later record's entries alone,
+// read from the first or from within the earlier record's.
+#[test]
+fn a_reused_name_reads_the_later_records_entries_alone() {
+    let mut source = store();
+    let mut write = source.write().expect("write");
+    let earlier = write.insert("m", &message::sample(), &origin()).expect("insert");
+    let first = write.last_sequence(LOCAL).expect("last");
+    write.delete::<Resource<Message>>(earlier, &origin()).expect("delete");
+    write.expunge::<Resource<Message>>(earlier.id, &origin()).expect("expunge");
+    let expunged = write.last_sequence(LOCAL).expect("last");
+    let later = write.insert("m", &message::sample(), &origin()).expect("insert again");
+    write.commit().expect("commit");
+    let mut read = source.read().expect("read");
+    for after in [0, first, expunged] {
+        let causes: Vec<Cause> = read.changes(later.id, after, 10).expect("history").iter().map(|entry| entry.cause).collect();
+        assert_eq!(causes, [Cause::Create], "after {after}");
+    }
 }

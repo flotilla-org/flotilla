@@ -186,7 +186,7 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
                 return Ok(Since::Expired(format!("{home}'s log is behind the position")));
             }
             let since = log.iter().skip(read as usize).cloned();
-            changes.extend(since.map(|(name, what)| Change { name, home: home.clone(), what }));
+            changes.extend(since.map(|(name, what)| Change { name, home: home.clone(), what, stored: None }));
         }
         Ok(Since::Changed { changes, through: Self::position(&state) })
     }

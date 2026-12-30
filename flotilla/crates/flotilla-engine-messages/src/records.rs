@@ -159,7 +159,8 @@ impl KindRecords<OldMessage> for MessageRecords {
             let read = views.read()?;
             let mut changes = Vec::new();
             let reached = views.written_since(&read, &[Resource::<Message>::CODE], &homes, |home, entry| {
-                changes.extend(record_name(&entry.name).map(|name| Change { name, home: home.to_owned(), what: entry.what.into() }));
+                let what = entry.what.into();
+                changes.extend(record_name(&entry.name).map(|name| Change { name, home: home.to_owned(), what, stored: Some(entry.name) }));
             })?;
             Ok::<_, StoreError>(match reached {
                 Ok(()) => Since::Changed { changes, through: LogPosition::logged(read.watermarks()) },
@@ -173,6 +174,12 @@ impl KindRecords<OldMessage> for MessageRecords {
     /// The one record `name` names, its receiver's home's.
     async fn copies(&self, name: &str) -> Result<Vec<Record<OldMessage>>, String> {
         Ok(self.get(name).await?.into_iter().collect())
+    }
+
+    /// Read by its whole address: a bare record name is looked for among every message.
+    async fn sources_changed(&self, change: &Change) -> Result<Vec<Record<OldMessage>>, String> {
+        let view = self.primitives.verb_get_at(&self.namespace(), change.stored(), &change.home).map_err(|error| error.to_string())?;
+        view.map(|read| self.object(read)).transpose().map(|record| record.into_iter().collect())
     }
 
     /// Pending, then Awaiting, in the receiver's inbox: read down its index.
