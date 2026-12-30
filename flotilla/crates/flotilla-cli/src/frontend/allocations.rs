@@ -137,11 +137,11 @@ fn recorded(profile: &Profile, file: &Path) -> String {
 }
 
 /// The operations by bytes, most first, then what no operation is given: the rows add up to the
-/// last one, the whole process.
+/// last one, the whole process. The most held is one run's, so it does not add up.
 pub fn ranking(report: &Report, top: usize) -> String {
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(["Operation", "Runs", "Bytes each", "Allocations each", "Bytes", "Allocations", "Share"]);
+    table.set_header(["Operation", "Runs", "Bytes each", "Allocations each", "Most held", "Bytes", "Allocations", "Share"]);
     for column in table.column_iter_mut().skip(1) {
         column.set_cell_alignment(CellAlignment::Right);
     }
@@ -152,6 +152,7 @@ pub fn ranking(report: &Report, top: usize) -> String {
             runs.map(count).unwrap_or_default(),
             each(allocated.bytes).map(bytes).unwrap_or_default(),
             each(allocated.allocations).map(count).unwrap_or_default(),
+            allocated.most_held_bytes.map(bytes).unwrap_or_default(),
             bytes(allocated.bytes),
             count(allocated.allocations),
             format!("{:.1}%", 100.0 * allocated.bytes as f64 / report.total.bytes.max(1) as f64),
@@ -167,6 +168,7 @@ pub fn ranking(report: &Report, top: usize) -> String {
             allocations: sum.allocations + line.allocated.allocations,
             freed_bytes: sum.freed_bytes + line.allocated.freed_bytes,
             frees: sum.frees + line.allocated.frees,
+            most_held_bytes: sum.most_held_bytes.max(line.allocated.most_held_bytes),
         });
         row(format!("({} more operations)", rest.len()), Some(rest.iter().map(|line| line.runs).sum()), sum);
     }
@@ -213,7 +215,7 @@ mod tests {
     use super::*;
 
     fn allocated(bytes: u64, allocations: u64) -> Allocated {
-        Allocated { bytes, allocations, freed_bytes: 0, frees: 0 }
+        Allocated { bytes, allocations, freed_bytes: 0, frees: 0, most_held_bytes: Some(bytes / 10) }
     }
 
     // The rows a shortened ranking shows still account for the whole process, and an operation
@@ -231,7 +233,7 @@ mod tests {
             operations,
             outside: allocated(900_000, 40),
             running: allocated(53_000, 1),
-            total: allocated(2_161_000_000, 15_000_058),
+            total: Allocated { most_held_bytes: None, ..allocated(2_161_000_000, 15_000_058) },
         };
         let printed = ranking(&report, 1);
         let rows = printed
@@ -242,12 +244,12 @@ mod tests {
         assert_eq!(
             rows,
             [
-                vec!["Operation", "Runs", "Bytes each", "Allocations each", "Bytes", "Allocations", "Share"],
-                vec!["views.load", "3", "720 MB", "5,000,000", "2.16 GB", "15,000,000", "100.0%"],
-                vec!["(2 more operations)", "7", "6.71 kB", "2", "47.0 kB", "17", "0.0%"],
-                vec!["(outside any span)", "", "", "", "900 kB", "40", "0.0%"],
-                vec!["(in spans running now)", "", "", "", "53.0 kB", "1", "0.0%"],
-                vec!["Total since the daemon started", "", "", "", "2.16 GB", "15,000,058", "100.0%"],
+                vec!["Operation", "Runs", "Bytes each", "Allocations each", "Most held", "Bytes", "Allocations", "Share"],
+                vec!["views.load", "3", "720 MB", "5,000,000", "216 MB", "2.16 GB", "15,000,000", "100.0%"],
+                vec!["(2 more operations)", "7", "6.71 kB", "2", "4.00 kB", "47.0 kB", "17", "0.0%"],
+                vec!["(outside any span)", "", "", "", "90.0 kB", "900 kB", "40", "0.0%"],
+                vec!["(in spans running now)", "", "", "", "5.30 kB", "53.0 kB", "1", "0.0%"],
+                vec!["Total since the daemon started", "", "", "", "", "2.16 GB", "15,000,058", "100.0%"],
             ]
         );
         assert!(ranking(&report, 10).lines().any(|line| line.contains("periodic sweep") && line.contains("40.0 kB")));
