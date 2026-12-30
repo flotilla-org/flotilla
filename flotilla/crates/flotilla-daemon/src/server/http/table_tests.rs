@@ -782,13 +782,13 @@ async fn quiet_table_watch_sends_progress() {
     let mut stream = response.into_body().into_data_stream();
     let mut synced = None;
     for _ in 0..3 {
-        if let Message::Synced { sequence } = decode(&stream.next().await.unwrap().unwrap(), false)[0] {
+        if let Message::Synced { sequence, .. } = decode(&stream.next().await.unwrap().unwrap(), false)[0] {
             synced = Some(sequence);
         }
     }
     let heartbeat = stream.next().await.unwrap().unwrap();
     // The table's position in the store's log, unmoved by a quiet store.
-    assert!(matches!(decode(&heartbeat, false)[0], Message::Progress { sequence } if Some(sequence) == synced));
+    assert!(matches!(decode(&heartbeat, false)[0], Message::Progress { sequence, .. } if Some(sequence) == synced));
 }
 
 // Unknown columns, incompatible types, unsupported pushdown, invalid paging and
@@ -948,13 +948,13 @@ fn tables_doc_lists_the_message_kinds_of_the_code() {
     let samples = [
         Message::Table { table: String::new(), schema: json!({}), incarnation: String::new(), sequence: 0 },
         Message::Rows { rows: vec![], sequence: 0, partial: false, cursor: None },
-        Message::Synced { sequence: 0 },
+        Message::Synced { sequence: 0, position: None },
         Message::Upsert { key: vec![], row: Default::default(), sequence: 0 },
         Message::Delete { key: vec![], sequence: 0 },
-        Message::Progress { sequence: 0 },
+        Message::Progress { sequence: 0, position: None },
         Message::Resync { reason: String::new() },
         Message::Count { count: 0, total: 0, estimate: false, sequence: 0 },
-        Message::Values { field: String::new(), values: vec![], more: false, sequence: 0 },
+        Message::Values { field: String::new(), values: vec![], more: false, sequence: 0, whole: false },
     ];
     for sample in &samples {
         assert_eq!(serde_json::to_value(sample).unwrap()["type"], kind(sample));

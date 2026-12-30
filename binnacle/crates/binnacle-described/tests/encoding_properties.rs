@@ -223,6 +223,7 @@ fn message(tc: &TestCase, cbor: bool) -> Message {
             values: tc
                 .draw(gs::vecs(hegel::tuples!(value(cbor), gs::integers::<u64>())).max_size(3)),
             more: tc.draw(gs::booleans()),
+            whole: tc.draw(gs::booleans()),
             sequence: tc.draw(sequence()),
         },
         _ => {
@@ -282,6 +283,7 @@ fn messages_are_written_under_the_wires_own_names() {
         field: "status.phase".into(),
         values: vec![(Wire::Null, 2)],
         more: false,
+        whole: false,
         sequence: Some(41),
     };
     assert_eq!(line(&values), "field,more,sequence,type,values");

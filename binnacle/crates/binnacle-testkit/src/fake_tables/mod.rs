@@ -566,6 +566,7 @@ impl State {
                     field: field.clone(),
                     values: changed,
                     more: *more,
+                    whole: false,
                     sequence: Some(self.sequence),
                 });
             }

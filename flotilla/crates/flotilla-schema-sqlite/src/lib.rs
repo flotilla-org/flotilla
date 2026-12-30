@@ -58,6 +58,8 @@ pub use moment::{Moment, Packed};
 mod query;
 mod record;
 mod shared;
+mod since;
+pub use since::{Rebuilt, Touched};
 mod sql;
 mod store;
 mod table_store;

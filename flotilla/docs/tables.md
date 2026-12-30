@@ -133,15 +133,30 @@ Every message is an object with a `type` field holding one of the names above. `
 |---|---|---|
 | `table` | `table`, `schema`, `incarnation`, `sequence` | The description (below), limited to the requested `columns`. |
 | `count` | `count`, `total`, `estimate`, `sequence` | Only when `count` was requested. `count` rows match every `scope` and `where`; `total` match the `scope` alone (every row when there is none). A watch sends it again when either changes. |
-| `values` | `field`, `values`, `more`, `sequence` | One per `values` field. `values` lists `{"value","count"}`: a distinct value of the field, `null` for an absent one (apart from `""`), and the rows holding it, the 100 most frequent, ties in value order, most frequent first. `more` is true when the field has more distinct values. A watch sends only the changed entries, when any changes: a value's new count, a value entering the 100 with its count, and a value gone or leaving the 100 with count 0. |
+| `values` | `field`, `values`, `more`, `sequence`, `whole` | One per `values` field. `values` lists `{"value","count"}`: a distinct value of the field, `null` for an absent one (apart from `""`), and the rows holding it, the 100 most frequent, ties in value order, most frequent first. `more` is true when the field has more distinct values. A watch sends only the changed entries, when any changes: a value's new count, a value entering the 100 with its count, and a value gone or leaving the 100 with count 0. `whole` is true (and absent otherwise) when the list takes the place of the one a client that came back holds. |
 | `rows` | `rows`, `sequence`, `partial`, `cursor` | A batch of rows keyed by column name. `partial` is true when this response is not the whole table: more rows follow, or the request gave `offset` or `cursor`. A client pages on `cursor`, not `partial`: a non-null `cursor` on the last batch of a page means more pages, and null means there are none. |
-| `synced` | `sequence` | The snapshot is complete. |
+| `synced` | `sequence`, `position` | The snapshot is complete, or, for a client that came back, everything since it left has been told. |
 | `upsert` | `key`, `row`, `sequence` | A row appeared or changed. `key` is the values of the primary key columns. |
 | `delete` | `key`, `sequence` | A row disappeared. |
-| `progress` | `sequence` | Nothing changed; sent at least every 15 seconds on a watch. |
+| `progress` | `sequence`, `position` | Everything up to `sequence` has been told; sent at least every 15 seconds on a watch. |
 | `resync` | `reason` | Discard what you hold. Sent for a bad cursor (followed by a fresh page), a changed `incarnation` or a watch whose changes can no longer be told one by one (followed by a fresh snapshot), or a source failure. |
 
-Order: `[resync]` (bad cursor only), `table`, `[count]`, `[values]`…, one or more `rows`, `synced`. With `watch`, afterwards any number of `upsert`, `delete`, `count`, `values` and `progress` messages; a change that alters no projected row produces `progress`, except that a watch of a resource table sends each record written since as an `upsert`, whether or not a served column changed, or as a `delete` if it is gone or outside the filter. After a `resync` for a changed `incarnation`, a fresh `table`, `rows`, `synced` sequence follows. So it does where a watch of an engine table is behind what its store can tell: its position is older than the log reaches back to, or, for a watch with `count` or `values` or of a table within a record, more was written since than the store keeps of what records were (the last 1,024 records replaced at each home, 512 KiB of them). A watch may send a `delete` for a key its client never had. After a source failure the server retries, up to three times, and then ends the stream.
+Order: `[resync]` (bad cursor only), `table`, `[count]`, `[values]`…, one or more `rows`, `synced`. With `watch`, afterwards any number of `upsert`, `delete`, `count`, `values` and `progress` messages; a change that alters no projected row produces `progress` (what an engine table's watch tells is under [What a watch tells](#what-a-watch-tells)), except that a watch of a resource table sends each record written since as an `upsert`, whether or not a served column changed, or as a `delete` if it is gone or outside the filter. After a `resync` for a changed `incarnation`, a fresh `table`, `rows`, `synced` sequence follows. So it does where the log cannot say what an engine table's watch missed (below). A watch may send a `delete` for a key its client never had. After a source failure the server retries, up to three times, and then ends the stream.
+
+### What a watch tells
+
+A watch of an engine table says when a row that matches the filter changes in a column it was asked for, or starts or stops matching. A client may be told of a row more than once, or of one whose cells are as they were; it is never left without a change. A row that changed and changed back is told.
+
+What changed is read from the fields each log entry sets: a column is told when an entry set the field it is read from, a joined column when an entry set the joined field of the record it is read from, or moved the reference that names it, and a computed one when an entry set any field it reads.
+
+**Coming back.** `synced` and `progress` on a watch of an engine or resource table carry a `position`, which only the server reads: how far into each home's log everything has been told. A client keeps the last one and gives it in its `cursor` when it subscribes again. It is then sent `count` and `values` in full where it asks for them, an `upsert` or `delete` for each row that changed since, and `synced`; the rows it holds stay good. The position outlives a restart of the daemon, and names the filter and columns it was given for. Older clients send no `position`, and resume only where the `sequence` has not moved; older servers send none.
+
+A client is sent the whole table again (`resync`, then `table`, `rows`, `synced`) when its position is of another subscription or store, or where the log cannot say which rows went:
+
+- a home's log was copied whole past the position;
+- a record archived since had rows in a table within a record, or in a log, that nothing now names.
+
+A record of the table's own kind archived since is told as a `delete`.
 
 ## Description
 
@@ -345,7 +360,7 @@ wait_fired
 | `type` | From | Fields |
 |---|---|---|
 | `hello` | server, first frame | `build`, `versions` (each interface's `oldest` and `current`), `incarnation` (this daemon run) |
-| `subscribe` | client | `id`, `table` or `query` (or both, to pick a named query's child table), the row parameters `scope`, `where`, `sort`, `columns` and `values` (each a list), `bind` (a map from each variable to its value, as `bind.<variable>` gives it), `namespace`, `count`, and `cursor` `{incarnation, sequence}` to resume |
+| `subscribe` | client | `id`, `table` or `query` (or both, to pick a named query's child table), the row parameters `scope`, `where`, `sort`, `columns` and `values` (each a list), `bind` (a map from each variable to its value, as `bind.<variable>` gives it), `namespace`, `count`, and `cursor` `{incarnation, sequence, position}` to resume (`position` as last given, if any) |
 | `unsubscribe` | client | `id` of the subscribe |
 | `cancel` | client | `id` of any open request |
 | `fetch_more` | client | `id`, `query`: extend a demand-backed query this connection subscribes to; the rows arrive on its subscriptions |
@@ -357,7 +372,7 @@ wait_fired
 | `command_outcome` | server | `id`, `state`, `outcome`, `progress_truncated`, `observation_error`, as the record has them once it finishes |
 | `wait_fired` | server | `id`, `subscription_id`, `leaf`, `value` |
 
-Every message about a subscription is a message above plus the subscription's `id`. A subscription is a watch of its whole table (up to 10,000 rows in the snapshot), with `progress` at least every 15 seconds. A subscription's `incarnation` names its source's lifetime (the store's generation, the daemon run, or a named query's materialisations, above) and its parameters (`table`, `query`, `namespace`, `scope` and `where`, `bind`, `sort`, `columns`). A `cursor` whose `incarnation` and `sequence` are those of the current snapshot resumes with `synced` alone (after `count` and `values`, in full, when requested); any other cursor gets `resync`, then `table`, `rows`, `synced`. That includes a cursor from another lifetime whose sequence looks current, and one from a subscription with other parameters.
+Every message about a subscription is a message above plus the subscription's `id`. A subscription is a watch of its whole table (up to 10,000 rows in the snapshot), with `progress` at least every 15 seconds. A subscription's `incarnation` names its source's lifetime (the store's generation, the daemon run, or a named query's materialisations, above) and its parameters (`table`, `query`, `namespace`, `scope` and `where`, `bind`, `sort`, `columns`). A `cursor` with a `position` resumes from it ([What a watch tells](#what-a-watch-tells)). One without resumes with `synced` alone (after `count` and `values`, in full, when requested) if its `incarnation` and `sequence` are those of the current snapshot. Any other cursor gets `resync`, then `table`, `rows`, `synced`. That includes a cursor from another lifetime whose sequence looks current, and one from a subscription with other parameters.
 
 `unsubscribe` and `cancel` end a request; nothing more is sent for it, and an id that names no open request gets `error` `not_found`. An id may be reused once its request has ended; while it is open, reuse gets `duplicate_id`. A connection holds at most 256 open requests; one more gets `too_many_requests`. Wait subscriptions and the named queries a connection reads are its own: a wait's request ends after its one `wait_fired`, a wait ends with its request, and all of them end when the connection closes. A wait whose fires may have been missed ends with `error` `wait_lagged`; subscribe again. A subscription whose source fails for good gets a `resync` saying why, then `ended`; its rows no longer follow the table until the client subscribes again. A wait whose leaves cannot be read ends with `error` `wait`, whose message says why. Commands are started over `/v1/commands`; `command` follows one under the same owner rule as `GET /v1/commands/{id}`.
 

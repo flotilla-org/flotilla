@@ -116,7 +116,7 @@ fn apply_op(sql: &KindSql, rows: &mut Rows, op: Op) -> Result<bool, StoreError> 
 }
 
 /// The tables nested under `table`, at any depth.
-fn descendants(sql: &KindSql, table: usize) -> Vec<usize> {
+pub(crate) fn descendants(sql: &KindSql, table: usize) -> Vec<usize> {
     let mut nested = Vec::new();
     let mut parents = BTreeSet::from([table]);
     for (index, child) in sql.tables.iter().enumerate().skip(table + 1) {

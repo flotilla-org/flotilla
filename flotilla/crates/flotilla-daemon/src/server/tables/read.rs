@@ -286,6 +286,8 @@ pub(super) struct Opening {
     first: VecDeque<Vec<u8>>,
     rows: Option<Paging>,
     sequence: u64,
+    /// The position a watch goes on from.
+    position: Option<String>,
     done: bool,
 }
 
@@ -303,6 +305,8 @@ pub(super) struct Said<'a> {
     pub summary: Option<&'a Summary>,
     /// The messages that come before the table.
     pub before: Vec<Message>,
+    /// The position a watch goes on from.
+    pub position: Option<String>,
 }
 
 impl Opening {
@@ -317,7 +321,7 @@ impl Opening {
         let first = first.iter().map(|message| carrier.plain(message)).collect::<Result<_, _>>()?;
         let partial = found.more || query.offset > 0 || query.cursor.is_some();
         let rows = Some(Paging { reading, page: found.page, more: found.more, partial });
-        Ok(Self { query, carrier, first, rows, sequence, done: false })
+        Ok(Self { query, carrier, first, rows, sequence, position: said.position, done: false })
     }
 
     /// The answer whose rows, after the cursor, are `rows`, in order: those past the page only say that
@@ -330,9 +334,14 @@ impl Opening {
     }
 
     /// The answer to a client that holds the rows already: what it says beside them alone.
-    pub(super) fn resumed(query: Query, carrier: Carrier, sequence: u64, summary: Option<&Summary>) -> Result<Self, Failure> {
+    pub(super) fn resumed(
+        query: Query,
+        carrier: Carrier,
+        (sequence, position): (u64, Option<String>),
+        summary: Option<&Summary>,
+    ) -> Result<Self, Failure> {
         let first = query.summary(summary, sequence).iter().map(|message| carrier.plain(message)).collect::<Result<_, _>>()?;
-        Ok(Self { query, carrier, first, rows: None, sequence, done: false })
+        Ok(Self { query, carrier, first, rows: None, sequence, position, done: false })
     }
 
     /// Its next message; none after the last. Blocking.
@@ -350,7 +359,8 @@ impl Opening {
         if std::mem::replace(&mut self.done, true) {
             return Ok(None);
         }
-        Ok(Some(Sent { bytes: self.carrier.plain(&Message::Synced { sequence: self.sequence })?, opening: false }))
+        let synced = Message::Synced { sequence: self.sequence, position: self.position.take() };
+        Ok(Some(Sent { bytes: self.carrier.plain(&synced)?, opening: false }))
     }
 }
 

@@ -20,6 +20,8 @@
 
 ### Added
 
+- **surface/described:** a dropped connection goes on from the `position` the server last gave, so a table that moved while it was away sends only what changed ([flotilla#5913](https://github.com/flotilla-org/flotilla/issues/5913)). `Message::Values` gains `whole`: the list takes the place of the one held.
+
 - **group:** `GroupBy::OrderedField` lets a categorical level declare its value order for key sorting and first-value selection. Rust callers exhaustively matching `GroupBy` must handle this new variant.
 
 - **group:** `items::membership` locates one item through a Structure using the grouping engine's slicers, relations and value policies. `Membership::contains` checks a narrowed query's path even when that group is closed.

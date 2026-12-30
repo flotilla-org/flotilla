@@ -163,6 +163,8 @@ struct Cursor {
     incarnation: String,
     #[serde(deserialize_with = "integer")]
     sequence: u64,
+    /// The last `position` a `synced` or `progress` gave; a client from before them sends none.
+    position: Option<String>,
 }
 
 /// An unsigned integer, or the JSON profile's `{"u64": "…"}`.
@@ -632,7 +634,7 @@ impl Connection {
             params.extend(subscribe.namespace.map(|namespace| ("namespace".to_owned(), namespace)));
             params.extend(subscribe.count.map(|count| ("count".to_owned(), count)));
             let query = Query::parse(&source.ordered(params), &description.shape)?;
-            let resume = subscribe.cursor.map(|cursor| Resume { incarnation: cursor.incarnation, sequence: cursor.sequence });
+            let resume = subscribe.cursor.map(|Cursor { incarnation, sequence, position }| Resume { incarnation, sequence, position });
             Ok(Answers::Table(source.messages(description, query, resume, carrier).await?))
         });
         Ok((query, work))

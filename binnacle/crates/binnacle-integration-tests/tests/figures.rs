@@ -61,6 +61,7 @@ fn values(entries: &[(Option<&str>, u64)], more: bool) -> Message {
             .map(|(v, n)| (v.map_or(Wire::Null, |v| Wire::Text(v.into())), *n))
             .collect(),
         more,
+        whole: false,
         sequence: None,
     }
 }
@@ -102,6 +103,37 @@ fn a_new_table_forgets_the_last_total_and_distinct_values() {
     .unwrap();
     let texts: Vec<_> = listed.values.iter().map(|v| v.text.as_str()).collect();
     assert_eq!(texts, ["Running"], "from the rows held");
+}
+
+// A stream that goes on from where the last one was cut gives its lists
+// afresh, with no table before them.
+#[test]
+fn a_whole_list_takes_the_place_of_the_one_held() {
+    let mut s = fed(3);
+    let phase = s.source.0.column_key("phase").unwrap();
+    let running = Condition::one_of(phase, vec![Listed::Text("Running".into())]);
+    let filter = FilterSpec::default().with_conditions(vec![running].into());
+    let filtered = ViewSpec::default().with_filter(Axis::Rows, filter);
+    s.source.0.view(&filtered);
+    s.source.0.poll_request();
+    let mut again = convoys(3);
+    again.insert(
+        1,
+        values(&[(Some("Running"), 7), (Some("Landing"), 2)], false),
+    );
+    stream(&mut s, again);
+    let mut whole = values(&[(Some("Running"), 8)], false);
+    let Message::Values { whole: all, .. } = &mut whole else {
+        unreachable!("a list")
+    };
+    *all = true;
+    feed(&mut s, whole);
+    let listed = (s
+        .source
+        .distinct(Axis::Rows, phase, &DistinctQuery::new(10)))
+    .unwrap();
+    let texts: Vec<_> = listed.values.iter().map(|v| v.text.as_str()).collect();
+    assert_eq!(texts, ["Running"]);
 }
 
 #[test]
