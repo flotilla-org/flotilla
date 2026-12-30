@@ -4,9 +4,14 @@
 //! that hands its arguments to [`GitHub::gh`] and prints the answer is all they need of it.
 //!
 //! It answers the reads those providers make and refuses every other call. A REST reply carries an
-//! ETag, and a request that names it is answered `304`.
+//! ETag, and a request that names it is answered `304`. [`webhook`] has what GitHub sends of itself.
 
-use std::sync::Arc;
+pub mod webhook;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use chrono::{DateTime, Utc};
 use http::StatusCode;
@@ -20,7 +25,7 @@ use crate::render::time;
 const API: &str = "https://api.github.com";
 const WEB: &str = "https://github.com";
 /// How many check runs a commit with any has.
-const CHECK_RUNS: u64 = 20;
+pub const CHECK_RUNS: u64 = 20;
 /// What GitHub gives where a request names no page size.
 const PER_PAGE: usize = 30;
 
@@ -36,6 +41,17 @@ pub struct GhAnswer {
 pub struct GitHub {
     forge: Arc<FakeForge>,
     mount: String,
+    /// How far the check runs of each commit are that [`Self::set_check_runs`] was told of.
+    runs: Mutex<Runs>,
+}
+
+type Runs = HashMap<String, RunsSoFar>;
+
+/// Of a commit's check runs, those there are and those that have passed, both the first so many.
+#[derive(Debug, Clone, Copy)]
+struct RunsSoFar {
+    created: u64,
+    passed: u64,
 }
 
 /// One REST reply before its headers.
@@ -44,12 +60,24 @@ struct Reply {
     more: bool,
 }
 
-type Refused = (StatusCode, String);
+/// Why GitHub refused a request, and with what status.
+pub type Refused = (StatusCode, String);
 
 impl GitHub {
     /// The forge mounted as `mount`.
     pub fn new(forge: Arc<FakeForge>, mount: impl Into<String>) -> Self {
-        Self { forge, mount: mount.into() }
+        Self { forge, mount: mount.into(), runs: Mutex::default() }
+    }
+
+    /// Of the check runs of commit `sha`, only the first `created` exist and only the first `passed`
+    /// of them have passed. The last of them all always is as the forge has the commit's checks. A
+    /// commit never told of has every run, and all but the last have passed.
+    pub fn set_check_runs(&self, sha: &str, created: u64, passed: u64) {
+        self.runs().insert(sha.to_owned(), RunsSoFar { created, passed });
+    }
+
+    fn runs(&self) -> MutexGuard<'_, Runs> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What `gh` run with `args` answers.
@@ -114,7 +142,8 @@ impl GitHub {
         }
         let ["repos", owner, name, rest @ ..] = segments.as_slice() else { return Err(not_found()) };
         let repository = self.repository(owner, name)?;
-        let shapes = Shapes(&repository);
+        let runs = self.runs();
+        let shapes = Shapes(&repository, &runs);
         match rest {
             [] => Ok(Reply { body: shapes.repository(), more: false }),
             ["pulls"] => {
@@ -140,7 +169,7 @@ impl GitHub {
                 Ok(Reply { body, more: false })
             }
             ["commits", sha, "check-runs"] => {
-                let runs = check_runs(&repository, sha).into_iter().map(|(id, state, at)| shapes.check_run(sha, id, state, at));
+                let runs = check_runs(&repository, &runs, sha).into_iter().map(|(id, state, at)| shapes.check_run(sha, id, state, at));
                 let runs = runs.collect::<Vec<_>>();
                 Ok(Reply { body: json!({ "total_count": runs.len(), "check_runs": runs }), more: false })
             }
@@ -160,7 +189,8 @@ impl GitHub {
         };
         let found = listed(&repository, StateFilter::Open).into_iter().filter(of).collect::<Vec<_>>();
         let total = found.len();
-        let Reply { body, more } = query.page(found, |item| Shapes(&repository).issue(item));
+        let runs = self.runs();
+        let Reply { body, more } = query.page(found, |item| Shapes(&repository, &runs).issue(item));
         Ok(Reply { body: json!({ "total_count": total, "incomplete_results": false, "items": body }), more })
     }
 
@@ -175,6 +205,7 @@ impl GitHub {
             Ok(repository) => repository,
             Err((_, message)) => return refused(&message),
         };
+        let runs = self.runs();
         let mut answers = Map::new();
         let mut errors = Vec::new();
         for number in query.split("pullRequest(number:").skip(1).filter_map(|rest| rest.split(')').next()) {
@@ -183,7 +214,7 @@ impl GitHub {
             if pull.is_none() {
                 errors.push(json!({ "type": "NOT_FOUND", "path": ["repository", field], "message": "Could not resolve to a PullRequest" }));
             }
-            answers.insert(field, pull.map_or(Value::Null, |item| Shapes(&repository).observed(item)));
+            answers.insert(field, pull.map_or(Value::Null, |item| Shapes(&repository, &runs).observed(item)));
         }
         let mut document = json!({ "data": { "rateLimit": { "cost": 1 }, "repository": answers } });
         let failed = !errors.is_empty();
@@ -260,15 +291,21 @@ fn listed(repository: &Repository, state: StateFilter) -> Vec<&Item> {
     items
 }
 
-/// The check runs of commit `sha`, by id: all have passed but the last, which is the state set.
-fn check_runs(repository: &Repository, sha: &str) -> Vec<(u64, CheckState, DateTime<Utc>)> {
+/// The check runs of commit `sha`, by id: the last is as the state set, and the others have passed
+/// unless `runs` says that they have not.
+fn check_runs(repository: &Repository, runs: &Runs, sha: &str) -> Vec<(u64, CheckState, DateTime<Utc>)> {
     let pull = repository.items.values().find_map(|item| {
         let pull = item.pull.as_ref().filter(|pull| pull.head_sha == sha)?;
         Some((item, pull.checks?))
     });
     let Some((item, state)) = pull else { return Vec::new() };
-    let run = |run| (item.id * 1000 + run, if run == CHECK_RUNS { state } else { CheckState::Success }, item.created_at);
-    (1..=CHECK_RUNS).map(run).collect()
+    let so_far = runs.get(sha).copied().unwrap_or(RunsSoFar { created: CHECK_RUNS, passed: CHECK_RUNS });
+    let state = |run| match run {
+        CHECK_RUNS => state,
+        _ if run <= so_far.passed => CheckState::Success,
+        _ => CheckState::Pending,
+    };
+    (1..=so_far.created).map(|run| (item.id * 1000 + run, state(run), item.created_at)).collect()
 }
 
 /// A run's `status` and `conclusion`.
@@ -343,7 +380,7 @@ const REPOSITORY_URLS: [(&str, &str); 38] = [
 ];
 
 /// A repository's items as GitHub renders them.
-struct Shapes<'a>(&'a Repository);
+struct Shapes<'a>(&'a Repository, &'a Runs);
 
 impl Shapes<'_> {
     fn api(&self, path: &str) -> String {
@@ -514,7 +551,7 @@ impl Shapes<'_> {
             json!({ "fullDatabaseId": review.id.to_string(), "submittedAt": time(review.submitted_at), "author": author(&review.user),
                 "state": state, "body": review.body })
         });
-        let runs = check_runs(self.0, &pull.head_sha).into_iter().map(|(id, state, _)| {
+        let runs = check_runs(self.0, self.1, &pull.head_sha).into_iter().map(|(id, state, _)| {
             let (status, conclusion) = run_state(state);
             json!({ "databaseId": id, "name": format!("Check {}", id % 1000), "url": self.web(&format!("actions/runs/{id}/job/{id}")),
                 "conclusion": conclusion.map(str::to_uppercase), "status": status.to_uppercase() })
