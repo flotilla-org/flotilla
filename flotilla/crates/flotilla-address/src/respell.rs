@@ -4,9 +4,11 @@ use crate::{Address, Condition};
 /// compared or indexed as it is held, without parsing it. `None` when `text` needs no change, or
 /// is neither.
 ///
-/// Shim `address-about-qualifier`: only an artifact's `about:`, read as `of:`, has a second spelling.
+/// Shim `address-of-qualifier`: only an artifact's address has a second spelling, by an `of:` read
+/// as `about:`, or by a subject itself such an address ([`crate::held_subject`]).
 pub fn respell(text: &str) -> Option<String> {
-    if !text.contains("/about:") {
+    // The `about:` of an address held as a subject is encoded.
+    if !text.contains("/of:") && !text.contains("about%") {
         return None;
     }
     let address = text.parse::<Address>().map(|address| address.to_string());

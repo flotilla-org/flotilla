@@ -518,12 +518,12 @@ fn a_kind_named_by_address_filters_its_address() {
     });
 }
 
-// Behaviour (rigging#93; shim `address-about-qualifier`): a submission and a turn about an
-// artifact, with a delivery condition on it, that arrived ending `about:` are shown ending `of:`,
-// and a `where` naming the artifact either way keeps them.
+// Behaviour (rigging#93; shim `address-of-qualifier`): a submission and a turn about an
+// artifact, with a delivery condition on it, that an earlier build wrote ending `of:` are shown
+// ending `about:`, and a `where` naming the artifact or the condition either way keeps them.
 #[test]
-fn an_artifacts_about_is_shown_and_filtered_as_its_of() {
-    let report = "convoy:c/role:coder/artifact:report/of:project%3Ap";
+fn an_artifacts_of_is_shown_and_filtered_as_its_about() {
+    let report = "convoy:c/role:coder/artifact:report/about:project%3Ap";
     let address: Address = report.parse().expect("the report");
     let condition = format!("{report} .phase == Done");
     let served = served(fixtures::registry(), |store| {
@@ -537,13 +537,13 @@ fn an_artifacts_about_is_shown_and_filtered_as_its_of() {
         let mut turn = message::sample_spec();
         turn.references = vec![MessageReference { address: address.clone(), revision: "abc".into(), subject: true }];
         turn.delivery_condition = Some(condition.parse().expect("a condition"));
-        let mut far = Store::in_memory("far", fixtures::registry()).expect("the later home");
+        let mut far = Store::in_memory("far", fixtures::registry()).expect("the earlier home");
         let mut write = far.write().expect("write");
         write.insert("submitted", &sample.with_spec(spec), &origin()).expect("convoy");
         write.insert("turn", &message::sample().with_spec(turn), &origin()).expect("message");
         write.commit().expect("commit");
         let written = far.read().expect("read").changes_since("far", 0, 10).expect("log");
-        let sent: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/of:", "/about:"))).collect();
+        let sent: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/about:", "/of:"))).collect();
         let mut write = store.write().expect("write");
         for event in &sent {
             fixtures::carry(&mut far, &mut write, event).expect("applied");
@@ -555,12 +555,63 @@ fn an_artifacts_about_is_shown_and_filtered_as_its_of() {
     });
     served.run(|router| async move {
         for table in ["convoy_promises_submissions", "message_references"] {
-            for named in [report.to_owned(), report.replace("/of:", "/about:")] {
+            for named in [report.to_owned(), report.replace("/about:", "/of:")] {
                 let read = rows(&router, table, Some(&format!("address == {named:?}"))).await;
                 assert_eq!(read.iter().map(|row| &row["address"]).collect::<Vec<_>>(), [report], "{table}, {named}");
             }
         }
         let turns = rows(&router, "message", None).await;
         assert_eq!(turns.iter().map(|row| &row["delivery_condition"]).collect::<Vec<_>>(), [&condition]);
+        for named in [condition.clone(), condition.replace("/about:", "/of:")] {
+            let named = Literal::String(named);
+            for kept in [format!("delivery_condition == {named}"), format!("delivery_condition in [{named}]")] {
+                assert_eq!(rows(&router, "message", Some(&kept)).await.len(), 1, "{kept}");
+            }
+            assert_eq!(rows(&router, "message", Some(&format!("delivery_condition != {named}"))).await.len(), 0, "{named}");
+        }
+    });
+}
+
+// Behaviour (rigging#93; shim `address-of-qualifier`): a view's next page is asked for with a cursor
+// and a `where` an earlier build gave it, naming artifacts by `of:`. It continues after the row the
+// cursor names, in the order the rows are in now.
+#[test]
+fn a_cursor_from_before_about_continues_its_page() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let address = |kind: &str| -> Address { format!("convoy:c/role:coder/artifact:{kind}/about:x").parse().expect("an artifact") };
+    let served = served(fixtures::registry(), |store| {
+        let mut write = store.write().expect("write");
+        for kind in ["a", "b", "c"] {
+            let mut turn = message::sample_spec();
+            turn.references = vec![MessageReference { address: address(kind), revision: "abc".into(), subject: true }];
+            write.insert(kind, &message::sample().with_spec(turn), &origin()).expect("message");
+        }
+        write.commit().expect("commit");
+    });
+    served.run(|router| async move {
+        let kept = |qualifier: &str| condition(&format!("address != \"convoy:c/role:coder/artifact:c/{qualifier}:x\""));
+        let page = |filter: String, cursor: String| format!("/tables/message_references/rows?sort=address&limit=1&where={filter}{cursor}");
+        let read = |path: String| {
+            let router = router.clone();
+            async move {
+                let read = messages(&router, &path, false).await;
+                assert!(!matches!(read[0], Message::Resync { .. }), "{read:?}");
+                let page = read.into_iter().find_map(|message| match message {
+                    Message::Rows { rows, cursor, .. } => Some((rows.iter().map(|row| row["address"].clone()).collect::<Vec<_>>(), cursor)),
+                    _ => None,
+                });
+                page.expect("a page")
+            }
+        };
+        let (first, cursor) = read(page(kept("about"), String::new())).await;
+        assert_eq!(first, [address("a").as_str()]);
+        let cursor = URL_SAFE_NO_PAD.decode(cursor.expect("a second page")).expect("a cursor");
+        let mut cursor: Value = flotilla_cbor::from_slice(&cursor, &Default::default()).expect("a cursor");
+        let current = cursor.to_string();
+        cursor = serde_json::from_str(&current.replace("/about:", "/of:")).expect("the cursor as it was");
+        assert_eq!(current.matches("/about:").count(), 2, "its filter and its row: {current}");
+        let cursor = URL_SAFE_NO_PAD.encode(flotilla_cbor::to_vec(&cursor, &Default::default()).expect("encoded"));
+        let (second, _) = read(page(kept("of"), format!("&cursor={cursor}"))).await;
+        assert_eq!(second, [address("b").as_str()]);
     });
 }

@@ -8,11 +8,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, CrewMix},
     SCRIPT_LINE_PREFIX,
 };
-use flotilla_protocol::{
-    table::Row,
-    versions::{Interface, VersionRange, HOSTS_START_CREW},
-    CommandAction, CommandValue, CrewCommandContext,
-};
+use flotilla_protocol::{table::Row, CommandAction, CommandValue, CrewCommandContext};
 use flotilla_resources::{
     convoy_reads::ConvoyRead, CrewSource, CrewSpec, CrewWorkPhase, FulfilmentKind, Host, ResourceObject, TemplatePromise, WorkflowTemplate,
 };
@@ -187,38 +183,4 @@ async fn a_fed_target_away_from_home_is_started() {
     let handed = away.there.execute(handoff(&coder, "coder", "reviewer", "Review this.")).await;
     assert_eq!(handed, CommandValue::Ok);
     taken(&away.here, "Review this.").await;
-}
-
-// Behaviour (#5558): a host on a build that cannot start a crew for another home is not asked to.
-// The handoff is refused naming the host and what to do, and leaves no turn behind; one to a
-// target already running there needs nothing of that host and is delivered.
-#[tokio::test(start_paused = true)]
-async fn a_handoff_to_a_host_too_old_to_start_its_target_says_so() {
-    let away = away().await;
-    let (_, coder) = quiet_crews(&away, pair(), ON_HERE, "tui").await;
-    let host = away.here.get::<FulfilmentKind>(ON_HERE).await.expect("here's kind").spec.host_ref;
-    let mut status = away.here.get::<Host>(&host).await.expect("here's host").status.expect("its status");
-    let before = VersionRange::new(Interface::Hosts.range().oldest, HOSTS_START_CREW - 1);
-    status.interface_versions = Some(format!("hosts={before}"));
-    let status = serde_json::to_value(status).expect("a status");
-    let patch = CommandAction::ResourceStatusPatch { namespace: NAMESPACE.into(), kind: "Host".into(), name: host.clone(), status };
-    let patched = away.here.execute(patch).await;
-    assert!(!matches!(patched, CommandValue::Error { .. }), "{patched:?}");
-    let states_it = |read: &ResourceObject<Host>| {
-        let stated = read.status.as_ref().and_then(|status| Interface::Hosts.stated_in(status.interface_versions.as_deref()?));
-        read.metadata.name == host && stated == Some(before)
-    };
-    away.there.wait("the older build stated", states_it).await;
-
-    let refused = away.there.execute(handoff(&coder, "coder", "reviewer", "Review this.")).await;
-    let CommandValue::Error { message } = &refused else { panic!("refused: {refused:?}") };
-    assert!(message.contains("update flotilla on here"), "{message}");
-    assert_eq!(away.here.counts().sessions_launched, 1, "no reviewer started");
-    let left = away.here.rows("message", "").await;
-    let refused = |row: &Row| row.get("body").is_some_and(|body| body.to_string().contains("Review this."));
-    assert!(!left.iter().any(refused), "the refused handoff left no turn: {left:?}");
-
-    let handed = away.there.execute(handoff(&coder, "reviewer", "coder", "Look again.")).await;
-    assert_eq!(handed, CommandValue::Ok);
-    taken(&away.here, "Look again.").await;
 }

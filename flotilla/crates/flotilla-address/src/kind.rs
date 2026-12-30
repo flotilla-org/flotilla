@@ -28,7 +28,7 @@ pub enum Kind {
     /// host's role is one of that host's daemon's own inboxes, such as its
     /// checkout inspector, and has no artifact slots (ADR 0066 amendment).
     Role,
-    /// An artifact slot under its producing role; always followed by `of:`.
+    /// An artifact slot under its producing role; always followed by `about:`.
     Artifact,
     /// A message, under the inbox that receives it: a role, or a session
     /// directly under its host.
