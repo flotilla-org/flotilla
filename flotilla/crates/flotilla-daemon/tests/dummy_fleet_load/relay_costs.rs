@@ -1,6 +1,7 @@
 //! What flotillad asks of GitHub with flotilla.work's relay and without it, and how soon it knows of
 //! a change: the same crews and the same [`script`](crate::edges::script) of changes at the stand-in
-//! GitHub, with no relay, with one, with one event lost, and with the relay away for some minutes.
+//! GitHub, with no relay, with one, with events lost, and with the relay away for some minutes. Two of
+//! the pull requests are submitted by a crew, and it says how long their promises took to be kept.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,8 +11,11 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use flotilla_protocol::{commands::CrewPromiseOperation, CommandAction, CrewCommandContext};
 use flotilla_provider_runtime::forge_calls;
-use flotilla_resources::{ChangeRequest, ChangeRequestStatus, Issue, IssueStatus, ReadWatchEvent, Resource};
+use flotilla_resources::{
+    convoy_reads, crew_sessions, promises::PromiseState, ChangeRequest, ChangeRequestStatus, Issue, IssueStatus, ReadWatchEvent, Resource,
+};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio_util::task::AbortOnDropHandle;
@@ -24,7 +28,7 @@ use crate::{
         script::{self, Change, Value},
         SETTING,
     },
-    env_or, Home, NAMESPACE,
+    env_or, Home, Operator, NAMESPACE,
 };
 
 /// How long the run goes on after the script's last change, for a check that pends or fails to be
@@ -58,6 +62,17 @@ pub(crate) struct Figures {
     dropped: u64,
     /// How many seconds after the relay went away flotillad gave its connection up.
     noticed_after: Option<f64>,
+    submitted: Vec<Submission>,
+}
+
+/// A pull request that a crew submitted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Submission {
+    /// As the script names it.
+    name: String,
+    at: DateTime<Utc>,
+    /// How many seconds later its promise was kept.
+    kept_after: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,12 +182,65 @@ pub(crate) struct Running {
     did: BTreeMap<String, u64>,
     changes: Log,
     issues: Log,
+    submitted: Arc<Mutex<Vec<Submission>>>,
     _noting: [AbortOnDropHandle<()>; 2],
+    _submitting: Vec<AbortOnDropHandle<()>>,
+}
+
+/// Has a crew of the convoy started as `name` submit `submitted` once its time has come, as `flotilla
+/// crew submit` does, and notes when its promise was kept.
+fn submit(home: &Home, name: &str, submitted: &'static script::Submitted, log: &Arc<Mutex<Vec<Submission>>>) -> AbortOnDropHandle<()> {
+    let (operator, reads, told) = (Operator(home.operator.0.clone()), home.daemon.lifecycle_reads(), home.edges.teller());
+    let convoy = home.view.convoys.lock().expect("convoys").get(name).expect("a convoy that was started").0.clone();
+    let log = Arc::clone(log);
+    AbortOnDropHandle::new(tokio::spawn(async move {
+        let number = loop {
+            if let Some(change) = told().changes.iter().find(|change| change.name == submitted.after) {
+                break change.number;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let sessions = crew_sessions::listed(reads.as_ref()).expect("the crews' sessions");
+        let mut crews = sessions.iter().filter_map(|session| Some((session.role().to_owned(), session.holder()?)));
+        let (role, vessel) = crews.find(|(_, vessel)| vessel.convoy == convoy).expect("the convoy's crew");
+        let context = CrewCommandContext {
+            crew_id: None,
+            namespace: Some(NAMESPACE.into()),
+            convoy: Some(convoy.clone()),
+            vessel_ref: Some(vessel.name.clone()),
+            role: Some(role),
+        };
+        let reference = format!("https://github.com/{}/{}/pull/{number}", github::OWNER, github::NAME);
+        let operation =
+            CrewPromiseOperation::Submit { promise: None, kind: "pr".into(), reference: reference.clone(), metadata: BTreeMap::new() };
+        let at = Utc::now();
+        let answer = operator.execute(CommandAction::CrewPromise { context, operation }).await;
+        answer.unwrap_or_else(|error| panic!("submit the {} pull request: {error}", submitted.name));
+        let place = {
+            let mut log = log.lock().expect("what was submitted");
+            log.push(Submission { name: submitted.name.into(), at, kept_after: None });
+            log.len() - 1
+        };
+        loop {
+            // One that ended meanwhile is read by its name too.
+            let convoy = convoy_reads::get(reads.as_ref(), &convoy).expect("the convoy").expect("the convoy");
+            let kept = convoy.promises().any(|promise| {
+                promise.state == PromiseState::Kept
+                    && promise.submissions.last().is_some_and(|submission| submission.reference == reference)
+            });
+            if kept {
+                log.lock().expect("what was submitted")[place].kept_after = Some((Utc::now() - at).as_seconds_f64());
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }))
 }
 
 impl Running {
     /// Has the script begin, once flotillad reads the relay where it has one.
-    pub(crate) async fn begin(run: Run, home: &Home) -> Self {
+    /// `convoys` are the names of those started, in turn.
+    pub(crate) async fn begin(run: Run, home: &Home, convoys: &[String]) -> Self {
         let connected = async {
             while run != Run::Off && !home.edges.did().contains_key(relay::CONNECTED) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -182,8 +250,11 @@ impl Running {
         connected.expect("flotillad reads the relay; what it answered is in the log above");
         let (changes, issues) = (Log::default(), Log::default());
         let noting = [note::<ChangeRequest>(home, &changes).await, note::<Issue>(home, &issues).await];
+        let submitted = Arc::default();
+        let submitting = script::SUBMITTED.iter().map(|of| submit(home, &convoys[of.convoy], of, &submitted)).collect();
         home.edges.begin_script();
-        Self { began: Utc::now(), calls: calls(), did: home.edges.did(), changes, issues, _noting: noting }
+        let (began, calls, did) = (Utc::now(), calls(), home.edges.did());
+        Self { began, calls, did, changes, issues, submitted, _noting: noting, _submitting: submitting }
     }
 
     /// Ends the run at the first event that the relay does not take: what follows would say nothing.
@@ -217,6 +288,7 @@ impl Running {
             received: of(relay::RECEIVED),
             dropped: of(relay::DROPPED),
             noticed_after: told.noticed_after,
+            submitted: self.submitted.lock().expect("what was submitted").clone(),
         }
     }
 }
@@ -271,7 +343,7 @@ fn table(runs: &[(Run, edge_costs::Figures)]) -> String {
         match run {
             Run::Off => "relay off",
             Run::On => "relay on",
-            Run::Lost => "one event lost",
+            Run::Lost => "events lost",
             Run::Away => "relay away",
         }
         .into()
@@ -302,9 +374,18 @@ fn table(runs: &[(Run, edge_costs::Figures)]) -> String {
     row("Events sent", &|_, _, of| of.sent.to_string());
     row("Events received", &|_, _, of| of.received.to_string());
     row("Reads they caused", &|_, _, of| EVENT_READS.iter().filter_map(|job| of.calls.get(*job)).sum::<u64>().to_string());
-    row("The event lost shown after", &|run, _, of| {
-        let lost = (run == Run::Lost).then(relay::lost_change);
-        seconds(of.changes.iter().find(|noticed| Some(&noticed.change.name) == lost.as_ref()).and_then(|noticed| noticed.after))
+    let named = |of: &Figures, name: &str| of.changes.iter().find(|noticed| noticed.change.name == name).cloned();
+    let lost = &relay::lost_changes()[0];
+    row(&format!("`{lost}`, whose event is lost, shown after"), &|_, _, of| seconds(named(of, lost).and_then(|noticed| noticed.after)));
+    for submitted in &script::SUBMITTED {
+        row(&format!("A submitted pull request, {}: its promise kept after", submitted.name), &|_, _, of| {
+            seconds(of.submitted.iter().find(|of| of.name == submitted.name).and_then(|of| of.kept_after))
+        });
+    }
+    row("… followed: its green checks shown after the submission", &|_, _, of| {
+        let submitted = of.submitted.iter().find(|of| of.name == "followed");
+        let shown = named(of, script::GREEN).and_then(|noticed| Some(noticed.change.at + Duration::from_secs_f64(noticed.after?)));
+        seconds(submitted.zip(shown).map(|(submitted, shown)| (shown - submitted.at).as_seconds_f64().max(0.0)))
     });
     row("The relay's loss noticed after", &|_, _, of| seconds(of.noticed_after));
     row("Memory named, MB", &|_, figures, _| mb(figures.running.named()));
@@ -314,11 +395,11 @@ fn table(runs: &[(Run, edge_costs::Figures)]) -> String {
     lines.join("\n")
 }
 
-/// Runs the script with no relay, with one, with one event lost and with the relay away, side by
+/// Runs the script with no relay, with one, with events lost and with the relay away, side by
 /// side in processes of their own, and prints one table of them. It takes about 25 minutes, and
 /// needs `sh` and `curl`; `docs/development.md` says how to run it against a real relay.
 ///
-/// `FLOTILLA_LOAD_RELAY_RUNS` names fewer runs, `FLOTILLA_LOAD_RELAY_LOSE` the change whose event is
+/// `FLOTILLA_LOAD_RELAY_RUNS` names fewer runs, `FLOTILLA_LOAD_RELAY_LOSE` the changes whose events are
 /// lost, `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` for how long the relay is away, and
 /// `FLOTILLA_LOAD_RELAY_REPORT` a file for what each run found, change by change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -332,11 +413,11 @@ async fn load_relay() {
     let runs = runs.split(',').map(|name| Run::named(name.trim())).collect::<Vec<_>>();
     // What is set wrong is said now, and not by a run.
     let relay = relay::Relay::given().map_or("the stand-in relay", |_| "the relay named");
-    let (lost, away) = (relay::lost_change(), relay::away_for());
+    let (lost, away) = (relay::lost_changes().join(", "), relay::away_for());
     let convoys = env_or("FLOTILLA_LOAD_RUNNING", 24usize).max(CONVOYS).to_string();
     let directory = tempfile::tempdir().expect("a directory");
     println!(
-        "Runs {} side by side, with {relay}, for about {} minutes in {}. Lost: the event of `{lost}`. Away: {:.1} minutes.\n",
+        "Runs {} side by side, with {relay}, for about {} minutes in {}. Lost: the events of {lost}. Away: {:.1} minutes.\n",
         runs.iter().map(|run| run.name()).collect::<Vec<_>>().join(", "),
         window().as_secs() / 60 + 2,
         directory.path().display(),
@@ -361,7 +442,13 @@ async fn load_relay() {
         let changes = figures.relay.iter().flat_map(|of| &of.changes);
         never.extend(changes.filter(|noticed| noticed.after.is_none()).map(|noticed| format!("{}: {}", run.name(), noticed.change.name)));
     }
-    assert!(never.is_empty(), "changes no record showed: {never:?}");
+    for (run, figures) in &found {
+        let submitted = figures.relay.iter().flat_map(|of| &of.submitted).filter(|submitted| submitted.kept_after.is_some());
+        let kept = submitted.map(|submitted| submitted.name.as_str()).collect::<BTreeSet<_>>();
+        let not_kept = script::SUBMITTED.iter().filter(|submitted| !kept.contains(submitted.name));
+        never.extend(not_kept.map(|submitted| format!("{}: the promise of the {} pull request", run.name(), submitted.name)));
+    }
+    assert!(never.is_empty(), "what no record showed: {never:?}");
 }
 
 #[cfg(test)]

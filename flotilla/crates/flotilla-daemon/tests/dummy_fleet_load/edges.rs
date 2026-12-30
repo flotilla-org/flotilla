@@ -137,6 +137,12 @@ impl Installed {
         outside::told(&self.directory)
     }
 
+    /// Says the same, for a task of its own.
+    pub(crate) fn teller(&self) -> impl Fn() -> outside::Told {
+        let directory = self.directory.clone();
+        move || outside::told(&directory)
+    }
+
     pub(crate) fn options(&self, options: RuntimeOptions) -> RuntimeOptions {
         let session_log_stores = self.edges.session_logs.then(|| vec![("relay".to_owned(), logs::store(&self.directory))]);
         RuntimeOptions { session_log_stores: session_log_stores.or(options.session_log_stores), ..options }

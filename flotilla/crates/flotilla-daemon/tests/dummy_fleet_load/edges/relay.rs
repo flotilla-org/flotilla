@@ -56,7 +56,7 @@ const REAL: [&str; 5] = [
     "FLOTILLA_LOAD_RELAY_TOKEN_FILE",
     "FLOTILLA_LOAD_RELAY_SECRET_FILE",
 ];
-/// The change whose event is lost, by its name in the script.
+/// The changes whose events are lost, by their names in the script and separated by commas.
 const LOSE: &str = "FLOTILLA_LOAD_RELAY_LOSE";
 /// For how many minutes the relay is away.
 const AWAY: &str = "FLOTILLA_LOAD_RELAY_AWAY_MINUTES";
@@ -75,7 +75,7 @@ pub(crate) enum Run {
     /// flotillad has no relay.
     Off,
     On,
-    /// One event is lost, and the relay stays connected.
+    /// Some events are lost, and the relay stays connected.
     Lost,
     /// The relay cannot be reached for some minutes.
     Away,
@@ -104,10 +104,14 @@ impl Run {
     }
 }
 
-/// The change whose event is lost, which must be one of the script's.
-pub(crate) fn lost_change() -> String {
-    let lost = env_or(LOSE, "merge #7".to_owned());
-    assert!(script::steps().iter().any(|step| step.to_string() == lost), "{LOSE} names `{lost}`, which is no change of the script");
+/// The changes whose events are lost, which must be the script's. By default one event, which is all
+/// there is of its pull request, and those of the pull requests that are then submitted.
+pub(crate) fn lost_changes() -> Vec<String> {
+    let lost = env_or(LOSE, "merge #7,checks passed #8,merge #8,open new 2,merge new 2".to_owned());
+    let lost = lost.split(',').map(|name| name.trim().to_owned()).collect::<Vec<_>>();
+    for name in &lost {
+        assert!(script::steps().iter().any(|step| step.to_string() == *name), "{LOSE} names `{name}`, which is no change of the script");
+    }
     lost
 }
 
@@ -203,7 +207,7 @@ impl Events {
         };
         let line = Arc::new(Line {
             relay: relay.clone(),
-            lose: (run == Run::Lost).then(lost_change),
+            lose: if run == Run::Lost { lost_changes() } else { Vec::new() },
             sent: Mutex::default(),
             away: watch::Sender::new(false),
             did: Arc::clone(did),
@@ -328,8 +332,8 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// own token, whose frames pass through here.
 struct Line {
     relay: Relay,
-    /// The change whose event does not pass.
-    lose: Option<String>,
+    /// The changes whose events do not pass.
+    lose: Vec<String>,
     /// Each event sent, by its delivery: the change it is of.
     sent: Mutex<HashMap<String, String>>,
     away: watch::Sender<bool>,
@@ -418,7 +422,7 @@ impl Line {
         let Ok(StreamFrame::Delivery(delivery)) = serde_json::from_str(frame) else { return true };
         let sent = self.sent.lock().expect("the events sent");
         let Some(change) = sent.get(&delivery.delivery_id) else { return false };
-        let lost = self.lose.as_ref() == Some(change);
+        let lost = self.lose.contains(change);
         count(&self.did, if lost { DROPPED } else { RECEIVED }, 1);
         !lost
     }
@@ -585,7 +589,7 @@ mod tests {
         let (relay, _standing_in) = StandIn::serve(directory.path()).await;
         let line = Arc::new(Line {
             relay: relay.clone(),
-            lose: Some("merge #2".into()),
+            lose: vec!["merge #2".into()],
             sent: Mutex::default(),
             away: watch::Sender::new(false),
             did: Arc::clone(&did),

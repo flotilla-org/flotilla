@@ -74,12 +74,24 @@ pub(crate) struct Told {
     pub(crate) noticed_after: Option<f64>,
 }
 
+/// Leaves `what` as the file `name`: whole, for whoever reads it meanwhile.
+fn leave(directory: &Path, name: &str, what: &[u8]) {
+    let new = directory.join(format!("{name}.new"));
+    std::fs::write(&new, what).expect("what was counted");
+    std::fs::rename(new, directory.join(name)).expect("what was counted");
+}
+
+fn tell(directory: &Path, told: &Mutex<Told>) {
+    let told = told.lock().expect("what is told");
+    leave(directory, TOLD, &serde_json::to_vec(&*told).expect("JSON"));
+}
+
 /// Has the script begin.
 pub(super) fn begin(directory: &Path) {
     std::fs::write(directory.join(BEGIN), "").expect("the script's beginning");
 }
 
-/// What the script's run has to tell so far; it says so each second.
+/// What the script's run has to tell so far.
 pub(super) fn told(directory: &Path) -> Told {
     std::fs::read(directory.join(TOLD)).ok().and_then(|told| serde_json::from_slice(&told).ok()).unwrap_or_default()
 }
@@ -148,12 +160,8 @@ async fn stand_ins() {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let did = serde_json::to_vec(&*did.lock().expect("counts")).expect("counts");
-            let told = serde_json::to_vec(&*told.lock().expect("what is told")).expect("what is told");
-            for (name, of) in [(DID, did), (TOLD, told)] {
-                // Whole, for whoever reads it meanwhile.
-                std::fs::write(counted.join("new"), of).expect("counts");
-                std::fs::rename(counted.join("new"), counted.join(name)).expect("counts");
-            }
+            leave(&counted, DID, &did);
+            tell(&counted, &told);
         }
     })));
     std::fs::write(directory.join(READY), "").expect("ready");
@@ -281,7 +289,11 @@ async fn play(mut github: Playing, events: Option<Events>, directory: PathBuf, t
     for step in script::steps() {
         tokio::time::sleep_until(began + step.at).await;
         let (webhook, change) = github.play(step);
-        told.lock().expect("what is told").changes.extend(change);
+        if change.is_some() {
+            told.lock().expect("what is told").changes.extend(change);
+            // At once: a crew submits a pull request as soon as it is merged.
+            tell(&directory, &told);
+        }
         if let Some(events) = &events {
             events.send(webhook, step.to_string());
         }

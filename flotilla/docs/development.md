@@ -85,8 +85,10 @@ transcripts and how fast they grow, `FLOTILLA_LOAD_WATCHED` says how many crews 
 ### GitHub use with the relay and without it
 
 `load_relay` runs the same crews and the same 20 minutes of changes at the stand-in GitHub four times,
-side by side: with no relay, with one, with one event lost, and with the relay away for five minutes.
-It prints one table: the calls to GitHub, how long until flotillad's record showed each change, the
+side by side: with no relay, with one, with events lost, and with the relay away for five minutes.
+It prints one table: the calls to GitHub, how long until flotillad's record showed each change, how
+long after a crew submitted a pull request its promise was kept (one new to flotillad, and one it
+follows whose checks just passed; both are merged just before, as only that keeps the promise), the
 events, and what `load_edges` says of memory. It takes 25 minutes, and needs `sh` and `curl`:
 
 ```bash
@@ -107,10 +109,10 @@ small stand-in on loopback. A real one is named by all five of these:
 | Setting | What it changes |
 |---|---|
 | `FLOTILLA_LOAD_RELAY_RUNS` | which runs to make, of `off,on,lost,away` (all) |
-| `FLOTILLA_LOAD_RELAY_LOSE` | the change whose event is lost (`merge #7`) |
+| `FLOTILLA_LOAD_RELAY_LOSE` | the changes whose events are lost, separated by commas (`merge #7`, and those of the two pull requests submitted) |
 | `FLOTILLA_LOAD_RELAY_AWAY_MINUTES` | for how long the relay is away, up to 13 (5) |
 | `FLOTILLA_LOAD_RELAY_REPORT` | a file to write what each run found to, change by change |
-| `FLOTILLA_LOAD_RUNNING` | the convoys of two crews in each run, 9 or more (24) |
+| `FLOTILLA_LOAD_RUNNING` | the convoys of two crews in each run, 11 or more (24) |
 
 Each run's flotillad reads the relay through a line on loopback, where the faults are made, and which
 passes on only the events that run sent.

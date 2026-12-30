@@ -18,15 +18,33 @@ use serde::{Deserialize, Serialize};
 pub(crate) const LENGTH: Duration = Duration::from_secs(20 * 60);
 /// How many pull requests the script changes that are there when it begins, numbered from 1. A convoy
 /// works on each.
-pub(crate) const PULLS: u64 = 7;
+pub(crate) const PULLS: u64 = 8;
 /// How many it opens, each from the branch of a convoy that has none.
-pub(crate) const OPENED: u64 = 2;
+pub(crate) const OPENED: u64 = 3;
 /// How many issues it changes, the first of the repository's.
 pub(crate) const ISSUES: u64 = 3;
 
 /// The branch opened pull request `nth` is from.
 pub(crate) fn opened_branch(nth: u64) -> String {
     format!("work-opened-{nth}")
+}
+
+/// The pull requests a crew submits, each as soon as this change to it is made. GitHub merges both by
+/// itself just before, since only a merge keeps a pull request's promise.
+pub(crate) const SUBMITTED: [Submitted; 2] = [
+    // Opened as it is submitted, by a convoy whose branch had none.
+    Submitted { name: "new", after: "merge new 2", convoy: 1 },
+    // Its checks have pended since before the script, and it is merged as they pass.
+    Submitted { name: "followed", after: "merge #8", convoy: OPENED as usize + 7 },
+];
+/// The change that makes the followed one's checks green.
+pub(crate) const GREEN: &str = "checks passed #8";
+
+pub(crate) struct Submitted {
+    pub(crate) name: &'static str,
+    pub(crate) after: &'static str,
+    /// The convoy whose crew submits it, by its place among those started.
+    pub(crate) convoy: usize,
 }
 
 /// What one step changes: a pull request by its number, one the script opens or an issue by its
@@ -118,11 +136,15 @@ pub(super) fn steps() -> Vec<Step> {
         step(330.0, Of::Pull(2), Does::Comment),
         step(400.0, Of::Pull(3), Does::Review(ReviewState::RequestChanges)),
         step(422.0, Of::Pull(6), Does::Review(ReviewState::Approved)),
+        step(440.0, Of::Pull(8), Does::EndChecks(pass)),
+        step(440.5, Of::Pull(8), Does::Merge),
+        step(446.0, Of::Opened(2), Does::Open),
+        step(446.5, Of::Opened(2), Does::Merge),
         step(480.0, Of::Issue(2), Does::Retitle),
         step(560.0, Of::Pull(3), Does::Review(ReviewState::Approved)),
         step(590.0, Of::Pull(3), Does::Merge),
         step(700.0, Of::Pull(5), Does::Comment),
-        step(820.0, Of::Opened(2), Does::Open),
+        step(820.0, Of::Opened(3), Does::Open),
         step(860.0, Of::Pull(4), Does::Review(ReviewState::Approved)),
         step(900.0, Of::Issue(1), Does::Close),
         step(1000.0, Of::Pull(4), Does::Merge),
@@ -276,7 +298,8 @@ mod tests {
         assert!((20.0..24.0).contains(&a_minute), "{a_minute} events a minute");
         assert!(steps.iter().all(|step| step.at < LENGTH));
         let names = steps.iter().map(Step::to_string).filter(|name| name.starts_with("merge")).collect::<HashSet<_>>();
-        assert_eq!(names.len(), 5, "each merge has a name");
+        assert_eq!(names.len(), 7, "each merge has a name");
+        assert!(SUBMITTED.iter().all(|submitted| names.contains(submitted.after)));
         assert_eq!(steps.iter().filter(|step| step.of == Of::Pull(7)).count(), 1, "nothing else tells of #7");
 
         let mut held: HashMap<(u64, String), String> = HashMap::new();

@@ -177,7 +177,7 @@ async fn measured() -> Figures {
         }
         Some(run) => {
             assert!(convoys >= relay_costs::CONVOYS, "the script needs {} convoys", relay_costs::CONVOYS);
-            let script = relay_costs::Running::begin(run, home).await;
+            let script = relay_costs::Running::begin(run, home, &names).await;
             let (running, allocated) = tokio::select! {
                 sampled = sampled(relay_costs::window()) => sampled,
                 () = relay_costs::Running::refused(home) => unreachable!("it does not return"),
