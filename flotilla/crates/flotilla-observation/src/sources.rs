@@ -449,7 +449,7 @@ impl ProviderChangeRequestObservationSource {
         }
         // A forge that has set a limit is not asked about an event before it lifts.
         if let (Read::Change(_), Some(entry)) = (read, cache.as_ref()) {
-            if let Some(error) = entry.result.as_ref().err().filter(|error| error.retry_at().is_some()) {
+            if let Some(error) = observation_rate_limit_error(&entry.result) {
                 if tokio::time::Instant::now() < entry.expires_at {
                     return Err(error.clone());
                 }
@@ -510,11 +510,13 @@ impl ProviderChangeRequestObservationSource {
             let status = provider.observe_change(number, changed, held.as_ref(), &crew_logins, Some(merge_check.as_ref())).await;
             if let Some(retry_at) = status.as_ref().err().and_then(ObservationError::retry_at) {
                 let delay = observation_cache_delay(Some(retry_at), flotilla_resources::clock::now());
+                // The limit is every subject's of this scope, so those read together wait with it.
+                let limited = cache.take().map(|entry| entry.queried).unwrap_or_default();
                 *cache = Some(
                     CachedObservation::builder()
                         .begun_at(begun_at)
                         .expires_at(tokio::time::Instant::now() + delay)
-                        .queried(queried)
+                        .queried(limited.into_iter().chain(queried).collect())
                         .next_history_start(history_start)
                         .result(status.clone().map(|_| BoundObservations::new()))
                         .build(),
