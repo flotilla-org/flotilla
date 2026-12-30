@@ -10,8 +10,11 @@ use flotilla_protocol::{
     issue_query::{IssueQuery, IssueResultPage},
     Issue, IssueChangeset, IssueRef, IssueSource, IssueState,
 };
+use flotilla_provider_runtime::reply_field::Field;
 use flotilla_provider_runtime::run;
 use flotilla_provider_runtime::CommandRunner;
+
+use crate::issue_page::{read_page, RestIssue};
 
 const INCREMENTAL_PAGE_SIZE: usize = 100;
 
@@ -33,31 +36,20 @@ fn is_github_source(source: &IssueSource) -> bool {
     matches!(source.service.trim_end_matches('/'), "github" | "github.com" | "https://github.com")
 }
 
-fn parse_issue(source: &IssueSource, v: &serde_json::Value, fetched_at: DateTime<Utc>) -> Option<Issue> {
-    let number = v["number"].as_i64()?;
-    let title = v["title"].as_str()?.to_string();
-    let body = v["body"].as_str().map(str::to_string);
-    let state = match v["state"].as_str()? {
+fn parse_issue(source: &IssueSource, issue: RestIssue, fetched_at: DateTime<Utc>) -> Option<Issue> {
+    let state = match issue.state.as_deref()? {
         "open" => IssueState::Open,
         "closed" => IssueState::Closed,
         _ => return None,
     };
-    let labels: Vec<String> = v["labels"]
-        .as_array()
-        .map(|arr| arr.iter().filter_map(|l| l["name"].as_str().map(|s| s.to_string())).collect())
-        .unwrap_or_default();
-    let assignees = v["assignees"]
-        .as_array()
-        .map(|items| items.iter().filter_map(|item| item["login"].as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
-    let id = number.to_string();
-    let as_of = v["updated_at"].as_str().and_then(|value| value.parse::<DateTime<Utc>>().ok()).unwrap_or(fetched_at);
-    let reference = IssueRef { source: source.clone(), id: id.clone() };
+    let as_of = issue.updated_at().unwrap_or(fetched_at);
+    let labels = issue.labels.values().filter_map(|label| label.name.as_deref().map(str::to_owned)).collect();
+    let assignees = issue.assignees.values().filter_map(|assignee| assignee.login.as_deref().map(str::to_owned)).collect();
     Some(
         Issue::builder()
-            .reference(reference)
-            .title(title)
-            .maybe_body(body)
+            .reference(IssueRef { source: source.clone(), id: issue.number.get()?.to_string() })
+            .title(issue.title.into_value()?.into())
+            .maybe_body(issue.body.into_value().map(String::from))
             .state(state)
             .labels(labels)
             .assignees(assignees)
@@ -86,13 +78,10 @@ impl flotilla_issue_tracker::IssueProvider for GitHubIssueProvider {
                     source.scope, per_page, page, label
                 );
                 let response = gh_api_get_with_headers!(self.api, &endpoint, &self.host_root)?;
-                let raw_items: Vec<serde_json::Value> = serde_json::from_str(&response.body).map_err(|error| error.to_string())?;
-                let issues = raw_items
-                    .into_iter()
-                    .filter(|value| !value.as_object().is_some_and(|object| object.contains_key("pull_request")))
-                    .filter(|value| flotilla_issue_tracker::match_fields::matches(value, &params.match_fields))
-                    .filter_map(|value| parse_issue(source, &value, as_of))
-                    .collect();
+                let page = read_page(&response.body, &params.match_fields)?;
+                let issues = page.items.ok_or("no list of issues in response")?;
+                let issues = issues.into_iter().filter(|issue| !issue.pull_request.is_present());
+                let issues = issues.filter_map(|issue| parse_issue(source, issue, as_of)).collect();
                 (issues, response.has_next_page, None)
             }
             Some(search_term) => {
@@ -101,15 +90,10 @@ impl flotilla_issue_tracker::IssueProvider for GitHubIssueProvider {
                 let encoded_query = urlencoding::encode(&raw_query);
                 let endpoint = format!("search/issues?q={}&sort=updated&order=desc&per_page={}&page={}", encoded_query, per_page, page);
                 let response = gh_api_get_with_headers!(self.api, &endpoint, &self.host_root)?;
-                let parsed: serde_json::Value = serde_json::from_str(&response.body).map_err(|error| error.to_string())?;
-                let total = parsed["total_count"].as_u64().and_then(|value| u32::try_from(value).ok());
-                let raw_items = parsed["items"].as_array().ok_or("no items array in search response")?;
-                let issues = raw_items
-                    .iter()
-                    .filter(|value| flotilla_issue_tracker::match_fields::matches(value, &params.match_fields))
-                    .filter_map(|value| parse_issue(source, value, as_of))
-                    .collect();
-                (issues, response.has_next_page, total)
+                let page = read_page(&response.body, &params.match_fields)?;
+                let issues = page.items.ok_or("no items array in search response")?;
+                let issues = issues.into_iter().filter_map(|issue| parse_issue(source, issue, as_of)).collect();
+                (issues, response.has_next_page, page.total_count.into_value())
             }
         };
         // Filtering preserves the upstream page cursor, including empty pages.
@@ -121,8 +105,10 @@ impl flotilla_issue_tracker::IssueProvider for GitHubIssueProvider {
     async fn fetch_by_id(&self, reference: &IssueRef) -> Result<Issue, String> {
         let endpoint = format!("repos/{}/issues/{}", reference.source.scope, reference.id);
         let body = gh_api_get!(self.api, &endpoint, &self.host_root)?;
-        let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| error.to_string())?;
-        parse_issue(&reference.source, &value, flotilla_resources::clock::now())
+        let issue: Field<RestIssue> = serde_json::from_str(&body).map_err(|error| error.to_string())?;
+        issue
+            .into_value()
+            .and_then(|issue| parse_issue(&reference.source, issue, flotilla_resources::clock::now()))
             .ok_or_else(|| format!("failed to parse issue {}", reference.id))
     }
 
@@ -138,30 +124,22 @@ impl flotilla_issue_tracker::IssueProvider for GitHubIssueProvider {
         // GhApi serves the cached 200 body on a 304. Reapply it against the
         // caller's cursor: a previous consumer may have failed before it
         // committed the changes and must be able to retry without another 200.
-        let items: Vec<serde_json::Value> = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
+        let items: Vec<Field<RestIssue>> = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
         let as_of = flotilla_resources::clock::now();
         let since = since.parse::<DateTime<Utc>>().map_err(|error| format!("invalid issue refresh cursor: {error}"))?;
         let has_more = response.has_next_page
-            && items.last().is_some_and(|item| {
-                item["updated_at"].as_str().and_then(|value| value.parse::<DateTime<Utc>>().ok()).is_none_or(|updated| updated >= since)
-            });
+            && items.last().is_some_and(|item| item.get().and_then(RestIssue::updated_at).is_none_or(|updated| updated >= since));
 
         let mut updated = Vec::new();
         let mut closed = Vec::new();
 
-        for v in &items {
-            if v["updated_at"].as_str().and_then(|value| value.parse::<DateTime<Utc>>().ok()).is_some_and(|updated| updated < since) {
+        for issue in items.into_iter().filter_map(Field::into_value) {
+            if issue.updated_at().is_some_and(|updated| updated < since) || issue.pull_request.is_present() {
                 continue;
             }
-            if v.as_object().map(|o| o.contains_key("pull_request")).unwrap_or(false) {
-                continue;
-            }
-            let state = v["state"].as_str().unwrap_or("open");
-            if state == "open" {
-                if let Some(issue) = parse_issue(source, v, as_of) {
-                    updated.push(issue);
-                }
-            } else if let Some(number) = v["number"].as_i64() {
+            if issue.state.as_deref().unwrap_or("open") == "open" {
+                updated.extend(parse_issue(source, issue, as_of));
+            } else if let Some(number) = issue.number.get() {
                 closed.push(IssueRef { source: source.clone(), id: number.to_string() });
             }
         }
@@ -208,7 +186,7 @@ mod tests {
         let observed_at = "2026-10-01T12:00:00Z".parse().expect("time");
         let raw =
             serde_json::json!({"number": 7, "title": "Fix refresh", "state": "open", "assignees": [{"login": "alice"}, {"login": "bob"}]});
-        let issue = parse_issue(&source, &raw, observed_at).expect("parse issue");
+        let issue = parse_issue(&source, serde::Deserialize::deserialize(&raw).expect("issue"), observed_at).expect("parse issue");
         assert_eq!(issue.title, "Fix refresh");
         assert_eq!(issue.assignees, ["alice", "bob"]);
         assert_eq!(issue.observed_at, Some(observed_at));
