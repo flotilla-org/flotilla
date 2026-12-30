@@ -56,7 +56,7 @@ test("a reply is kept while it is written and sent once", async ({ page }) => {
   const fleet = await flotillad(page);
   await page.goto("/");
   await page.locator(".inbox .message").click();
-  const words = page.getByLabel("Words");
+  const words = page.getByRole("textbox", { name: "Reply" });
   await words.fill("The north");
   await words.focus();
   fleet.upsert("inbox", "m", { id: "m", subject: "Which berth, then?", state: "waiting", to: "person:me", address: "message:m" }, 2);

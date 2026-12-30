@@ -23,6 +23,9 @@ function createForm(page: Page, acted: () => void) {
   let wrongly = "";
   let inputs: { field: ActField; label: HTMLElement; input: Input }[] = [];
   const clear = () => inputs.forEach(({ field, input }) => (input.value = field.default));
+  // A press leaves the focus where it is: on a phone what shows follows it, and
+  // the button would move from under the finger.
+  run.addEventListener("mousedown", (event) => event.preventDefault());
   at.addEventListener("submit", (event) => {
     event.preventDefault();
     if (act.confirm && !window.confirm(act.confirm)) return;
@@ -67,7 +70,7 @@ function createForm(page: Page, acted: () => void) {
 type Form = ReturnType<typeof createForm>;
 
 export function createMessage(letter: HTMLElement, answer: HTMLElement, page: Page, openSubject: (address: string) => void, acted: () => void) {
-  const [title, line, stands, text] = [element("h1"), element("p", "says"), element("p", "stands"), element("p", "text")];
+  const [title, line, stands, text] = [element("h1"), element("p", "says"), element("p", "stands"), element("div", "text")];
   const [links, alone] = [element("nav", "links"), element("p", "says")];
   stands.setAttribute("role", "status");
   const outcome = element("output", "outcome");
@@ -80,6 +83,7 @@ export function createMessage(letter: HTMLElement, answer: HTMLElement, page: Pa
   const written = new Map<string, Map<string, Form>>();
   let shown: string | undefined;
   let running = false;
+  let body = "";
 
   function leave() {
     const forms = written.get(shown ?? "");
@@ -110,7 +114,10 @@ export function createMessage(letter: HTMLElement, answer: HTMLElement, page: Pa
     say(title, view.title || "Message");
     say(line, [view.line, view.time].filter(Boolean).join(" · "));
     say(stands, view.says);
-    say(text, view.text);
+    if (view.text !== body) {
+      text.innerHTML = body = view.text;
+      for (const link of text.querySelectorAll("a")) [link.target, link.rel] = ["_blank", "noopener noreferrer"];
+    }
     say(alone, view.alone);
     const { conversation } = view;
     const leads = conversation ? [[conversation, "Open this conversation"]] : [];

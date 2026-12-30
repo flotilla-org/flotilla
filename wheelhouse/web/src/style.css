@@ -257,9 +257,6 @@ body {
   display: block;
   text-decoration: underline;
 }
-.text {
-  white-space: pre-wrap;
-}
 
 /* One message: what it says, over the conversation it belongs to, over what can
    be done with it. The first and the last scroll before the conversation goes. */
@@ -283,8 +280,64 @@ body {
 .letter > p {
   margin: 4px 0;
 }
+/* Drawn as a conversation draws what is said in it. */
 .letter .text {
+  margin: 6px 0;
   font-size: 14px;
+  line-height: 1.55;
+}
+.text :is(p, ul, ol, pre, blockquote, table) {
+  margin: 0 0 0.8em;
+}
+.text > :last-child {
+  margin-bottom: 0;
+}
+.text :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.6em 0 0.4em;
+  font-size: 1em;
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: 0;
+  color: inherit;
+}
+.text ul {
+  padding-left: 1.6em;
+  list-style: disc;
+}
+.text ol {
+  padding-left: 1.6em;
+}
+.text :is(code, pre) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: light-dark(#f1efea, #262422);
+  border-radius: 4px;
+}
+.text code {
+  padding: 0.1em 0.3em;
+  font-size: 0.88em;
+}
+.text pre {
+  padding: 0.7em 0.9em;
+  font-size: 0.84em;
+  overflow-x: auto;
+}
+.text pre code {
+  padding: 0;
+  font-size: inherit;
+}
+.text blockquote {
+  padding-left: 1em;
+  border-left: 3px solid var(--line);
+}
+.text table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.text :is(th, td) {
+  padding: 0.4em 0.8em;
+  text-align: start;
+  border-bottom: 1px solid var(--line);
 }
 .stands {
   font-weight: 600;
@@ -532,6 +585,9 @@ body {
   .live {
     font-size: 15px;
   }
+  .live :is(.side, .table, .inbox) {
+    grid-row: 2;
+  }
   .ways {
     display: flex;
     border-bottom: 1px solid var(--line);
@@ -597,7 +653,21 @@ body {
   .conversation {
     --fearnought-inset: 16px;
   }
-  /* With the keyboard up, the message and its box are all there is room for. */
+  /* While the answer is written, only the question, its box and what sends it. */
+  .live:has(.answer > .acts > .act :is(input, textarea, select):focus) {
+    :is(.ways, .links, .answer details, .act.bare) {
+      display: none;
+    }
+    .letter {
+      flex: 1 1 0;
+      max-height: none;
+    }
+    .conversation {
+      flex: 0 0 0;
+      overflow: hidden;
+      border: 0;
+    }
+  }
   @container (max-height: 380px) {
     .letter:not([hidden]) ~ .conversation {
       flex: 0 0 0;

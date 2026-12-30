@@ -30,9 +30,10 @@ pub struct MessageView {
     pub stands: Stands,
     pub says: String,
     pub title: String,
-    /// Its badges and its place.
+    /// Its place and its badges, but for the state that `says` tells.
     pub line: String,
     pub time: String,
+    /// What it says, as HTML that is safe to show.
     pub text: String,
     /// The addresses it is about.
     pub about: Vec<String>,
@@ -76,6 +77,7 @@ impl Message {
     pub fn open(&mut self, link: &Link, utc_offset: i32, random: Random) {
         let (mut table, grid) = open(link, utc_offset, random);
         table.select(&self.address);
+        table.omit_badge("state");
         self.open = Some((table, grid));
         self.touch();
     }
@@ -166,7 +168,7 @@ impl Message {
             }
             return view;
         };
-        (view.title, view.text) = (item.title, item.text);
+        (view.title, view.text) = (item.title, rich_text::html(&item.text));
         view.about = item.about.into_iter().map(|(_, address)| address).filter(|address| *address != self.address).collect();
         (view.line, view.time) = crate::inbox::line(table, row);
         (view.stands, view.says) = stands(table);
@@ -178,6 +180,10 @@ impl Message {
             }
             if view.stands == Stands::Over && shown.unavailable.is_empty() {
                 shown.unavailable.clone_from(&view.says);
+            }
+            // Its one box is named for what it does.
+            if let [field] = shown.fields.as_mut_slice() {
+                field.label.clone_from(&shown.label);
             }
             view.acts.push(shown);
         }

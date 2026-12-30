@@ -5,7 +5,7 @@ import { CODER, CONVOY, flotillad, REVIEWER, text, verb, type Row, type Tables }
 
 const SEAT = `${CONVOY}/role:coder`;
 const at = (name: string) => `project:p/role:owner/message:message-${name}`;
-const BODY = "The north berth is free until six and the east one until noon.\n\nWhich should the barge take? `berths/2031/december/north-and-east-quays/allocations-as-agreed.toml` lists both.";
+const BODY = "The north berth is free until six and the east one until noon.\n\nWhich should the barge take? `berths/2031/december/north-and-east-quays/allocations-as-agreed.toml` lists both. <b>Soon</b>, [if you can](javascript:alert(1)): see [the plan](https://example.org/plan).";
 const message = (name: string, more: Row = {}): Row => ({
   home: "h",
   address: at(name),
@@ -129,7 +129,11 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       const letter = page.locator(".letter");
       await expect(letter.getByRole("heading")).toHaveText("Which berth should the barge take?");
       await expect(letter.getByRole("status")).toHaveText("Waiting on you.");
-      await expect(letter).toContainText("The north berth is free until six");
+      await expect(letter.locator(".text code")).toHaveText(/^berths.*toml$/);
+      // Nothing in it is the page's own markup, or runs.
+      await expect(letter.locator(".text")).toContainText("<b>Soon</b>, if you can: see the plan.");
+      await expect(letter.locator(".text a")).toHaveAttribute("href", "https://example.org/plan");
+      await expect(letter.locator(".says")).not.toContainText("Waiting");
       await expect(page.locator(".events .fn-scroller")).toContainText("I have asked which berth the barge should take.");
       await expect(page.locator(".grid")).toBeHidden();
       const boxes = page.locator("textarea:visible");
@@ -146,8 +150,14 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
         await expect(boxes).toBeInViewport({ ratio: 1 });
         await expect(page.getByRole("button", { name: "Answer" })).toBeInViewport({ ratio: 1 });
         await expect(letter.getByRole("heading")).toBeInViewport({ ratio: 1 });
+        await expect(letter.locator(".text p").first()).toBeInViewport({ ratio: 1 });
+        for (const button of ["Acknowledge", "Open this conversation", "Inbox"]) await expect(page.getByRole("button", { name: button })).toBeHidden();
+        await expect(page.locator(".answer summary")).toBeHidden();
         await fits(page);
         await page.setViewportSize(viewport);
+        await boxes.blur();
+        await expect(page.getByRole("button", { name: "Acknowledge" })).toBeVisible();
+        await expect(page.locator(".events .fn-scroller")).toContainText("I have asked which berth the barge should take.");
       }
 
       await boxes.fill("The north one.");
@@ -197,7 +207,7 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       await page.goto(link(at("a")));
       await expect(page.locator(".letter")).toContainText("stall-judge sent this, and has no conversation to show.");
       await expect(page.locator(".conversation")).toBeHidden();
-      await expect(page.getByLabel("Text")).toBeEditable();
+      await expect(page.getByRole("textbox", { name: "Answer" })).toBeEditable();
       await fits(page);
     });
 
@@ -205,18 +215,18 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       const fleet = await flotillad(page, tables([message("a")]));
       await talks(page);
       await page.goto(link(at("a")));
-      await page.getByLabel("Text").first().fill("The north one.");
+      await page.getByRole("textbox", { name: "Answer" }).fill("The north one.");
       fleet.refuse("already answered as another");
       const answer = page.getByRole("button", { name: "Answer" });
       await answer.click();
       await expect(page.locator(".outcome")).toHaveText("Failed: already answered as another");
-      await expect(page.getByLabel("Text").first()).toHaveValue("The north one.");
+      await expect(page.getByRole("textbox", { name: "Answer" })).toHaveValue("The north one.");
       await fits(page);
 
       // Answered elsewhere meanwhile, what was typed can still be read.
       fleet.upsert("inbox", ["h", at("a")], message("a", over("answered")), 2);
       await expect(page.locator(".stands")).toHaveText("No longer waiting: it was answered.");
-      await expect(page.getByLabel("Text").first()).toHaveValue("The north one.");
+      await expect(page.getByRole("textbox", { name: "Answer" })).toHaveValue("The north one.");
       await expect(answer).toBeDisabled();
       expect(fleet.runs).toHaveLength(1);
     });
@@ -225,12 +235,13 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       const fleet = await flotillad(page, tables([message("a")]));
       await talks(page);
       await page.goto(link(at("a")));
-      const words = page.getByLabel("Text").first();
+      const words = page.getByRole("textbox", { name: "Answer" });
       await words.fill("The north one.");
       const answer = fleet.hold();
       fleet.refuse("already answered as another");
       await page.getByRole("button", { name: "Answer" }).click();
       await expect.poll(() => fleet.runs).toHaveLength(1);
+      await words.blur();
       await page.getByRole("button", { name: "Open this conversation" }).click();
       await expect(page.locator(".letter")).toBeHidden();
       const told = page.waitForResponse("**/verbs/message.answer");
@@ -250,7 +261,7 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       const fleet = await flotillad(page, tables([message("a"), message("b", { title: "And the tug?" })]));
       await talks(page);
       await page.goto(link(at("a")));
-      const words = page.getByLabel("Text").first();
+      const words = page.getByRole("textbox", { name: "Answer" });
       await words.fill("The north");
       await fleet.sockets[0].close({ code: 1001, reason: "restarting" });
       await expect(page.locator("body")).toHaveAttribute("data-reading", "old");
@@ -259,7 +270,11 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       await expect(words).toHaveValue("The north one");
       await expect(words).toBeFocused();
 
-      if (phone) await page.locator(".ways").getByRole("button", { name: "Inbox" }).click();
+      if (phone) {
+        // The way back returns once the box is left.
+        await page.locator(".letter h1").click();
+        await page.locator(".ways").getByRole("button", { name: "Inbox" }).click();
+      }
       await page.locator(".inbox .message", { hasText: "And the tug?" }).click();
       await expect(page.locator(".letter h1")).toHaveText("And the tug?");
       await expect(words).toHaveValue("");
