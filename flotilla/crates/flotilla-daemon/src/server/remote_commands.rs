@@ -339,8 +339,9 @@ impl RemoteCommandRouter {
             Called::Refused(message) => Err(NotRun::Refused(message)),
             Called::Incompatible(reason) => Err(NotRun::Unreached(reason)),
             Called::Lost(reason) => Err(NotRun::Lost(reason)),
+            Called::Unheard(reason) if about_record => Err(NotRun::Lost(reason)),
             Called::Unreachable(reason) if about_record => Err(NotRun::Unsent(reason)),
-            Called::Unreachable(reason) => Err(NotRun::Unsent(match &route.target.host {
+            Called::Unreachable(reason) | Called::Unheard(reason) => Err(NotRun::Unsent(match &route.target.host {
                 TargetHost::ConvoyHome(home) => home.unreachable_message(&reason),
                 TargetHost::Node(origin) if route.target.reason == TargetReason::RecordHome => {
                     format!("resource origin {origin} is unreachable: {reason}")
@@ -566,9 +567,11 @@ impl crate::blobs::BlobPeers for LinkedHomes {
                     CommandValue::Blob { content: None } => {}
                     other => failure = Some(format!("{home} answered a blob read with {other:?}")),
                 },
-                Called::Refused(reason) | Called::Incompatible(reason) | Called::Lost(reason) | Called::Unreachable(reason) => {
-                    failure = Some(format!("{home}: {reason}"))
-                }
+                Called::Refused(reason)
+                | Called::Incompatible(reason)
+                | Called::Lost(reason)
+                | Called::Unheard(reason)
+                | Called::Unreachable(reason) => failure = Some(format!("{home}: {reason}")),
             }
         }
         match failure {

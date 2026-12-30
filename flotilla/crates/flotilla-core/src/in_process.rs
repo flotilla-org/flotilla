@@ -6648,7 +6648,11 @@ impl flotilla_crew::leaf_engine::ResourceIntentPublisher for HomeMessages {
                 CommandValue::Error { message } => message,
                 value => format!("unexpected answer: {value:?}"),
             },
-            Called::Unreachable(reason) | Called::Incompatible(reason) | Called::Refused(reason) | Called::Lost(reason) => reason,
+            Called::Unreachable(reason)
+            | Called::Unheard(reason)
+            | Called::Incompatible(reason)
+            | Called::Refused(reason)
+            | Called::Lost(reason) => reason,
         };
         Err(format!("crew `{role}` could not be started on {host}: {reason}"))
     }

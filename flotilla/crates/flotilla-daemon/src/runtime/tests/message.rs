@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::primitives::{turn_key, type_turn, Typed};
+use crate::runtime::primitives::{turn_key, type_turn, typed_together, Typed, Waited};
 use flotilla_terminal::drafts::ComposerDrafts;
 
 #[tokio::test(start_paused = true)]
@@ -303,6 +303,55 @@ async fn a_keyed_turn_is_typed_once_unless_it_was_judged_lost() {
             assert_eq!(outcome, TerminalDeliveryOutcome::AlreadyTyped { at_unix_ms: accepted_at });
             assert!(repeat.contains("wrote nothing now"), "{repeat}");
         }
+    }
+}
+
+// Behaviour (#5921): one judged lost that was typed again since is known by that, though it carries a
+// message replaced since: it is held, and what waits of it is not typed beside it.
+#[tokio::test(start_paused = true)]
+async fn a_turn_typed_again_before_one_of_its_messages_ended_is_held() {
+    let now = flotilla_resources::clock::now();
+    let ms = |at: chrono::DateTime<chrono::Utc>| u64::try_from(at.timestamp_millis()).expect("after the epoch");
+    let recent = ms(now - chrono::Duration::minutes(1));
+    let lapsed = ms(now - flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR - chrono::Duration::minutes(1));
+    let messages = vec!["kept".to_string(), "replaced".to_string()];
+    let key = turn_key(&messages);
+    let accepted = [(format!("{key}@{lapsed}"), recent), (key, lapsed)];
+    let pool = KeyedPool { inner: FakeTerminalPool::new(), accepted: std::sync::Mutex::new(accepted.into()) };
+    let turn = Typed { text: "both", messages: &messages, prompt: None, hold_over: false, hooked: false, all_wait: false };
+    let outcome = type_turn(&pool, &ComposerDrafts::default(), None, "agent", turn, now).await.expect("an outcome");
+    assert_eq!(outcome, TerminalDeliveryOutcome::AlreadyTyped { at_unix_ms: recent });
+    assert_eq!(pool.inner.delivered.lock().await.len(), 0);
+}
+
+// Behaviour (#5921): the pool is asked for the turns that may have been typed of the messages that waited
+// together. Of `first`, `second`, `third` and `fourth`, sent a second apart, each case names those
+// that wait still, those that ended and when, and those withheld; the turns typed and when; and which
+// turn is found.
+#[tokio::test]
+async fn a_turn_is_found_by_all_it_carried() {
+    let names = ["first", "second", "third", "fourth"].map(str::to_owned);
+    let sent = |index: usize| chrono::DateTime::<chrono::Utc>::from_timestamp(100 + index as i64, 0).expect("a time");
+    let (waits, withheld) = ((None, true), (None, false));
+    let ended = |at: usize| (Some(sent(at)), false);
+    let cases = [
+        ("one was replaced", vec![waits, ended(9), waits], vec![(vec![0, 1, 2], 1)], false, Some(vec![0, 1, 2])),
+        ("one ended before the turn was typed", vec![waits, ended(1), waits], vec![(vec![0, 2], 1)], false, Some(vec![0, 2])),
+        ("one is withheld", vec![waits, withheld, waits, waits], vec![(vec![0, 2], 1)], false, Some(vec![0, 2])),
+        ("one is withheld now that was typed", vec![waits, withheld, waits], vec![(vec![0, 1, 2], 1)], false, Some(vec![0, 1, 2])),
+        ("typed again without the one that ended", vec![waits, ended(9)], vec![(vec![0, 1], 1), (vec![0], 2)], false, Some(vec![0])),
+        ("typed alone before", vec![waits, ended(9)], vec![(vec![0, 1], 2), (vec![0], 1)], false, Some(vec![0, 1])),
+        ("all wait, and no transcript shows it", vec![waits, waits], vec![(vec![0, 1], 1)], true, None),
+        ("one ended, and no transcript shows it", vec![waits, ended(9)], vec![(vec![0, 1], 1)], true, Some(vec![0, 1])),
+        ("none was typed", vec![waits, ended(9), waits], vec![], false, None),
+    ];
+    for (case, messages, typed, ended, found) in cases {
+        let key = |turn: &[usize]| turn_key(&turn.iter().map(|index| names[*index].clone()).collect::<Vec<_>>());
+        let accepted = typed.iter().map(|(turn, at)| (key(turn), *at)).collect();
+        let pool = KeyedPool { inner: FakeTerminalPool::new(), accepted: std::sync::Mutex::new(accepted) };
+        let waited = |(index, (until, waits)): (usize, (Option<_>, bool))| Waited { sent: sent(index), until, waits };
+        let messages: Vec<_> = messages.into_iter().enumerate().map(waited).collect();
+        assert_eq!(typed_together(&pool, "agent", &names, &messages, None, ended).await, Ok(found), "{case}");
     }
 }
 

@@ -613,8 +613,8 @@ fn http_response_so_far(response: &[u8]) -> Option<(u16, Vec<u8>)> {
 }
 
 /// The status and body of the HTTP/1.1 response `response` begins, its body de-chunked when
-/// chunked as far as whole chunks go, and whether that is all of it: a body that is not chunked
-/// says nothing of its end. None before the end of its head.
+/// chunked as far as whole chunks go, and whether that is all of it: a body that neither is
+/// chunked nor has a length says nothing of its end. None before the end of its head.
 fn parsed(response: &[u8]) -> Option<(u16, Vec<u8>, bool)> {
     let split = response.windows(4).position(|window| window == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..split]).ok()?;
@@ -626,7 +626,11 @@ fn parsed(response: &[u8]) -> Option<(u16, Vec<u8>, bool)> {
         })
     });
     if !chunked {
-        return Some((status, body.to_vec(), true));
+        let length = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok())?
+        });
+        return Some((status, body.to_vec(), length.is_none_or(|length| body.len() >= length)));
     }
     let mut dechunked = Vec::new();
     let mut rest = body;
@@ -759,6 +763,7 @@ mod tests {
         assert_eq!(http_response(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"), Some((200, b"{}".to_vec())));
         let chunked = b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
         assert_eq!(http_response(chunked), Some((403, b"abcde".to_vec())));
+        assert_eq!(http_response(b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{}"), None, "cut short");
         assert_eq!(http_response(b"garbage"), None);
     }
 }

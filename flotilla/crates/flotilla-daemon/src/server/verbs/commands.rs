@@ -245,7 +245,7 @@ impl Homes for HomeCalls {
             },
             Called::Refused(reason) => Err(NotRun::Refused(reason)),
             Called::Unreachable(reason) | Called::Incompatible(reason) => Err(NotRun::Unreached(reason)),
-            Called::Lost(reason) => Err(NotRun::Lost(reason)),
+            Called::Unheard(reason) | Called::Lost(reason) => Err(NotRun::Lost(reason)),
         }
     }
 

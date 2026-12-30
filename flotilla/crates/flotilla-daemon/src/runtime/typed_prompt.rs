@@ -310,7 +310,8 @@ pub(super) async fn typings(
     })
 }
 
-/// Which of `messages` that wait launch `launch`, still running, took up, where its transcript has only the prompts taken up. An error while that cannot be read.
+/// Which of `messages` that wait launch `launch`, still running, took up, where its transcript has only
+/// the prompts taken up. An error while that cannot be read.
 pub(super) async fn taken_up_so_far(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
@@ -325,8 +326,9 @@ pub(super) async fn taken_up_so_far(
     Ok(taken)
 }
 
-/// Which of `messages` that wait ended launch `launch` took up, as its transcript says: its vessel's, or, once that is gone, the log shipped from it. None while its
-/// vessel is there and cannot be read: the log shipped from it may lack its end.
+/// Which of `messages` that wait ended launch `launch` took up, as its transcript says: its vessel's, or,
+/// once that is gone, the log shipped from it. None while its vessel is there and cannot be read: the log
+/// shipped from it may lack its end.
 pub(super) async fn taken_up(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,

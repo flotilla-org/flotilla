@@ -2120,13 +2120,14 @@ impl MessageDelivery {
             return Ok(None);
         }
         // A turn an earlier daemon typed is offered again as it was, so its key tells the pool.
-        let (mut untyped, mut asks, mut in_transcript) = (None, false, None);
+        let (mut untyped, mut asks, mut in_transcript) = (None, None, None);
         let mut carried = Vec::new();
         if let HeldLaunch::Terminal { launch, .. } = &holder.launch {
             if launch.requested_at < self.started_at && !self.untyped.contains(&launch.name) {
                 carried = self.carriable(holder, &inboxes, &turns, &roles, &mut records).await?;
                 let typings = typings(&self.state, launch, &shown(&carried)).instrument(info_span!("message_delivery.typings")).await?;
-                asks = !matches!(typings, Typings::None);
+                // One it does not show may have been typed all the same, just before that daemon ended.
+                asks = Some(matches!(typings, Typings::None));
                 untyped = (!matches!(typings, Typings::Unknown)).then(|| launch.name.clone());
                 match typings {
                     Typings::Together(together) => in_transcript = Some(together),
@@ -2160,9 +2161,12 @@ impl MessageDelivery {
         let mut offer = Offer { channel, again: None, kept: (0..turns.len()).collect(), waits: None, searched: None, cleared: Vec::new() };
         // A transcript may have a prompt's text, which others may share; the pool has its identity.
         let mut all_wait = true;
-        if asks {
+        if let Some(ended) = asks {
             let typed = match &offer.channel {
-                Channel::Keystroke { pool, .. } => typed_together(&**pool, holder.launch.delivery_key(), &carried, in_transcript).await?,
+                Channel::Keystroke { pool, .. } => {
+                    let names: Vec<_> = carried.iter().map(|carried| carried.message.message.message.name.to_string()).collect();
+                    typed_together(&**pool, holder.launch.delivery_key(), &names, &waited(&carried), in_transcript, ended).await?
+                }
                 _ => {
                     untyped = None;
                     None
@@ -2282,8 +2286,9 @@ impl MessageDelivery {
         if !doubted.is_empty() && !busy {
             let sent: Vec<_> =
                 carried.iter().map(|carried| (carried.message.message.message.name.to_string(), carried.text.clone())).collect();
+            let waited = waited(carried);
             let given = |prompts: &[given_turns::Prompt]| {
-                let (id, held) = given_turns::turn(prompts, &sent, |index| carried[index].message.waits)?;
+                let (id, held) = given_turns::turn(prompts, &sent, turns_of(&waited), |index| waited[index].waits)?;
                 let held: BTreeSet<&String> = held.iter().map(|index| &sent[*index].0).collect();
                 Some((id, (0..due.len()).filter(|index| held.contains(&due[*index].0)).collect::<Vec<_>>()))
             };
@@ -2575,45 +2580,85 @@ struct Carried {
     text: String,
 }
 
+/// When a message waited, and whether it does still.
+#[derive(Clone, Copy)]
+pub(super) struct Waited {
+    pub(super) sent: chrono::DateTime<Utc>,
+    pub(super) until: Option<chrono::DateTime<Utc>>,
+    pub(super) waits: bool,
+}
+
+fn waited(messages: &[Carried]) -> Vec<Waited> {
+    let waited = |Carriable { sent, until, waits, .. }: &Carriable| Waited { sent: *sent, until: *until, waits: *waits };
+    messages.iter().map(|carried| waited(&carried.message)).collect()
+}
+
 /// Each turn that may have been typed of `messages`, by their indexes: all that waited at one time, or
-/// all but the first of them, which an earlier turn carried. Only those with one that waits still.
-fn turns_of(messages: &[Carried]) -> Vec<Vec<usize>> {
-    let of = |index: usize| &messages[index].message;
-    let mut turns = Vec::new();
-    for first in 0..messages.len() {
-        for last in (first..messages.len()).rev() {
-            let mut waited: Vec<usize> =
-                (first..=last).filter(|index| of(*index).until.is_none_or(|until| until >= of(last).sent)).collect();
-            // Each that ended before the next was sent may have done so before the turn was typed.
-            let next = messages.get(last + 1).map(|next| next.message.sent);
-            let mut ends: Vec<_> = waited.iter().filter_map(|index| Some((of(*index).until?, *index))).collect();
-            ends.retain(|(until, _)| next.is_none_or(|next| *until <= next));
-            ends.sort_unstable();
-            turns.push(waited.clone());
-            for (_, ended) in ends {
-                waited.retain(|index| *index != ended);
-                turns.push(waited.clone());
-            }
-        }
-    }
+/// all but the first of them, which an earlier turn carried. Only those with one that waits still. A
+/// message that has not ended and is not due now may have been withheld then too, so each is tried
+/// first without those.
+pub(super) fn turns_of(messages: &[Waited]) -> impl Iterator<Item = Vec<usize>> + '_ {
+    let all: Vec<usize> = (0..messages.len()).collect();
+    let known: Vec<usize> = all.iter().copied().filter(|index| messages[*index].waits || messages[*index].until.is_some()).collect();
+    let among = if known.len() == all.len() { vec![all] } else { vec![known, all] };
     let mut seen = BTreeSet::new();
-    turns.retain(|turn| turn.iter().any(|index| of(*index).waits) && seen.insert(turn.clone()));
+    let turns = among.into_iter().flat_map(move |among| {
+        let ranges = (0..among.len()).flat_map({
+            let count = among.len();
+            move |first| (first..count).rev().map(move |last| (first, last))
+        });
+        ranges.flat_map(move |(first, last)| at_one_time(messages, &among[first..=last], among.get(last + 1).copied()))
+    });
+    turns.filter(move |turn| turn.iter().any(|index| messages[*index].waits) && seen.insert(turn.clone()))
+}
+
+/// Those of `range` that waited as the last of them was sent; then without each that ended before
+/// `next` was sent, which may have done so before the turn was typed.
+fn at_one_time(messages: &[Waited], range: &[usize], next: Option<usize>) -> Vec<Vec<usize>> {
+    let Some(last) = range.last() else { return Vec::new() };
+    let last = messages[*last].sent;
+    let mut waited: Vec<usize> = range.iter().copied().filter(|index| messages[*index].until.is_none_or(|until| until >= last)).collect();
+    let next = next.map(|next| messages[next].sent);
+    let mut ends: Vec<_> = waited.iter().filter_map(|index| Some((messages[*index].until?, *index))).collect();
+    ends.retain(|(until, _)| next.is_none_or(|next| *until <= next));
+    ends.sort_unstable();
+    let mut turns = vec![waited.clone()];
+    for (_, ended) in ends {
+        waited.retain(|index| *index != ended);
+        turns.push(waited.clone());
+    }
     turns
 }
 
-/// Which of `messages` the pool accepted in `session` as one turn: `shown`, where that is it, as its
-/// transcript has it. The pool knows a turn by all it carried, whatever became of them since.
-async fn typed_together(
+/// Which of messages `names` the pool accepted in `session` as one turn: `shown`, where that is it, as
+/// its transcript has it. The pool knows a turn by all it carried, whatever became of them since. Where
+/// `ended`, only turns with a message that ended are asked for: any other is known as it is typed.
+pub(super) async fn typed_together(
     pool: &dyn flotilla_terminal::TerminalPool,
     session: &str,
-    messages: &[Carried],
+    names: &[String],
+    messages: &[Waited],
     shown: Option<Vec<usize>>,
+    ended: bool,
 ) -> Result<Option<Vec<usize>>, String> {
-    for turn in shown.into_iter().chain(turns_of(messages)) {
-        let members: Vec<_> = turn.iter().map(|index| messages[*index].message.message.message.name.to_string()).collect();
-        if pool.accepted(session, &turn_key(&members)).await? {
+    let accepted = async |turn: &[usize]| {
+        let members: Vec<String> = turn.iter().map(|index| names[*index].clone()).collect();
+        pool.accepted(session, &turn_key(&members)).await
+    };
+    let all_wait = |turn: &[usize]| turn.iter().all(|index| messages[*index].waits);
+    for turn in shown.into_iter().chain(turns_of(messages)).filter(|turn| !(ended && all_wait(turn))) {
+        let Some(at) = accepted(&turn).await? else { continue };
+        if all_wait(&turn) {
             return Ok(Some(turn));
         }
+        // Lost, it may have been typed again without those that ended.
+        let mut newest = (at, turn.clone());
+        for later in turns_of(messages).filter(|later| all_wait(later) && later.iter().any(|index| turn.contains(index))) {
+            if let Some(at) = accepted(&later).await?.filter(|at| *at > newest.0) {
+                newest = (at, later);
+            }
+        }
+        return Ok(Some(newest.1));
     }
     Ok(None)
 }
@@ -2662,7 +2707,8 @@ pub(super) async fn type_turn(
             );
             return Ok(outcome);
         }
-        if !all_wait {
+        let again = format!("{identity}@{at_unix_ms}");
+        if !all_wait && pool.accepted(session, &again).await?.is_none() {
             info!(%session, ?messages, %key, ?first_accepted, "a turn typed before was lost, and some of its messages no longer wait");
             return Ok(TerminalDeliveryOutcome::Lost);
         }
@@ -2670,7 +2716,7 @@ pub(super) async fn type_turn(
             %session, ?messages, %key, ?first_accepted,
             "a keyed turn repeat whose hold ran out: judged lost, it is retyped under a new key"
         );
-        key = format!("{identity}@{at_unix_ms}");
+        key = again;
     }
     Err(format!("turn {identity} was judged lost {RETYPE_LIMIT} times over; it is left pending"))
 }

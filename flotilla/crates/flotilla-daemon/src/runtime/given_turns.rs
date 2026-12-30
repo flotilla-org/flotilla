@@ -68,30 +68,31 @@ pub(super) struct Asked {
 }
 
 /// Which of `prompts` carried some of the messages `due`, each a name and its text in the order they
-/// were admitted, one that `waits` still among them: its id, and those it carried.
-pub(super) fn turn(prompts: &[Prompt], due: &[(String, String)], waits: impl Fn(usize) -> bool) -> Option<(String, Vec<usize>)> {
-    let some_wait = |carried: &Vec<usize>| carried.iter().any(|index| waits(*index));
-    let names: Vec<String> = due.iter().map(|(name, _)| name.clone()).collect();
-    let spelled = |spell: fn(&str) -> String| -> Vec<_> { due.iter().map(|(name, text)| (name.as_str(), kept(&spell(text)))).collect() };
-    // Framed as they are now, or as an earlier daemon framed them.
-    let spellings = [spelled(str::to_owned), spelled(without_endings)];
-    let by_text = |prompt: &Prompt| Some((prompt.id.clone(), spellings.iter().find_map(|due| carried(prompt, due)).filter(some_wait)?));
-    neighbours(prompts, &names, some_wait).or_else(|| prompts.iter().find_map(by_text))
-}
-
-/// The turn among `prompts` that carried neighbours of the messages `names`, as most do: a turn takes
-/// all that is due. Found by id alone, since a message's header may be spelled anew since.
-fn neighbours(prompts: &[Prompt], names: &[String], wanted: impl Fn(&Vec<usize>) -> bool) -> Option<(String, Vec<usize>)> {
+/// were admitted, one that `waits` still among them: its id, and those it carried. Most carried one of
+/// `turns`, looked for by id alone, since a message's header may be spelled anew since.
+pub(super) fn turn(
+    prompts: &[Prompt],
+    due: &[(String, String)],
+    turns: impl Iterator<Item = Vec<usize>>,
+    waits: impl Fn(usize) -> bool,
+) -> Option<(String, Vec<usize>)> {
     let ids: HashSet<&str> = prompts.iter().map(|prompt| prompt.id.as_str()).collect();
     if ids.is_empty() {
         return None;
     }
-    let runs = (0..names.len()).flat_map(|start| (start..names.len()).map(move |end| start..=end));
-    runs.take(TRIES).find_map(|run| {
-        let id = run_id(&names[run.clone()]);
-        let run: Vec<usize> = run.collect();
-        (ids.contains(id.as_str()) && wanted(&run)).then_some((id, run))
-    })
+    let by_id = |turn: Vec<usize>| {
+        let names: Vec<String> = turn.iter().map(|index| due[*index].0.clone()).collect();
+        let id = run_id(&names);
+        ids.contains(id.as_str()).then_some((id, turn))
+    };
+    let spelled = |spell: fn(&str) -> String| -> Vec<_> { due.iter().map(|(name, text)| (name.as_str(), kept(&spell(text)))).collect() };
+    // Framed as they are now, or as an earlier daemon framed them.
+    let spellings = [spelled(str::to_owned), spelled(without_endings)];
+    let by_text = |prompt: &Prompt| {
+        let carried = spellings.iter().find_map(|due| carried(prompt, due))?;
+        carried.iter().any(|index| waits(*index)).then(|| (prompt.id.clone(), carried))
+    };
+    turns.take(TRIES).find_map(by_id).or_else(|| prompts.iter().find_map(by_text))
 }
 
 /// Which of `due` the turn `prompt` carried: the text says which it may be, equal messages among
@@ -234,7 +235,7 @@ mod tests {
         let text = members.iter().map(|index| due[*index].1.as_str()).collect::<Vec<_>>().join(joint);
         let text = if tc.draw(generators::booleans()) { without_endings(&text) } else { text };
         let prompt = Prompt { id: run_id(&names), text };
-        assert_eq!(turn(&[prompt], &due, |_| true), ours.then_some((run_id(&names), members)));
+        assert_eq!(turn(&[prompt], &due, std::iter::empty(), |_| true), ours.then_some((run_id(&names), members)));
     }
 
     // Behaviour (#5561): a turn is known by its id though its messages' headers are spelled anew since,
@@ -245,8 +246,8 @@ mod tests {
         let due: Vec<_> = names.iter().map(|name| (name.clone(), "as spelled now".to_owned())).collect();
         let id = run_id(&names[1..3]);
         let shown = [Prompt { id: id.clone(), text: "as spelled then".into() }];
-        assert_eq!(turn(&shown, &due, |index| index == 2), Some((id, vec![1, 2])));
-        assert_eq!(turn(&shown, &due, |index| index == 0), None, "it holds none that waits");
+        assert_eq!(turn(&shown, &due, [vec![0, 1], vec![1, 2]].into_iter(), |_| true), Some((id, vec![1, 2])));
+        assert_eq!(turn(&shown, &due, std::iter::empty(), |_| true), None, "its text says nothing");
     }
 
     // Behaviour (#5561): a retry reads a thread's newest pages, back to the turn it looks for or to
