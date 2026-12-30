@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-use flotilla_schema::{engine::Entry, Cause, Identity, Timestamp};
+use flotilla_schema::{engine::Entry, Cause, ChangeItem, Identity, NewChange, Timestamp};
 use flotilla_schema_sqlite::{
     moving::{copy, settle, MoveError, MoveStep, Moved, KEPT_SUFFIX},
     stream::{self, Follower},
@@ -217,6 +217,29 @@ fn writes_carry_on_from_where_the_old_store_was() {
     drop(store);
     assert!(host.settle().expect("starts again").is_none());
     assert_eq!(host.open().read().expect("read").last_sequence(HOME).expect("position"), stamp.version);
+}
+
+// Behaviour (#5840): the change that made a record before the move is still the newest naming what
+// it names, by the number it has in the log. Where the log lacks the record's entry its change is
+// not known, and none is given rather than a number no change has.
+#[test]
+fn a_change_made_before_the_move_is_found_by_what_it_names() {
+    let named = Identity { kind: <Ticket as flotilla_schema::Kind>::CODE, name: "root".into(), home: HOME.into() };
+    let naming = |host: &Host| host.open().read().expect("read").latest_own_change_naming(&named).expect("read");
+    let (host, _) = host(|store| {
+        let items = vec![ChangeItem::new(named.clone(), Some("r1".into()))];
+        let change = NewChange { items, ..origin() };
+        let mut write = store.write().expect("write");
+        write.insert("first", &message::sample_in(crate::fixtures::addr("inbox")), &change).expect("insert");
+        write.commit().expect("commit");
+    });
+    host.settle().expect("moves");
+    let found = naming(&host).expect("the change");
+    assert_eq!((found.seq, found.items[0].revision.as_deref()), (1, Some("r1")));
+    let log = Connection::open(host.new_log()).expect("SQLite");
+    log.execute_batch("DELETE FROM entry WHERE what = 'create' AND log = (SELECT id FROM log WHERE name = 'alpha')").expect("removed");
+    drop(log);
+    assert_eq!(naming(&host), None);
 }
 
 // Behaviour: a start killed after any step of the move loses nothing: whatever it left, the next

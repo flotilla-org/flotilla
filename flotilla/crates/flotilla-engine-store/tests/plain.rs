@@ -344,3 +344,41 @@ fn a_create_joining_an_earlier_change_is_created_at_its_own_time() {
     assert_eq!(mirror.created::<Sample>("one", HOME).expect("one"), CreatedAt::from(Timestamp::from_micros(1)));
     assert_eq!(mirror.created::<Sample>("two", HOME).expect("two"), CreatedAt::from(Timestamp::from_micros(2)), "as the home");
 }
+
+// Behaviour (#5840): a store started from a snapshot, which does not say which change last wrote a
+// record, joins changes as it did before: a reason still the newest naming its item is joined, and
+// one another writer's change came after, however late its own last write, is not.
+#[test]
+fn a_store_started_from_a_snapshot_joins_the_change_it_would_have() {
+    use flotilla_schema::{ChangeItem, Identity};
+    use flotilla_schema_sqlite::StoreOptions;
+    let mut kinds = KindRegistry::new();
+    register_plain::<Sample>(&mut kinds).expect("register");
+    let home = open(HOME, &kinds);
+    let log = PlainLog::new(Arc::clone(&home));
+    let spec = Sample { title: "a".into(), owner: "b".into(), limit: None, tags: Vec::new() };
+    let reason = |writer: &str, item: &str| {
+        let record = Identity { kind: <Sample as Kind>::CODE, name: item.into(), home: HOME.into() };
+        let items = [ChangeItem { record, revision: Some("r1".into()) }];
+        PendingChange::joining(NewChange::new(writer, Timestamp::from_micros(1)).with_items(items))
+    };
+    let seq = |log: &PlainLog, name: &str| log.last_change::<Sample>(name, HOME).expect("read").expect("changed").seq;
+    log.create("one", &spec, &reason("manifest", "root")).expect("one");
+    let overtaken = reason("manifest", "contested");
+    log.create("two", &spec, &overtaken).expect("two");
+    log.create("three", &spec, &reason("someone else", "contested")).expect("three");
+    log.create("four", &spec, &overtaken).expect("four, after the other writer's");
+    let before = ["one", "two", "three", "four"].map(|name| seq(&log, name));
+    assert!(before[3] == before[1] && before[1] < before[2]);
+
+    drop(log);
+    let store = Arc::try_unwrap(home).unwrap_or_else(|_| panic!("store still held")).into_inner();
+    store.snapshot_now().expect("snapshot");
+    let store = store.restarted(HOME, kinds, StoreOptions::default()).expect("starts again");
+    let log = PlainLog::new(Arc::new(StoreHandle::new(store)));
+    log.create("five", &spec, &reason("manifest", "root")).expect("five");
+    assert_eq!(seq(&log, "five"), before[0], "joined");
+    log.create("six", &spec, &reason("manifest", "contested")).expect("six");
+    assert!(seq(&log, "six") > seq(&log, "five"), "a new change");
+    assert_eq!(["one", "two", "three", "four"].map(|name| seq(&log, name)), before);
+}

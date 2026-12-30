@@ -79,6 +79,12 @@ class HostGuardTests(unittest.TestCase):
                 self.assertFalse(validation.daemon_health("cli", "socket", remaining))
                 self.assertEqual(run.call_args.kwargs["timeout"], expected)
 
+    # A daemon that answers with only its charter refused runs: the probe passes. Any other failure does not.
+    def test_refused_charter_is_a_running_daemon(self):
+        for status, healthy in ((0, True), (validation.CHARTER_REFUSED, True), (1, False), (2, False), (101, False)):
+            with patch.object(validation.subprocess, "run", return_value=Mock(returncode=status)):
+                self.assertEqual(validation.daemon_health("cli", "socket", 5), healthy)
+
     # CLI glue: observation commands return integer exit codes; existing helper
     # dispatch falls through with None, which sys.exit treats as success.
     def test_command_exit_codes(self):
