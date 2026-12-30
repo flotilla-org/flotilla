@@ -2186,7 +2186,8 @@ impl AdmissionReadContext<'_> {
     }
 
     /// What this home holds `branch` with in any of `repositories`, as a refusal names it: a
-    /// checkout of it that has not ended, unless the convoy it was held for has; and, when
+    /// checkout of it that has not ended, unless the convoy it was held for has, or that this build
+    /// cannot read; and, when
     /// `open_convoys`, an open convoy of the project working on it.
     async fn local_branch_holder(
         &self,
@@ -2200,11 +2201,18 @@ impl AdmissionReadContext<'_> {
         let checkouts = self.runtime.lifecycle_reads.checkouts()?;
         let mut live = Vec::new();
         for key in &keys {
-            let launches = checkouts.launches(flotilla_resources::checkout_records::Launches::LiveOf(key))?;
+            let launches = checkouts.live_of(key, Some(branch))?;
+            // One that does not read may hold it, whoever it is held for.
+            if let Some(held) = launches.unreadable.first() {
+                return Ok(Some(format!(
+                    "Checkout {} of repository {key} at home {} (this build cannot read it: {})",
+                    held.name, held.home, held.reason
+                )));
+            }
             live.extend(
-                flotilla_resources::checkout_records::latest_launches(launches)
+                flotilla_resources::checkout_records::latest_launches(launches.found)
                     .into_values()
-                    .filter(|checkout| !checkout.reading.ended() && checkout.branch() == branch)
+                    .filter(|checkout| !checkout.reading.ended())
                     .map(|checkout| (*key, checkout)),
             );
         }

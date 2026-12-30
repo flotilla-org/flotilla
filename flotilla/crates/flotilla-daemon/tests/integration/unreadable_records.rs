@@ -181,11 +181,11 @@ fn home_of(daemon: &TestDaemon, name: &str) -> String {
 }
 
 /// The project homed at `here` of the pair below.
-const OWN: &str = "own";
+pub(crate) const OWN: &str = "own";
 
 /// Two hosts, each following the other's log. Both declare project `fleet`, whose home is the
 /// first to have made it, `there`; [`OWN`] is `here`'s alone.
-async fn trusted_pair() -> (TestDaemon, TestDaemon) {
+pub(crate) async fn trusted_pair() -> (TestDaemon, TestDaemon) {
     let there = TestDaemon::builder().agent("stall_rate = 1.0").settings("host_name = \"there\"\n").tender(true).start().await;
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;

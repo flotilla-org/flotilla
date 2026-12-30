@@ -16,7 +16,7 @@ use flotilla_protocol::LifecycleReading;
 use rigging_alloc::held::HeapBytes;
 
 pub use crate::clone_records::launched;
-use crate::{CheckoutSpec, RepositoryKey};
+use crate::{unreadable::UnreadableRecord, CheckoutSpec, RepositoryKey};
 
 /// What a refused request says when its holder's engine Convoy is not admitted yet: the request
 /// waits for the convoy rather than failing.
@@ -93,6 +93,11 @@ impl<I> CheckoutRecord<I> {
     }
 }
 
+/// The branch `reference` names, without `refs/heads/`.
+pub fn branch_name(reference: &str) -> &str {
+    reference.strip_prefix("refs/heads/").unwrap_or(reference)
+}
+
 /// Each checkout's latest launch among `records`, held or borrowed, by checkout name: later launches
 /// of a checkout replace earlier ones.
 pub fn latest_launches<I, R: Borrow<CheckoutRecord<I>>>(records: impl IntoIterator<Item = R>) -> std::collections::BTreeMap<String, R> {
@@ -124,7 +129,7 @@ impl<I> CheckoutRecord<I> {
             CheckoutSpec::FreshClone(spec) => spec.r#ref.as_str(),
             CheckoutSpec::Observed(spec) => spec.r#ref.as_str(),
         };
-        reference.strip_prefix("refs/heads/").unwrap_or(reference)
+        branch_name(reference)
     }
 
     /// The realised path: its reading's identity once ready.
@@ -263,10 +268,18 @@ pub enum Launches<'a> {
     Held(&'a CheckoutHolder),
     /// Every launch at this home that has not ended and can be read, by the kind's `live` index.
     Live,
-    /// Every launch of a checkout of a repository that has not ended, across homes.
-    LiveOf(&'a RepositoryKey),
     /// Every launch at every home this one follows.
     Every,
+}
+
+/// What a read of several launches found: one that this build cannot decode costs the others
+/// nothing. It is still held, so a reader that decides on what is absent counts it as there.
+#[derive(Clone, Debug)]
+pub struct CheckoutsFound<T> {
+    pub found: Vec<T>,
+    /// The launches that do not read: each its own record, or the record of its facts or inspection
+    /// that does not, which has its name.
+    pub unreadable: Vec<UnreadableRecord>,
 }
 
 /// The checkout port, served by the engine's [`crate::lifecycle_reads::LifecycleReads`]. Each
@@ -281,9 +294,13 @@ pub trait CheckoutRecords: Send + Sync {
     /// Every launch held for `holder`, across homes, ended or not.
     fn held(&self, holder: &CheckoutHolder) -> Result<Vec<CheckoutRecord>, String>;
     /// Every launch of a checkout of `repository`, across homes.
-    fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CheckoutRecord>, String>;
+    fn of_repository(&self, repository: &RepositoryKey) -> Result<CheckoutsFound<CheckoutRecord>, String>;
+    /// Every launch of a checkout of `repository` that has not ended, across homes, without its
+    /// integration; of `branch` alone where one is named, whose others are passed over undecoded.
+    /// One whose state does not read is among the unreadable: it may not have ended.
+    fn live_of(&self, repository: &RepositoryKey, branch: Option<&str>) -> Result<CheckoutsFound<CheckoutLaunch>, String>;
     /// Every launch made in environment `environment` homed at `home` (this home when `None`).
-    fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<Vec<CheckoutRecord>, String>;
+    fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<CheckoutsFound<CheckoutRecord>, String>;
     /// Every launch held at this home that can be read, ended or not.
     fn here(&self) -> Result<Vec<CheckoutRecord>, String>;
     /// This home.

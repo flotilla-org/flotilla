@@ -629,9 +629,13 @@ pub(super) async fn mark_lost_environment(
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;
-    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches)
+    // One that does not read may hold work too: it is named by its path, or by its name where that
+    // does not read either.
+    let unread = launches.unreadable.into_iter().map(|launch| launch.texts.get("path").cloned().unwrap_or(launch.name));
+    let mut retained_paths: Vec<String> = flotilla_resources::checkout_records::latest_launches(launches.found)
         .into_values()
         .filter_map(|checkout| checkout.path().map(str::to_owned))
+        .chain(unread)
         .collect();
     retained_paths.sort();
     retained_paths.dedup();

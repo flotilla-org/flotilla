@@ -1440,6 +1440,7 @@ mod tests {
 
     use async_trait::async_trait;
     use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
+    use flotilla_resources::checkout_records::CheckoutsFound;
     use flotilla_resources::{
         convoy::engine::{Actor, EngineConvoyPath},
         promises::{PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
@@ -1608,10 +1609,21 @@ mod tests {
         fn of_repository(
             &self,
             _: &flotilla_resources::RepositoryKey,
-        ) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
+        ) -> Result<CheckoutsFound<flotilla_resources::checkout_records::CheckoutRecord>, String> {
             unreachable!("the observer reads checkouts by holder")
         }
-        fn in_environment(&self, _: &str, _: Option<&str>) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
+        fn live_of(
+            &self,
+            _: &flotilla_resources::RepositoryKey,
+            _: Option<&str>,
+        ) -> Result<CheckoutsFound<flotilla_resources::checkout_records::CheckoutLaunch>, String> {
+            unreachable!("the observer reads checkouts by holder")
+        }
+        fn in_environment(
+            &self,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<CheckoutsFound<flotilla_resources::checkout_records::CheckoutRecord>, String> {
             unreachable!("the observer reads checkouts by holder")
         }
         fn here(&self) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
