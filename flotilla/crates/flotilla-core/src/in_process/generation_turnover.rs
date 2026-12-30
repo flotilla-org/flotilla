@@ -11,6 +11,20 @@ impl InProcessDaemon {
         GenerationTurnovers::new(&self.environment_manager, &self.pool_turnovers)
     }
 
+    /// Whether the records say environment `env_ref` is released: it or the vessel it is held for
+    /// has ended. Its backing is taken down only after that, and its registration goes last.
+    fn environment_released(&self, env_ref: &str) -> bool {
+        let reads = self.lifecycle_reads();
+        let Some(environment) = reads.environments().ok().and_then(|environments| environments.find(env_ref).ok().flatten()) else {
+            return false;
+        };
+        let vessel_ended = |name: &str| {
+            let vessel = reads.vessels().ok().and_then(|vessels| vessels.get(name, None).ok().flatten());
+            vessel.is_some_and(|vessel| vessel.reading.ended())
+        };
+        environment.reading.ended() || environment.vessel.as_deref().is_some_and(vessel_ended)
+    }
+
     /// This home's running terminal launches, from the engine's records (#3108).
     async fn recorded_sessions(&self) -> Result<RecordedSessions, String> {
         let reads = self.lifecycle_reads();
@@ -23,7 +37,7 @@ impl InProcessDaemon {
             let (pool, env_ref) = (record.pool, record.environment);
             if let Some(environment) = self.resolve_environment_ref(&env_ref) {
                 recorded.running.push(RecordedSession { pool, environment: environment.id, vessel, endpoint });
-            } else if endpoint.is_some() {
+            } else if endpoint.is_some() && !self.environment_released(&env_ref) {
                 let environment =
                     self.lifecycle_reads().environments().ok().and_then(|environments| environments.find(&env_ref).ok().flatten());
                 if environment
@@ -62,6 +76,7 @@ impl InProcessDaemon {
                 tools_root: tools_root.as_path(),
                 sessions: &sessions,
                 previous: previous.as_ref(),
+                released: &|environment| self.environment_released(environment.as_str()),
             })
             .await;
         persist(&mut report, diagnostics_dir).await;
@@ -226,6 +241,12 @@ mod tests {
     }
 
     async fn daemon_with_unadopted_vessel() -> (Arc<InProcessDaemon>, tempfile::TempDir) {
+        let (daemon, directory, _) = daemon_and_records_with_unadopted_vessel().await;
+        (daemon, directory)
+    }
+
+    async fn daemon_and_records_with_unadopted_vessel(
+    ) -> (Arc<InProcessDaemon>, tempfile::TempDir, flotilla_provisioning_testkit::EnvironmentFixture) {
         let directory = tempfile::tempdir().expect("config");
         std::fs::write(directory.path().join("daemon.toml"), "machine_id = \"cleat-roll-test\"\n").expect("daemon identity");
         let daemon =
@@ -241,7 +262,7 @@ mod tests {
         running_session(&terminals, "coder", Some("work-vessel"), "vessel-env", "/var/lib/flotilla/cleat", "default@1");
         let environments = environments.serving_terminals(Arc::clone(&terminals.terminals) as Arc<dyn TerminalRecords>);
         daemon.install_lifecycle_reads(environments.reads.clone()).expect("engine reads");
-        (daemon, directory)
+        (daemon, directory, environments)
     }
 
     /// A tool session `name` running in `env_ref` for `vessel`, its cleat daemon `daemon` under
@@ -309,6 +330,33 @@ mod tests {
             "{:?}",
             report.errors
         );
+    }
+
+    // A replaced vessel's registration can go before its crew's session is seen to end. Its
+    // environment is released, so it is no unreachable runner.
+    #[tokio::test(start_paused = true)]
+    async fn a_released_vessel_whose_session_is_still_recorded_is_no_error() {
+        let (daemon, directory, environments) = daemon_and_records_with_unadopted_vessel().await;
+        environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
+        let report = daemon
+            .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
+            .await
+            .expect("report");
+        assert!(!report.errors.iter().any(|error| error.contains("runner unavailable")), "{:?}", report.errors);
+    }
+
+    // Its registration outlives its release while its backing is taken down.
+    #[tokio::test(start_paused = true)]
+    async fn a_released_vessel_still_registered_is_reported_gone() {
+        let (daemon, directory, environments) = daemon_and_records_with_unadopted_vessel().await;
+        adopt_vessel_env(&daemon);
+        environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
+        let report = daemon
+            .post_install_cleat(Path::new("/missing/release/bin/cleat"), "gen", &directory.path().join("diagnostics"))
+            .await
+            .expect("report");
+        assert!(!report.attempts.iter().any(|attempt| attempt.environment == "vessel-env"), "{:?}", report.attempts);
+        assert!(report.information.iter().any(|line| line == "work-vessel: vessel gone, released during the turnover"));
     }
 
     // The advisory host condition gives fleet-wide users exact installed and

@@ -10,9 +10,15 @@ use std::{
 
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_resources::{ConditionValue, HostCondition};
-use flotilla_terminal::generation::{BuildAssessment, GenerationTurnover, IncomingBuild, RollReport, SettledTarget, TurnoverEnvironment};
+use flotilla_terminal::generation::{
+    BuildAssessment, GenerationTurnover, IncomingBuild, RollReport, SettledTarget, Turnover, TurnoverEnvironment,
+};
+use futures::StreamExt;
 
 use crate::environment_manager::{EnvironmentManager, ManagedEnvironmentKind};
+
+/// How many environments are turned over at once: each is sent the incoming build from memory.
+const TURNOVERS_AT_ONCE: usize = 8;
 
 /// A terminal pool by the name its sessions record, with its turnover if it offers one.
 #[derive(Clone)]
@@ -48,6 +54,9 @@ pub struct AdvanceRequest<'a> {
     pub tools_root: &'a Path,
     pub sessions: &'a RecordedSessions,
     pub previous: Option<&'a RollReport>,
+    /// Whether the records say an environment is released, though it may still be registered while
+    /// its backing is taken down.
+    pub released: &'a (dyn Fn(&EnvironmentId) -> bool + Send + Sync),
 }
 
 pub struct GenerationTurnovers<'a> {
@@ -137,6 +146,28 @@ impl<'a> GenerationTurnovers<'a> {
             .collect()
     }
 
+    /// Turns one environment over. None once it is released: at its removal whatever its commands
+    /// wait for, and otherwise where the turnover failed because it was being taken down.
+    async fn turn_over(
+        &self,
+        facility: &dyn GenerationTurnover,
+        environment: &TurnoverEnvironment,
+        incoming: &IncomingBuild,
+        released: &(dyn Fn(&EnvironmentId) -> bool + Send + Sync),
+    ) -> Option<Turnover> {
+        let id = EnvironmentId::new(&environment.id);
+        if released(&id) {
+            return None;
+        }
+        let turnover = tokio::select! {
+            biased;
+            () = self.environments.removed(&id) => return None,
+            turnover = facility.advance(std::slice::from_ref(environment), incoming) => turnover,
+        };
+        let failed = !turnover.errors.is_empty() || turnover.attempts.iter().any(|attempt| attempt.error.is_some());
+        (!failed || (self.environments.is_registered(&id) && !released(&id))).then_some(turnover)
+    }
+
     /// Hand every local environment's live sessions to the installed generation.
     pub async fn advance(&self, request: AdvanceRequest<'_>) -> RollReport {
         let mut errors = request.sessions.errors.clone();
@@ -153,11 +184,40 @@ impl<'a> GenerationTurnovers<'a> {
         let mut report =
             RollReport::builder().host(request.host).generation(request.generation.to_string()).attempts(vec![]).errors(errors).build();
         let mut settled = Vec::new();
-        for (facility, environments) in plans {
-            let turnover = facility.advance(&environments, &incoming).await;
+        // Side by side, so an environment that does not answer holds up none of the others, and
+        // reported in the order they were listed.
+        let turnovers: Vec<_> = plans
+            .into_iter()
+            .flat_map(|(facility, environments)| environments.into_iter().map(move |environment| (facility, environment)))
+            .enumerate()
+            .map(|(index, (facility, environment))| {
+                let incoming = &incoming;
+                async move {
+                    let turnover = self.turn_over(facility.as_ref(), &environment, incoming, request.released).await;
+                    // The runner goes with this future: it can hold the environment's agent client.
+                    (index, environment.id, environment.vessels, turnover)
+                }
+            })
+            .collect();
+        let mut turned: Vec<_> = futures::stream::iter(turnovers).buffer_unordered(TURNOVERS_AT_ONCE).collect().await;
+        turned.sort_by_key(|(index, ..)| *index);
+        let mut gone = BTreeSet::new();
+        for (_, id, vessels, turnover) in turned {
+            let Some(turnover) = turnover else {
+                let label = if vessels.is_empty() { id.clone() } else { vessels.join(", ") };
+                if gone.insert(id) {
+                    report.information.push(format!("{label}: vessel gone, released during the turnover"));
+                }
+                continue;
+            };
             report.attempts.extend(turnover.attempts);
             settled.extend(turnover.settled);
-            report.errors.extend(turnover.errors);
+            for error in turnover.errors {
+                // What is wrong with the incoming build is said once, not per environment.
+                if !report.errors.contains(&error) {
+                    report.errors.push(error);
+                }
+            }
             report.information.extend(turnover.information);
         }
         report.information.extend(self.skipped(request.sessions));
@@ -165,7 +225,13 @@ impl<'a> GenerationTurnovers<'a> {
         // previous failed attempt until a retry actually addresses that target,
         // or finds nothing there to hand over.
         if let Some(previous) = request.previous {
-            let registered = self.environments.managed_environments().into_iter().map(|(id, _)| id.to_string()).collect();
+            let registered = self
+                .environments
+                .managed_environments()
+                .into_iter()
+                .map(|(id, _)| id.to_string())
+                .filter(|id| !gone.contains(id))
+                .collect();
             retain_unattempted_failures(previous, &mut report, &registered, &settled);
         }
         #[cfg(target_os = "linux")]

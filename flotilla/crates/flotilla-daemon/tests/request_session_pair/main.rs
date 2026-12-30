@@ -2209,8 +2209,7 @@ async fn fleet_post_install_target_scenario(remote: bool, background_events: usi
         assert!(!directory.path().join("diagnostics").exists());
     } else {
         let mut events = topology.client.subscribe();
-        // Execute returns only after diagnostics I/O and command completion.
-        // Drain concurrently: waiting for its response first lets unrelated
+        // Drain while dispatching: waiting for the response first lets unrelated
         // peer events overwrite the bounded subscription under workspace load.
         let completion = async {
             loop {
@@ -2229,6 +2228,36 @@ async fn fleet_post_install_target_scenario(remote: bool, background_events: usi
         let saved = std::fs::read_to_string(report["diagnostics_path"].as_str().expect("diagnostics path")).expect("retained report");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).expect("report JSON"), report);
     }
+}
+
+// A post-install lasts as long as its vessels take, here longer than a client waits for the answer
+// to one request. Its caller still gets the report.
+#[tokio::test(start_paused = true)]
+async fn a_post_install_longer_than_a_request_reaches_its_caller() {
+    const LONGER_THAN_A_REQUEST: Duration = Duration::from_secs(90);
+
+    let topology = spawn_in_memory_request_topology_stateful(empty_daemon_named("leader").await, empty_daemon_named("follower").await)
+        .await
+        .expect("topology");
+    let directory = tempfile::tempdir().expect("diagnostics directory");
+    let command = Command::builder()
+        .node_id(topology.leader.node_id().clone())
+        .action(CommandAction::FleetPostInstall {
+            cleat_bin: directory.path().join("cleat"),
+            generation: "new-gen".into(),
+            diagnostics_dir: directory.path().join("diagnostics"),
+        })
+        .build();
+    topology.leader.begin_environment_adoption();
+    let started = tokio::time::Instant::now();
+    let adopt = async {
+        tokio::time::sleep(LONGER_THAN_A_REQUEST).await;
+        topology.leader.finish_environment_adoption();
+    };
+    let (result, ()) = tokio::join!(flotilla_client::wait_for_command(topology.client.as_ref(), command, |_| {}), adopt);
+    let CommandValue::FleetPostInstall { report, .. } = result.expect("post-install result") else { panic!("expected a report") };
+    assert_eq!(report["generation"], "new-gen");
+    assert!(started.elapsed() >= LONGER_THAN_A_REQUEST);
 }
 
 #[tokio::test]

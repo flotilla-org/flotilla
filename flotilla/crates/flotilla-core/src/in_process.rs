@@ -6256,17 +6256,20 @@ mod session_inbox;
 
 #[async_trait]
 impl executor_actions::ExecutorActionPort for InProcessDaemon {
-    async fn post_install_cleat(
+    fn post_install_cleat(
         &self,
-        incoming: &Path,
-        generation: &str,
-        diagnostics_dir: &Path,
-    ) -> Result<executor_actions::PostInstallReport, String> {
-        let report = InProcessDaemon::post_install_cleat(self, incoming, generation, diagnostics_dir).await?;
-        Ok(executor_actions::PostInstallReport {
-            failed: report.failed(),
-            report: serde_json::to_value(report).map_err(|error| error.to_string()),
-        })
+        incoming: PathBuf,
+        generation: String,
+        diagnostics_dir: PathBuf,
+    ) -> Result<executor_actions::PostInstall, String> {
+        let daemon = self.self_weak.upgrade().ok_or("post-install daemon unavailable")?;
+        Ok(Box::pin(async move {
+            let report = InProcessDaemon::post_install_cleat(&daemon, &incoming, &generation, &diagnostics_dir).await?;
+            Ok(executor_actions::PostInstallReport {
+                failed: report.failed(),
+                report: serde_json::to_value(report).map_err(|error| error.to_string()),
+            })
+        }))
     }
     fn vcs_resolver(&self) -> Result<Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>, String> {
         Ok(self.self_weak.upgrade().ok_or("VCS resolver daemon unavailable")? as Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>)

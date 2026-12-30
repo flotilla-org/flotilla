@@ -1,13 +1,17 @@
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
-use flotilla_protocol::qualified_path::HostId;
+use flotilla_environment::environment::{ObservationState, ProviderObservation, ProvisionedEnvironment, ProvisionedMount};
+use flotilla_protocol::{qualified_path::HostId, ImageId};
+use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_replay_testkit::testing::MockRunner;
-use flotilla_terminal::generation::{DrainAttempt, SettledTarget, Turnover};
+use flotilla_terminal::generation::{DrainAttempt, SettledTarget};
+use tokio::sync::Notify;
 
 use super::*;
 
@@ -154,6 +158,7 @@ fn request<'a>(sessions: &'a RecordedSessions, tools_root: &'a Path) -> AdvanceR
         tools_root,
         sessions,
         previous: None,
+        released: &|_| false,
     }
 }
 
@@ -366,4 +371,168 @@ async fn a_target_with_nothing_to_hand_over_settles_its_earlier_failure() {
     let report = GenerationTurnovers::new(&manager, &pools).advance(roll).await;
     assert!(report.attempts.is_empty(), "a settled target's earlier failure was carried forward: {:?}", report.attempts);
     assert!(!report.failed(), "{report:?}");
+}
+
+/// A vessel whose commands answer, fail, or never return, saying when each starts.
+struct Vessel {
+    id: EnvironmentId,
+    image: ImageId,
+    answer: Option<Result<String, String>>,
+    started: Arc<Notify>,
+}
+
+#[async_trait]
+impl CommandRunner for Vessel {
+    async fn run(&self, _cmd: &str, _args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<String, String> {
+        self.started.notify_one();
+        match &self.answer {
+            Some(answer) => answer.clone(),
+            None => std::future::pending().await,
+        }
+    }
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.run(cmd, args, cwd, label).await.map(|stdout| CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+    }
+    async fn exists(&self, _cmd: &str, _args: &[&str]) -> bool {
+        true
+    }
+}
+
+struct VesselHandle(Arc<Vessel>);
+
+#[async_trait]
+impl ProvisionedEnvironment for VesselHandle {
+    flotilla_discovery_testkit::injected_environment_handle!();
+
+    fn id(&self) -> &EnvironmentId {
+        &self.0.id
+    }
+    fn image(&self) -> &ImageId {
+        &self.0.image
+    }
+    fn container_name(&self) -> Option<&str> {
+        None
+    }
+    fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
+        vec![]
+    }
+    async fn observe(&self) -> ProviderObservation {
+        ProviderObservation::new(ObservationState::Running)
+    }
+    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        Ok(HashMap::new())
+    }
+    fn runner(&self) -> Arc<dyn CommandRunner> {
+        self.0.clone()
+    }
+    async fn destroy(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A backend whose handover is one command in the environment, with no deadline of its own.
+struct Handover;
+
+#[async_trait]
+impl GenerationTurnover for Handover {
+    fn condition_type(&self) -> &'static str {
+        "HandoverSkew"
+    }
+    fn declared(&self, bag: &EnvironmentBag) -> bool {
+        bag.find_binary("vesseld").is_some()
+    }
+    async fn advance(&self, environments: &[TurnoverEnvironment], _incoming: &IncomingBuild) -> Turnover {
+        let mut turnover = Turnover::default();
+        for environment in environments.iter().filter(|environment| environment.contained) {
+            let answer = environment.runner.run("vesseld", &["handover"], Path::new("/"), &ChannelLabel::Default).await;
+            turnover.attempts.push(
+                DrainAttempt::builder()
+                    .environment(environment.id.clone())
+                    .runtime_root(PathBuf::from("/run/vessel"))
+                    .name("default".into())
+                    .stdout(String::new())
+                    .stderr(String::new())
+                    .success(answer.is_ok())
+                    .maybe_error(answer.err())
+                    .build(),
+            );
+        }
+        turnover
+    }
+    async fn assess(
+        &self,
+        _host: &TurnoverEnvironment,
+        _environments: &[TurnoverEnvironment],
+        _previous: Option<&RollReport>,
+        _errors: Vec<String>,
+    ) -> Option<BuildAssessment> {
+        None
+    }
+}
+
+fn add_vessel(manager: &EnvironmentManager, name: &str, answer: Option<Result<String, String>>) -> Arc<Notify> {
+    let id = EnvironmentId::new(name);
+    let started = Arc::new(Notify::new());
+    let vessel = Arc::new(Vessel { id: id.clone(), image: ImageId::new("crew"), answer, started: Arc::clone(&started) });
+    let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("vesseld", "/usr/bin/vesseld"));
+    manager.register_provisioned_environment(id, Arc::new(VesselHandle(vessel)), bag, None).expect("vessel");
+    started
+}
+
+fn attempted(report: &RollReport) -> Vec<&str> {
+    report.attempts.iter().map(|attempt| attempt.environment.as_str()).collect()
+}
+
+// A vessel's command never returns. The others are turned over meanwhile, more of them than are
+// turned over at once, and the vessel's removal ends its turnover: it is gone, not failed.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_removed_while_its_command_is_held_open_is_gone_and_holds_up_no_other() {
+    let manager = manager();
+    let held = add_vessel(&manager, "vessel-00", None);
+    let names: Vec<_> = (1..=2 * TURNOVERS_AT_ONCE).map(|index| format!("vessel-{index:02}")).collect();
+    let others: Vec<_> = names.iter().map(|name| add_vessel(&manager, name, Some(Ok("moved".into())))).collect();
+    let pools = [PoolTurnover { pool: "cleat".into(), facility: Some(Arc::new(Handover)) }];
+    let sessions =
+        RecordedSessions { running: vec![session("cleat", "vessel-00", "governor-work", Some("governor"))], ..Default::default() };
+    let tools = tempfile::tempdir().expect("tools root");
+    let turnovers = GenerationTurnovers::new(&manager, &pools);
+    let advance = turnovers.advance(request(&sessions, tools.path()));
+    let remove = async {
+        held.notified().await;
+        for other in &others {
+            other.notified().await;
+        }
+        manager.remove_provisioned_environment(&EnvironmentId::new("vessel-00")).expect("registered vessel");
+    };
+    let (report, ()) = tokio::time::timeout(std::time::Duration::from_secs(3600), async { tokio::join!(advance, remove) })
+        .await
+        .expect("the held vessel held up the turnover");
+    assert_eq!(attempted(&report), names);
+    // The fixture has no release to publish vessel tools from; that is its only error.
+    assert!(report.errors.iter().all(|error| error.starts_with("publish vessel tools:")), "{:?}", report.errors);
+    assert!(report.attempts.iter().all(|attempt| attempt.error.is_none()));
+    assert_eq!(report.information, ["governor-work: vessel gone, released during the turnover"]);
+}
+
+// A vessel's command fails as its backing is taken down, before its registration goes. The
+// records say it is released, so that is no failed hand-over, and an earlier one is not kept.
+#[tokio::test(start_paused = true)]
+async fn a_failure_in_a_vessel_being_released_is_no_failed_hand_over() {
+    let manager = manager();
+    let _started = add_vessel(&manager, "vessel", Some(Err("container is not running".into())));
+    let pools = [PoolTurnover { pool: "cleat".into(), facility: Some(Arc::new(Handover)) }];
+    let sessions = RecordedSessions::default();
+    let tools = tempfile::tempdir().expect("tools root");
+    let turnovers = GenerationTurnovers::new(&manager, &pools);
+    let failed = turnovers.advance(request(&sessions, tools.path())).await;
+    assert_eq!(attempted(&failed), ["vessel"]);
+    assert!(failed.failed());
+
+    // Released only once its command has started: the first look finds it live.
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let released = |id: &EnvironmentId| id.as_str() == "vessel" && looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+    let roll = AdvanceRequest { previous: Some(&failed), released: &released, ..request(&sessions, tools.path()) };
+    let report = turnovers.advance(roll).await;
+    assert!(report.attempts.is_empty(), "{:?}", report.attempts);
+    assert_eq!(report.information, ["vessel: vessel gone, released during the turnover"]);
 }
