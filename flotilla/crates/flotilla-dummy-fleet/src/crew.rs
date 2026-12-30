@@ -668,17 +668,16 @@ impl Crew {
     }
 
     /// Wait within the turn until the crew's `pr` promise is kept, as `flotilla convoy explain`
-    /// shows it.
+    /// shows it. It asks again every [`KEPT_POLL`]: a crew's commands are each one request and its
+    /// answer, and no turn says a promise was kept, so an agent could only ask again too.
     async fn change_request_kept(&self) {
         let identity = &self.identity;
+        let kept =
+            |promise: Promise| promise.role == identity.role && promise.kind == PromiseKind::Pr && promise.state == PromiseState::Kept;
         let explain = CommandAction::QueryExplainConvoy { namespace: Some(identity.namespace.clone()), name: identity.convoy.clone() };
         loop {
             if let Ok(CommandValue::ConvoyExplanation(explanation)) = self.fleet.execute(&self.link(), explain.clone()).await {
-                let promises = explanation.promises.into_iter().filter_map(|promise| serde_json::from_value::<Promise>(promise).ok());
-                if promises
-                    .into_iter()
-                    .any(|promise| promise.role == identity.role && promise.kind == PromiseKind::Pr && promise.state == PromiseState::Kept)
-                {
+                if explanation.promises.into_iter().filter_map(|promise| serde_json::from_value(promise).ok()).any(kept) {
                     return;
                 }
             }
