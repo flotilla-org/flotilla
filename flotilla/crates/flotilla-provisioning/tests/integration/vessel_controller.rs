@@ -203,9 +203,26 @@ async fn a_lost_environment_ends_its_realised_vessel() {
     world.rechecks.as_ref().expect("running").send(launch.clone()).await.expect("recheck");
     world.until("realised", |world| matches!(world.reading(&launch), LifecycleReading::Ready { .. })).await;
 
-    world.planner.set(&launch, VesselPlan::Lost { reason: "environment env-l was lost".into() });
+    world.planner.set(&launch, VesselPlan::Lost { environment: "env-l".into(), reason: "environment env-l was lost".into() });
     world.environments.lose("env-l", "cgroup_oom");
     world.until("lost", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
+}
+
+// Behaviour (#5638): a vessel whose environment is lost before the vessel is realised there, as its
+// checkouts are made, ends lost too, saying why: nothing it waits for can arrive any more.
+#[tokio::test(start_paused = true)]
+async fn an_environment_lost_before_its_vessel_is_realised_ends_it() {
+    let world = World::start();
+    let held = world.environment("env-u", true);
+    world.environments.ready("env-u", "/repos", LaunchFacts::default());
+    let launch = world.vessels.request("convoy", "work", HOME);
+    world.planner.set(&launch, waiting(vec![held]));
+    world.until("planned", |world| world.planner.planned(&launch) > 0).await;
+
+    world.planner.set(&launch, VesselPlan::Lost { environment: "env-u".into(), reason: "environment env-u was lost".into() });
+    world.environments.lose("env-u", "cgroup_oom");
+    world.until("ended", |world| world.reading(&launch).ended()).await;
+    assert_eq!(world.reading(&launch), LifecycleReading::Lost { reason: Some("environment env-u was lost".into()) });
 }
 
 // Behaviour: a vessel realised before its controller started, as across a restart, is adopted
@@ -221,7 +238,7 @@ async fn a_vessel_adopted_at_start_follows_its_holdings() {
     world.run();
     world.until("holdings read", |world| world.planner.planned(&launch) >= 2).await;
 
-    world.planner.set(&launch, VesselPlan::Lost { reason: "environment env-a was lost".into() });
+    world.planner.set(&launch, VesselPlan::Lost { environment: "env-a".into(), reason: "environment env-a was lost".into() });
     world.environments.lose("env-a", "cgroup_oom");
     world.until("lost", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
 }

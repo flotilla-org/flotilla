@@ -136,7 +136,11 @@ fn join(
             ready_at: vessel.environment().is_some().then_some(vessel.since),
             started_at: Some(vessel.requested_at),
             finished_at: None,
-            message: interrupted_message(&interrupted).or_else(|| vessel.reading.reason()),
+            // A lost vessel's crew sessions went with it: its own reason says why.
+            message: match &vessel.reading {
+                flotilla_protocol::LifecycleReading::Lost { reason: Some(reason) } => Some(reason.clone()),
+                reading => interrupted_message(&interrupted).or_else(|| reading.reason()),
+            },
         };
         joined.works.insert(requirement.name.clone(), facts);
     }

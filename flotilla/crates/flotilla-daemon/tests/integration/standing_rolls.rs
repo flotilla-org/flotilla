@@ -370,6 +370,45 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
     }
 }
 
+// Behaviour (#5638): a vessel that stops answering while its crew is launched in it leaves the launch
+// waiting, terminal or feeder. Once its vendor says it was killed for memory, the crew starts in a new
+// vessel; if it answers again, the crew starts in the one it had. Neither is a failure of the role.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_that_stops_answering_as_its_crew_launches_is_waited_for() {
+    let ways =
+        [(catalog::DUMMY_CLOUD_FULFILMENT_KIND, TERMINAL, "terminal_session"), (catalog::DUMMY_FEEDER_FULFILMENT_KIND, FEEDER, "process")];
+    for ((kind, choice, table), killed) in ways.into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        let case = format!("{choice}, killed: {killed}");
+        let fleet = TestDaemon::builder().agent("turn_delay_ms = 86400000").tender(true).start().await;
+        let standing = Standing::over(fleet, kind.to_owned()).await;
+        standing.fleet.vendor().hold_directories(true);
+        standing.declare(Vec::new(), choice).await;
+        let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
+        let vessel = standing.fleet.wait_row("the crew's vessel", "environment", "", vessel).await;
+        let vessel = text(&vessel, "resource.name").to_owned();
+        standing.fleet.wait_row("the crew's launch", table, "", |row| text(row, "state") == "Requested").await;
+        // Under way, making the crew's directory, as the link drops.
+        tokio::time::sleep(AGENT_HELLO / 10).await;
+        assert!(standing.fleet.vendor().drop_link(&vessel, true));
+        standing.fleet.vendor().hold_directories(false);
+        tokio::time::sleep(AGENT_HELLO * 4).await;
+        let waiting = standing.fleet.rows(table, "").await;
+        let states: Vec<_> = waiting.iter().map(|row| text(row, "state")).collect();
+        assert_eq!(states, ["Requested"], "{case}: {waiting:?}");
+
+        if killed {
+            assert!(standing.fleet.vendor().kill_for_memory(&vessel));
+        } else {
+            assert!(standing.fleet.vendor().drop_link(&vessel, false));
+        }
+        standing.fleet.wait_row("the launch started", table, "", |row| text(row, "state") == "Realised").await;
+        assert_eq!(standing.fleet.counts().environments_provisioned, if killed { 2 } else { 1 }, "{case}");
+        let convoy = standing.active_convoy().await;
+        let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
+        assert_eq!((role.strikes, role.last_failure), (0, None), "{case}");
+    }
+}
+
 // Behaviour (#5474): a daemon that restarts beside a vessel whose agent answers nothing, set up for
 // a crew that is not in it yet, waits to make the crew's directory there. Terminal or feeder, the
 // launch stays requested, the vessel is kept, and the crew starts in it, once, when the agent answers.

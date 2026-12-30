@@ -39,8 +39,8 @@ pub enum VesselPlan {
     Waiting { reason: String, held: Vec<Held>, realised_in: Option<String> },
     /// Every holding is realised: it runs in `environment`.
     Ready { environment: String, held: Vec<Held> },
-    /// The environment it ran in is gone, as `reason` says.
-    Lost { reason: String },
+    /// The `environment` it reached is gone, as `reason` says, whether or not its crew started there.
+    Lost { environment: String, reason: String },
     /// It cannot be realised, or broke once realised. A retryable failure may pass once what it
     /// lacks arrives; any other is final.
     Failed { cause: String, retryable: bool },

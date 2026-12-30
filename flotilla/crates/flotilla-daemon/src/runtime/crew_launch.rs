@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use flotilla_agent::adapter::{AgentAdapter, AgentAdapterRegistry, CAPABILITIES_HEADING, FLOTILLA_ENVIRONMENT_ID_ENV};
 use flotilla_capability_contract::SessionCapabilitySource as _;
-use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
+use flotilla_crew::crew_capabilities::{kept_promises, lost_vessels, seat_card, CardSeat};
 use flotilla_resources::{vessel_records::VesselRecord, TerminalBrief};
 use tracing::warn;
 
@@ -172,8 +172,8 @@ pub(super) struct BriefedCrew<'a> {
 }
 
 /// Adds to a brief what its crew's launch knows: the crew's capabilities, read with the endpoints
-/// `env` names, and what its role already delivered, so a crew launched again does not deliver it
-/// again.
+/// `env` names, why the vessel it replaces was lost, and what its role already delivered, so a crew
+/// launched again does not repeat either.
 pub(super) async fn complete_brief(
     state: &Arc<ControllerRuntimeState>,
     crew: &BriefedCrew<'_>,
@@ -207,6 +207,14 @@ pub(super) async fn complete_brief(
         brief.push_str(&card);
     }
     let (engine, reads) = (state.daemon.convoy_engine_path(), state.daemon.lifecycle_reads());
+    match lost_vessels(reads.as_ref(), crew.vessel) {
+        Ok(Some(lost)) => {
+            brief.push_str("\n\n");
+            brief.push_str(&lost);
+        }
+        Ok(None) => {}
+        Err(error) => warn!(session = %name, %error, "failed to read why the vessels this crew's replaces were lost"),
+    }
     match kept_promises(&engine, reads.as_ref(), convoy, &crew.vessel.name, crew.seat.role) {
         Ok(Some(kept)) => {
             brief.push_str("\n\n");

@@ -82,7 +82,7 @@ fn backing(plan: &VesselPlan) -> Backing {
             Backing::Present { identity: environment.clone() }
         }
         VesselPlan::Waiting { realised_in: None, .. } => Backing::Absent { reason: None },
-        VesselPlan::Lost { reason } => Backing::Absent { reason: Some(reason.clone()) },
+        VesselPlan::Lost { reason, .. } => Backing::Absent { reason: Some(reason.clone()) },
         VesselPlan::Failed { cause, .. } => Backing::Failed { reason: cause.clone() },
     }
 }
@@ -93,8 +93,8 @@ fn held(plan: &VesselPlan) -> Result<Holdings, ProviderFailure> {
     match plan {
         VesselPlan::Ready { held, .. } => Ok(Holdings { held: held.iter().map(usability).collect(), complete: true }),
         VesselPlan::Waiting { held, .. } => Ok(Holdings { held: held.iter().map(usability).collect(), complete: false }),
-        // Before it is realised, a lost environment is one try: the policy bounds how many.
-        VesselPlan::Lost { reason } => Err(failure(reason.clone(), true)),
+        // Nothing is left to wait for: it is realised where it was, and ends lost there.
+        VesselPlan::Lost { .. } => Ok(Holdings { held: Vec::new(), complete: true }),
         VesselPlan::Failed { cause, retryable } => Err(failure(cause.clone(), *retryable)),
     }
 }
@@ -123,7 +123,9 @@ impl Actuator<VesselKind> for VesselActuator {
             VesselPlan::Ready { environment, .. } => Ok(environment),
             // A holding changed between its read and this try: the next holdings read waits for it.
             VesselPlan::Waiting { reason, .. } => Err(failure(format!("waiting for {reason}"), true)),
-            VesselPlan::Lost { reason } => Err(failure(reason, true)),
+            // Only a realised vessel can be lost, and this one reached its environment before that
+            // went: the observation that follows ends it, and its next launch replaces it.
+            VesselPlan::Lost { environment, .. } => Ok(environment),
             VesselPlan::Failed { cause, retryable } => Err(failure(cause, retryable)),
         }
     }

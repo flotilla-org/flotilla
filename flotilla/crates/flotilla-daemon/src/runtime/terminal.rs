@@ -48,7 +48,7 @@ use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered,
 use super::account_access::AccountLaunch;
 use super::agent_exit::{exited_at_every_launch, gave_up};
 use super::crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew};
-use super::environments::backing_gone_now;
+use super::environments::{backing_gone_now, beside_memory_kill, gone_or_silent};
 use super::last_output::last_output;
 use super::restore::{rebuild_home, Launching};
 use super::ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess};
@@ -1110,7 +1110,8 @@ impl TerminalProvider for TerminalControllerRuntime {
 
     /// A session never starts in an environment whose backing is gone, and one that cannot start
     /// because it is gone does not fail: the environment is judged lost, which ends this launch
-    /// with it, and its vessel's next launch replaces both.
+    /// with it, and its vessel's next launch replaces both. One whose environment stopped answering
+    /// waits until its provider says which it is.
     async fn launch(&self, launch: &TerminalRecord) -> Result<TerminalLaunched, LaunchFailure> {
         let launch: &TerminalRecord = launch;
         if let Some(gone) = backing_gone_now(&self.state, &launch.environment).await {
@@ -1123,11 +1124,12 @@ impl TerminalProvider for TerminalControllerRuntime {
         };
         match started.await {
             Ok(launched) => Ok(launched),
-            Err(message) => match backing_gone_now(&self.state, &launch.environment).await {
+            Err(message) => match gone_or_silent(&self.state, &launch.environment).await {
                 Some(gone) => Err(LaunchFailure::waits(gone)),
-                None => {
-                    Err(self.environment_missing(&launch.environment).map_or_else(|| LaunchFailure::refused(message), LaunchFailure::waits))
-                }
+                None => Err(self.environment_missing(&launch.environment).map_or_else(
+                    || LaunchFailure::refused(beside_memory_kill(&self.state, &launch.environment, message)),
+                    LaunchFailure::waits,
+                )),
             },
         }
     }

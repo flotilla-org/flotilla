@@ -478,6 +478,10 @@ pub enum EnvironmentExitCause {
     NormalStop,
 }
 
+/// What a provider's record of a memory kill says by itself: which process, and whether the
+/// environment ended for it, it does not.
+const KILLED_IN_IT: &str = "a process in it was killed for memory since it last started";
+
 impl std::fmt::Display for EnvironmentTermination {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let cause = match self.cause {
@@ -532,13 +536,19 @@ impl EnvironmentRuntimeObservation {
         self.exit_code = observation.exit_code.or(exited);
     }
 
+    /// That a process in it was killed for memory since it last started, where its provider says so.
+    /// It may run on.
+    pub fn killed_in_it(&self) -> Option<&'static str> {
+        (self.out_of_memory == Some(true)).then_some(KILLED_IN_IT)
+    }
+
     /// What is known of how it ended, for a loss's reason: its termination, or what its provider
     /// states of memory kills and its exit code. It names no cause the provider did not.
     pub fn ending(&self) -> Option<String> {
         if let Some(termination) = &self.termination {
             return Some(termination.to_string());
         }
-        let killed = (self.out_of_memory == Some(true)).then(|| "a process in it was killed for memory since it last started".to_owned());
+        let killed = self.killed_in_it().map(str::to_owned);
         let exited = self.exit_code.map(|code| format!("exit code {code}"));
         let known = killed.into_iter().chain(exited).collect::<Vec<_>>();
         (!known.is_empty()).then(|| known.join("; "))

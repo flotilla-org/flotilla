@@ -508,7 +508,8 @@ fn last_observed(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> flot
 }
 
 /// How environment `env_id`, now `ended`, came to: its termination where one was observed, which
-/// names the cause, or else the cause its provider states and what is known beside it.
+/// names the cause, or else the cause its provider states and what is known beside it. A cause
+/// nothing states is said to be unknown.
 fn how_it_ended(
     state: &ControllerRuntimeState,
     env_id: &EnvironmentId,
@@ -521,7 +522,10 @@ fn how_it_ended(
         ObservationState::Running | ObservationState::Unknown { .. } => ("stopped", None),
     };
     let observed = last_observed(state, env_id);
-    let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "its provider stated no cause".to_owned()));
+    // A SIGKILL beside its engine's own record of a memory kill in it; an exit code alone tells nothing.
+    let for_memory = cause.is_none() && observed.exit_code == Some(137) && observed.killed_in_it().is_some();
+    let explained = observed.termination.is_some() || for_memory;
+    let cause = (!explained).then(|| cause.unwrap_or_else(|| "cause unknown, its provider stated none".to_owned()));
     let why = cause.into_iter().chain(observed.ending()).collect::<Vec<_>>().join("; ");
     format!("environment {env_id} {ended}: {why}")
 }
@@ -598,6 +602,37 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         warn!(environment = %id, %error, "a crew session's environment is gone, but its loss is not recorded; the next pass judges it");
     }
     Some(reason)
+}
+
+/// Why a crew's launch that failed in environment `env_ref` waits rather than fails: its backing is
+/// gone, or its agent does not answer. A container being killed drops its connections before its
+/// provider says it stopped, so a silent agent leaves the question to the next
+/// provisioned-environments pass. None where the environment runs and answers.
+pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref: &str) -> Option<String> {
+    if let Some(gone) = backing_gone_now(state, env_ref).await {
+        return Some(gone);
+    }
+    let id = EnvironmentId::new(env_ref);
+    let handle = state
+        .provisioned_environments
+        .lock()
+        .await
+        .values()
+        .find(|active| active.handle.id() == &id)
+        .map(|active| active.handle.clone())?;
+    if let Err(reason) = handle.reach_agent().await {
+        state.agent_silent(&id, &reason.to_string());
+    }
+    state.waits_for_agent(env_ref)
+}
+
+/// `failure`, of a launch in environment `env_ref`, which runs on, with the memory kill in it that
+/// its provider last stated.
+pub(super) fn beside_memory_kill(state: &ControllerRuntimeState, env_ref: &str, failure: String) -> String {
+    match last_observed(state, &EnvironmentId::new(env_ref)).killed_in_it() {
+        Some(killed) => format!("{failure}; of environment {env_ref}, its provider says {killed}"),
+        None => failure,
+    }
 }
 
 /// Ends environment `env_id` Lost. `message` is the positive fact that says so: its provider

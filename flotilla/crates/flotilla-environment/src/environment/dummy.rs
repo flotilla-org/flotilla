@@ -987,6 +987,8 @@ impl super::VesselAgent for DummyVesselAgent {
         self.state.reach()?;
         // Its sender lives in `self.state`, so the wait ends only with the hold.
         let _ = self.state.holding_directories.subscribe().wait_for(|held| !held).await;
+        // A link that dropped meanwhile carries no answer.
+        self.state.reach()?;
         if self.runner.files().contains_key(path) {
             return Err(format!("{} is not a directory", path.display()).into());
         }
@@ -1191,7 +1193,11 @@ impl ProvisionedEnvironment for DummyEnvironment {
             match vendor {
                 VANISHED => super::ObservationState::Gone { cause: Some(super::GoneCause::EvictedByProvider) },
                 STOPPED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::PausedByProvider) },
-                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: Some(super::StoppedCause::GuestHalted) },
+                // A drydockd's Docker engine states no cause beside the kill itself.
+                KILLED_FOR_MEMORY => {
+                    let cause = self.descriptor.is_none().then_some(super::StoppedCause::GuestHalted);
+                    super::ObservationState::Stopped { cause }
+                }
                 _ => super::ObservationState::Running,
             }
         };

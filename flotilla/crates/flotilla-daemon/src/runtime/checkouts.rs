@@ -48,7 +48,14 @@ pub(super) struct EngineCheckoutProvider {
 impl CheckoutProvider for EngineCheckoutProvider {
     fn waits_for(&self, environment: &str) -> Option<String> {
         let registered = self.routing.state.daemon.resolve_environment_ref(environment).is_some();
-        (!registered).then(|| format!("environment {environment} is not registered on this host yet"))
+        if !registered {
+            return Some(format!("environment {environment} is not registered on this host yet"));
+        }
+        self.routing.state.waits_for_agent(environment)
+    }
+
+    async fn gone_or_silent(&self, environment: &str) -> Option<String> {
+        super::environments::gone_or_silent(&self.routing.state, environment).await
     }
 
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String> {
@@ -256,10 +263,12 @@ pub(super) async fn recheck_on_discovered_refresh(state: Arc<super::state::Contr
 }
 
 /// Names the checkout launches in each environment this daemon takes up to the Checkout controller,
-/// which could neither make nor observe them before.
+/// which could neither make nor observe them before. `taken_up` may name each environment whose agent
+/// answers instead: then only the launches still `unmade`, which may wait for it, are named.
 pub(super) async fn recheck_on_take_up(
     state: Arc<super::state::ControllerRuntimeState>,
     mut taken_up: tokio::sync::broadcast::Receiver<flotilla_protocol::EnvironmentId>,
+    unmade: bool,
 ) {
     use tokio::sync::broadcast::error::RecvError;
     loop {
@@ -292,7 +301,10 @@ pub(super) async fn recheck_on_take_up(
         for unread in &held.unreadable {
             warn!(%environment, checkout = %unread, "a checkout in an environment taken up is not rechecked");
         }
-        for launch in held.found.into_iter().filter(|checkout| !checkout.reading.ended()) {
+        let named = |checkout: &flotilla_resources::checkout_records::CheckoutRecord| {
+            !checkout.reading.ended() && !(unmade && checkout.reading.is_ready())
+        };
+        for launch in held.found.into_iter().filter(named) {
             if state.checkout_rechecks.send(launch.name).await.is_err() {
                 return;
             }

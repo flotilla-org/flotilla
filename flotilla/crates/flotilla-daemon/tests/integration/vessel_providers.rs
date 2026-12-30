@@ -365,6 +365,11 @@ async fn a_vessels_memory_and_its_kill_for_it_are_explained(kind: &str) {
 
     assert!(daemon.vendor().kill_for_memory(&name));
     daemon.wait_row("its vessel Lost", "vessel", "", |row| text(row, "ending") == "Lost").await;
+    // #5638: until its next launch, the convoy itself says why, not only that its crew is gone.
+    let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
+    let message = read.work["coder"].message.as_deref().unwrap_or_default();
+    assert_eq!(read.phase, ConvoyPhase::Interrupted);
+    assert!(message.contains("memory") && message.contains("exit code 137") && !message.contains("no cause"), "{message}");
     let ended = explained(&daemon, &convoy).await.and_then(|observed| observed.ending()).unwrap_or_default();
     assert!(ended.contains("memory") && ended.contains("exit code 137"), "{ended}");
 
