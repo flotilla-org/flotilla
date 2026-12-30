@@ -4080,8 +4080,8 @@ impl InProcessDaemon {
     async fn admit_once_ready<T>(
         &self,
         command_id: u64,
-        ready: impl Future<Output = ()>,
-        admit: impl Future<Output = T>,
+        ready: impl std::future::Future<Output = ()>,
+        admit: impl std::future::Future<Output = T>,
     ) -> Result<T, CommandValue> {
         let cancelled = CancellationToken::new();
         self.active_commands.lock().await.insert(command_id, cancelled.clone());
