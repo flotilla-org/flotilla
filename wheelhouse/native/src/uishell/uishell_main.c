@@ -109,6 +109,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_parts.c"
 #include "uishell/uishell_lists.c"
 #include "uishell/uishell_rich_text.c"
+#include "uishell/uishell_text_field.c"
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
 #include "uishell/uishell_ambient.c"

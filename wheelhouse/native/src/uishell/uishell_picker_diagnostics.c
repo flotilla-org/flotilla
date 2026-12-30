@@ -47,17 +47,22 @@ uishell_picker_diagnostics(CFG_Node *window)
 
   //- Left without starting, it closes, and what it had typed waits for the
   //  window's next picker.
+  Temp scratch = scratch_begin(0, 0);
+  String8 typed = push_str8f(scratch.arena, "%05000d half a thought", 0);
   {
     UIShell_Picker *left = uishell_picker_find(window->id, id);
-    String8 typed = str8_lit("half a thought");
-    if(left) { left->size = typed.size; MemoryCopy(left->text, typed.str, typed.size); }
+    UIShell_TextField message = {0};
+    uishell_text_field_set(&message, typed);
+    if(left) { uishell_picker_text_keep(&left->text, &message); }
+    uishell_text_field_release(&message);
   }
   ws->root_controlled_split_selected_workspace_id = before;
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) == &cfg_nil_node && uishell_picker_count == 0, "a picker left unstarted vanishes");
   UIShell_PickerDraft *draft = uishell_picker_draft(window->id, 0);
-  PickerCheck(draft && str8_match(str8(draft->text, draft->size), str8_lit("half a thought"), 0), "what it had typed is kept as a draft");
-  if(draft) { draft->window = 0; }
+  PickerCheck(draft && str8_match(draft->text.v, typed, 0), "what it had typed is kept as a draft, however long");
+  if(draft) { draft->window = 0; uishell_picker_text_release(&draft->text); }
+  scratch_end(scratch);
 
   //- A terminal is made in the picker's own workspace, which then stays.
   picker = uishell_picker_open(window, str8_zero(), str8_zero());

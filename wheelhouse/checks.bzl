@@ -95,7 +95,8 @@ def checks():
             "CBINDGEN": "$(location toolchains//cbindgen:cbindgen)",
             "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         },
-        srcs = native.glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-text/**"]) + [
+        srcs = native.glob(["crates/wheelhouse-ffi/**"]) + [
+            "//rigging:rigging-text-sources",
             "scripts/generate-header.sh",
             "scripts/cbindgen-metadata.py",
             "//:Cargo.lock",
