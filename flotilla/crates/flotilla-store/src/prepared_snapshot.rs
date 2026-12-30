@@ -41,7 +41,15 @@ impl PreparedSnapshotGarbageCollector {
     ///
     /// The releasing convoy may still be listed: a refused admission's launch or an ended convoy
     /// retains no claim on its snapshots.
+    ///
+    /// The other convoys are read only where the releasing one has a snapshot to release: what they
+    /// reference is in their admissions alone.
     pub async fn collect(&self, releasing: &str) -> Result<PreparedSnapshotGcResult, ResourceError> {
+        let workflows = self.owned(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, releasing).await?;
+        let placements = self.owned(&*self.placements, PLACEMENT_SNAPSHOT_KIND, releasing).await?;
+        if workflows.is_empty() && placements.is_empty() {
+            return Ok(PreparedSnapshotGcResult::default());
+        }
         let convoys = self.convoys.convoys().map_err(ResourceError::other)?;
         let mut workflow_refs = BTreeSet::new();
         let mut placement_refs = BTreeSet::new();
@@ -59,32 +67,34 @@ impl PreparedSnapshotGarbageCollector {
             placement_refs.extend(admission.vessel_placements.values().map(|pin| pin.kind_ref.clone()));
         }
         Ok(PreparedSnapshotGcResult {
-            workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, &unreadable, releasing).await?,
-            placements_deleted: self.release(&*self.placements, PLACEMENT_SNAPSHOT_KIND, &placement_refs, &unreadable, releasing).await?,
+            workflows_deleted: self.release(&*self.workflows, workflows, &workflow_refs, &unreadable).await?,
+            placements_deleted: self.release(&*self.placements, placements, &placement_refs, &unreadable).await?,
         })
     }
 
-    /// Deletes `releasing`'s prepared snapshots of `kind` among `snapshots` that are not `referenced`.
+    /// The names of `releasing`'s own prepared snapshots of `kind` among `snapshots`.
+    async fn owned<R: Resource>(&self, snapshots: &dyn KindListed<R>, kind: &str, releasing: &str) -> Result<Vec<String>, ResourceError> {
+        let owned = snapshots.local(&self.namespace).await?.into_iter().map(|snapshot| snapshot.metadata).filter(|metadata| {
+            is_prepared_snapshot(&metadata.labels, kind) && metadata.labels.get(CONVOY_LABEL).is_some_and(|owner| owner == releasing)
+        });
+        Ok(owned.map(|metadata| metadata.name).collect())
+    }
+
+    /// Deletes the snapshots `owned` names that are not `referenced`.
     async fn release<R: Resource>(
         &self,
         snapshots: &dyn KindListed<R>,
-        kind: &str,
+        owned: Vec<String>,
         referenced: &BTreeSet<String>,
         unreadable: &[UnreadableLaunch],
-        releasing: &str,
     ) -> Result<usize, ResourceError> {
         let mut deleted = 0;
-        for snapshot in snapshots.local(&self.namespace).await? {
-            if is_prepared_snapshot(&snapshot.metadata.labels, kind)
-                && snapshot.metadata.labels.get(CONVOY_LABEL).is_some_and(|owner| owner == releasing)
-                && !referenced.contains(&snapshot.metadata.name)
-            {
-                no_launch(unreadable).map_err(ResourceError::other)?;
-                match snapshots.delete(&self.namespace, &snapshot.metadata.name).await {
-                    Ok(_) => deleted += 1,
-                    Err(ResourceError::NotFound { .. }) => {}
-                    Err(error) => return Err(error),
-                }
+        for name in owned.into_iter().filter(|name| !referenced.contains(name)) {
+            no_launch(unreadable).map_err(ResourceError::other)?;
+            match snapshots.delete(&self.namespace, &name).await {
+                Ok(_) => deleted += 1,
+                Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(deleted)

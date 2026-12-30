@@ -273,8 +273,17 @@ impl LeafSubscriptionTable {
             }
             match address.kind {
                 ObjectKind::Convoy => {
-                    let convoy = convoy_reads::get(self.inner.lifecycle_reads.as_ref(), &address.name).map_err(ResourceError::other)?;
-                    subjects.convoys.extend(convoy.map(|convoy| (address.name.clone(), Arc::new(convoy))));
+                    // The engine's own listing holds it, as of now, until it retires.
+                    let listed = self.listed_convoys().map_err(ResourceError::other)?;
+                    let copies = listed.iter().filter(|convoy| convoy.name() == address.name);
+                    let convoy = match copies.min_by_key(|convoy| (!convoy.here, &convoy.launch.home)) {
+                        Some(convoy) => Some(Arc::clone(convoy)),
+                        None => {
+                            let read = convoy_reads::get(self.inner.lifecycle_reads.as_ref(), &address.name);
+                            read.map_err(ResourceError::other)?.map(Arc::new)
+                        }
+                    };
+                    subjects.convoys.extend(convoy.map(|convoy| (address.name.clone(), convoy)));
                 }
                 ObjectKind::Vessel => {
                     let vessel = vessel_reads::get(self.inner.lifecycle_reads.as_ref(), &address.name).map_err(ResourceError::other)?;

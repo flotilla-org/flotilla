@@ -347,6 +347,15 @@ impl CommandRunner for ControllerCleatRunner {
     }
 }
 
+/// What `request`'s launch starts with.
+pub(super) fn starting(request: &TerminalLaunchRequest) -> TerminalStart {
+    let brief = match &request.source {
+        TerminalLaunchSource::Tool { .. } => None,
+        TerminalLaunchSource::Agent { brief, .. } => Some(brief.clone()),
+    };
+    TerminalStart { env: request.env.clone(), brief }
+}
+
 /// `request`'s launch as its controller is handed it to start: its session's first.
 pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
     let name = first_launch(&request.session);
@@ -359,9 +368,13 @@ pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
         role: request.role.clone(),
         pool: request.pool.clone(),
         cwd: request.cwd.clone(),
-        env: request.env.clone(),
         agent_session: matches!(request.source, TerminalLaunchSource::Agent { .. }).then(|| name.clone()),
-        source: request.source.clone(),
+        program: match &request.source {
+            TerminalLaunchSource::Tool { command } => TerminalProgram::Tool { command: command.clone() },
+            TerminalLaunchSource::Agent { capability, adapter, model, .. } => {
+                TerminalProgram::Agent { capability: capability.clone(), adapter: adapter.clone(), model: model.clone() }
+            }
+        },
         requested_at: now,
         since: now,
         reading: flotilla_protocol::LifecycleReading::InProgress,

@@ -4017,6 +4017,7 @@ dependencies = [
  "flotilla-store-testkit",
  "hegeltest 0.49.2",
  "rigging-alloc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

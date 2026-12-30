@@ -1530,7 +1530,7 @@ fn stall_coder(
     held: &Held,
     launch: &str,
 ) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
-    let vessels = flotilla_resources::vessel_reads::of_convoy(held.engine.reads().as_ref(), launch).expect("vessels");
+    let vessels = flotilla_resources::vessel_reads::of_convoy(held.engine.reads().as_ref(), launch, []).expect("vessels");
     let context =
         CrewCommandContext::builder().convoy(launch.to_owned()).vessel_ref(vessels[0].name().to_owned()).role("coder".into()).build();
     let crew = Arc::clone(crew);

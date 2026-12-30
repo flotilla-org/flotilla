@@ -724,14 +724,15 @@ impl Aggregator {
     /// The adopted checkouts among the launches held: each name's latest launch at its home that
     /// has not ended.
     fn derive_engine_checkouts(&mut self) {
-        let mut by_home = BTreeMap::<String, Vec<_>>::new();
+        let mut by_home = BTreeMap::<&str, Vec<_>>::new();
         for launch in self.held_launches.launches() {
-            by_home.entry(launch.home.clone()).or_default().push(launch.clone());
+            by_home.entry(&launch.home).or_default().push(launch);
         }
         self.engine_checkouts = by_home
             .into_values()
             .flat_map(|records| latest_launches(records).into_values())
             .filter(|record| matches!(record.spec, CheckoutSpec::Observed(_)) && !record.reading.ended())
+            .cloned()
             .collect();
     }
 
@@ -903,7 +904,8 @@ impl Aggregator {
     /// Reads every convoy and crew anew, holding what was last read where any cannot be.
     fn read_every_convoy(&mut self) -> Result<(), String> {
         let reads = self.lifecycle_reads.as_ref();
-        let (convoys, vessels, sessions) = (convoy_reads::listed(reads)?, vessel_reads::listed(reads)?, crew_sessions::listed(reads)?);
+        let (convoys, sessions) = (convoy_reads::listed(reads)?, crew_sessions::listed(reads)?);
+        let vessels = vessel_reads::listed(reads, &convoys.convoys)?;
         self.convoys.replace(reads.convoys()?.home(), convoys);
         self.crews.replace(vessels, sessions);
         Ok(())
@@ -2254,7 +2256,8 @@ fn read_convoy(reads: &dyn crate::ports::LifecycleReads, name: &str) -> Result<C
     if convoys.convoys.is_empty() {
         return Ok((convoys, Vec::new(), Vec::new()));
     }
-    Ok((convoys, vessel_reads::of_convoy(reads, name)?, crew_sessions::of_convoy(reads, name)?))
+    let vessels = vessel_reads::of_convoy(reads, name, &convoys.convoys)?;
+    Ok((convoys, vessels, crew_sessions::of_convoy(reads, name)?))
 }
 
 fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
@@ -2305,7 +2308,7 @@ mod tests {
         convoy_records::{ConvoyEnd, Ending},
         discovered_checkouts::DiscoveredCheckout,
         environment_records::{EnvironmentRecord, LaunchFacts},
-        terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchSource, TerminalObservation, TerminalRecord},
+        terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalObservation, TerminalProgram, TerminalRecord},
         vessel_records::{LeaseRealisation, VesselRecord, VesselStep},
         ConvoyRepositorySpec, ConvoySpec, CrewSpec, DeclaredSubject, EnvironmentSpec, HostDirectEnvironmentSpec, InputMeta, ObjectMeta,
         ObservedCheckoutSpec, ProjectSpec, RepositorySpec, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, VesselPhase,
@@ -3835,8 +3838,7 @@ mod tests {
             role: "observer".into(),
             pool: "cleat".into(),
             cwd: "/repo".into(),
-            env: BTreeMap::new(),
-            source: TerminalLaunchSource::Tool { command: "bash".into() },
+            program: TerminalProgram::Tool { command: "bash".into() },
             requested_at: flotilla_store_testkit::fixed_now(),
             since: flotilla_store_testkit::fixed_now(),
             reading: LifecycleReading::Ready { identity: name.into() },
@@ -4637,7 +4639,7 @@ mod tests {
             use flotilla_resources::checkout_records::Launches;
             match which {
                 Launches::Held(_) | Launches::Every => {}
-                Launches::Here => return Ok(Vec::new()),
+                Launches::Live | Launches::LiveOf(_) => return Ok(Vec::new()),
                 Launches::Named { .. } => return Err("readiness reads checkouts by holder".into()),
             }
             let checkouts = self.checkouts.lock().expect("checkouts").clone();

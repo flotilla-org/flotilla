@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_resources::{
-    terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest},
+    terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
     Clock, ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
 };
 
@@ -162,17 +162,23 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     observe_attention(&probe.engine, &source_launch, working(clock.now()));
     let governor_vessel = ensure_vessel(&probe.engine, &governor, "watch");
     probe.engine.vessels.ready(&governor_vessel, "resume-env");
-    let mut governor_request = terminals.record(&source_launch);
-    governor_request.role = "governor".to_string();
+    let coder = terminals.record(&source_launch);
+    let start = terminals.start(&source_launch);
+    let selector = coder.selector().expect("an agent's launch");
     let governor_launch = terminals.request(&TerminalLaunchRequest {
         session: "governor-session".to_string(),
-        environment: governor_request.environment,
+        environment: coder.environment,
         vessel: Some(governor_vessel),
-        role: governor_request.role,
-        pool: governor_request.pool,
-        cwd: governor_request.cwd,
-        env: governor_request.env,
-        source: governor_request.source,
+        role: "governor".to_string(),
+        pool: coder.pool,
+        cwd: coder.cwd,
+        env: start.env,
+        source: TerminalLaunchSource::Agent {
+            capability: selector.capability,
+            adapter: selector.adapter,
+            model: selector.model,
+            brief: start.brief.expect("an agent's brief"),
+        },
     });
     let governor_facts = TerminalLaunchFacts {
         agent: Some(AgentLaunch { adapter: "codex".to_string(), model: None, stance: "governor".to_string(), home: None, version: None }),

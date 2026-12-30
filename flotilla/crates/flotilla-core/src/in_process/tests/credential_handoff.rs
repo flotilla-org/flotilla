@@ -141,10 +141,8 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     // The latent reviewer's launch, requested by the handoff in the coder's environment; its
     // credentials are delivered at launch from the vessel's requirement.
     let reviewer = probe.engine.terminals.record(&reviewer_session);
-    let TerminalLaunchSource::Agent { adapter, brief, .. } = &reviewer.source else {
-        panic!("reviewer must be an agent session");
-    };
-    assert_eq!(adapter.as_deref(), Some("claude-code"));
+    assert_eq!(reviewer.selector().expect("an agent session").adapter.as_deref(), Some("claude-code"));
+    let brief = probe.engine.terminals.brief(&reviewer_session);
     assert!(brief.content.contains("- Minted credential repository scope:"));
     assert!(brief.content.contains("  - `github-crew-pr`:\n    - `github.com-flotilla-org-flotilla`"));
     assert_eq!(reviewer.environment, "contained-env");
@@ -273,9 +271,7 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
         }
         handed_off.expect("handoff to a concurrently created session");
 
-        let target = terminals.record(&aide);
-        let TerminalLaunchSource::Agent { brief, .. } = &target.source else { panic!("aide must be an agent session") };
-        assert_eq!(brief.content, "Created by the vessel controller.", "the controller's session is kept");
+        assert_eq!(terminals.brief(&aide).content, "Created by the vessel controller.", "the controller's session is kept");
         let messages = resources.listed::<flotilla_resources::Message>().local("flotilla").await.expect("messages");
         assert!(
             messages.iter().any(|message| {

@@ -1369,7 +1369,7 @@ impl ReadProjections<'_> {
         let selected_checkouts = self.lifecycles.checkouts()?.held(&holder).map(latest_launches)?;
         // Its vessel launches, ended or not: their ends discharge an unread checkout.
         let launch_vessels = self.lifecycles.vessels()?.of_convoy(convoy.name())?;
-        let vessels = vessel_reads::of_convoy(self.lifecycles, convoy.name())?;
+        let vessels = vessel_reads::of_convoy(self.lifecycles, convoy.name(), [&convoy])?;
         let selected_vessels = vessel_reads::crewed(&convoy, &vessels);
         let expected = expected_checkout_refs(&convoy, selected_checkouts.keys().map(String::as_str));
         // A worktree's clone is read at the checkout's home, which also holds the clone.

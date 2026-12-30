@@ -1845,7 +1845,11 @@ impl CrewService {
         source: &CrewSession,
     ) -> Result<HandoffAnchor, String> {
         let (pool, env) = match source.terminal() {
-            Some(terminal) => (terminal.launch.pool.clone(), terminal.launch.env.clone()),
+            Some(terminal) => {
+                let launch = &terminal.launch;
+                let start = self.lifecycle_reads.terminals(TerminalsOnly::LAUNCH)?.start(&launch.name, Some(&launch.home))?;
+                (launch.pool.clone(), start.ok_or_else(|| format!("terminal session {} is no longer held", launch.name))?.env)
+            }
             // A fed anchor runs in no pool: its vessel's placement names the one its terminals run in.
             None => (self.placed_pool(namespace, convoy, work).await?, Default::default()),
         };

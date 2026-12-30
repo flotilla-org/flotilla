@@ -6,9 +6,12 @@
 //! it has ended starts the next launch. The TerminalSession controller writes every edge after the
 //! request, and the launch's facts in the transaction that realises it.
 
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc,
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 
 use chrono::{DateTime, Utc};
@@ -17,19 +20,22 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     terminal_records::{
         launched, AgentLaunch, TerminalLaunchFacts as FactsView, TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations,
-        TerminalRecord, TerminalRecords, TerminalRenewal,
+        TerminalProgram, TerminalRecord, TerminalRecords, TerminalRenewal, TerminalStart,
     },
 };
-use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, HeldRecord, Record},
+    CreatedAt, Frozen, Kind, Ref, Text, Timestamp,
+};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
+    reads::{judgement_in_place, ReadError, Reading, StoreReads},
     record_feed::RecordFeed,
-    EngineError, Lifecycles,
+    EngineError, Lifecycles, LiveKind,
 };
 use crate::stored::{
-    terminal_facts::{AgentLaunch as StoredAgent, TerminalLaunchFacts},
+    terminal_facts::{AgentLaunch as StoredAgent, TerminalEndpoint, TerminalLaunchFacts},
     terminal_session::{Launch, TerminalSession, TerminalSessionKind, TerminalSessionRequest},
     Holder,
 };
@@ -61,18 +67,6 @@ pub fn request_of(request: &TerminalLaunchRequest, home: &str) -> Result<Termina
 /// The vessel `holder` names, for a crew's session.
 pub fn holder_vessel(holder: &Holder) -> Option<&str> {
     Holder::vessel_in(&holder.0)
-}
-
-fn source_of(launch: &Launch) -> TerminalLaunchSource {
-    match launch {
-        Launch::Tool { command } => TerminalLaunchSource::Tool { command: command.to_string() },
-        Launch::Agent { capability, adapter, model, brief } => TerminalLaunchSource::Agent {
-            capability: capability.to_string(),
-            adapter: adapter.as_deref().map(String::from),
-            model: model.as_deref().map(String::from),
-            brief: brief.value().clone(),
-        },
-    }
 }
 
 /// The facts `facts` show their readers.
@@ -123,39 +117,104 @@ pub(crate) fn time(at: Timestamp) -> DateTime<Utc> {
     at.to_datetime().unwrap_or(DateTime::UNIX_EPOCH)
 }
 
-/// `view` as a reader sees it, with the facts its launch was realised with.
-pub(crate) fn record(read: &Reading, view: View<TerminalSessionKind>) -> Result<TerminalRecord, ReadError> {
-    let facts = read.get::<TerminalLaunchFacts>(&view.name, &view.home)?.map(|found| facts_view(&found.value));
-    Ok(record_with(view, facts))
+/// `held` as a reader sees it, with the facts its launch was realised with.
+fn record(read: &Reading, held: &Record<TerminalSessionRequest, impl HeldRecord>) -> Result<TerminalRecord, ReadError> {
+    let state = read.in_place();
+    let facts = state.get::<TerminalLaunchFacts>(held.name(), held.home())?;
+    record_with(read, held, facts.as_ref())
 }
 
-/// `view` as a reader sees it, with `facts`, those its launch was realised with.
-fn record_with(view: View<TerminalSessionKind>, facts: Option<FactsView>) -> TerminalRecord {
-    let requested_at = view.created;
-    let request = &view.request;
-    TerminalRecord {
-        environment: request.environment.name.to_string(),
-        environment_home: request.environment.home.to_string(),
-        vessel: request.holder.as_ref().and_then(holder_vessel).map(str::to_owned),
-        role: request.role.to_string(),
-        pool: request.pool.to_string(),
-        cwd: request.cwd.to_string(),
-        env: request.env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
-        source: source_of(&request.source),
-        requested_at,
-        since: time(view.since),
-        reading: view.judgement.reading(),
-        facts,
-        // Shim `launch-session-fallback`: an agent's launch an older build created declares no
-        // session; its session is named as the launch. Retires when no stored launch lacks one.
-        agent_session: request
-            .agent_session
-            .as_ref()
-            .map(|session| session.name.to_string())
-            .or_else(|| matches!(request.source, Launch::Agent { .. }).then(|| view.name.clone())),
-        name: view.name,
-        home: view.home,
+/// `held` as a reader sees it, with `facts`, those its launch was realised with: each field from its
+/// own column, so what only starting it reads (its brief's document, its declared environment) is
+/// not fetched.
+fn record_with(
+    read: &Reading,
+    held: &Record<TerminalSessionRequest, impl HeldRecord>,
+    facts: Option<&Record<TerminalLaunchFacts, impl HeldRecord>>,
+) -> Result<TerminalRecord, ReadError> {
+    use TerminalSessionRequest as Request;
+    let program = match held.get(Request::SOURCE.then_in(Launch::CAPABILITY))? {
+        Some(capability) => TerminalProgram::Agent {
+            capability: capability.to_owned(),
+            adapter: held.get(Request::SOURCE.then_in(Launch::ADAPTER))?.map(str::to_owned),
+            model: held.get(Request::SOURCE.then_in(Launch::MODEL))?.map(str::to_owned),
+        },
+        None => TerminalProgram::Tool { command: held.get(Request::SOURCE.then_in(Launch::COMMAND))?.unwrap_or_default().to_owned() },
+    };
+    let environment = held.get(Request::ENVIRONMENT)?;
+    let vessel = held.get(Request::HOLDER)?.and_then(|holder| Holder::vessel_in(holder.as_str())).map(str::to_owned);
+    // Shim `launch-session-fallback`: an agent's launch an older build created declares no
+    // session; its session is named as the launch. Retires when no stored launch lacks one.
+    let agent_session = held
+        .get(Request::AGENT_SESSION)?
+        .map(|session| session.name.to_owned())
+        .or_else(|| matches!(program, TerminalProgram::Agent { .. }).then(|| held.name().to_owned()));
+    Ok(TerminalRecord {
+        environment: environment.name.to_owned(),
+        environment_home: environment.home.to_owned(),
+        vessel,
+        role: held.get(Request::ROLE)?.to_owned(),
+        pool: held.get(Request::POOL)?.to_owned(),
+        cwd: held.get(Request::CWD)?.to_owned(),
+        program,
+        requested_at: held.created()?.unwrap_or(CreatedAt(0)).to_datetime(),
+        since: time(held.since(TerminalSessionKind::STATE)?),
+        reading: judgement_in_place::<TerminalSessionKind>(read, held)?.reading(),
+        facts: facts.map(launch_facts).transpose()?,
+        agent_session,
+        name: held.name().to_owned(),
+        home: held.home().to_owned(),
+    })
+}
+
+/// The facts `facts` show their readers.
+fn launch_facts(facts: &Record<TerminalLaunchFacts, impl HeldRecord>) -> Result<FactsView, ReadError> {
+    use TerminalLaunchFacts as Facts;
+    let runtime_root = facts.get(Facts::ENDPOINT.then_some(TerminalEndpoint::RUNTIME_ROOT))?;
+    let daemon = facts.get(Facts::ENDPOINT.then_some(TerminalEndpoint::DAEMON))?;
+    let owned = |text: Option<&str>| text.map(str::to_owned);
+    let agent = match facts.get(Facts::AGENT.then_some(StoredAgent::ADAPTER))? {
+        Some(adapter) => Some(AgentLaunch {
+            adapter: adapter.to_owned(),
+            model: owned(facts.get(Facts::AGENT.then_some(StoredAgent::MODEL))?.flatten()),
+            stance: facts.get(Facts::AGENT.then_some(StoredAgent::STANCE))?.unwrap_or_default().to_owned(),
+            home: owned(facts.get(Facts::AGENT.then_some(StoredAgent::HOME))?.flatten()),
+            version: owned(facts.get(Facts::AGENT.then_some(StoredAgent::VERSION))?.flatten()),
+        }),
+        None => None,
+    };
+    let endpoint = runtime_root.zip(daemon).map(|(runtime_root, daemon)| (runtime_root.to_owned(), daemon.to_owned()));
+    Ok(FactsView { endpoint, agent, build_jobs: facts.get(Facts::BUILD_JOBS)? })
+}
+
+/// Session `name`'s newest launch at `home`, or launch `name` itself.
+fn launch_at(read: &Reading, name: &str, home: &str) -> Result<Option<TerminalRecord>, ReadError> {
+    let state = read.in_place();
+    let held = if launched(name) != name {
+        state.get::<TerminalSessionRequest>(name, home)?
+    } else {
+        // Launch numbers are ordered within one home only.
+        let mut newest = state.walk_down(TerminalSessionRequest::by_launch(name))?;
+        newest.find(|held| held.as_ref().map_or(true, |held| held.home() == home)).transpose()?
+    };
+    held.map(|held| record(read, &held)).transpose()
+}
+
+/// Those of `launches` that read.
+fn readable(launches: impl Iterator<Item = Result<TerminalRecord, ReadError>>) -> Result<Vec<TerminalRecord>, ReadError> {
+    launches.filter(|launch| launch.as_ref().err().is_none_or(|error| error.unreadable.is_none())).collect()
+}
+
+/// Every launch at `home`, by name, joined with the facts of that home's launches read in one scan.
+fn scan(read: &Reading, home: &str) -> Result<Vec<Result<TerminalRecord, ReadError>>, ReadError> {
+    let state = read.in_place();
+    let mut facts = HashMap::new();
+    for held in state.every_at::<TerminalLaunchFacts>(home)? {
+        let held = held?;
+        facts.insert(held.name().to_owned(), held);
     }
+    let launches = state.every_at(home)?;
+    Ok(launches.map(|held| held.map_err(ReadError::from).and_then(|held| record_with(read, &held, facts.get(held.name())))).collect())
 }
 
 /// The [`TerminalRecords`] port over one decided store: this home's sessions through its
@@ -211,28 +270,6 @@ impl EngineTerminals {
         Timestamp::from_datetime(&flotilla_resources::clock::now())
     }
 
-    fn records(
-        &self,
-        what: &str,
-        views: impl FnOnce(&Reading) -> Result<Vec<View<TerminalSessionKind>>, ReadError>,
-    ) -> Result<Vec<TerminalRecord>, String> {
-        let records: Vec<TerminalRecord> = self
-            .reads
-            .read(|read| views(read)?.into_iter().map(|view| record(read, view)).collect())
-            .map_err(|error| format!("engine terminal sessions {what}: {error}"))?;
-        self.launches_read.fetch_add(records.len() as u64, Ordering::Relaxed);
-        Ok(records)
-    }
-
-    /// Every launch at `home`, joined with the facts of that home's launches read in one scan.
-    fn scan(read: &Reading, home: &str, taking: Scan) -> Result<Vec<TerminalRecord>, ReadError> {
-        let mut facts = Joined::<TerminalLaunchFacts>::at(read, home)?;
-        scan::<TerminalSessionKind, _>(read, home, taking, |view| {
-            let launched = facts.take(&view.name)?.map(|found| facts_view(&found.value));
-            Ok(record_with(view, launched))
-        })
-    }
-
     /// The records `scanned` reads, counted as read.
     fn scanned(
         &self,
@@ -282,15 +319,40 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<TerminalRecord>, String> {
-        let home = home.unwrap_or(self.home()).to_owned();
+        let home = home.unwrap_or(self.home());
+        self.reads.read(|read| launch_at(read, name, home)).map_err(|error| format!("engine TerminalSession/{name}: {error}"))
+    }
+
+    fn start(&self, launch: &str, home: Option<&str>) -> Result<Option<TerminalStart>, String> {
+        let home = home.unwrap_or(self.home());
+        let held = self.reads.read(|read| read.get::<Resource<TerminalSession>>(launch, home));
+        let held = held.map_err(|error| format!("engine TerminalSession/{launch}: {error}"))?;
+        Ok(held.map(|found| {
+            let request = found.value.spec();
+            TerminalStart {
+                env: request.env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+                brief: match &request.source {
+                    Launch::Tool { .. } => None,
+                    Launch::Agent { brief, .. } => Some(brief.value().clone()),
+                },
+            }
+        }))
+    }
+
+    fn vessels_of(&self, name: &str) -> Result<Vec<String>, String> {
+        // A session's name reads its newest launch at each home.
+        if launched(name) == name {
+            return Ok(self.named(name)?.into_iter().filter_map(|record| record.vessel).collect());
+        }
         self.reads
             .read(|read| {
-                let view = if launched(name) != name {
-                    keyed::<TerminalSessionKind>(read, name, &home)?
-                } else {
-                    latest::<TerminalSessionKind>(read, name, &home)?
-                };
-                view.map(|view| record(read, view)).transpose()
+                let mut vessels = Vec::new();
+                for held in read.in_place().named::<TerminalSessionRequest>(name)? {
+                    vessels.extend(
+                        held?.get(TerminalSessionRequest::HOLDER)?.and_then(|holder| Holder::vessel_in(holder.as_str())).map(str::to_owned),
+                    );
+                }
+                Ok(vessels)
             })
             .map_err(|error| format!("engine TerminalSession/{name}: {error}"))
     }
@@ -298,43 +360,21 @@ impl TerminalRecords for EngineTerminals {
     fn named(&self, name: &str) -> Result<Vec<TerminalRecord>, String> {
         let homes = (self.homes)();
         self.reads
-            .read(|read| {
-                let mut records = Vec::new();
-                for home in &homes {
-                    let view = if launched(name) != name {
-                        keyed::<TerminalSessionKind>(read, name, home)?
-                    } else {
-                        latest::<TerminalSessionKind>(read, name, home)?
-                    };
-                    if let Some(view) = view {
-                        records.push(record(read, view)?);
-                    }
-                }
-                Ok(records)
-            })
+            .read(|read| homes.iter().filter_map(|home| launch_at(read, name, home).transpose()).collect())
             .map_err(|error| format!("engine TerminalSession/{name} at each home: {error}"))
     }
 
     fn at(&self, home: &str) -> Result<Vec<TerminalRecord>, String> {
-        self.scanned(&format!("at {home}"), |read| Self::scan(read, home, Scan::Whole))
+        self.scanned(&format!("at {home}"), |read| scan(read, home)?.into_iter().collect())
     }
 
     fn live(&self) -> Result<Vec<TerminalRecord>, String> {
         // The live index names this home's; each is read by key, so the read follows the launches that
         // can still change, not the history retained beside them.
-        let home = self.home().to_owned();
+        let home = self.home();
         self.scanned("live here", |read| {
-            let names = read.views().names_at(&TerminalSessionRequest::live(), &home)?;
-            let mut records = Vec::with_capacity(names.len());
-            for name in names {
-                match keyed::<TerminalSessionKind>(read, name, &home).and_then(|view| view.map(|view| record(read, view)).transpose()) {
-                    Ok(found) => records.extend(found),
-                    // Moved since to what does not read, or its launch facts do not.
-                    Err(error) if error.unreadable.is_some() => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(records)
+            let names = read.views().names_at(&TerminalSessionRequest::live(), home)?;
+            readable(names.into_iter().filter_map(|name| launch_at(read, name, home).transpose()))
         })
     }
 
@@ -343,23 +383,26 @@ impl TerminalRecords for EngineTerminals {
         self.scanned("at every home", |read| {
             let mut records = Vec::new();
             for home in &homes {
-                records.extend(Self::scan(read, home, Scan::Listing)?);
+                records.extend(readable(scan(read, home)?.into_iter())?);
             }
             Ok(records)
         })
     }
 
     fn of_vessel(&self, vessel: &str) -> Result<Vec<TerminalRecord>, String> {
-        self.records(&format!("of vessel {vessel}"), |read| indexed(read, &TerminalSessionRequest::by_holder(&Holder::vessel(vessel))))
+        self.of_vessels(&[vessel.to_owned()])
     }
 
     fn of_vessels(&self, vessels: &[String]) -> Result<Vec<TerminalRecord>, String> {
-        self.records(&format!("of {} vessels", vessels.len()), |read| {
-            let mut views = Vec::new();
+        self.scanned(&format!("of vessels {}", vessels.join(", ")), |read| {
+            let state = read.in_place();
+            let mut records = Vec::new();
             for vessel in vessels {
-                views.extend(indexed(read, &TerminalSessionRequest::by_holder(&Holder::vessel(vessel)))?);
+                for held in state.walk(TerminalSessionRequest::by_holder(&Holder::vessel(vessel)))? {
+                    records.push(record(read, &held?)?);
+                }
             }
-            Ok(views)
+            Ok(records)
         })
     }
 
@@ -368,16 +411,7 @@ impl TerminalRecords for EngineTerminals {
         let environment_ref = Ref::new(environment.to_owned(), home);
         let query = TerminalSessionRequest::by_environment(&environment_ref);
         self.scanned(&format!("in environment {environment}"), |read| {
-            let held = read.views().select::<_, Resource<TerminalSession>>(&query)?;
-            let mut records = Vec::with_capacity(held.found.len());
-            for found in held.found {
-                match view(read, found).and_then(|view| record(read, view)) {
-                    Ok(launch) => records.push(launch),
-                    Err(error) if error.unreadable.is_some() => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(records)
+            readable(read.in_place().walk(query)?.map(|held| record(read, &held?)))
         })
     }
 

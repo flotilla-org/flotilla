@@ -18,8 +18,10 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     terminal_records::{
-        TerminalLaunchFacts as FactsView, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord, TerminalRecords, PROCESS_EXITED,
+        TerminalLaunchFacts as FactsView, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord, TerminalRecords, TerminalStart,
+        PROCESS_EXITED,
     },
+    TerminalBrief,
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::machines::lifecycle::VanishCause;
@@ -91,12 +93,7 @@ impl TerminalsFixture {
                 capability: "coding".into(),
                 adapter: Some("claude".into()),
                 model: None,
-                brief: flotilla_resources::TerminalBrief {
-                    path: "BRIEF.md".into(),
-                    content: "do the work".into(),
-                    artifact_digest: None,
-                    copies: Vec::new(),
-                },
+                brief: TerminalBrief { path: "BRIEF.md".into(), content: "do the work".into(), artifact_digest: None, copies: Vec::new() },
             },
         }
     }
@@ -152,6 +149,16 @@ impl TerminalsFixture {
     /// Launch `launch` as its readers see it.
     pub fn record(&self, launch: &str) -> TerminalRecord {
         self.terminals.get(launch, None).expect("read").expect("held")
+    }
+
+    /// The brief agent launch `launch` starts with.
+    pub fn brief(&self, launch: &str) -> TerminalBrief {
+        self.start(launch).brief.expect("an agent's launch")
+    }
+
+    /// What launch `launch`, or a session's newest, starts with.
+    pub fn start(&self, launch: &str) -> TerminalStart {
+        self.terminals.start(&self.record(launch).name, None).expect("read").expect("held")
     }
 
     fn step(&self, launch: &str, step: Step) {

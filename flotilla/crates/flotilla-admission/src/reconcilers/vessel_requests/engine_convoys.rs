@@ -8,7 +8,7 @@ use flotilla_resources::{
     capabilities::CapabilityDeclarations,
     convoy::reconcile::is_ensured,
     convoy_reads::{self, ConvoyRead, ConvoyReads},
-    convoy_records::ListedConvoy,
+    convoy_records::{ListedConvoy, Over},
     lifecycle_reads::LifecycleReads,
     WorkPhase,
 };
@@ -152,6 +152,13 @@ impl ConvoyWorks for EngineConvoyWorks {
     }
 
     async fn standing(&self, convoy: &str, convoy_home: &str) -> Result<ConvoyStanding, String> {
+        let named = convoy.to_owned();
+        match self.blocking(move |reads| Ok(reads.convoys()?.over(&named).ok().flatten())).await? {
+            Some((home, Over::Open)) if home == convoy_home => return Ok(ConvoyStanding::Live),
+            Some((home, Over::Ended)) if home == convoy_home => return Ok(ConvoyStanding::Ended),
+            // Its works decide it, the copy read is another home's, or it does not read.
+            _ => {}
+        }
         match self.read(convoy, convoy_home).await? {
             Held::Read(convoy) => return Ok(standing(&convoy)),
             Held::Unreadable => return Ok(ConvoyStanding::Live),

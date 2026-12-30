@@ -28,7 +28,9 @@ use tokio::time::Duration;
 use crate::common;
 use flotilla_provisioning_testkit::{Ending, EngineFixture};
 use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder, CheckoutRecord, CheckoutRecords as _};
-use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord, TerminalRecords as _};
+use flotilla_resources::terminal_records::{
+    TerminalLaunchRequest, TerminalLaunchSource, TerminalProgram, TerminalRecord, TerminalRecords as _,
+};
 use flotilla_resources::vessel_planning::{VesselPlan, VesselPlanner as _};
 use flotilla_resources::vessel_records::{VesselRecords as _, VesselStep};
 
@@ -351,7 +353,7 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
     assert!(requested_clones(lease_engine).is_empty(), "a repositoryless vessel requests no clone");
     assert!(requested_terminals(lease_engine).iter().any(|terminal| {
         terminal.cwd == "/Users/alice/dev/flotilla-repos"
-            && matches!(&terminal.source, TerminalLaunchSource::Tool { command } if command == "bash")
+            && matches!(&terminal.program, TerminalProgram::Tool { command } if command == "bash")
     }));
 }
 
@@ -609,20 +611,18 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
     let current = read_vessel(home, &vessel.launch.name);
     reconciler.prepare(&current).await.expect("deps should reload");
     assert!(requested_terminals(lease_engine).iter().any(|terminal| {
-        matches!(
-            terminal,
-            TerminalRecord { cwd, source, .. }
-                if *cwd == workspace
-                    && matches!(source, TerminalLaunchSource::Agent { brief, .. }
-                        if brief.path == ".flotilla/briefs/coder.md"
-                            && brief.copies == [format!("{workspace}/cleat"), format!("{workspace}/flotilla")]
-                            && brief.content.contains("https://github.com` / `flotilla-org/flotilla` / `732")
-                            && brief.content.contains("https://github.com` / `flotilla-org/cleat` / `733")
-                            && brief.content.contains("Snapshot as of `2026-07-18T09:30:00+00:00`")
-                            && brief.content.contains("Persist this exact issue body.")
-                            && brief.content.contains("This issue applies across the checked-out repositories.")
-                            && brief.content.contains("Keep the public seam stable."))
-        )
+        let brief = terminal.is_agent().then(|| lease_engine.terminals.brief(&terminal.name));
+        terminal.cwd == workspace
+            && brief.is_some_and(|brief| {
+                brief.path == ".flotilla/briefs/coder.md"
+                    && brief.copies == [format!("{workspace}/cleat"), format!("{workspace}/flotilla")]
+                    && brief.content.contains("https://github.com` / `flotilla-org/flotilla` / `732")
+                    && brief.content.contains("https://github.com` / `flotilla-org/cleat` / `733")
+                    && brief.content.contains("Snapshot as of `2026-07-18T09:30:00+00:00`")
+                    && brief.content.contains("Persist this exact issue body.")
+                    && brief.content.contains("This issue applies across the checked-out repositories.")
+                    && brief.content.contains("Keep the public seam stable.")
+            })
     }));
 
     let coder = requested_terminal(lease_engine, "coder").expect("coder requested");
@@ -1935,10 +1935,8 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
     reconciler.prepare(&workspace).await.expect("deps");
 
     let coder = requested_terminal(lease_engine, "coder").expect("coder session requested");
-    let TerminalLaunchSource::Agent { capability, brief, .. } = &coder.source else {
-        panic!("expected structured agent launch");
-    };
-    assert_eq!(capability, "coding");
+    assert_eq!(coder.selector().expect("an agent launch").capability, "coding");
+    let brief = lease_engine.terminals.brief(&coder.name);
     assert_eq!(brief.path, ".flotilla/briefs/coder.md");
     assert!(brief.content.contains(&format!("You are `coder` in convoy `{convoy}`")), "{}", brief.content);
     assert!(brief.content.contains("- `coder`: active"));
@@ -1999,7 +1997,7 @@ async fn vessel_waits_for_admission_brief_envelope_then_pins_its_digest() {
         .expect("replicated brief envelope");
     reconciler.prepare(&vessel).await.expect("artifact available");
     let coder = requested_terminal(lease_engine, "coder").expect("session requested from brief artifact");
-    let TerminalLaunchSource::Agent { brief, .. } = &coder.source else { panic!("agent session") };
+    let brief = lease_engine.terminals.brief(&coder.name);
     assert_eq!(brief.path, ".flotilla/briefs/coder.md");
     assert_eq!(brief.artifact_digest.as_deref(), Some(digest.as_str()));
     assert!(brief.content.is_empty());
@@ -2040,9 +2038,7 @@ async fn repo_level_brief_template_override_changes_one_block_for_that_repo_conv
     reconciler.prepare(&workspace).await.expect("deps");
 
     let coder = requested_terminal(lease_engine, "coder").expect("coder session requested");
-    let TerminalLaunchSource::Agent { brief, .. } = &coder.source else {
-        panic!("expected agent source");
-    };
+    let brief = lease_engine.terminals.brief(&coder.name);
     assert!(brief.content.contains("Repo-local delivery gate: stop after the fixture proves the override."));
     assert!(brief.content.contains("## Assignment\n\nNo assignment was provided with this dispatch."));
     assert!(!brief.content.contains("For assignments that change a repository"));
@@ -2117,9 +2113,7 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
     reconciler.prepare(&workspace).await.expect("deps");
 
     let coder = requested_terminal(lease_engine, "coder").expect("coder session requested");
-    let TerminalLaunchSource::Agent { brief, .. } = &coder.source else {
-        panic!("expected structured agent launch");
-    };
+    let brief = lease_engine.terminals.brief(&coder.name);
     assert!(brief.content.contains("## Assignment\n\nYour assignment is the issue snapshot section below."));
     assert!(brief.content.contains("For interactive sessions, keep the user-facing loop tight"));
     assert!(brief.content.contains("## Issue snapshot"));

@@ -117,10 +117,13 @@ impl ConvoyDemands {
 }
 
 /// What woke the convoy demand watch.
+#[derive(Clone)]
 enum DemandEvent {
     /// What resolves the convoys' change requests changed, or the convoys moved unseen: every
     /// convoy is read again.
     Convoys,
+    /// What decides which home observes a change request changed: no convoy wants anything else.
+    Ownership,
     /// Convoy launch `name`, or a record about it, was written: it alone is read again.
     Convoy(String),
     /// A checkout changed: an ended convoy may have had its last checkout released.
@@ -294,19 +297,19 @@ impl ChangeRequestRefresher {
             }
             let reads = &self.inner.reads;
             let declarations = [
-                ("Project", reads.ownership.projects.changes()),
-                ("Repository", reads.ownership.repositories.changes()),
-                ("Host", reads.ownership.hosts.changes()),
-                ("Forge", reads.ownership.forges.changes()),
+                ("Project", DemandEvent::Ownership, reads.ownership.projects.changes()),
+                ("Repository", DemandEvent::Ownership, reads.ownership.repositories.changes()),
+                ("Host", DemandEvent::Ownership, reads.ownership.hosts.changes()),
+                ("Forge", DemandEvent::Convoys, reads.ownership.forges.changes()),
             ];
-            for (kind, subscribe) in declarations {
+            for (kind, event, subscribe) in declarations {
                 if subscription_error.is_some() {
                     break;
                 }
                 match subscribe.await {
                     Ok(changes) => streams.push(
                         changes
-                            .map(|()| Ok(DemandEvent::Convoys))
+                            .map(move |()| Ok(event.clone()))
                             .chain(futures::stream::once(
                                 async move { Err(ResourceError::other(format!("{kind} convoy demand watch closed"))) },
                             ))
@@ -330,8 +333,8 @@ impl ChangeRequestRefresher {
                 let mut election_due = false;
                 'reconcile: loop {
                     // A convoy whose last checkout was released wants its change requests no more.
-                    if !checkout_changes.is_empty() && self.recheck_holding(&mut demands, &checkout_changes).await {
-                        convoys_changed = true;
+                    if !checkout_changes.is_empty() {
+                        changed.extend(self.recheck_holding(&mut demands, &checkout_changes).await);
                     }
                     let reconciled = if convoys_changed {
                         self.reconcile_convoy_demands(namespace, &mut demands).await
@@ -361,14 +364,19 @@ impl ChangeRequestRefresher {
                     };
                     match event {
                         Some(Ok(event)) => {
-                            absorb(event, &demands, &mut convoys_changed, &mut changed, &mut checkout_changes);
+                            absorb(event, &demands, &mut convoys_changed, &mut election_due, &mut changed, &mut checkout_changes);
                             // Collapse bursts into one re-list without delaying isolated
                             // changes. Bound the drain so a busy source cannot starve it.
                             for _ in 0..64 {
                                 match events.next().now_or_never() {
-                                    Some(Some(Ok(event))) => {
-                                        absorb(event, &demands, &mut convoys_changed, &mut changed, &mut checkout_changes)
-                                    }
+                                    Some(Some(Ok(event))) => absorb(
+                                        event,
+                                        &demands,
+                                        &mut convoys_changed,
+                                        &mut election_due,
+                                        &mut changed,
+                                        &mut checkout_changes,
+                                    ),
                                     Some(Some(Err(error))) => {
                                         tracing::warn!(%error, "change request convoy demand watch failed; relisting");
                                         break 'reconcile;
@@ -419,9 +427,9 @@ impl ChangeRequestRefresher {
         .map_err(|error| error.to_string())?
     }
 
-    /// Reads again the checkouts of each holding convoy that `changes` may concern. True when one
-    /// of them now holds none to be released, so wants its change requests no more.
-    async fn recheck_holding(&self, demands: &mut ConvoyDemands, changes: &[RecordChange]) -> bool {
+    /// Reads again the checkouts of each holding convoy that `changes` may concern. Those that now
+    /// hold none to be released, so want their change requests no more.
+    async fn recheck_holding(&self, demands: &mut ConvoyDemands, changes: &[RecordChange]) -> Vec<String> {
         let rescanned = changes.iter().any(|change| matches!(change, RecordChange::Rescanned));
         let changed: HashSet<&str> = changes
             .iter()
@@ -436,7 +444,7 @@ impl ChangeRequestRefresher {
             .filter(|(_, launches)| rescanned || launches.iter().any(|launch| changed.contains(launch.as_str())))
             .map(|(convoy, _)| convoy.clone())
             .collect::<Vec<_>>();
-        let mut released = false;
+        let mut released = Vec::new();
         for convoy in concerned {
             match self.unreleased_launches(&convoy).await {
                 Ok(launches) if !launches.is_empty() => {
@@ -444,8 +452,8 @@ impl ChangeRequestRefresher {
                 }
                 Ok(_) => {
                     demands.holding.remove(&convoy);
-                    demands.released.insert(convoy);
-                    released = true;
+                    demands.released.insert(convoy.clone());
+                    released.push(convoy);
                 }
                 // Kept as it was: the next change to one of its checkouts reads it again.
                 Err(error) => tracing::warn!(%convoy, %error, "an ended convoy's checkouts could not be read"),
@@ -1248,11 +1256,13 @@ fn absorb(
     event: DemandEvent,
     demands: &ConvoyDemands,
     convoys_changed: &mut bool,
+    election_due: &mut bool,
     changed: &mut BTreeSet<String>,
     checkout_changes: &mut Vec<RecordChange>,
 ) {
     match event {
         DemandEvent::Convoys => *convoys_changed = true,
+        DemandEvent::Ownership => *election_due = true,
         DemandEvent::Convoy(name) => {
             changed.insert(name);
         }
@@ -1713,13 +1723,17 @@ mod tests {
 
         // Another checkout's change reads nothing; this one's, still live, keeps it.
         let changed = |name: &str| [RecordChange::Changed { name: name.into(), home: "node".into() }];
-        assert!(!refresher.recheck_holding(&mut demands, &changed("other#1")).await);
+        assert!(refresher.recheck_holding(&mut demands, &changed("other#1")).await.is_empty());
         assert_eq!(reads.0.reads(), 1);
-        assert!(!refresher.recheck_holding(&mut demands, &changed("co#1")).await);
+        assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await.is_empty());
         assert_eq!(reads.0.reads(), 2);
 
         reads.0.set("co#1", &launch, LifecycleReading::Released);
-        assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await, "its last checkout was released");
+        assert_eq!(
+            refresher.recheck_holding(&mut demands, &changed("co#1")).await,
+            std::slice::from_ref(&launch),
+            "its last checkout was released"
+        );
         refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert!(demanded(&demands).is_empty(), "the release ended the demand: {demands:?}");
         assert_eq!(refresher.active_demands().await, 0);

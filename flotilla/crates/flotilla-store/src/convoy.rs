@@ -185,8 +185,13 @@ impl<'a> ConvoyName<'a> {
             return Ok(reads.convoys()?.newest_holding(self.name, None)?.map(|launch| launch.project));
         }
         // A launch's name is placed by its record, read by name: no launch is read by its role.
-        let copies = self.named_copies(reads)?;
-        self.placed_among(&copies.iter().map(ConvoyIdentity::of).collect::<Vec<_>>())
+        // One that does not read places it nowhere: reading it says why.
+        let copies = reads.convoys()?.copies(self.name)?;
+        let identities = copies.iter().filter_map(|copy| {
+            let read = copy.read.as_ref()?;
+            Some(ConvoyIdentity { record: &copy.name, role: None, project: Some(&read.project), terminal: !read.open })
+        });
+        self.placed_among(&identities.collect::<Vec<_>>())
     }
 
     /// [`Self::placed`] over rows already read: the project this name names its role in, from the

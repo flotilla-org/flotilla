@@ -265,8 +265,8 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         }
         if tokio::time::Instant::now() >= deadline {
             let kiwi_convoy = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("kiwi Convoy");
-            let kiwi_vessels = flotilla_resources::vessel_reads::listed(kiwi.lifecycle_reads().as_ref()).expect("kiwi Vessels");
-            let feta_vessels = flotilla_resources::vessel_reads::listed(feta.lifecycle_reads().as_ref()).expect("feta Vessels");
+            let kiwi_vessels = flotilla_resources::vessel_reads::listed(kiwi.lifecycle_reads().as_ref(), []).expect("kiwi Vessels");
+            let feta_vessels = flotilla_resources::vessel_reads::listed(feta.lifecycle_reads().as_ref(), []).expect("feta Vessels");
             let feta_clones = feta.lifecycle_reads().clones().and_then(|clones| clones.here());
             let feta_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here());
             let feta_terminals = sessions_here(&feta);

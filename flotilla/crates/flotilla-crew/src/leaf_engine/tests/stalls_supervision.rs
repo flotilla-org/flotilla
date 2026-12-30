@@ -1106,12 +1106,12 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
 }
 
 // Behaviour: a stall judgement reads each crew seat's messages as the engine holds them: it
-// loads each seat's message once, converts none to the old shape, and gets each convoy's record once,
-// for its vessels, and none to spell the messages' receivers.
+// loads each seat's message once, converts none to the old shape, and gets no convoy's record beside
+// those it is given.
 #[tokio::test(start_paused = true)]
 async fn a_judgement_reads_seat_messages_without_converting_them() {
-    assert_eq!(read_by_one_judgement(5).await, (6, 0, 6), "six seats' messages are loaded, and none converted");
-    assert_eq!(read_by_one_judgement(60).await, (61, 0, 61), "sixty-one seats' messages are loaded, and none converted");
+    assert_eq!(read_by_one_judgement(5).await, (6, 0, 0), "six seats' messages are loaded, and none converted");
+    assert_eq!(read_by_one_judgement(60).await, (61, 0, 0), "sixty-one seats' messages are loaded, and none converted");
 }
 
 // #3118: one declared stall episode yields one receiver-homed Message even

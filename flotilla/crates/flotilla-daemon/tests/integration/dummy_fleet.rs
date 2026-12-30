@@ -84,6 +84,23 @@ async fn a_lone_coder_keeps_its_change_request_promise_and_lands() {
     assert_eq!(fleet.counts().environments_destroyed, 1);
 }
 
+// Behaviour: what a crew's hooks reported is kept while its session can run again, and dropped with
+// the session, though no hook says a killed crew ended.
+#[tokio::test(start_paused = true)]
+async fn an_ended_sessions_hook_state_is_dropped() {
+    let fleet = TestDaemon::builder().start().await;
+    let state = fleet.config_dir().join("agents/state.json");
+    let agents = || {
+        let held =
+            std::fs::read(&state).ok().map(|held| serde_json::from_slice::<flotilla_agent::AgentRegistry>(&held).expect("agent state"));
+        held.map(|held| held.agents.len())
+    };
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait_convoy("a hook of its crew kept", |_: &ConvoyRead| agents() == Some(1)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("its session's state dropped", |_: &ConvoyRead| agents() == Some(0)).await;
+}
+
 // Behaviour: a convoy's branch is scanned for its change request, and the one its crew opens there
 // is linked as what the convoy produces, as the forge observer's branch probe records it.
 #[tokio::test(start_paused = true)]

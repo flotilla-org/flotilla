@@ -185,6 +185,9 @@ fn vessels(read: &impl EngineRead, held: &[(String, Resource<Vessel>)]) -> Resul
             LifecycleState::Requested { failures: held, .. } => assert_eq!(failures, Some(*held)),
             LifecycleState::Gone { ending: held } => {
                 assert_eq!(ending.expect("an ending") == Ending::RELEASED, *held == Ending::Released);
+                let reason = record.datum(VesselSpec::STATE, LifecycleState::ENDING.then_in(Ending::REASON))?;
+                let held = if let Ending::Failed { reason } = held { Some(&**reason) } else { None };
+                assert_eq!(reason, held);
             }
             _ => assert!(failures.is_none() && ending.is_none()),
         }

@@ -200,7 +200,7 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     let failing: Vec<_> = if failed.is_empty() {
         Vec::new()
     } else {
-        let mut held = vessel_reads::of_launches(lifecycles, vessel_reads::listed_launches_here(lifecycles)?)?;
+        let mut held = vessel_reads::of_launches(lifecycles, vessel_reads::listed_launches_here(lifecycles)?, [])?;
         held.retain(|vessel| vessel.environment_name().is_some_and(|environment| failed.contains(environment)));
         held
     };
