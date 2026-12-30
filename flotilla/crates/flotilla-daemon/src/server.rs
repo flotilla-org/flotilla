@@ -40,6 +40,7 @@ use tokio::{
     sync::{mpsc, watch, Notify},
     task::JoinSet,
 };
+use tokio_util::task::TaskTracker;
 use tracing::{debug, error, info, warn, Instrument};
 
 pub use self::remote_commands::RemoteCommandRouter;
@@ -163,6 +164,7 @@ pub struct DaemonServer {
     /// Registry of per-environment sockets, populated by provisioning/adoption
     /// and retired by teardown through EnvironmentSocketService.
     pub environment_sockets: Arc<tokio::sync::Mutex<EnvironmentSocketRegistry>>,
+    environment_serving: TaskTracker,
     /// The one HTTP router (ADR 0065), served on the main socket, environment sockets and
     /// the optional loopback TCP listener.
     http_router: axum::Router,
@@ -211,6 +213,8 @@ pub struct EnvironmentFrontDoor {
     client_notify: Arc<Notify>,
     shutdown: watch::Receiver<bool>,
     sockets: Arc<tokio::sync::Mutex<EnvironmentSocketRegistry>>,
+    /// The sockets' accept loops, each of which ends once it has answered what reached it.
+    serving: TaskTracker,
     directory: flotilla_protocol::DaemonHostPath,
 }
 
@@ -238,6 +242,7 @@ impl EnvironmentFrontDoor {
             client_notify: Arc::new(Notify::new()),
             shutdown,
             sockets: Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
+            serving: TaskTracker::new(),
             directory,
         }
     }
@@ -258,24 +263,49 @@ impl EnvironmentFrontDoor {
             move |listener, environment, reach| {
                 let front_door = front_door.clone();
                 let mut shutdown = front_door.shutdown.clone();
-                tokio::spawn(async move {
+                front_door.serving.clone().spawn(async move {
                     let mut connections = JoinSet::new();
-                    loop {
+                    let serve = |stream| {
+                        let serving = front_door.clone().serve(stream, environment.clone(), reach);
+                        attributed(reads_caller(Self::ENVIRONMENT_CONNECTIONS), serving)
+                    };
+                    let stopping = loop {
                         tokio::select! {
                             result = listener.accept() => match result {
-                                Ok((stream, _)) => {
-                                    let serving = front_door.clone().serve(stream, environment.clone(), reach);
-                                    connections.spawn(attributed(reads_caller(Self::ENVIRONMENT_CONNECTIONS), serving));
-                                }
+                                Ok((stream, _)) => { connections.spawn(serve(stream)); }
                                 Err(error) => { warn!(%error, "environment socket accept failed"); return; }
                             },
-                            _ = shutdown.changed() => return,
+                            stopping = shutdown.wait_for(|stopping| *stopping) => break stopping.is_ok(),
                             _ = connections.join_next(), if !connections.is_empty() => {},
                         }
+                    };
+                    // A server that went without saying so answers nothing more.
+                    if !stopping {
+                        return;
+                    }
+                    // A crew whose hook or verb had reached the daemon is answered, as on the main
+                    // socket: dropping the connections would cut it off.
+                    match accepted_already(listener) {
+                        Ok(streams) => streams.into_iter().for_each(|stream| {
+                            connections.spawn(serve(stream));
+                        }),
+                        Err(error) => warn!(%error, "environment socket's waiting connections were not taken"),
+                    }
+                    let drained = async { while connections.join_next().await.is_some() {} };
+                    if tokio::time::timeout(HTTP_DRAIN_DEADLINE, drained).await.is_err() {
+                        debug!("environment socket connections cut at the drain deadline");
                     }
                 })
             },
         )
+    }
+
+    /// Resolves once every environment socket has answered what had reached it when shutdown
+    /// began, within [`HTTP_DRAIN_DEADLINE`]. Before shutdown begins it does not resolve while a
+    /// socket is served.
+    pub async fn drained(&self) {
+        self.serving.close();
+        self.serving.wait().await;
     }
 
     /// Serve one connection to `environment`'s socket: HTTP when its first byte starts a
@@ -301,7 +331,7 @@ impl EnvironmentFrontDoor {
             }
         };
         let session = unix_message_session_with_prefix(stream, vec![first_byte]);
-        environment_connection::serve(session, daemon, router, environment, claims, shutdown).await;
+        environment_connection::serve(session, daemon, router, environment, claims).await;
     }
 }
 
@@ -316,6 +346,7 @@ impl DaemonServer {
             client_notify: self.client_notify.clone(),
             shutdown: self.shutdown_rx.clone(),
             sockets: self.environment_sockets.clone(),
+            serving: self.environment_serving.clone(),
             directory: flotilla_protocol::DaemonHostPath::new(self.socket_path.with_extension("env")),
         }
     }
@@ -427,6 +458,7 @@ impl DaemonServer {
             remote_command_router,
             agent_state_store,
             environment_sockets: Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
+            environment_serving: TaskTracker::new(),
             http_router,
             logins,
             tcp_origin,
@@ -525,6 +557,8 @@ impl DaemonServer {
                 serve_until_drained(serving, shutdown, "TCP").await;
             })
         });
+
+        let environment_front_door = self.environment_front_door();
 
         // Tell the InProcessDaemon where the socket is so terminal sessions
         // can get FLOTILLA_DAEMON_SOCKET injected.
@@ -677,8 +711,27 @@ impl DaemonServer {
             }
         }
 
+        environment_front_door.drained().await;
+
         info!("daemon server stopped");
         Ok(())
+    }
+}
+
+/// The connections already made to `listener` that it has not accepted, which closing it would reset.
+fn accepted_already(listener: UnixListener) -> std::io::Result<Vec<tokio::net::UnixStream>> {
+    // Asked of the system: Tokio learns of a new connection only when its driver next runs.
+    let listener = listener.into_std()?;
+    let mut streams = Vec::new();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(true)?;
+                streams.push(tokio::net::UnixStream::from_std(stream)?);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(streams),
+            Err(error) => return Err(error),
+        }
     }
 }
 

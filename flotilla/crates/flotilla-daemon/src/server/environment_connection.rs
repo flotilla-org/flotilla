@@ -58,18 +58,16 @@ pub(super) fn placed_hook(request: &mut Request, crew: &CallerCrew) -> Result<()
     }
 }
 
+/// Serves one crew connection until the crew ends it, as each does once its hook is answered. The
+/// socket's accept loop bounds what is left of it when the daemon stops.
 pub(super) async fn serve(
     session: MessageSession,
     daemon: Arc<InProcessDaemon>,
     router: RemoteCommandRouter,
     environment: EnvironmentId,
     claims: Option<HashMap<String, String>>,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
-    let first = tokio::select! {
-        result = tokio::time::timeout(super::HELLO_HANDSHAKE_TIMEOUT, session.read()) => result,
-        _ = shutdown.changed() => return,
-    };
+    let first = tokio::time::timeout(super::HELLO_HANDSHAKE_TIMEOUT, session.read()).await;
     let (versions, display_name, crew_claims) = match first {
         Ok(Ok(Some(Message::Hello {
             protocol_version,
@@ -121,11 +119,7 @@ pub(super) async fn serve(
         }
     }
     loop {
-        let message = tokio::select! {
-            result = session.read() => result,
-            _ = shutdown.changed() => return,
-        };
-        let Ok(Some(Message::Request { id, mut request })) = message else { return };
+        let Ok(Some(Message::Request { id, mut request })) = session.read().await else { return };
         // Re-resolve for every request: a retired session cannot retain authority.
         let identity = async {
             let crews = environment_crews(&daemon, &environment).await?;

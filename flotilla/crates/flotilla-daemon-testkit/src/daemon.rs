@@ -149,6 +149,21 @@ pub struct ForgeTransport {
     pub commands: Arc<dyn CommandRunner>,
 }
 
+/// The daemon's sockets, served until this is dropped, as they are while its process runs.
+struct FrontDoor {
+    stopping: watch::Sender<bool>,
+    environments: EnvironmentFrontDoor,
+}
+
+impl FrontDoor {
+    /// Stop serving as flotillad's graceful stop does, what had reached the environment sockets
+    /// answered first.
+    async fn stop(self) {
+        self.stopping.send_replace(true);
+        self.environments.drained().await;
+    }
+}
+
 pub struct TestDaemon {
     /// First, so that the check it ends with runs before anything below it goes.
     ending: Ending,
@@ -156,8 +171,7 @@ pub struct TestDaemon {
     daemon: Arc<InProcessDaemon>,
     fleet: Arc<DummyFleet>,
     runtime: Option<DaemonRuntime>,
-    /// Ends the environment sockets' connections, as the daemon process's end does.
-    front_door: watch::Sender<bool>,
+    front_door: FrontDoor,
     /// Closes the main socket's connections unanswered while set.
     unanswering: watch::Sender<bool>,
     /// The main socket's HTTP router, built before the runtime started, as flotillad builds it.
@@ -453,7 +467,7 @@ async fn compose(
     config: Arc<ConfigStore>,
     mut discovery: flotilla_discovery::DiscoveryRuntime,
     dir: &HostDir,
-) -> (Process, Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>, MainHttp) {
+) -> (Process, Arc<InProcessDaemon>, DaemonRuntime, FrontDoor, watch::Sender<bool>, MainHttp) {
     let process = Process::start(&mut discovery.factories);
     let engine = engine_opener(&config);
     let state_dir = config.state_dir();
@@ -506,7 +520,7 @@ async fn compose(
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
     main_http.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the main socket's blob store");
-    (process, daemon, runtime, shutdown, unanswering, main_http)
+    (process, daemon, runtime, FrontDoor { stopping: shutdown, environments: front_door }, unanswering, main_http)
 }
 
 impl TestDaemon {
@@ -629,7 +643,7 @@ impl TestDaemon {
         let Self { ending, process, daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
         ending.not_yet();
         drop(operator);
-        let _ = front_door.send(true);
+        front_door.stop().await;
         let node = daemon.node_id().clone();
         if let Some(runtime) = runtime {
             runtime.shutdown().await;
@@ -662,8 +676,7 @@ impl TestDaemon {
         fleet.vendor().end_forwards();
         ending.not_yet();
         let node = daemon.node_id().clone();
-        front_door.send_replace(true);
-        drop((runtime, operator, unanswering, main_http, daemon));
+        drop((front_door, runtime, operator, unanswering, main_http, daemon));
         // The clock moves only once nothing runs, on a blocking thread either: whatever the daemon
         // was still doing there has by then run out over the old files.
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -713,6 +726,7 @@ impl TestDaemon {
         ending.not_yet();
         drop(operator);
         let node = daemon.node_id().clone();
+        front_door.stop().await;
         // The fleet stops with the runtime, as flotillad's graceful stop stops it.
         if let Some(mut runtime) = runtime {
             runtime.stop_with_runtime(dummy_fleet_component(&fleet));
@@ -720,7 +734,6 @@ impl TestDaemon {
         } else {
             fleet.stop();
         }
-        let _ = front_door.send(true);
         let ended = fleet.snapshot();
         let store = daemon.decided_store();
         drop(daemon);
