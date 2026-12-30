@@ -262,8 +262,11 @@ async fn delivered_account(stand_in: &StandIn, adapter: &str, file: &str) -> Pat
     let agent = stand_in.handle().await.expect("provisioned handle").agent();
     let delivered = held(deliver_access(&stand_in.state, &launch, agent, &[])).await.expect("delivered");
     let named = delivered.environment.into_iter().find(|(name, _)| name == file).expect("the file's variable").1;
-    assert!(Path::new(&named).components().any(|part| part.as_os_str() == stand_in.convoy.as_str()), "the crew's own: {named}");
-    named.into()
+    let family = if adapter == "opencode" { "opencode" } else { "claude" };
+    let own = flotilla_resources::account_access::requester_material(Path::new(""), &stand_in.convoy, "coder", family);
+    let named = PathBuf::from(named);
+    assert!(named.parent().is_some_and(|dir| dir.ends_with(&own)), "the crew's own material: {}", named.display());
+    named
 }
 
 // Behaviour (#5945): an OpenCode crew in an uncaptured drydock vessel has its key as it does in a
