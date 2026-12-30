@@ -4,10 +4,18 @@ use std::{collections::BTreeMap, fmt::Write};
 use flotilla_protocol::CommandValue;
 
 /// The matching CLI/daemon handshake has already succeeded. Readiness additionally
-/// requires the control plane to return a fleet response containing this host.
+/// requires the control plane to return a fleet response containing this host, whose charter is
+/// not refused.
 pub fn check(result: Result<CommandValue, String>) -> Result<(), String> {
     match result? {
-        CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => Ok(()),
+        CommandValue::FleetHealth(response) if response.hosts.iter().any(|host| host.is_local) => {
+            let local = response.hosts.iter().filter(|host| host.is_local);
+            let refusals: Vec<&str> = local.flat_map(|host| &host.charter_refusals).map(String::as_str).collect();
+            match refusals.is_empty() {
+                true => Ok(()),
+                false => Err(format!("this host's charter is refused: {}", refusals.join("; "))),
+            }
+        }
         CommandValue::Error { message } => Err(message),
         _ => Err("daemon did not return fleet health containing the local host".into()),
     }
@@ -106,6 +114,16 @@ mod tests {
         for result in [Err("transport failed".into()), Ok(CommandValue::Error { message: "query refused".into() }), Ok(CommandValue::Ok)] {
             assert!(check(result).is_err());
         }
+    }
+
+    // Behaviour (#5840): a host whose own charter is refused is not healthy, and the check says why;
+    // another host's refused charter is that host's to report.
+    #[test]
+    fn a_refused_charter_is_not_healthy() {
+        let refused = |local| FleetHostRow { charter_refusals: vec!["ManifestRoot/m: a.yaml: bad".into()], ..host("feta", local, None) };
+        let error = check(Ok(response(vec![refused(true)]))).expect_err("refused");
+        assert!(error.contains("charter is refused") && error.contains("a.yaml: bad"), "{error}");
+        assert_eq!(check(Ok(response(vec![host("kiwi", true, None), refused(false)]))), Ok(()));
     }
 
     // A converged fleet groups by its interface versions even though each

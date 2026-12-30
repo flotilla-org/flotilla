@@ -759,7 +759,8 @@ pub enum ResourceSubCommand {
 
 #[derive(clap::Subcommand)]
 pub enum FleetSubCommand {
-    /// Confirm this wire generation's daemon responds with a local fleet row (never starts a daemon)
+    /// Confirm this wire generation's daemon responds with a local fleet row, and that this host's
+    /// charter is not refused (never starts a daemon)
     Check,
     /// Show hosts grouped by wire generation (never starts a daemon)
     Spread,

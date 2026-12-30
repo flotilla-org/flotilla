@@ -454,6 +454,11 @@ pub struct FleetHostRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub degraded_conditions: Vec<String>,
+    /// Why each charter the host declares is not applied as it stands: its source failed to load,
+    /// or documents of it were refused. Each is among `degraded_conditions` too.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub charter_refusals: Vec<String>,
     /// Expired or near-expiry credential material on this host, one entry per
     /// affected scope ("ambient claude login expired on 2026-07-30").
     #[builder(default)]

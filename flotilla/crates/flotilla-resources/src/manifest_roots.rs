@@ -40,6 +40,19 @@ pub struct RootView {
 }
 
 impl RootView {
+    /// Why its declaring host's charter is not applied as it stands: the source's error, or each
+    /// refused document's reason. None for a project's ops root, and none for a document kept after
+    /// its removal, which awaits an operator but refuses nothing the charter declares.
+    pub fn charter_refusal(&self) -> Option<String> {
+        if self.name.starts_with("ops-") {
+            return None;
+        }
+        self.status.source_error.clone().or_else(|| {
+            let refused = self.status.documents.iter().filter(|(_, document)| document.phase == crate::DocumentPhase::Refused);
+            refusal_evidence(refused.map(|(key, document)| (key, document.reason.as_deref().unwrap_or("refused"))))
+        })
+    }
+
     /// The baseline the root recorded for `key`: the hash its reconciler last applied.
     pub fn baseline(&self, key: &DocumentKey) -> Option<&str> {
         self.status.documents.get(key).and_then(|document| document.baseline_hash.as_deref())

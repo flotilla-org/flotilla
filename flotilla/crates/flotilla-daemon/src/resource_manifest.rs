@@ -1503,11 +1503,13 @@ mod tests {
         let host = health.hosts.iter().find(|host| host.host == HostName::new("laptop")).expect("local host");
         assert!(host.surface_states.needs_you > 0);
         assert!(host.degraded_conditions.iter().any(|reason| reason.contains("policy.yaml")), "{host:?}");
+        assert!(host.charter_refusals.iter().any(|reason| reason.contains("policy.yaml")), "{host:?}");
         write(&source.path().join("policy.yaml"), &manifest("healthy", "default"));
         reconciler.reconcile_once().await.expect("source recovers");
         let health = daemon.fleet_health_internal().await.expect("fleet health");
         let host = health.hosts.iter().find(|host| host.host == HostName::new("laptop")).expect("local host");
         assert!(!host.degraded_conditions.iter().any(|reason| reason.contains("ManifestRoot/")));
+        assert!(host.charter_refusals.is_empty(), "{host:?}");
     }
 
     async fn test_root(backend: &ResourceReads) -> flotilla_resources::ResourceObject<ManifestRoot> {
@@ -2133,11 +2135,14 @@ mod tests {
         // other document still drifts.
         write(&dir.path().join("bad.yaml"), "invalid: [");
         reconciler.reconcile_once_for_test().await.expect("refusal pass");
-        assert!(roots.root(NAMESPACE, &name).await.expect("read").expect("root").status.stalled.is_some());
+        let refused = roots.root(NAMESPACE, &name).await.expect("read").expect("root");
+        assert!(refused.status.stalled.is_some());
+        assert!(refused.charter_refusal().is_some_and(|reason| reason.contains("bad.yaml")), "{:?}", refused.status);
         std::fs::remove_file(dir.path().join("bad.yaml")).expect("remove refused document");
         assert_eq!(reconciler.reconcile_once_for_test().await.expect("removal pass").drifted, 1);
         let root = roots.root(NAMESPACE, &name).await.expect("read").expect("root");
         assert!(root.status.stalled.is_none(), "{:?}", root.status.stalled);
+        assert_eq!(root.charter_refusal(), None);
         assert_eq!(root.status.documents.keys().collect::<Vec<_>>(), [&key("sync-me")]);
 
         let token = roots.request_resolution(NAMESPACE, &name, &key("sync-me"), ResolutionAction::Sync, "operator").await.expect("request");

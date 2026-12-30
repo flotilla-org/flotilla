@@ -194,3 +194,87 @@ async fn the_engine_stores_project_operations() {
     let status = reopened.keyed::<Project>().get(NS, "widgets").await.expect("read").status.expect("status");
     assert_eq!(status.operational_entries.map(|entries| entries.ready), Some(true));
 }
+
+// Behaviour (#5840): a host whose store moved from the kind tables to the log writes again, at the
+// same revision, a Project and a Forge its manifest root made before the move, as a build that no
+// longer has one of their fields does: each write joins the change that made them, then and after
+// a restart from a snapshot.
+#[tokio::test(start_paused = true)]
+async fn a_record_made_before_the_store_moved_is_written_again_under_its_change() {
+    use flotilla_engine_store::store::Store;
+    use flotilla_provisioning::{
+        engine::manifest_root::EngineManifestRoots,
+        stored::{definition::ForgeDefinition, project::ProjectDefinition},
+    };
+    use flotilla_resources::{
+        definitions::{stamp, DefinitionOrigin},
+        manifest_roots::{ManifestRoots, RootDeclaration},
+        Forge, ForgeKind, ForgeSpec,
+    };
+    use flotilla_schema::{Kind, KindCode};
+    use flotilla_schema_sqlite::moving::copy;
+    use flotilla_schema_sqlite_testkit::write_kind_tables;
+
+    const ROOT: &str = "manifest-0011223344556677";
+    let forge = |url: &str| ForgeSpec {
+        forge_id: "lab".into(),
+        kind: ForgeKind::Forgejo,
+        hosts: ["lab.example".to_owned()].into(),
+        https_url: url.into(),
+        git_ssh_host: "lab.example".into(),
+    };
+    let (labels, annotations) = stamp(&DefinitionOrigin::Manifest {
+        root: ROOT.into(),
+        source: Some("project-map".into()),
+        path: Some("fleet.yaml".into()),
+        revision: "r1".into(),
+        charter: None,
+        materialized_project: None,
+    });
+    let meta = |name: &str| InputMeta::builder().name(name.into()).labels(labels.clone()).annotations(annotations.clone()).build();
+    let changes = |service: &Arc<Service>| {
+        let last = |kind: KindCode, name: &str| {
+            let read = service.with_store(|store| {
+                let mut read = store.read()?;
+                let id = read.resolve(kind, name, "alpha")?.expect("stored");
+                read.last_change(id)
+            });
+            read.expect("read").expect("a change").seq
+        };
+        [last(ProjectDefinition::CODE, "widgets"), last(ForgeDefinition::CODE, "lab")]
+    };
+
+    let kinds = flotilla_provisioning::stored::decided_registry().expect("decided kinds");
+    let service = Arc::new(Service::over(Store::in_memory("alpha", kinds.clone()).expect("store")));
+    let roots = EngineManifestRoots::open(Arc::clone(&service), Arc::new(PausedClock::start()) as Arc<dyn Clock>).expect("roots");
+    let declaration =
+        RootDeclaration { host: "alpha".into(), path: "/manifests".into(), source: "project-map".into(), binding: None, ops: false };
+    roots.declare(NS, ROOT, declaration).await.expect("declare");
+    let reads = surface(&service);
+    reads.keyed::<Project>().apply(NS, ApplyMeta::of(&meta("widgets")), spec("widgets", None)).await.expect("the project");
+    reads.keyed::<Forge>().apply(NS, ApplyMeta::of(&meta("lab")), forge("https://lab.example")).await.expect("the forge");
+    let made = changes(&service);
+    assert_eq!(made[0], made[1], "one revision, one change");
+
+    let directory = tempfile::tempdir().expect("temp dir");
+    let (old, new) = (directory.path().join("decided.sqlite"), directory.path().join("engine.sqlite"));
+    service
+        .with_store(|store| {
+            write_kind_tables(store, || rusqlite::Connection::open(&old).expect("SQLite"));
+            Ok(())
+        })
+        .expect("the earlier build's store");
+    assert_eq!(copy(&old, &new, &kinds, &mut |_| {}).expect("moves").differences, []);
+
+    for pass in ["after the move", "after a restart from a snapshot"] {
+        let service = Arc::new(Service::open(&new, "alpha", kinds.clone()).expect("the log opens"));
+        let reads = surface(&service);
+        let project = reads.keyed::<Project>().apply(NS, ApplyMeta::of(&meta("widgets")), spec(pass, None)).await;
+        assert_eq!(project.unwrap_or_else(|error| panic!("the project, {pass}: {error}")).spec.display_name, pass);
+        let written =
+            reads.keyed::<Forge>().apply(NS, ApplyMeta::of(&meta("lab")), forge(&format!("https://{}.example", pass.len()))).await;
+        written.unwrap_or_else(|error| panic!("the forge, {pass}: {error}"));
+        assert_eq!(changes(&service), made, "{pass}");
+        service.with_store(|store| store.snapshot_now()).expect("snapshot");
+    }
+}
