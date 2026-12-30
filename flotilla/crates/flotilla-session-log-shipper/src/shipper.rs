@@ -10,6 +10,7 @@ use tokio::{
     task::JoinHandle,
     time::{Instant, MissedTickBehavior},
 };
+use tracing::{Instrument, Span};
 
 use crate::{
     source::ByteSource,
@@ -105,15 +106,18 @@ enum Command {
 /// stopping does: the next [`Stream::open`] for the same launch carries on where the store ends.
 pub struct Shipping {
     commands: mpsc::Sender<Command>,
+    source: Arc<dyn ByteSource>,
     task: JoinHandle<()>,
     progress: watch::Receiver<Progress>,
 }
 
-/// Ships `stream` from `source` until [`Shipping::close`] or the handle is dropped.
+/// Ships `stream` from `source` until [`Shipping::close`] or the handle is dropped, in the span current
+/// here: what it allocates counts for the operation that ships it.
 pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings) -> Shipping {
     let (commands, mut received) = mpsc::channel(4);
     let (progress, watched) = watch::channel(Progress::of(&stream));
-    let task = tokio::spawn(async move {
+    let handle = Arc::clone(&source);
+    let shipping = async move {
         let mut flushed = Instant::now();
         let mut turn_ended = false;
         let mut poll = tokio::time::interval(settings.poll_interval);
@@ -188,14 +192,20 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                 }
             }
         }
-    });
-    Shipping { commands, task, progress: watched }
+    };
+    let task = tokio::spawn(shipping.instrument(Span::current()));
+    Shipping { commands, source: handle, task, progress: watched }
 }
 
 impl Shipping {
     /// How the stream's shipping stands, kept current until after it closes.
     pub fn progress(&self) -> watch::Receiver<Progress> {
         self.progress.clone()
+    }
+
+    /// The stream's session did something, as at a turn's start: see [`ByteSource::acted`].
+    pub fn acted(&self) {
+        self.source.acted();
     }
 
     /// Ships every finished line now, as at a turn's end.
@@ -207,6 +217,7 @@ impl Shipping {
 
     /// Ships every finished line and closes this launch's generation, then stops.
     pub async fn close(self) -> Result<(), ShipError> {
+        self.acted();
         let (reply, answer) = oneshot::channel();
         self.commands.send(Command::Close(reply)).await.map_err(|_| ShipError::Stopped)?;
         let result = answer.await.map_err(|_| ShipError::Stopped)?;

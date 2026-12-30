@@ -18,6 +18,9 @@ pub struct SourceFile {
 pub trait ByteSource: Send + Sync {
     /// The thread's transcript now, or none while it has none.
     async fn transcript(&self) -> io::Result<Option<SourceFile>>;
+    /// The thread's session did something since the last look, so its transcript may be another file
+    /// now, wherever its harness writes that.
+    fn acted(&self) {}
     /// Up to `len` bytes of `file` from `offset`, fewer only where the file ends.
     async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>>;
     /// No read of `file` before `offset` follows, while it is the file being shipped: the store

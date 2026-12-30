@@ -36,6 +36,8 @@ use crate::stored::manifest_root::ManifestRoot;
 use crate::stored::project::{ProjectDefinition, ProjectOpsRecord};
 
 const KIND: &str = "Project";
+/// The kinds a Project is read from.
+pub(crate) const READ_FROM: [KindCode; 3] = [PROJECT, OPS, ROOT];
 const PROJECT: KindCode = <ProjectDefinition as Kind>::CODE;
 const OPS: KindCode = <ProjectOpsRecord as Kind>::CODE;
 /// The ManifestRoot's code: a root's baselines hold the paths its Projects read with, so a root's
@@ -286,7 +288,7 @@ impl flotilla_store::ServesKinds for EngineProjects {
 #[async_trait::async_trait]
 impl KindRecords<Project> for EngineProjects {
     fn codes(&self) -> Vec<KindCode> {
-        vec![PROJECT, OPS, ROOT]
+        READ_FROM.to_vec()
     }
 
     /// From the shared follower of the log.
