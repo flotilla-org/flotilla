@@ -14,9 +14,9 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::moving::settle as settle_store;
 pub use flotilla_schema_sqlite::{
     AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, Cursor, Earlier, Hold, HoldTimer, InChange, Kept, Loaded,
-    LogCheck, LogReads, Malformed, MemoryHeld, MemoryReading, MemoryRow, NeedsReceipts, Page, Read, Reader, Replayed, ResourceId, Snapshot,
-    Stamp, Store, StoreError, StoreGuard, StoreHandle, StreamResourceLimit, TableHeader, TableRead, WaitingFor, WalReading, Write,
-    MAX_PAGE,
+    LogCheck, LogOrder, LogReads, LogSince, Malformed, MemoryHeld, MemoryReading, MemoryRow, NeedsReceipts, Page, Positions, Read, Reader,
+    Replayed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreGuard, StoreHandle, StreamResourceLimit, TableHeader, TableRead,
+    WaitingFor, WalReading, Write, MAX_PAGE,
 };
 
 /// A host's store moved from the kind tables an earlier build kept: shim `engine-store-move`.
