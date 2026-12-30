@@ -1,4 +1,4 @@
-//! A convoy asked for in a project just after a repository was added to it (#5570): the project's
+//! A convoy asked for in a project just after a repository was added to it: the project's
 //! home reads the repository's default branch from its forge in the background. While that lookup
 //! runs, a start and a roll wait for it; once it has failed, they are refused with its reason.
 
@@ -109,11 +109,11 @@ fn asked(role: &str) -> [CommandAction; 2] {
     [catalog::dispatch(role, CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND), create]
 }
 
-/// Has GitHub name `ADDED`'s default branch `trunk` a minute into `asked`, which waits for that and
+/// Has GitHub name `ADDED`'s default branch `trunk` ten seconds into `asked`, which waits for that and
 /// for nothing after it, and answers what `asked` came to.
 async fn once_read(github: &watch::Sender<Answer>, asked: impl Future<Output = CommandValue>) -> CommandValue {
     tokio::pin!(asked);
-    let early = tokio::time::timeout(Duration::from_secs(60), &mut asked).await;
+    let early = tokio::time::timeout(Duration::from_secs(10), &mut asked).await;
     assert!(early.is_err(), "answered with the branch still unread: {early:?}");
     github.send_replace(Some(Ok("trunk")));
     let read = Instant::now();
@@ -136,7 +136,7 @@ async fn lookup_failed() {
     tokio::time::sleep(Duration::from_secs(5)).await;
 }
 
-// Behaviour (#5570): a convoy asked for while an added repository's default branch is still being
+// Behaviour: a convoy asked for while an added repository's default branch is still being
 // looked up is admitted on that branch, once it is read.
 #[tokio::test(start_paused = true)]
 async fn a_start_waits_for_an_added_repositorys_default_branch() {
@@ -152,7 +152,7 @@ async fn a_start_waits_for_an_added_repositorys_default_branch() {
     }
 }
 
-// Behaviour (#5570): once the lookup has failed, a convoy asked for is refused at once, with the
+// Behaviour: once the lookup has failed, a convoy asked for is refused at once, with the
 // reason and the repository's URL, and one waiting as it fails is refused then.
 #[tokio::test(start_paused = true)]
 async fn a_start_is_refused_with_why_the_default_branch_could_not_be_read() {
@@ -160,7 +160,7 @@ async fn a_start_is_refused_with_why_the_default_branch_could_not_be_read() {
     add(&fleet).await;
     let [start, create] = asked("refused");
     let (started, ()) = tokio::join!(fleet.execute(start.clone()), async {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
         github.send_replace(Some(Err(REFUSED)));
     });
     assert_refused(started);
@@ -172,7 +172,35 @@ async fn a_start_is_refused_with_why_the_default_branch_could_not_be_read() {
     assert!(fleet.convoys().is_empty(), "nothing was admitted");
 }
 
-// Behaviour (#5570): a roll onto an added repository whose default branch is still being looked up
+// Behaviour: a forge that never answers ends the lookup, so a convoy waiting for it is refused.
+#[tokio::test(start_paused = true)]
+async fn a_start_is_refused_once_its_forge_did_not_answer() {
+    let (fleet, _github) = fleet(None).await;
+    add(&fleet).await;
+    let [start, _] = asked("unanswered");
+    let CommandValue::Error { message } = fleet.execute(start).await else { panic!("a refusal") };
+    let says = format!("the default branch of repository {ADDED} could not be read: https://github.com did not answer within 30s");
+    assert!(message.contains(&says), "{message}");
+}
+
+// Behaviour: a roll with nothing to apply needs no branch, so it does not wait for one its project
+// lacks.
+#[tokio::test(start_paused = true)]
+async fn a_roll_with_no_drift_waits_for_no_default_branch() {
+    let (fleet, _github) = fleet(None).await;
+    let standing = Standing::over(fleet, DUMMY_FULFILMENT_KIND.to_owned()).await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
+    standing.active_convoy().await;
+    add(&standing.fleet).await;
+
+    let asked_at = Instant::now();
+    let rolled = standing.fleet.execute(standing.rolling()).await;
+    assert!(asked_at.elapsed() < Duration::from_secs(1), "answered at once: {:?}", asked_at.elapsed());
+    let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
+    assert!(message.contains("no configuration drift"), "{message}");
+}
+
+// Behaviour: a roll onto an added repository whose default branch is still being looked up
 // relaunches the role's crew once it is read, and holds up no other request meanwhile.
 #[tokio::test(start_paused = true)]
 async fn a_roll_waits_for_an_added_repositorys_default_branch() {
@@ -199,7 +227,7 @@ async fn a_roll_waits_for_an_added_repositorys_default_branch() {
     assert!(branches.contains(&"trunk"), "{branches:?}");
 }
 
-// Behaviour (#5570): a roll onto an added repository whose lookup failed is refused at once with
+// Behaviour: a roll onto an added repository whose lookup failed is refused at once with
 // the reason, and leaves the role's convoy as it was.
 #[tokio::test(start_paused = true)]
 async fn a_roll_is_refused_with_why_the_default_branch_could_not_be_read() {
@@ -218,7 +246,7 @@ async fn a_roll_is_refused_with_why_the_default_branch_could_not_be_read() {
     assert_eq!(kept.launch.repositories().len(), 1, "still on the repository it had");
 }
 
-// Behaviour (#5570): a command waiting for a default branch can be cancelled, and admits nothing
+// Behaviour: a command waiting for a default branch can be cancelled, and admits nothing
 // once the branch is read.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_wait_admits_nothing() {

@@ -1758,13 +1758,21 @@ pub async fn repository_transport_url(
 #[derive(Debug)]
 pub struct RepositoriesNotReady {
     pub message: String,
-    /// Whether all it lacks is default branches this home is still looking up.
-    pub awaits_lookup: bool,
+    pub lacks: Lack,
+}
+
+/// What a project's repositories lack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lack {
+    /// Only default branches this home is still looking up.
+    Lookups,
+    /// Something no lookup under way will bring.
+    Other,
 }
 
 impl From<String> for RepositoriesNotReady {
     fn from(message: String) -> Self {
-        Self { message, awaits_lookup: false }
+        Self { message, lacks: Lack::Other }
     }
 }
 
@@ -1910,12 +1918,9 @@ pub async fn snapshot_project_repositories_from_project(
         }
     }
     if !unresolved.is_empty() || !looking.is_empty() {
-        let awaits_lookup = unresolved.is_empty();
+        let lacks = if unresolved.is_empty() { Lack::Lookups } else { Lack::Other };
         unresolved.append(&mut looking);
-        return Err(RepositoriesNotReady {
-            message: format!("project {project_ref} is not ready: {}", unresolved.join("; ")),
-            awaits_lookup,
-        });
+        return Err(RepositoriesNotReady { message: format!("project {project_ref} is not ready: {}", unresolved.join("; ")), lacks });
     }
 
     let workspace_slugs = flotilla_resources::repository_workspace_slugs(snapshots.iter().map(|(key, (_, spec, _, _))| (key, spec)));

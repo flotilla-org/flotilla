@@ -382,7 +382,9 @@ impl ConvoyAdmission {
     /// Whether all that keeps project `project_ref` from admitting a convoy is default branches
     /// this home is still looking up.
     pub async fn awaits_default_branches(&self, namespace: &str, project_ref: &str, selected: Option<&[RepositoryKey]>) -> bool {
-        self.snapshot_project_repositories(namespace, project_ref, selected).await.is_err_and(|refusal| refusal.awaits_lookup)
+        self.snapshot_project_repositories(namespace, project_ref, selected)
+            .await
+            .is_err_and(|refusal| refusal.lacks == project_ops::Lack::Lookups)
     }
 
     /// Waits while [`Self::awaits_default_branches`]: woken by the repositories' records, which the

@@ -4057,35 +4057,50 @@ impl InProcessDaemon {
     /// Runs a convoy start's admission to its end, and answers what it came to.
     async fn supervise_convoy_start(&self, task: ConvoyStartTask) -> CommandValue {
         let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
-        let cancelled = CancellationToken::new();
-        self.active_commands.lock().await.insert(command_id, cancelled.clone());
-        let started = async {
-            let namespace = match &intent.namespace {
-                Some(namespace) => namespace.clone(),
-                None => self.provisioning_namespace().await,
-            };
-            let ready = async {
-                self.heard_from_linked_homes().await;
-                self.admission.default_branches_looked_up(&namespace, &intent.project_ref, None).await;
-            };
-            tokio::select! {
-                () = cancelled.cancelled() => return flotilla_protocol::CommandValue::Cancelled,
-                () = ready => {}
-            }
-            self.run_convoy_start(intent, dispatching_principal_ref).await
+        let namespace = match &intent.namespace {
+            Some(namespace) => namespace.clone(),
+            None => self.provisioning_namespace().await,
         };
-        let result = match AssertUnwindSafe(started).catch_unwind().await {
-            Ok(result) => result,
-            Err(_) => {
-                warn!(command_id, "convoy start worker panicked");
-                flotilla_protocol::CommandValue::Error { message: "convoy start worker panicked".to_string() }
-            }
+        let project_ref = intent.project_ref.clone();
+        let ready = async {
+            self.heard_from_linked_homes().await;
+            self.admission.default_branches_looked_up(&namespace, &project_ref, None).await;
         };
-        self.active_commands.lock().await.remove(&command_id);
+        let started = self.admit_once_ready(command_id, ready, self.run_convoy_start(intent, dispatching_principal_ref)).await;
+        let result = started.unwrap_or_else(|stopped| stopped);
         // The caller gets the refusal; the daemon's log keeps it too.
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
+        result
+    }
+
+    /// Runs `admit` for command `command_id` once `ready`, or answers what stopped it: a cancel before
+    /// it began, or its panic.
+    async fn admit_once_ready<T>(
+        &self,
+        command_id: u64,
+        ready: impl Future<Output = ()>,
+        admit: impl Future<Output = T>,
+    ) -> Result<T, CommandValue> {
+        let cancelled = CancellationToken::new();
+        self.active_commands.lock().await.insert(command_id, cancelled.clone());
+        let admitted = async {
+            tokio::select! {
+                () = cancelled.cancelled() => {}
+                () = ready => {}
+            }
+            // A cancel answered as the wait ended still holds.
+            if cancelled.is_cancelled() {
+                return Err(CommandValue::Cancelled);
+            }
+            Ok(admit.await)
+        };
+        let result = AssertUnwindSafe(admitted).catch_unwind().await.unwrap_or_else(|_| {
+            warn!(command_id, "convoy admission panicked");
+            Err(CommandValue::Error { message: "convoy admission panicked".into() })
+        });
+        self.active_commands.lock().await.remove(&command_id);
         result
     }
 
@@ -4096,45 +4111,39 @@ impl InProcessDaemon {
             CommandAction::ConvoyCreate { project_ref, .. } => {
                 AwaitedBranches { namespace: self.provisioning_namespace().await, project_ref: project_ref.clone(), selected: None }
             }
-            CommandAction::ConvoyEnsureRoll { namespace, name } => self.ensured_branches(namespace, name).await?,
-            CommandAction::ResourceReconcileNow { namespace, kind, name }
-                if matches!(kind.to_ascii_lowercase().replace(['_', '-'], "").as_str(), "convoyensure" | "convoyensures") =>
-            {
-                self.ensured_branches(namespace, name).await?
+            CommandAction::ConvoyEnsureRoll { namespace, name } => {
+                let ensure = self.admission.kinds().convoy_ensures.get(namespace, name).await.ok()?.spec;
+                AwaitedBranches { namespace: namespace.clone(), project_ref: ensure.project_ref, selected: Some(ensure.repositories) }
             }
             _ => return None,
         };
         let AwaitedBranches { namespace, project_ref, selected } = &awaited;
-        self.admission.awaits_default_branches(namespace, project_ref, selected.as_deref()).await.then_some(awaited)
+        if !self.admission.awaits_default_branches(namespace, project_ref, selected.as_deref()).await {
+            return None;
+        }
+        // A roll that is refused or has nothing to apply needs no branch.
+        if let CommandAction::ConvoyEnsureRoll { namespace, name } = action {
+            if !self.convoy_ensures.roll_admits(self, namespace, name).await {
+                return None;
+            }
+        }
+        Some(awaited)
     }
 
-    /// What standing role `name` is admitted onto.
-    async fn ensured_branches(&self, namespace: &str, name: &str) -> Option<AwaitedBranches> {
-        let ensure = self.admission.kinds().convoy_ensures.get(namespace, name).await.ok()?.spec;
-        Some(AwaitedBranches { namespace: namespace.to_owned(), project_ref: ensure.project_ref, selected: Some(ensure.repositories) })
-    }
-
-    /// Runs command `id` once the default branches it lacks are looked up, on its own: the client
-    /// that asked can still cancel it, and its going away does.
+    /// Runs command `id` once the default branches it lacks are looked up, on its own, so its
+    /// client can ask for more meanwhile, and cancel it.
     async fn run_once_looked_up(&self, id: u64, command: Command, principal: Option<PrincipalRef>, awaited: AwaitedBranches) {
         let Some(daemon) = self.self_weak.upgrade() else { return };
-        let cancelled = CancellationToken::new();
-        self.active_commands.lock().await.insert(id, cancelled.clone());
         // What it commits counts for the call that asked, as a convoy start's does.
         tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
             let AwaitedBranches { namespace, project_ref, selected } = awaited;
             info!(command_id = id, %project_ref, "the command waits for its repositories' default branches to be looked up");
-            let looked_up = tokio::select! {
-                () = cancelled.cancelled() => false,
-                () = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref()) => true,
-            };
-            daemon.active_commands.lock().await.remove(&id);
-            let refused = match looked_up {
-                true => match Box::pin(daemon.run_admitting(id, &command, &principal)).await {
-                    Ok(_) => return,
-                    Err(message) => CommandValue::Error { message },
-                },
-                false => CommandValue::Cancelled,
+            let ready = daemon.admission.default_branches_looked_up(&namespace, &project_ref, selected.as_deref());
+            let admitted = daemon.admit_once_ready(id, ready, Box::pin(daemon.run_admitting(id, &command, &principal))).await;
+            let refused = match admitted {
+                Ok(Ok(_)) => return,
+                Ok(Err(message)) => CommandValue::Error { message },
+                Err(stopped) => stopped,
             };
             let identity = daemon.start_context_free_command(id, command.description().to_string());
             daemon.finish_context_free_command(id, identity, refused);
@@ -4146,8 +4155,7 @@ impl InProcessDaemon {
         let admission = self.admission_actions();
         match &command.action {
             CommandAction::ConvoyEnsureRoll { .. } => admission.execute_action_ensure_roll(id, command, &self.convoy_ensures, self).await,
-            CommandAction::ConvoyCreate { .. } => admission.execute_action_convoy_create(id, command, principal).await,
-            _ => self.executor_actions().execute_action_resource_reconcile_now(id, command).await,
+            _ => admission.execute_action_convoy_create(id, command, principal).await,
         }
     }
 

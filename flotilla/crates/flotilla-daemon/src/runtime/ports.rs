@@ -273,6 +273,9 @@ impl ForgeDefaultBranchResolver for GitForgeDefaultBranchResolver {
     }
 }
 
+/// How long one resolver may take: a start may be waiting for what it comes to.
+const DEFAULT_BRANCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The first resolver that knows the forge answers. A failing resolver does
 /// not hide a later one's answer; its error is reported only when none answers.
 pub(super) struct ChainedForgeDefaultBranchResolver(pub(super) Vec<Arc<dyn ForgeDefaultBranchResolver>>);
@@ -282,7 +285,10 @@ impl ForgeDefaultBranchResolver for ChainedForgeDefaultBranchResolver {
     async fn default_branch(&self, forge: &ForgeIdentity) -> Result<Option<String>, String> {
         let mut first_error = None;
         for resolver in &self.0 {
-            match resolver.default_branch(forge).await {
+            let answered = tokio::time::timeout(DEFAULT_BRANCH_DEADLINE, resolver.default_branch(forge)).await;
+            let answered =
+                answered.unwrap_or_else(|_| Err(format!("{} did not answer within {DEFAULT_BRANCH_DEADLINE:?}", forge.service_url)));
+            match answered {
                 Ok(Some(branch)) => return Ok(Some(branch)),
                 Ok(None) => {}
                 Err(error) => {
