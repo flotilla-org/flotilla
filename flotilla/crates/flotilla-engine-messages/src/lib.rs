@@ -2072,8 +2072,8 @@ impl MessagePrimitives {
                 continue;
             }
             if flotilla_resources::outside_session(&spec.recipient).is_some() {
-                // An ended session replies to nothing.
-                if self.outside_session(&spec.recipient)?.is_none_or(|session| !session.ended) {
+                // One that ended, or is no longer held, replies to nothing.
+                if self.outside_session(&spec.recipient)?.is_some_and(|session| !session.ended) {
                     people.insert(spec.recipient.to_string());
                 }
             } else {
@@ -3224,7 +3224,7 @@ fn inbox_change(
                     Ok(sender) => sender,
                     Err(error) => {
                         tracing::debug!(record = %identity.name, %error, "whose awaited reply changed does not read");
-                        continue;
+                        return Some(flotilla_messaging::InboxChange::Rescanned);
                     }
                 }
             }

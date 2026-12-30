@@ -1135,12 +1135,16 @@ impl ReconcilerWake {
             if !idle || declared_stall(convoy, vessel, role).is_some() || convoy.seat(vessel, role).is_none_or(|work| settled(work.phase)) {
                 continue;
             }
-            let running = self.checks_running(tick, convoy, vessel, role).await?;
+            let running = Self::checks_running(tick, convoy, vessel, role);
             let short = |request| subject_for(request).map(|subject| subject.short(&flotilla_protocol::ReferenceContext::default()));
             let mut waits =
                 running.iter().map(|request| Ok(format!("checks on {}", short(request)?))).collect::<Result<Vec<_>, String>>()?;
             let seat = crew_role_address(&convoy.launch.project, convoy.name(), vessel, role);
-            let people = self.subscriptions.message_primitives().awaited_people(tick.namespace, &seat).await?;
+            // One that does not read holds up no judging: the seat is judged as if it awaits nobody.
+            let people = self.subscriptions.message_primitives().awaited_people(tick.namespace, &seat).await.unwrap_or_else(|error| {
+                tracing::warn!(%seat, %error, "whom an idle crew awaits a reply from does not read");
+                Vec::new()
+            });
             waits.extend(people.iter().map(|person| format!("a reply from {person}")));
             if !waits.is_empty() {
                 waiting.entry(vessel.to_owned()).or_default().insert(role.to_owned(), waits.join(", "));
@@ -1151,13 +1155,7 @@ impl ReconcilerWake {
 
     /// The open change requests of seat `vessel`/`role` whose checks run at their head, as last
     /// observed: those it submitted, and those whose settled checks a turn rule tells it of.
-    async fn checks_running(
-        &self,
-        tick: StallTick<'_>,
-        convoy: &ConvoyRead,
-        vessel: &str,
-        role: &str,
-    ) -> Result<Vec<flotilla_address::Address>, String> {
+    fn checks_running(tick: StallTick<'_>, convoy: &ConvoyRead, vessel: &str, role: &str) -> Vec<flotilla_address::Address> {
         use flotilla_resources::{ChangeRequestStatus, ObservedChangeRequestState as State, ObservedChecks};
         let forges = tick.inputs.forges.as_slice();
         let submitted = submitted_change_requests(convoy, forges).filter(|(work, member, _)| *work == vessel && *member == role);
@@ -1173,32 +1171,11 @@ impl ReconcilerWake {
             .filter(|leaf| leaf.field_path == ".checks")
             .filter_map(|leaf| leaf_address(&leaf.address, forges).ok());
         let requests: BTreeSet<_> = submitted.map(|(_, _, request)| request).chain(told).collect();
-        let stands_for = chrono::Duration::from_std(self.subscriptions.inner.change_requests.stands_for()).expect("duration fits");
-        // Until when `status` says its checks run; none when it does not, or no longer.
-        let running_until = |status: &ChangeRequestStatus| {
-            let open = matches!(status.state.value, Some(State::Open | State::Draft));
-            let until = status.checks.observed_at + stands_for;
-            (open && status.checks.value == Some(ObservedChecks::Pending) && until > tick.now).then_some(until)
+        let runs = |status: &ChangeRequestStatus| {
+            matches!(status.state.value, Some(State::Open | State::Draft)) && status.checks.value == Some(ObservedChecks::Pending)
         };
-        let mut running = Vec::new();
-        for request in requests {
-            let Some(name) = record_name(&request) else { continue };
-            let Some(viewed) = tick.progress_observations.get(name.as_str()).and_then(|object| object.status.as_ref()) else { continue };
-            // The observer confirms an unchanged record without the view hearing of it: when it was
-            // last confirmed is read from the record itself.
-            let until = match running_until(viewed) {
-                Some(until) => Some(until),
-                None if viewed.checks.value == Some(ObservedChecks::Pending) => {
-                    self.current_change_request(tick.namespace, &name).await?.as_ref().and_then(running_until)
-                }
-                None => None,
-            };
-            if let Some(until) = until {
-                tick.due(until);
-                running.push(request);
-            }
-        }
-        Ok(running)
+        let status = |request: &_| tick.progress_observations.get(record_name(request)?.as_str())?.status.as_ref();
+        requests.into_iter().filter(|request| status(request).is_some_and(runs)).collect()
     }
 
     /// Suspends each seat's vessel its crew has left idle waiting for a delivery, and resumes one
@@ -1352,6 +1329,7 @@ impl ReconcilerWake {
         let mut unable = Vec::new();
         let mut able = false;
         let mut unknown = false;
+        let mut waits = false;
         let mut moved_beyond_observation = false;
         let mut actionable_rows = 0;
         let settlement_satisfied = convoy_rows.iter().any(|row| {
@@ -1433,9 +1411,8 @@ impl ReconcilerWake {
                     moved_beyond_observation |= !observation;
                     continue;
                 }
-                // What it waits for is outside the convoy: another seat's stall stands beside it.
                 RowJudgement::Waiting => {
-                    able = true;
+                    waits = true;
                     continue;
                 }
                 RowJudgement::Unable(evidence, source) => {
@@ -1448,6 +1425,9 @@ impl ReconcilerWake {
                 }
             };
         }
+        // What a seat waits for moves the convoy, unless something else cannot move: another seat, or
+        // the observer that would tell of the checks.
+        able |= waits && unable.is_empty();
         Ok(RowsVerdict { progress_changed, unable, able, unknown, moved_beyond_observation, actionable_rows })
     }
 
