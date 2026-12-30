@@ -376,3 +376,25 @@ async fn a_message_waiting_behind_anothers_turn_at_a_graceful_stop_is_received_b
     assert_eq!(receiver(&fleet, "newer").await, launch);
     assert_eq!(fleet.counts().turns_received, 2, "each is typed once");
 }
+
+// Behaviour (#5496): the daemon that starts again cannot tell a turn its idle agent dropped from one that
+// waits, so it does not type it again there, however long it is held, and it is not received as that launch ends.
+#[tokio::test(start_paused = true)]
+async fn a_message_dropped_before_a_graceful_stop_is_not_typed_again_in_its_launch() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0\ndropped_turns = 1").resync(RESYNC).start().await;
+    let name = stalled_coder(&fleet).await;
+    let session = fleet.wait_row("the crew idle", "agent_session", "", |row| crate::text(row, "activity") == "Idle").await;
+    let (dir, stopped) = (fleet.config_dir(), fleet.stop().await);
+    crate::unreadable_records::ran_codex(&dir, crate::text(&session, "resource.name"));
+    let fleet = stopped.start().await;
+    let before = fleet.counts().turns_received;
+    send_to_coder(&fleet, &name, "dropped").await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let fleet = fleet.restart().await;
+    tokio::time::sleep(3 * hold()).await;
+    assert!(!received(&fleet, "dropped").await);
+    assert_eq!(fleet.counts().turns_received, before + 1, "it is not typed again");
+    assert!(fleet.end_crew(&name, "coder"), "its launch ends");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!received(&fleet, "dropped").await, "its launch never took it up, so it waits for the next");
+}

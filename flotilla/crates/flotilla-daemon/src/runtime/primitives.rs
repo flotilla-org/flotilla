@@ -1186,7 +1186,7 @@ impl MessageDelivery {
                     }
                     // Its agent may still take it up, or have dropped it: nothing says which, so it is not
                     // typed again there (#5496).
-                    if before || hooked || self.waits(&turn) {
+                    if hooked || self.waits(&turn) {
                         self.hold_waiting(turn);
                         continue;
                     }
