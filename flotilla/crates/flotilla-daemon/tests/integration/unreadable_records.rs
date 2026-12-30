@@ -18,10 +18,10 @@ use crate::{
     standing_rolls::{Standing, TERMINAL},
 };
 
-/// An address of a form no build has.
-const LATER_FORM: &str = "berth:later/session:s1";
-/// One every build has.
-const KNOWN_FORM: &str = "project:fleet/convoy:elder/role:coder/session:s1";
+/// A priority no build reads.
+const LATER_FORM: i64 = -1;
+/// One every build reads.
+const KNOWN_FORM: i64 = 5;
 
 /// Starts convoy `name`, its crew's vessel placed on `kind`: its record's name.
 async fn started_on(daemon: &TestDaemon, name: &str, kind: &str) -> String {
@@ -44,16 +44,16 @@ async fn started(daemon: &TestDaemon, name: &str) -> String {
 }
 
 /// What the later build at a home writes about a record.
-enum Later<'a> {
-    /// The convoy was started by the session at this address.
-    StartedBy(&'a str),
+enum Later {
+    /// The convoy has this priority.
+    ConvoyPriority(i64),
     /// The convoy's vessel has a priority below 0, which no build writes.
     VesselPriority,
     Deleted,
 }
 
 /// `home` stopped, and convoy `name` as the later build there then writes it.
-async fn written(home: TestDaemon, name: &str, later: Later<'_>) -> StoppedDaemon {
+async fn written(home: TestDaemon, name: &str, later: Later) -> StoppedDaemon {
     let dir = home.config_dir();
     let home = home.stop().await;
     write(&dir, name, later);
@@ -76,21 +76,16 @@ async fn board(daemon: &TestDaemon, shown: impl Fn(&BTreeMap<String, (bool, usiz
 }
 
 /// Appends what the later build under `dir` writes to its log.
-fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
+fn write(dir: &std::path::Path, name: &str, later: Later) {
     let mut build = later_build(dir);
     match later {
         Later::VesselPriority => {
             let vessel = build.records("vessel").into_iter().find(|vessel| vessel.name.contains(launch_of(name)));
             build.write("vessel", &vessel.expect("the convoy's vessel"), &[("priority", Cell::Int(-1))]);
         }
-        Later::StartedBy(session) => {
+        Later::ConvoyPriority(priority) => {
             let convoy = build.record("convoy", name);
-            let started_by = [
-                ("started_by_harness", Cell::Text("claude-code")),
-                ("started_by_thread", Cell::Text("t1")),
-                ("started_by_session", Cell::Text(session)),
-            ];
-            build.write("convoy", &convoy, &started_by);
+            build.write("convoy", &convoy, &[("priority", Cell::Int(priority))]);
         }
         Later::Deleted => {
             let convoy = build.record("convoy", name);
@@ -166,7 +161,7 @@ async fn listed(daemon: &TestDaemon, name: &str) -> Option<bool> {
 /// `daemon` holds convoy `name`'s record unreadable, beside `other`, which it serves, and starts
 /// a convoy of its own called `next`, in `project`, which is homed there.
 async fn costs_that_record_alone(daemon: &TestDaemon, name: &str, other: &str, project: &str, next: &str) {
-    let entry = ["Convoy", name, "started_by_session", LATER_FORM].map(str::to_owned);
+    let entry = ["Convoy", name, "priority", "-1"].map(str::to_owned);
     assert_eq!(unreadable(daemon).await, [entry], "the record is listed, with what does not read");
     assert_eq!(listed(daemon, name).await, Some(false), "it is there and unreadable, never absent");
     assert_eq!(listed(daemon, other).await, Some(true), "the other records are served");
@@ -211,7 +206,7 @@ async fn followed(here: &TestDaemon, there: StoppedDaemon, next: &str) -> TestDa
 async fn a_home_starts_over_a_record_of_its_own_it_cannot_read() {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
-    let stopped = written(daemon, &elder, Later::StartedBy(LATER_FORM)).await;
+    let stopped = written(daemon, &elder, Later::ConvoyPriority(LATER_FORM)).await;
     let daemon = stopped.start().await;
     costs_that_record_alone(&daemon, &elder, &other, "fleet", "next").await;
 }
@@ -234,7 +229,7 @@ async fn no_controller_tries_an_unreadable_convoy_again_on_time() {
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let elder = started(&daemon, "elder").await;
-    let daemon = written(daemon, &elder, Later::StartedBy(LATER_FORM)).await.start().await;
+    let daemon = written(daemon, &elder, Later::ConvoyPriority(LATER_FORM)).await.start().await;
     assert_eq!(listed(&daemon, &elder).await, Some(false));
     assert_eq!(tried_on_time(&logs, &elder).await, [] as [String; 0]);
 }
@@ -293,7 +288,7 @@ async fn a_convoy_of_another_home_that_stops_reading_is_marked_on_the_board() {
 
     let dir = there.config_dir();
     let stopped = written(there, &elder, Later::VesselPriority).await;
-    write(&dir, &second, Later::StartedBy(LATER_FORM));
+    write(&dir, &second, Later::ConvoyPriority(LATER_FORM));
     let _there = followed(&here, stopped, "after").await;
     let marked = |rows: &BTreeMap<String, (bool, usize)>, name: &str| rows.get(name) == Some(&(true, 0));
     let rows = board(&here, |rows| marked(rows, &elder) && marked(rows, &second)).await;
@@ -311,22 +306,19 @@ async fn a_record_from_another_home_is_unreadable_until_an_entry_there_makes_it_
     here.at_least(&there.written()).await;
     assert_eq!(listed(&here, &elder).await, Some(true));
 
-    let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
+    let stopped = written(there, &elder, Later::ConvoyPriority(LATER_FORM)).await;
     let there = followed(&here, stopped, "after").await;
     costs_that_record_alone(&here, &elder, &other, OWN, "running").await;
 
     let here = here.restart().await;
     costs_that_record_alone(&here, &elder, &other, OWN, "restarted").await;
 
-    let stopped = written(there, &elder, Later::StartedBy(KNOWN_FORM)).await;
+    let stopped = written(there, &elder, Later::ConvoyPriority(KNOWN_FORM)).await;
     let there = followed(&here, stopped, "rewritten").await;
     assert_eq!(unreadable(&here).await, [] as [[String; 4]; 0], "an entry it can read clears it");
     assert_eq!(listed(&here, &elder).await, Some(true));
-    // By name: its home may have ended and retired it since, which a table does not list.
-    let read = here.convoy(&elder).expect("the convoy").launch.started_by.expect("who started it");
-    assert_eq!(read.session, KNOWN_FORM, "it reads as last written");
 
-    let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
+    let stopped = written(there, &elder, Later::ConvoyPriority(LATER_FORM)).await;
     let there = followed(&here, stopped, "again").await;
     assert_eq!(listed(&here, &elder).await, Some(false));
     let stopped = written(there, &elder, Later::Deleted).await;
@@ -347,10 +339,10 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
     let held = standing.active_convoy().await;
     let Standing { fleet, .. } = standing;
 
-    let stopped = written(fleet, &held, Later::StartedBy(LATER_FORM)).await;
+    let stopped = written(fleet, &held, Later::ConvoyPriority(LATER_FORM)).await;
     let fleet = stopped.start().await;
     let refused = crate::standing_roles::roll(&fleet, "governor@fleet").await;
-    assert!(matches!(&refused, CommandValue::Error { message } if message.contains(&held) && message.contains(LATER_FORM)), "{refused:?}");
+    assert!(matches!(&refused, CommandValue::Error { message } if message.contains(&held) && message.contains("priority")), "{refused:?}");
 
     // The standing pass runs at the start and at every change of a convoy: another one's admission.
     started_on(&fleet, "lived", &kind).await;

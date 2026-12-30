@@ -33,7 +33,6 @@ async fn a_message_about_a_commit_names_its_repository() {
             "relation": "supervisor",
             "body": "Look at this commit.",
             "references": [{ "address": commit, "revision": "0123456789abcdef0123456789abcdef01234567", "subject": true }],
-            "principal": "alice",
         },
     });
     let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;

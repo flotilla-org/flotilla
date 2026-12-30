@@ -68,29 +68,28 @@ impl ConvoyCommands for RoutedCommands {
 
     /// A start's subject is its project, a definition every host holds, so the route runs it
     /// where it was called; its convoy is admitted at the project's home, which need not be this
-    /// host (#5078). It is called there as the command route calls it, with the caller's starter
-    /// stamped here, where the caller's session is read.
+    /// host (#5078). It is called there as the command route calls it.
     async fn start(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<CommandValue, String> {
         if let Some(home) = self.project_home(&intent).await.transpose() {
             return match home {
                 Ok(_) => {
                     let command = Command::builder().action(CommandAction::ConvoyStart { intent: Box::new(intent) }).build();
-                    self.router.run_at_home(self.daemon.with_starter(command, Some(caller)).await, caller.clone()).await
+                    self.router.run_at_home(command, caller.clone()).await
                 }
                 Err(message) => Ok(CommandValue::Error { message }),
             };
         }
-        Ok(self.daemon.start_convoy(intent, caller).await)
+        Ok(self.daemon.start_convoy(intent).await)
     }
 
-    async fn preview(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<Value, String> {
+    async fn preview(&self, intent: ConvoyStartIntent) -> Result<Value, String> {
         // One that names no project previews a start in the fleet's own, which any host answers.
         if !intent.project_ref.is_empty() {
             if let Some(home) = self.project_home(&intent).await? {
                 return Err(self.router.runs_at("Previewing convoy start", &home).await);
             }
         }
-        self.daemon.preview_convoy(&intent, caller).await
+        self.daemon.preview_convoy(&intent).await
     }
 
     /// A capability card is its session's delivery, read where the session runs, which need not be
@@ -246,9 +245,7 @@ impl Homes for HomeCalls {
     ) -> Result<Invoked, NotRun> {
         let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
         let action = CommandAction::InvokeVerb { namespace: namespace.to_owned(), verb: verb.to_owned(), invocation: request };
-        // The home does not hold the crew's session: its starter is read here (#4959).
-        let on_behalf_of = self.daemon.on_behalf_of(caller).await;
-        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: Some(on_behalf_of) };
+        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: Some(caller.clone()) };
         match calls.call(home, call, &mut |_| {}).await {
             Called::Answered(value, _) => match *value {
                 CommandValue::VerbInvoked { invoked } => Ok(invoked),

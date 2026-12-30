@@ -797,7 +797,7 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
     // Minutes later the operator resumes it, and the coder receives the guidance.
     clock.advance(chrono::Duration::minutes(4));
     let before: BTreeSet<String> = crew_messages(daemon, "flotilla").await.into_iter().map(|message| message.metadata.name).collect();
-    let principal = flotilla_protocol::PrincipalRef { namespace: "flotilla".into(), name: "robert".into() };
+    let person = flotilla_protocol::By::person("robert");
     daemon
         .crew
         .supervise(
@@ -808,7 +808,7 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
                 .role("coder")
                 .operation(flotilla_protocol::CrewSupervisionAction::Resume)
                 .message("Leave the PR as it is for now.")
-                .principal(&principal)
+                .operator(&person)
                 .build(),
             &super::super::cascade_catalog(&daemon.resource_reads),
         )
@@ -1099,7 +1099,7 @@ async fn submit_pr(coder: &Coder) -> flotilla_resources::promises::Promise {
         .expect("submit the PR");
     let current = held(&lifecycles, &coder.probe.convoy);
     super::convoy_engine(&coder.daemon)
-        .verdict(&current.launch, "template/decision-ledger", true, "operator", "ledger seen")
+        .verdict(&current.launch, "template/decision-ledger", true, "ledger seen")
         .await
         .expect("ledger kept");
     let status = held(&lifecycles, &coder.probe.convoy);

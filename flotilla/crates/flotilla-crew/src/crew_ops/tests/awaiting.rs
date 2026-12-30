@@ -113,10 +113,10 @@ impl EngineMessages for RecordingMessages {
         let roles = FleetRoles::declared("fleet").expect("declared roles");
         roles.address(role).ok_or_else(|| ResourceError::invalid(format!("fleet role `{role}` is not declared")))
     }
-    async fn person(&self, _namespace: &str, principal: &str, project: Option<&str>) -> Result<Address, ResourceError> {
+    async fn person(&self, _namespace: &str, person: Option<&str>, project: Option<&str>) -> Result<Address, ResourceError> {
         let roles = FleetRoles::declared("fleet").expect("declared roles");
         // No charter here declares a role for anyone.
-        roles.principal_role(&format!("principal:{principal}"), project, Vec::new()).map_err(ResourceError::invalid)
+        roles.person_role(person, project, Vec::new()).map_err(ResourceError::invalid)
     }
     async fn queued_briefs(&self, _namespace: &str, seats: &[String]) -> Result<Vec<flotilla_messaging::SentMessage>, ResourceError> {
         let roles = FleetRoles::declared("fleet").expect("declared roles");

@@ -9,7 +9,7 @@ use std::{
 use flotilla_agent::SharedAgentStateStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{CommandCaller, DaemonEvent, Message, QueryId, SurfaceDeclaration};
+use flotilla_protocol::{CommandCaller, DaemonEvent, Message, QueryId, SessionOpen};
 use flotilla_schema::reads::operation;
 use flotilla_transport::message::MessageSession;
 use tokio::sync::{watch, Notify};
@@ -41,6 +41,8 @@ pub(super) struct ClientConnection {
     client_notify: Arc<Notify>,
     agent_state_store: SharedAgentStateStore,
     caller: CommandCaller,
+    /// The agent the client says it runs in.
+    agent: Option<SessionOpen>,
 }
 
 impl ClientConnection {
@@ -54,16 +56,27 @@ impl ClientConnection {
         client_notify: Arc<Notify>,
         agent_state_store: SharedAgentStateStore,
         caller: CommandCaller,
+        agent: Option<SessionOpen>,
     ) -> Self {
-        Self { daemon, shutdown_request_tx, shutdown_rx, remote_command_router, client_count, client_notify, agent_state_store, caller }
+        Self {
+            daemon,
+            shutdown_request_tx,
+            shutdown_rx,
+            remote_command_router,
+            client_count,
+            client_notify,
+            agent_state_store,
+            caller,
+            agent,
+        }
     }
 
     /// Run a stateful client session that began with a Hello handshake.
     ///
     /// The first message (Hello) has already been consumed and replied to, so
     /// the loop starts by awaiting the next message.
-    pub(super) async fn run_stateful(self, session: Arc<MessageSession>, client_session_id: uuid::Uuid, surface: SurfaceDeclaration) {
-        let (event_task, request_dispatcher, mut shutdown_rx) = self.start_session(&session, client_session_id, surface);
+    pub(super) async fn run_stateful(self, session: Arc<MessageSession>, client_session_id: uuid::Uuid) {
+        let (event_task, request_dispatcher, mut shutdown_rx) = self.start_session(&session, client_session_id);
         request_loop(&session, &request_dispatcher, &self.shutdown_request_tx, &mut shutdown_rx).await;
         self.finish_session(event_task, client_session_id).await;
     }
@@ -77,12 +90,10 @@ impl ClientConnection {
         &self,
         session: &Arc<MessageSession>,
         session_id: uuid::Uuid,
-        surface: SurfaceDeclaration,
     ) -> (tokio::task::JoinHandle<()>, RequestDispatcher<'_>, watch::Receiver<bool>) {
         let count = self.client_count.fetch_add(1, Ordering::SeqCst) + 1;
         info!(%count, "client connected");
         self.client_notify.notify_one();
-        self.daemon.connect_surface(session_id, surface);
 
         let event_session = Arc::clone(session);
         let mut event_rx = self.daemon.subscribe();
@@ -116,7 +127,8 @@ impl ClientConnection {
             session_id,
             subscriptions,
             self.caller.clone(),
-        );
+        )
+        .run_by(self.agent.clone());
         (event_task, request_dispatcher, self.shutdown_rx.clone())
     }
 
@@ -126,9 +138,6 @@ impl ClientConnection {
         self.daemon.cancel_session_starts(session_id).await;
         self.daemon.unsubscribe_queries(session_id).await;
         self.daemon.unsubscribe_waits(session_id).await;
-        if let Err(error) = self.daemon.disconnect_surface(session_id).await {
-            warn!(%error, "failed to disconnect client surface");
-        }
 
         let count = self.client_count.fetch_sub(1, Ordering::SeqCst) - 1;
         info!(%count, "client disconnected");

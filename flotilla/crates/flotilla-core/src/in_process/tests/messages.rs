@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
-use flotilla_protocol::{CommandAction, HostName, NodeId};
+use flotilla_protocol::{By, CommandAction, HostName, NodeId};
 use flotilla_resources::ConvoySpec;
 
 use super::support::{designate_fleet, held, install_engine_messages, test_meta};
@@ -281,52 +281,43 @@ async fn message_send_reads_ignore_unrelated_history() {
     assert_eq!(send_reads(40).await, (routing, admission), "reads grow with unrelated history");
 }
 
-// #3938: a person sends as the role they hold, so the record names the role; who acted is audit,
-// and the admission trace names the principal as given, or that none was named.
+// #3938: a person sends as the role they hold, so the sender names the role, whoever they are.
 #[tokio::test(start_paused = true)]
-async fn a_persons_message_traces_its_principal_and_records_its_role() {
-    let (logging, lines) = flotilla_log_testkit::capture(tracing::Level::INFO);
-    let _subscriber = tracing::dispatcher::set_default(&logging);
+async fn a_persons_message_is_sent_by_their_role() {
     let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"principal-trace-test\"\n").expect("daemon config");
-    let daemon =
-        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
-            .await;
-    let resources = daemon.resource_reads();
+    let daemon = named_daemon(&temp, "who-asked-test").await;
     let primitives = install_engine_messages(&daemon);
-    designate_fleet(&resources).await;
+    designate_fleet(&daemon.resource_reads()).await;
     // With no project in the message's context, a person sends as the fleet's operator role.
-    for (name, principal, traced) in [("from-nobody", "implicit", "none named"), ("from-alice", "alice", "alice")] {
-        let mut intent = flotilla_engine_messages_testkit::intent(
+    for (name, by) in [("from-nobody", By::NotKnown), ("from-alice", By::person("alice"))] {
+        let intent = flotilla_engine_messages_testkit::intent(
             "fleet:lab/role:operator",
             "system:turn-rules",
             flotilla_resources::MessageRelation::Peer,
             "ruling",
         );
-        intent.principal = Some(principal.into());
-        primitives.admit(name, &intent).await.expect("admitted");
-        assert_eq!(stored_sender(&primitives, "system:turn-rules", name).await, "fleet:lab/role:operator", "the record names the role");
-        let logged = lines.text();
-        assert!(logged.contains(&format!("message.principal=\"{traced}\"")), "{logged}");
+        flotilla_schema::by::asking(by.clone(), primitives.admit(name, &intent)).await.expect("admitted");
+        let stored = stored(&primitives, "system:turn-rules", name).await;
+        assert_eq!(stored.spec().sender.as_str(), "fleet:lab/role:operator", "the sender is the role");
     }
 }
 
-// A principal the project's charter declares keeps its name: the record names
-// the role it holds there, and the crew's view reads that role back as the principal.
+// A person the project's charter declares keeps their name: the record names the role they hold
+// there, and the crew's view reads that role back as the person.
 #[tokio::test(start_paused = true)]
-async fn a_declared_principal_reads_back_under_its_own_name() {
+async fn a_declared_person_reads_back_under_their_own_name() {
     use flotilla_resources::{MessageRelation, Project, ProjectSpec, RoleDefinition};
     use std::collections::BTreeMap;
 
     let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"declared-principal-test\"\n").expect("daemon config");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"declared-person-test\"\n").expect("daemon config");
     let daemon =
         InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("test-host"))
             .await;
     let resources = daemon.resource_reads();
     let primitives = install_engine_messages(&daemon);
     designate_fleet(&resources).await;
-    let owner = RoleDefinition { principal: Some("principal:alice".into()), ..Default::default() };
+    let owner = RoleDefinition { principal: Some("person:alice".into()), ..Default::default() };
     let charter =
         ProjectSpec::builder().display_name("Flotilla".into()).role_definitions(BTreeMap::from([("owner".into(), owner)])).build();
     resources
@@ -335,26 +326,28 @@ async fn a_declared_principal_reads_back_under_its_own_name() {
         .await
         .expect("project");
     // Alice holds the owner role the charter declares for her in the receiver's project.
-    let mut intent =
+    let intent =
         flotilla_engine_messages_testkit::intent("project:flotilla/role:owner", "flotilla/gui-approver", MessageRelation::Peer, "approved");
-    intent.principal = Some("alice".into());
     primitives.admit("from-alice", &intent).await.expect("admitted");
     assert_eq!(
-        stored_sender(&primitives, "flotilla/gui-approver", "from-alice").await,
+        stored(&primitives, "flotilla/gui-approver", "from-alice").await.spec().sender.as_str(),
         "project:flotilla/role:owner",
         "the record names the role"
     );
     let viewed = primitives.view_to("flotilla", "flotilla/gui-approver", "from-alice").await.expect("crew view").expect("the crew's view");
-    assert_eq!(viewed.object.spec.sender, "principal:alice");
+    assert_eq!(viewed.object.spec.sender, "person:alice");
 }
 
-/// The sender the engine record of `record`, admitted to `receiver` and still pending, names.
-async fn stored_sender(primitives: &flotilla_engine_messages::MessagePrimitives, receiver: &str, record: &str) -> String {
+/// The engine record of `record`, admitted to `receiver` and still pending.
+async fn stored(
+    primitives: &flotilla_engine_messages::MessagePrimitives,
+    receiver: &str,
+    record: &str,
+) -> flotilla_state_machines::Resource<flotilla_state_machines::machines::message::Message> {
     let inbox = primitives.inbox_for("flotilla", receiver).await.expect("the receiver's inbox");
     let (id, _) = primitives.locate_in(&inbox, record).expect("locate").expect("stored");
     let pending = primitives.pending_in(&inbox).expect("pending");
-    let (_, stored) = pending.into_iter().find(|(_, message)| message.name() == id).expect("pending");
-    stored.spec().sender.to_string()
+    pending.into_iter().find(|(_, message)| message.name() == id).expect("pending").1
 }
 
 // A gate on the engine path reads this home's observed issue as fresh: its values are confirmed
@@ -406,70 +399,21 @@ async fn named_daemon(temp: &tempfile::TempDir, machine: &str) -> Arc<InProcessD
     InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new(machine)).await
 }
 
-/// A convoy start with no starter.
-fn start() -> flotilla_protocol::Command {
-    let intent = flotilla_protocol::ConvoyStartIntent::builder()
-        .project_ref("flotilla".into())
-        .name("child".into())
-        .branch("test/child".into())
-        .placement_policy("anywhere".into())
-        .build();
-    flotilla_protocol::Command::builder().action(CommandAction::ConvoyStart { intent: Box::new(intent) }).build()
-}
-
-fn started_by(command: &flotilla_protocol::Command) -> Option<flotilla_protocol::StartedBy> {
-    let CommandAction::ConvoyStart { intent } = &command.action else { panic!("a start: {command:?}") };
-    intent.started_by.clone()
-}
-
-// Behaviour (#4959): a start a crew asks for on one host and the host forwards whole to the
-// project's home, as the verb route forwards `convoy.start`, records the crew's session there,
-// though the home does not hold it. The calling host reads the crew's session into the caller
-// it forwards; the home takes that starter only from a host. A crew calling the home itself
-// cannot name its own, and a crew whose session the calling host does not hold records none.
+// Behaviour (#5123, #5696): a calling crew is its session by its address, as the convoy's home
+// names it, though the session has not reported itself; one of a convoy not held here is not known.
 #[tokio::test(start_paused = true)]
-async fn a_forwarded_crew_caller_carries_the_starter_its_host_read() {
-    use flotilla_protocol::{CallerCrew, CallerHost, CommandCaller, PrincipalRef};
-    let (calling_dir, home_dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("config"));
-    let (calling, home) = (named_daemon(&calling_dir, "calling").await, named_daemon(&home_dir, "home").await);
-    let primitives = calling.message_primitives();
-    let sessions = primitives.sessions();
-    let at = flotilla_schema::Timestamp(0);
-    sessions.ensure("governor#1", flotilla_engine_messages_testkit::agent_session_request(), at).expect("the crew's session");
-    sessions.identify("governor#1", "claude-code", "thread-1", at).expect("identified");
-    let crew = |crew_id: &str| CommandCaller {
-        principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "crew".into() },
-        process: None,
-        crew: Some(
-            CallerCrew::builder()
-                .namespace("flotilla".into())
-                .convoy("governor".into())
-                .vessel("work".into())
-                .role("governor".into())
-                .crew_id(crew_id.into())
-                .build(),
-        ),
-        host: None,
-        via: None,
-        session: None,
+async fn a_calling_crew_is_known_before_its_session_reports_itself() {
+    let temp = tempfile::tempdir().expect("config");
+    let daemon = named_daemon(&temp, "home").await;
+    install_engine_messages(&daemon);
+    let spec = ConvoySpec::builder().workflow_ref("work".into()).project_ref("flotilla".into()).build();
+    let launch = super::support::admit(&daemon, "governor", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
+    let crew = |convoy: &str| {
+        let named = flotilla_protocol::CallerCrew::builder().namespace("flotilla".into()).convoy(convoy.into());
+        named.vessel("work".into()).role("coder".into()).crew_id("coder#1".into()).build()
     };
-    let forwarded = |caller: CommandCaller| CommandCaller {
-        host: Some(CallerHost { name: "calling".into(), instance: "calling-instance".into() }),
-        ..caller
-    };
-
-    let on_behalf_of = calling.on_behalf_of(&crew("governor#1")).await;
-    let read = on_behalf_of.crew.as_ref().and_then(|crew| crew.started_by.clone()).expect("the calling host read the crew's session");
-    assert_eq!((read.harness.as_str(), read.thread.as_str()), ("claude-code", "thread-1"));
-    let recorded = home.with_starter(start(), Some(&forwarded(on_behalf_of.clone()))).await;
-    assert_eq!(started_by(&recorded), Some(read.clone()), "the home records the starter the calling host read");
-
-    assert_eq!(started_by(&home.with_starter(start(), Some(&on_behalf_of)).await), None, "a crew's own claim is not taken");
-    let unheld = calling.on_behalf_of(&crew("unknown#1")).await;
-    assert_eq!(started_by(&home.with_starter(start(), Some(&forwarded(unheld))).await), None, "no session held, no starter");
-    // A host's caller, forwarded on, keeps what that host read: this host does not hold its session.
-    let mut relayed = forwarded(crew("unknown#1"));
-    relayed.crew.as_mut().expect("crew").started_by = Some(read.clone());
-    let relayed = calling.on_behalf_of(&relayed).await;
-    assert_eq!(relayed.crew.and_then(|crew| crew.started_by), Some(read), "a host's read is kept");
+    let home = held(&daemon.lifecycle_reads(), &launch).launch.home.clone();
+    let session = flotilla_engine_messages::session_address(&home, &launch, "coder", "coder#1").expect("address");
+    assert_eq!(daemon.crew_by(&crew(&launch)), By::known(&session));
+    assert_eq!(daemon.crew_by(&crew("elsewhere#1")), By::NotKnown);
 }

@@ -171,7 +171,7 @@ async fn land_convoy(daemon: &InProcessDaemon, name: &str) {
     let convoy = generation(daemon, name).launch;
     let engine = convoy_engine(daemon);
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
-    engine.keep_by_verdict(&convoy, &scope, "operator", "landed").await.expect("keep the work");
+    engine.keep_by_verdict(&convoy, &scope, "landed").await.expect("keep the work");
     engine.deliver(&convoy, "claim", &landed(&*engine)).await.expect("deliver");
 }
 
@@ -437,14 +437,14 @@ fn generations(daemon: &InProcessDaemon) -> Vec<ConvoyRead> {
 /// derived on the engine (#3108), so the failure is the engine's edge, not a status write.
 async fn fail_generation(daemon: &InProcessDaemon, name: &str, reason: &str) {
     let convoy = generation(daemon, name).launch;
-    convoy_engine(daemon).fail(&convoy, "operator", reason).await.expect("fail generation");
+    convoy_engine(daemon).fail(&convoy, reason).await.expect("fail generation");
 }
 
 /// An operator abandons generation `name` at `daemon`'s home: on the engine a convoy ends and is
 /// never deleted (#3108), so this is what reaping a live generation is.
 async fn abandon_generation(daemon: &InProcessDaemon, name: &str) {
     let convoy = generation(daemon, name).launch;
-    convoy_engine(daemon).abandon(&convoy, "operator", "operator reap").await.expect("abandon generation");
+    convoy_engine(daemon).abandon(&convoy, "operator reap").await.expect("abandon generation");
 }
 
 /// The standing workflow's governor: an agent seat on a codex harness.
@@ -583,7 +583,6 @@ async fn create_docker_placement(
 
 use chrono::Duration as ChronoDuration;
 use flotilla_charter::ops_entry::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION};
-use flotilla_protocol::PrincipalRef;
 use flotilla_resources::{ConvoySpec, FulfilmentKind};
 use flotilla_store::apply_status_patch as apply_resource_status_patch;
 use sha2::{Digest, Sha256};

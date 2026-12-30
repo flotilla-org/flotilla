@@ -201,7 +201,7 @@ pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
 pub use fleet_designation::{
     designation_refusal, FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME,
 };
-pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
+pub use flotilla_protocol::{provider::PublicationId, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
@@ -233,8 +233,8 @@ pub use message::{
 };
 pub use message_inbox::{
     charter_person, convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
-    parse_crew_role_address, parse_topic_address, qualify_message_address, validate_message_address, MessageAddressContext,
-    ROLE_ADDRESS_ANNOTATION,
+    parse_crew_role_address, parse_topic_address, person_name, qualify_message_address, validate_message_address, MessageAddressContext,
+    OPERATOR_ROLE, ROLE_ADDRESS_ANNOTATION,
 };
 pub use placement::{DockerImagePullPolicy, PlacementImageSource, DOCKER_POLICY_NAME_PREFIX};
 pub use platform::Platform;

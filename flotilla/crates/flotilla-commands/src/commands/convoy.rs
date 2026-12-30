@@ -318,7 +318,6 @@ impl ConvoyStartArgs {
             surface,
             invocation: None,
             title,
-            started_by: None,
         })
     }
 }
@@ -359,7 +358,6 @@ impl ConvoyCreateArgs {
     pub fn intent(self, name: String) -> ConvoyStartIntent {
         let ConvoyCreateArgs { template, inputs, r#ref, project_ref, placement_policy, escalation_reason, .. } = self;
         ConvoyStartIntent {
-            started_by: None,
             title: None,
             continuation: None,
             standing_role: None,
@@ -1060,7 +1058,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1105,7 +1102,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1145,7 +1141,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1194,7 +1189,6 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,
@@ -1288,7 +1282,6 @@ mod tests {
             command.action,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
-                    started_by: None,
                     title: None,
                     continuation: None,
                     standing_role: None,

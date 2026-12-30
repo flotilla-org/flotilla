@@ -176,10 +176,7 @@ fn unchanged_subscription_decisions_log_once() {
                 .await;
             let vessel = home.vessel(&launch, "work", "env");
             let convoy = home.view(&launch);
-            home.engine()
-                .link(&convoy.launch, &produced_pr(), SubjectDiscoverySource::Claim, "crew")
-                .await
-                .expect("the crew claims its PR");
+            home.engine().link(&convoy.launch, &produced_pr(), SubjectDiscoverySource::Claim).await.expect("the crew claims its PR");
             let sync = async || {
                 let current = home.view(&launch);
                 wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), Arc::new(current))])).await.expect("subscriptions");

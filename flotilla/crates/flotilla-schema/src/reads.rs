@@ -34,6 +34,8 @@ use std::{
 use serde::Serialize;
 use tracing::Span;
 
+use crate::By;
+
 /// The caller that counts reads made outside every scope.
 pub const UNATTRIBUTED: &str = "unattributed";
 
@@ -266,12 +268,15 @@ fn waited_on<T>(waiting: Vec<Arc<CallerReads>>, work: impl FnOnce() -> T) -> T {
 }
 
 /// `work`, run wherever it is sent (a blocking thread), counted for the scope current here, and
-/// for the measures waiting on it here.
+/// for the measures waiting on it here. What it writes is asked for as what is written here is
+/// ([`crate::by`]).
 pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let scope = CURRENT.with(|current| current.borrow().clone());
     let waiting = WAITING.with(|waiting| waiting.borrow().clone());
     let span = Span::current();
+    let by = By::current();
     move || {
+        let work = || crate::by::asked(by, work);
         span.in_scope(|| {
             waited_on(waiting, || match scope {
                 Some(caller) => scoped(&caller, work),

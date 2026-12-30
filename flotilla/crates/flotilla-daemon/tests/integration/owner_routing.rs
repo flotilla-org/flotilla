@@ -17,7 +17,7 @@ use flotilla_protocol::{
     result_set::front_door,
     verbs::{Invocation, Status},
     versions::{self, Interface},
-    Command, CommandAction, CommandCaller, PrincipalRef, RepoSelector,
+    By, Command, CommandAction, CommandCaller, RepoSelector,
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient};
 use flotilla_resources::{ConvoyPhase, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate};
@@ -166,15 +166,15 @@ async fn a_call_streams_the_commands_progress_before_its_outcome() {
 #[tokio::test(start_paused = true)]
 async fn a_hosts_call_runs_as_the_person_it_acts_for() {
     let (here, there, _peering, _convoy) = convoy_homed_at_the_other(true).await;
-    let alice = PrincipalRef { namespace: NAMESPACE.into(), name: "alice".into() };
+    let alice = By::person("alice");
     let call = CommandCall {
         command: Command::builder().action(catalog::dispatch("for-alice", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build(),
-        on_behalf_of: Some(CommandCaller { principal_ref: alice.clone(), process: None, crew: None, host: None, via: None, session: None }),
+        on_behalf_of: Some(CommandCaller { by: alice.clone(), ..Default::default() }),
     };
     let (called, _) = here.call_home(&there.home(), call).await;
     assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
     let started = there.wait_convoy("alice's convoy", |convoy: &ConvoyRead| convoy.role() == "for-alice").await;
-    assert_eq!(started.launch.dispatching_principal(), Some(&alice));
+    assert_eq!(started.launch.made_by, alice);
 }
 
 /// The home's `gh`: opening a change request in the browser starts and never finishes, until the
@@ -343,10 +343,10 @@ async fn a_call_acting_for_someone_is_refused_from_anyone_but_a_host() {
     let sockets = tempfile::Builder::new().prefix("oc-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = daemon.serve_socket(&socket);
-    let alice = PrincipalRef { namespace: NAMESPACE.into(), name: "alice".into() };
+    let alice = By::person("alice");
     let call = CommandCall {
         command: Command::builder().action(CommandAction::QueryHostList {}).build(),
-        on_behalf_of: Some(CommandCaller { principal_ref: alice, process: None, crew: None, host: None, via: None, session: None }),
+        on_behalf_of: Some(CommandCaller { by: alice, ..Default::default() }),
     };
     let (status, body) = post_call(&socket, &Interface::Hosts.range().to_string(), &call).await;
     assert_eq!(status, hyper::StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(&body));

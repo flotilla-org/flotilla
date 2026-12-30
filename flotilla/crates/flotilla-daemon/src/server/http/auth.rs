@@ -12,7 +12,7 @@ use axum::{
     Json,
 };
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::{AgentHookTerminalRef, CallerCrew, CallerHost, CommandCaller, EnvironmentId, PrincipalRef};
+use flotilla_protocol::{AgentHookTerminalRef, By, CallerCrew, CallerHost, CommandCaller, EnvironmentId, SessionOpen};
 use rigging_http_wire::Encoding;
 
 use super::{login::SessionId, session_api, HttpRouter, RouterState};
@@ -123,6 +123,9 @@ fn refusal_encoding(headers: &HeaderMap) -> Encoding {
 /// negotiated error encoding, before a later extractor such as `Wire` reads the body.
 pub(super) struct VerbCaller {
     pub caller: CommandCaller,
+    /// The agent the client runs in ([`flotilla_protocol::AGENT_HEADER`]), where it is no crew and
+    /// calls as no session.
+    pub agent: Option<SessionOpen>,
     pub namespace: String,
 }
 
@@ -142,17 +145,26 @@ impl FromRequestParts<RouterState> for VerbCaller {
             return Err(encoding.error(StatusCode::SERVICE_UNAVAILABLE, "the daemon is unavailable"));
         };
         let namespace = daemon.provisioning_namespace().await;
-        match command_caller_claiming(daemon, &namespace, &authenticated, &in_band).await {
+        match command_caller_claiming(daemon, &authenticated, &in_band).await {
             Ok(resolved) => {
-                let mut caller = resolved.caller;
+                let (mut caller, mut agent) = (resolved.caller, None);
                 // A crew's own claims win: it is known by its own session.
                 if caller.crew.is_none() {
-                    caller.session = match session_api::named_session(daemon, &authenticated, &parts.headers).await {
-                        Ok(session) => session,
+                    match session_api::named_session(daemon, &authenticated, &parts.headers).await {
+                        Ok(Some(session)) => caller = CommandCaller { by: By::known(&session), hears: true, ..caller },
+                        Ok(None) => {
+                            match parts.headers.get(flotilla_protocol::AGENT_HEADER).map(|named| serde_json::from_slice(named.as_bytes())) {
+                                Some(Err(error)) => {
+                                    let message = format!("the {} header: {error}", flotilla_protocol::AGENT_HEADER);
+                                    return Err(encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", message));
+                                }
+                                named => agent = named.and_then(Result::ok),
+                            }
+                        }
                         Err((status, message)) => return Err(encoding.error_code(status, "session", message)),
-                    };
+                    }
                 }
-                Ok(Self { caller, namespace })
+                Ok(Self { caller, agent, namespace })
             }
             Err(refused) => Err(unresolved(refused, encoding)),
         }
@@ -192,9 +204,7 @@ pub(super) async fn table_reader(
 ) -> Result<(), Response> {
     if let (CallerAuth::Environment { .. }, Some(daemon)) = (caller, &router.daemon) {
         let claims = stated_claims(headers, encoding)?;
-        let namespace = daemon.provisioning_namespace().await;
-        let resolved =
-            command_caller_claiming(daemon, &namespace, caller, &claims).await.map_err(|refused| unresolved(refused, encoding))?;
+        let resolved = command_caller_claiming(daemon, caller, &claims).await.map_err(|refused| unresolved(refused, encoding))?;
         if resolved.caller.crew.as_ref().is_some_and(reads_tables) {
             return Ok(());
         }
@@ -203,26 +213,21 @@ pub(super) async fn table_reader(
 }
 
 /// Who an authenticated caller is to the command and verb routes: a crew when its evidence names
-/// one, else the user of `namespace`, the provisioning namespace; `Err` carries the refusal's
+/// one, else a person; `Err` carries the refusal's
 /// status and message. An environment's crew is transport-bound, as is a contained crew on the
 /// main socket.
-pub(super) async fn command_caller(
-    daemon: &InProcessDaemon,
-    namespace: &str,
-    authenticated: &CallerAuth,
-) -> Result<CallerResolution, (StatusCode, String)> {
-    command_caller_claiming(daemon, namespace, authenticated, &Default::default()).await
+pub(super) async fn command_caller(daemon: &InProcessDaemon, authenticated: &CallerAuth) -> Result<CallerResolution, (StatusCode, String)> {
+    command_caller_claiming(daemon, authenticated, &Default::default()).await
 }
 
 /// [`command_caller`], with the claims an environment's caller states in-band beside its peer's.
 async fn command_caller_claiming(
     daemon: &InProcessDaemon,
-    namespace: &str,
     authenticated: &CallerAuth,
     in_band: &BTreeMap<String, String>,
 ) -> Result<CallerResolution, (StatusCode, String)> {
     match authenticated {
-        CallerAuth::Socket(Some(peer)) => main_socket_caller(daemon, namespace, *peer).await,
+        CallerAuth::Socket(Some(peer)) => main_socket_caller(daemon, *peer).await,
         CallerAuth::Socket(None) => Err((StatusCode::FORBIDDEN, "CallerIdentityUnavailable: socket peer credentials unavailable".into())),
         CallerAuth::Environment { environment, peer } => {
             let crews =
@@ -233,48 +238,30 @@ async fn command_caller_claiming(
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
             let claims = caller::combine_claims(claims, in_band).map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let crew = caller::check_claims(crews, &claims).map_err(|error| (StatusCode::FORBIDDEN, error))?;
-            let principal_ref = PrincipalRef::implicit_for_namespace(&crew.namespace);
-            Ok(CallerResolution {
-                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None, via: None, session: None },
-                transport_bound: true,
-            })
+            Ok(CallerResolution { caller: caller::crew_caller(daemon, crew), transport_bound: true })
         }
+        // The file token and a browser session are given out on this account alone.
         CallerAuth::Bearer | CallerAuth::Session(_) => {
-            let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            Ok(CallerResolution {
-                caller: CommandCaller { principal_ref, process: None, crew: None, host: None, via: None, session: None },
-                transport_bound: false,
-            })
+            Ok(CallerResolution { caller: caller::account_caller(daemon).await, transport_bound: false })
         }
         CallerAuth::Hook { .. } => Err((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
         CallerAuth::Anonymous => Err((StatusCode::UNAUTHORIZED, "authentication required".into())),
-        CallerAuth::Person(person) => {
-            Ok(CallerResolution { caller: crate::server::person_caller(namespace.to_owned(), person.clone()), transport_bound: false })
-        }
-        CallerAuth::Host(host) => {
-            let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()), via: None, session: None };
-            Ok(CallerResolution { caller, transport_bound: false })
-        }
+        CallerAuth::Person(person) => Ok(CallerResolution { caller: caller::person_caller(person.clone()), transport_bound: false }),
+        CallerAuth::Host(host) => Ok(CallerResolution { caller: caller::host_caller(host.clone()), transport_bound: false }),
     }
 }
 
 /// The caller on the main socket, from its peer's kernel and process evidence.
-async fn main_socket_caller(
-    daemon: &InProcessDaemon,
-    namespace: &str,
-    peer: PeerCredential,
-) -> Result<CallerResolution, (StatusCode, String)> {
+async fn main_socket_caller(daemon: &InProcessDaemon, peer: PeerCredential) -> Result<CallerResolution, (StatusCode, String)> {
     #[cfg(test)]
     let injected_evidence = INJECTED_EVIDENCE.try_with(Arc::clone).ok();
-    let namespace = namespace.to_owned();
     let evidence = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         #[cfg(test)]
         if let Some(evidence) = injected_evidence {
             return Ok((evidence.caller.clone(), evidence.claims.clone(), evidence.mounts.clone()));
         }
         let claims = caller::claims_from_peer(Some(peer));
-        let caller = caller::caller_from_peer(Some(peer), &namespace)?;
+        let caller = caller::caller_from_peer(Some(peer))?;
         let mounts = caller.process.as_ref().filter(|p| p.container.is_some()).map(|p| caller::mountinfo(p.pid)).transpose()?;
         Ok::<_, String>((caller, claims, mounts))
     }))

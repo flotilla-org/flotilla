@@ -32,7 +32,9 @@ use crate::convoy::{
     WorkflowSnapshot,
 };
 use crate::standing::{configuration_changes, standing_branch, StandingConfiguration};
-use flotilla_protocol::{PlacementDecision, PrincipalRef};
+use flotilla_address::{Address, Kind};
+use flotilla_protocol::PlacementDecision;
+use flotilla_schema::By;
 
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,8 +147,9 @@ pub struct ConvoyRecord {
     pub features: Vec<crate::ConvoyFeature>,
     /// What people call it, as renamed in place (#4959).
     pub title: Option<String>,
-    /// The session and thread that started it (#4959).
-    pub started_by: Option<flotilla_protocol::StartedBy>,
+    /// Who started it: a person, or the session of the agent that did. Nobody where flotilla did,
+    /// as for a standing convoy, or its record does not say.
+    pub made_by: By,
 }
 
 /// A launch whose record could not be read (its admission document does not decode, say): what
@@ -325,7 +328,7 @@ impl ConvoyRecord {
             unlinked: Vec::new(),
             features: spec.features,
             title: spec.title,
-            started_by: spec.started_by,
+            made_by: By::current(),
         })
     }
 
@@ -401,15 +404,20 @@ impl ConvoyRecord {
         }
     }
 
-    /// Who asked for it, where admission recorded it.
-    pub fn dispatching_principal(&self) -> Option<&PrincipalRef> {
-        self.admission.as_deref()?.dispatching_principal_ref.as_ref()
+    /// The person who started it, by name, to whom what waits on its dispatcher is sent; without
+    /// one, that reaches the operator role. Shim `admission-dispatching-principal`: an earlier
+    /// build's launch names them in its document, `implicit` or `operator` where it knew nobody.
+    pub fn dispatcher(&self) -> Option<String> {
+        if let Some(person) = self.made_by.address().filter(|address| address.kind() == Kind::Person) {
+            return Some(person.name().to_owned());
+        }
+        let earlier = self.admission.as_deref()?.dispatching_principal_ref.as_ref()?;
+        Some(earlier.name.clone()).filter(|name| !["implicit", "operator"].contains(&name.as_str()))
     }
 
-    /// The name what waits on its dispatcher is sent to: who asked for it, else nobody's name,
-    /// which reaches the operator role.
-    pub fn dispatcher_name(&self) -> &str {
-        self.dispatching_principal().map_or(PrincipalRef::IMPLICIT_NAME, |principal| &principal.name)
+    /// The session of the agent that started it.
+    pub fn starter(&self) -> Option<Address> {
+        self.made_by.address().filter(|address| address.kind() == Kind::Session)
     }
 
     /// The document its crew was admitted with, to change before it is written.
@@ -715,8 +723,8 @@ pub struct ListedRecord {
     pub open: bool,
     pub project: String,
     pub title: Option<String>,
-    /// The address of the session that started it, when one did.
-    pub started_by: Option<String>,
+    /// Who started it.
+    pub made_by: By,
 }
 
 impl ListedConvoy {
@@ -733,7 +741,7 @@ impl From<&ConvoyRecord> for ListedConvoy {
             open: record.ended.is_none(),
             project: record.project.clone(),
             title: record.title.clone(),
-            started_by: record.started_by.as_ref().map(|starter| starter.session.clone()),
+            made_by: record.made_by.clone(),
         };
         Self { name: record.name.clone(), home: record.home.clone(), read: Some(read) }
     }

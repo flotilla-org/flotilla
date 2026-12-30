@@ -82,6 +82,10 @@ pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
 /// by its code, [`UNREADABLE_COMMAND`](crate::call::UNREADABLE_COMMAND).
 pub const HOSTS_NAME_UNREADABLE: u32 = 26;
 
+/// The version of [`Interface::Hosts`] from which a host says who a call is asked for by as
+/// [`CommandCaller::by`](crate::CommandCaller).
+pub const HOSTS_NAME_WHO_ASKED: u32 = 27;
+
 /// An interface between builds. Each declares its range here, and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -104,7 +108,7 @@ impl Interface {
             Interface::ClientSocket => VersionRange::new(23, 23),
             // The first versions whose builds read an artifact's address ending `about:<subject>`,
             // which this build writes.
-            Interface::Hosts => VersionRange::new(25, HOSTS_NAME_UNREADABLE),
+            Interface::Hosts => VersionRange::new(25, HOSTS_NAME_WHO_ASKED),
             Interface::Vessel => VersionRange::new(23, 23),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }

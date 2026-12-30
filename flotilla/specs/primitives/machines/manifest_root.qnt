@@ -39,7 +39,7 @@ module manifest_root {
   type ResolutionAction = Sync | Adopt
   // Requested by the operator; Started once the reconciler claims it; then one settled outcome.
   type Outcome = Requested | Started | Synced | Adopted | Failed(str)
-  type Resolution = { act: ResolutionAction, token: str, by: str, outcome: Outcome }
+  type Resolution = { act: ResolutionAction, token: str, outcome: Outcome }
   type Records = {
     binding: str,
     applied: AppliedRevision,
@@ -57,7 +57,7 @@ module manifest_root {
     | SourceFailed({ error: str })
     | Suspend({ document: str })
     | Unsuspend({ document: str })
-    | RequestResolution({ document: str, act: ResolutionAction, token: str, by: str })
+    | RequestResolution({ document: str, act: ResolutionAction, token: str })
     | Resolve({ document: str, token: str, outcome: Outcome })
     | Rebind({ binding: str })
     | Retire
@@ -111,7 +111,7 @@ module manifest_root {
       // is the same request.
       | RequestResolution(q) => if (q.token == "") Refused(Empty)
           else if (x.resolutions.keys().contains(q.document) and x.resolutions.get(q.document).token == q.token) Refused(Unchanged)
-          else Moved(Bound({ ...x, resolutions: x.resolutions.put(q.document, { act: q.act, token: q.token, by: q.by, outcome: Requested }) }))
+          else Moved(Bound({ ...x, resolutions: x.resolutions.put(q.document, { act: q.act, token: q.token, outcome: Requested }) }))
       // The reconciler claims a request (Started) once, before acting, so a restart never replays
       // it; then settles it once. A stale token is refused.
       | Resolve(v) => if (not(x.resolutions.keys().contains(v.document))) Refused(NoRequest)

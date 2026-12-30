@@ -1415,7 +1415,7 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let convoy = Ref::new(launched.as_str(), "home");
     for (name, role) in [(&running, "coder"), (&ended, "review")] {
-        let request = AgentSessionRequest { started_by: None, convoy: convoy.clone(), role: role.into(), vessel: None };
+        let request = AgentSessionRequest { convoy: convoy.clone(), role: role.into(), vessel: None };
         sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let (_dir, router) = served_over(reads, service).await;
@@ -1509,8 +1509,7 @@ async fn a_sessions_attach_is_reachable_only_while_its_terminal_runs() {
         .await;
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in [running.as_str(), starting.as_str(), lost.as_str(), failed.as_str(), "feeder-1"] {
-        let request =
-            AgentSessionRequest { started_by: None, convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
+        let request = AgentSessionRequest { convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let router =
@@ -1551,8 +1550,7 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
         .await;
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in ["live", "retired"] {
-        let request =
-            AgentSessionRequest { started_by: None, convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
+        let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
         sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let mut world = MemoryAgentSessionWorld::default();
@@ -1685,13 +1683,9 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
         id: "5".into(),
     };
     let convoy_resource = convoys.convoy(&launched);
-    convoys
-        .path()
-        .link(&convoy_resource.launch, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice")
-        .await
-        .unwrap();
+    convoys.path().link(&convoy_resource.launch, &change_request, flotilla_resources::SubjectDiscoverySource::Operator).await.unwrap();
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
-    let request = AgentSessionRequest { started_by: None, convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
+    let request = AgentSessionRequest { convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     let (_dir, router) = served_over(reads, service).await;
 
@@ -1724,7 +1718,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     // A convoy opens only through its sessions' own facets (#4668).
     assert!(convoy_rows.schema().expect("a schema").facets.is_empty());
 
-    convoys.path().abandon(&convoy_resource.launch, "alice", "superseded by convoy-b").await.unwrap();
+    convoys.path().abandon(&convoy_resource.launch, "superseded by convoy-b").await.unwrap();
     let convoy_rows = described(&router, "convoys").await;
     let row = convoy_rows.row_key(&[text(&launched)]).expect("the abandoned convoy's row");
     let summary = convoy_rows.schema().unwrap().role_fields("badge").find(|field| field.name == "status.message").expect("a summary badge");
@@ -1769,9 +1763,9 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     );
     let operator = flotilla_resources::SubjectDiscoverySource::Operator;
     for (convoy, linked) in [(&launched[0], &issue), (&launched[0], &change_request), (&launched[0], &dropped), (&launched[1], &issue)] {
-        convoys.path().link(convoy, linked, operator, "alice").await.unwrap();
+        convoys.path().link(convoy, linked, operator).await.unwrap();
     }
-    convoys.path().unlink(&launched[0], &dropped, "alice").await.unwrap();
+    convoys.path().unlink(&launched[0], &dropped).await.unwrap();
     let (_dir, router) = served_over(reads, service).await;
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
@@ -1835,7 +1829,7 @@ async fn a_described_client_joins_a_convoys_links_to_their_observed_records_by_a
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
             id: id.into(),
         };
-        convoys.path().link(&convoy.launch, &linked, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
+        convoys.path().link(&convoy.launch, &linked, flotilla_resources::SubjectDiscoverySource::Operator).await.unwrap();
     }
     // As the observer creates its records: the linked change request and issue, and a change
     // request of a repository whose path begins with the linked one's.

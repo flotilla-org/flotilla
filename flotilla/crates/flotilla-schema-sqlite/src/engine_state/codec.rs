@@ -17,7 +17,7 @@ use flotilla_schema::{
         snapshot::{PartSink, PartWriter, SnapshotDeleted, SnapshotDocument, SnapshotDocumentError, SnapshotRecord, SnapshotTable},
         SnapshotPart, StateError, StateRecord,
     },
-    Hash, KindCode, KindRegistry, Row, Rows, TableRole, Value,
+    started_by, By, Cause, ChangeHeader, Event, Hash, KindCode, KindRegistry, Row, Rows, TableRole, Value, STARTED_BY_SESSION,
 };
 use rigging_alloc::held::{nodes, HeapBytes};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,18 @@ pub(crate) struct Extras {
     /// Per known kind, per record: its undeclared columns and tables.
     #[serde(rename = "k", default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<KindCode, BTreeMap<String, RecordExtras>>,
+    /// Who asked for each record's first and last change, where someone did: the state in SQLite,
+    /// whose tables have no column for it, keeps it here.
+    #[serde(rename = "b", default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<KindCode, BTreeMap<String, Asked>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Asked {
+    #[serde(default, skip_serializing_if = "By::is_nobody")]
+    pub made: By,
+    #[serde(default, skip_serializing_if = "By::is_nobody")]
+    pub last: By,
 }
 
 /// One table's undeclared columns: their names, and each row's values for them by the row's key.
@@ -299,6 +311,7 @@ fn read_record(
     }
     let mut rows = Rows::with_tables(sql.tables.len());
     let mut extras = RecordExtras::default();
+    let mut made_by = record.m;
     for ((table, plan), table_rows) in tables.iter().zip(plans).zip(record.r) {
         let width = table.key.len() + table.columns.len();
         if table_rows.iter().any(|row| row.len() != width) {
@@ -312,6 +325,10 @@ fn read_record(
         };
         for row in table_rows {
             let (key, values) = row.split_at(table.key.len());
+            // Shim `started-by-session`: as [`Event::made_by`] reads an entry.
+            if let Some(at) = plan.started_by.filter(|_| made_by.is_nobody()) {
+                made_by = started_by(&values[at]);
+            }
             let key: Vec<Value> =
                 sql.tables[plan.table].columns.iter().zip(&plan.key).map(|(column, at)| held(column, &key[*at])).collect();
             let mut data = Vec::with_capacity(plan.columns.len());
@@ -320,7 +337,7 @@ fn read_record(
                     Some(at) => held(column, &values[*at]),
                     None => match column.default() {
                         Some(default) => Value::Int(default),
-                        None if column.may_lack() => Value::Null,
+                        None if column.nullable => Value::Null,
                         None => return Err(format!("record {}: column {} is missing and may not be empty", record.n, column.name)),
                     },
                 });
@@ -340,7 +357,7 @@ fn read_record(
     }
     rows.sort();
     let SnapshotRecord { n: name, s: position, c: created, w: why, u: marked, .. } = record;
-    Ok(Held { record: StateRecord { kind, name, position, created, why, rows, unread: false }, marked, extras })
+    Ok(Held { record: StateRecord { kind, name, position, created, made_by, why, rows, unread: false }, marked, extras })
 }
 
 /// The tables a part is written with: this build's, then what its records hold undeclared.
@@ -397,7 +414,7 @@ impl Layout {
         for header in &self.tables[self.declared.len()..] {
             r.push(extra.tables.iter().find(|(held, _)| held == header).map(|(_, rows)| rows.clone()).unwrap_or_default());
         }
-        SnapshotRecord { n: record.name, s: record.position, c: record.created, w: record.why, r, u: held.marked }
+        SnapshotRecord { n: record.name, s: record.position, c: record.created, m: record.made_by, w: record.why, r, u: held.marked }
     }
 }
 
@@ -432,6 +449,32 @@ impl Extras {
             }
         }
     }
+
+    /// Who asked for `record`'s first and last change.
+    pub(crate) fn asked_of(&self, kind: KindCode, record: &str) -> Asked {
+        self.asked.get(&kind).and_then(|records| records.get(record)).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn set_asked(&mut self, kind: KindCode, record: &str, asked: Asked) {
+        let records = self.asked.entry(kind).or_default();
+        if asked == Asked::default() {
+            records.remove(record);
+        } else {
+            records.insert(record.to_owned(), asked);
+        }
+        self.asked.retain(|_, records| !records.is_empty());
+    }
+
+    /// Keeps who asked for `event`'s change, `change`.
+    pub(crate) fn ask(&mut self, event: &Event, change: &ChangeHeader) {
+        let last = change.by.clone();
+        let asked = match event.cause {
+            Cause::Create => Asked { made: event.made_by(change), last },
+            Cause::Delete | Cause::Expunge => Asked::default(),
+            Cause::Edit | Cause::Edge { .. } => Asked { made: self.asked_of(event.kind, &event.name).made, last },
+        };
+        self.set_asked(event.kind, &event.name, asked);
+    }
 }
 
 /// How one of a part's tables maps onto this build's: `None` for a table this build does not declare.
@@ -443,6 +486,8 @@ struct Plan {
     columns: Vec<Option<usize>>,
     /// The part's columns this build does not declare.
     unknown: Vec<usize>,
+    /// Of those, the root's [`STARTED_BY_SESSION`].
+    started_by: Option<usize>,
 }
 
 fn plan(sql: &KindSql, header: &SnapshotTable) -> Option<Plan> {
@@ -461,6 +506,7 @@ fn plan(sql: &KindSql, header: &SnapshotTable) -> Option<Plan> {
         keys.iter().map(|column| header.key.iter().position(|name| target.current(name) == column.name)).collect::<Option<Vec<_>>>()?;
     let columns: Vec<Option<usize>> =
         target.data().iter().map(|column| header.columns.iter().position(|name| target.current(name) == column.name)).collect();
-    let unknown = (0..header.columns.len()).filter(|at| !columns.contains(&Some(*at))).collect();
-    Some(Plan { table, key, columns, unknown })
+    let unknown: Vec<usize> = (0..header.columns.len()).filter(|at| !columns.contains(&Some(*at))).collect();
+    let started_by = unknown.iter().copied().find(|at| table == 0 && header.columns[*at] == STARTED_BY_SESSION);
+    Some(Plan { table, key, columns, unknown, started_by })
 }

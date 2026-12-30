@@ -85,13 +85,12 @@ fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str,
     use flotilla_address::{Address, Kind};
     let mut spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
     spec.title = title.map(str::to_owned);
-    spec.started_by = starter.map(|(convoy, role)| {
-        let session = Address::root(Kind::Host, "home")
+    let started_by = starter.map(|(convoy, role)| {
+        Address::root(Kind::Host, "home")
             .and_then(|host| host.child(Kind::Convoy, convoy))
             .and_then(|convoy| convoy.child(Kind::Role, role))
             .and_then(|role| role.child(Kind::Session, "s1"))
-            .expect("a session address");
-        flotilla_protocol::StartedBy { harness: "claude".into(), thread: "t1".into(), call: None, session: session.to_string() }
+            .expect("a session address")
     });
     let workflow = WorkflowSnapshot {
         cascade: None,
@@ -102,7 +101,9 @@ fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str,
         vessels: Vec::new(),
     };
     let admission = AdmissionDocument::of(name, &spec, workflow);
-    ListedConvoy::from(&ConvoyRecord::admitting(name, "home", spec, admission, at(0)).expect("a launch name"))
+    let mut convoy = ConvoyRecord::admitting(name, "home", spec, admission, at(0)).expect("a launch name");
+    convoy.made_by = started_by.map_or_else(flotilla_protocol::By::default, |session| flotilla_protocol::By::known(&session));
+    ListedConvoy::from(&convoy)
 }
 
 fn resolved_names(contacts: &TitledContacts) -> Vec<&str> {

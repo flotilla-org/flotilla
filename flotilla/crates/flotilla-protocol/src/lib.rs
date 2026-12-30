@@ -1,6 +1,7 @@
 pub mod agent_choice;
 pub mod arg;
 pub mod call;
+mod caller;
 pub mod commands;
 pub mod convoy_preview;
 pub mod decisions;
@@ -83,78 +84,6 @@ impl fmt::Display for NodeId {
     }
 }
 
-/// Stable reference to the human principal whose attention Flotilla may route.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Describe)]
-pub struct PrincipalRef {
-    pub namespace: String,
-    pub name: String,
-}
-
-impl PrincipalRef {
-    pub const IMPLICIT_NAME: &'static str = "implicit";
-    /// The person role a person sends as (#3938). With no person named for it in the charter, its
-    /// sender is `principal:operator`: the role, not a person named "operator".
-    pub const OPERATOR_ROLE: &'static str = "operator";
-
-    pub fn implicit_for_namespace(namespace: impl Into<String>) -> Self {
-        Self { namespace: namespace.into(), name: Self::IMPLICIT_NAME.to_string() }
-    }
-}
-
-impl Default for PrincipalRef {
-    fn default() -> Self {
-        Self::implicit_for_namespace("flotilla")
-    }
-}
-
-/// Auditable identity of a client that asked the daemon to mutate state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandCaller {
-    pub principal_ref: PrincipalRef,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub process: Option<CallerProcess>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crew: Option<CallerCrew>,
-    /// Another host's flotillad, arriving through this host's front door, acting for the person or
-    /// crew named beside it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<CallerHost>,
-    /// The Tender instance a person of the fleet calls through, as the fleet's designation lists
-    /// it for them: the principal is that person (#4981).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<CallerHost>,
-    /// The session this host's daemon knows the caller by: an agent flotilla did not start, on a
-    /// `flotilla mcp` connection (#5323). It may do what the principal may, and what it does is
-    /// recorded as the session ([`Self::recorded`]). A crew has none here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<StartedBy>,
-}
-
-impl CommandCaller {
-    /// Whom what this caller does is recorded as: its session, by address, when it has one, else
-    /// its principal.
-    pub fn recorded(&self) -> PrincipalRef {
-        match &self.session {
-            Some(session) => PrincipalRef { namespace: self.principal_ref.namespace.clone(), name: session.session.clone() },
-            None => self.principal_ref.clone(),
-        }
-    }
-}
-
-/// The thread and tool call that started a convoy or a session (#4959), as the resource API and
-/// commands carry it: the harness thread that asked (its `StreamKey`'s harness and thread id), the
-/// tool call within it when one asked, and the starter's AgentSession address. The engine stores
-/// the same shape on Convoy and AgentSession.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct StartedBy {
-    pub harness: String,
-    pub thread: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call: Option<String>,
-    /// The starter's AgentSession address.
-    pub session: String,
-}
-
 /// The calling host, or the instance a person calls through, as this host's Tender names the
 /// instance a connection came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,36 +116,6 @@ pub struct CallerCrew {
     pub crew_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_session: Option<String>,
-    /// What this crew records as a starter (#4959), as the host the crew called read it from the
-    /// crew's AgentSession. Only a host forwarding a call on the crew's behalf carries it, since
-    /// the home it calls does not hold the crew's session. Any other caller's is never read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<crate::StartedBy>,
-}
-
-impl fmt::Display for CommandCaller {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(via) = &self.via {
-            write!(f, "{} via {}", self.principal_ref.name, via.name)?;
-            return match &self.host {
-                Some(host) => write!(f, " from host:{}", host.name),
-                None => Ok(()),
-            };
-        }
-        if let Some(host) = &self.host {
-            return write!(f, "host:{}", host.name);
-        }
-        if let Some(crew) = &self.crew {
-            return write!(f, "crew:{}/{}/{}/{}#{}", crew.namespace, crew.convoy, crew.vessel, crew.role, crew.crew_id);
-        }
-        if let Some(session) = &self.session {
-            return f.write_str(&session.session);
-        }
-        if let Some(process) = &self.process {
-            return write!(f, "{} (uid={}, pid={})", self.principal_ref.name, process.uid, process.pid);
-        }
-        write!(f, "{}/{}", self.principal_ref.namespace, self.principal_ref.name)
-    }
 }
 
 #[cfg(test)]
@@ -239,6 +138,7 @@ pub(crate) mod test_helpers {
     }
 }
 
+pub use caller::CommandCaller;
 pub use commands::{
     AgentOverride, AttachBinding, CheckoutSelector, CheckoutStatus, CheckoutTarget, CliListKind, CliListResponse, CliListRow, Command,
     CommandAction, CommandValue, ConvoyAutoAttach, ConvoyContinuation, ConvoyExplanation, ConvoyNaming, ConvoyStartIntent,
@@ -255,6 +155,7 @@ pub use convoy_preview::{
     ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
 };
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
+pub use flotilla_schema::By;
 pub use provider_data::{
     Agent, AgentContext, AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AgentStatus, AheadBehind, AttachableId,
     ChangeRequest, ChangeRequestStatus, Checkout, CloudAgentSession, CommitInfo, Issue, IssueChangeset, IssueRef, IssueSource, IssueState,
@@ -283,18 +184,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConnectionRole {
     Client,
-}
-
-/// Attention identity declared by a client surface when it connects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SurfaceDeclaration {
-    pub principal_ref: PrincipalRef,
-}
-
-impl SurfaceDeclaration {
-    pub fn focal_for_namespace(namespace: impl Into<String>) -> Self {
-        Self { principal_ref: PrincipalRef::implicit_for_namespace(namespace) }
-    }
 }
 
 pub use snapshot::{CategoryLabels, ProviderError, RepoInfo, RepoKey, RepoLabels};
@@ -587,6 +476,21 @@ pub struct SessionOpened {
     pub session: Option<String>,
 }
 
+/// The HTTP header in which a call names the agent its client runs in: a [`SessionOpen`], as JSON.
+/// The framed protocol names it in its Hello.
+pub const AGENT_HEADER: &str = "flotilla-agent";
+
+/// The agent whose conversation an environment names, for a client it runs: a harness gives its
+/// shell the id of the conversation that runs it. None in a person's shell.
+pub fn agent_from(lookup: impl Fn(&str) -> Option<String>) -> Option<SessionOpen> {
+    let conversation = |key: &str| lookup(key).filter(|id| !id.trim().is_empty());
+    let named = |(harness, key): (&str, &str)| {
+        conversation(key).map(|conversation| SessionOpen { harness: harness.to_owned(), conversation, on_behalf_of: None })
+    };
+    // Claude Code's session id names the conversation across a `--resume`; Codex names its thread.
+    [("claude-code", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID")].into_iter().find_map(named)
+}
+
 /// The crew claims present in an environment, keeping only nonempty identity variables.
 pub fn crew_claims_from(lookup: impl Fn(&str) -> Option<String>) -> std::collections::BTreeMap<String, String> {
     CREW_CLAIM_VARIABLES
@@ -619,8 +523,10 @@ pub enum Message {
         session_id: uuid::Uuid,
         #[serde(default)]
         connection_role: Option<ConnectionRole>,
+        /// The conversation of an agent flotilla did not start that the client runs in, so what it
+        /// asks for is recorded as asked for by that agent. A crew is known by its own session.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        surface: Option<SurfaceDeclaration>,
+        agent: Option<Box<SessionOpen>>,
         /// A crew client's own `FLOTILLA_*` identity variables, carried in-band
         /// because a forwarded environment socket's kernel peer is the
         /// controller's ssh client, not the crew. They only narrow among crews

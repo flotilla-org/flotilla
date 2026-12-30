@@ -25,7 +25,6 @@ use flotilla_daemon_testkit::server::spawn_in_memory_request_topology;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful_with_caller;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful_with_caller_and_blob_store;
-use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful_with_surface;
 use flotilla_daemon_testkit::server::HomedDaemon;
 use flotilla_daemon_testkit::server::InMemoryRequestMesh;
 use flotilla_daemon_testkit::server::InMemoryRequestTopology;
@@ -41,6 +40,7 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_protocol::issue_query::IssueQuery;
 use flotilla_protocol::issue_query::IssueResultPage;
 use flotilla_protocol::qualified_path::HostId;
+use flotilla_protocol::By;
 use flotilla_protocol::CallerCrew;
 use flotilla_protocol::CallerProcess;
 use flotilla_protocol::Command;
@@ -57,9 +57,7 @@ use flotilla_protocol::Issue;
 use flotilla_protocol::IssueChangeset;
 use flotilla_protocol::IssueRef;
 use flotilla_protocol::IssueSource;
-use flotilla_protocol::PrincipalRef;
 use flotilla_protocol::RepoSelector;
-use flotilla_protocol::SurfaceDeclaration;
 use flotilla_protocol_testkit::TestIssue;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
@@ -947,23 +945,15 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
             .execute(
                 Command::builder()
                     .action(CommandAction::ConvoyStart {
-                        // A client's own starter never survives (#4959), here or forwarded to
-                        // the home: the host it calls stamps its caller's, and a client has none.
-                        intent: Box::new(ConvoyStartIntent {
-                            started_by: Some(flotilla_protocol::StartedBy {
-                                harness: "claude-code".into(),
-                                thread: "forged".into(),
-                                call: None,
-                                session: "host:elsewhere/convoy:other/role:coder/session:forged".into(),
-                            }),
-                            ..ConvoyStartIntent::builder()
+                        intent: Box::new(
+                            ConvoyStartIntent::builder()
                                 .project_ref("flotilla".to_string())
                                 .name("generated-work".to_string())
                                 .branch("test/generated-work".to_string())
                                 .placement_policy(policy_name)
                                 .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                                .build()
-                        }),
+                                .build(),
+                        ),
                     })
                     .build(),
             )
@@ -981,7 +971,7 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
         }
         let convoy_name = convoy_record_name(&home, "generated-work");
         let started = convoy_reads::held(home.lifecycle_reads().as_ref(), &convoy_name).expect("the started convoy");
-        assert_eq!(started.launch.started_by, None, "home={home_index}, issuer={issuing_index}: a client's starter is cleared");
+        assert_eq!(started.launch.made_by, By::NotKnown, "home={home_index}, issuer={issuing_index}: a client says nothing of who it is");
         for (index, host) in mesh.hosts.iter().enumerate() {
             if index != home_index {
                 apply_convoy_replica_feed(host, "flotilla", &convoy_name, home.host_name().clone()).await;
@@ -1388,7 +1378,7 @@ async fn convoy_abandon_routes_to_the_home_and_its_end_does_not_resurrect() {
 }
 
 #[test]
-fn convoy_creation_attributes_provenance_and_regard_to_the_surface_principal() {
+fn convoy_creation_records_who_asked_and_what_it_regards() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("request runtime");
     runtime.block_on(convoy_creation_attribution_scenario());
 }
@@ -1411,14 +1401,10 @@ async fn convoy_creation_attribution_scenario() {
     let follower = empty_daemon_named("follower").await;
     seed_host_capacity(&follower, 2 * 1024 * 1024 * 1024, 1024 * 1024 * 1024).await;
     let follower_host_id = follower.local_host_id().expect("follower host identity").to_string();
-    let principal_ref = PrincipalRef { namespace: "flotilla".to_string(), name: "alice".to_string() };
-    let topology = spawn_in_memory_request_topology_stateful_with_surface(
-        Arc::clone(&leader),
-        follower,
-        SurfaceDeclaration { principal_ref: principal_ref.clone() },
-    )
-    .await
-    .expect("spawn named focal client topology");
+    let alice = CommandCaller { by: By::person("alice"), ..Default::default() };
+    let topology = spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, alice.clone())
+        .await
+        .expect("spawn named focal client topology");
     await_host_capacity(&leader, &follower_host_id).await;
     let mut events = leader.subscribe();
 
@@ -1447,7 +1433,7 @@ async fn convoy_creation_attribution_scenario() {
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
     let convoy = convoy_seen(&leader, &launch).expect("created convoy");
-    assert_eq!(convoy.launch.dispatching_principal(), Some(&principal_ref));
+    assert_eq!(convoy.launch.made_by, alice.by);
 }
 
 /// A frozen workflow of one work, `implement`, crewed by an agent seat for `coder`.
@@ -1457,15 +1443,14 @@ fn implementing() -> WorkflowSnapshot {
     snapshot
 }
 
-// The acting principal is the engine's Abandon edge's `by` (#3108); the convoy's view shows the
-// operator's reason, not who gave it, so the attribution is no longer read back here.
-async fn assert_abandon_attribution(principal_ref: PrincipalRef) {
+// The abandon's change in the home's log names who asked for it.
+async fn assert_abandon_attribution(by: By) {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
-    let topology =
-        spawn_in_memory_request_topology_stateful_with_surface(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref })
-            .await
-            .expect("spawn attributed client topology");
+    let caller = CommandCaller { by: by.clone(), ..Default::default() };
+    let topology = spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, caller)
+        .await
+        .expect("spawn attributed client topology");
     let role = "attributed-abandon";
     let address = format!("{role}@flotilla");
     let launch =
@@ -1492,30 +1477,31 @@ async fn assert_abandon_attribution(principal_ref: PrincipalRef) {
     let status = convoy_reads::held(leader.lifecycle_reads().as_ref(), &launch).expect("abandoned convoy");
     assert_eq!(status.phase, ResourceConvoyPhase::Abandoned);
     assert_eq!(status.message(), Some("no longer needed"));
+    let changes = leader.decided_store().with_store(|store| {
+        let mut read = store.read()?;
+        let events = read.changes_since(leader.node_id().as_str(), 0, 10_000)?;
+        let of_launch: Vec<_> = events.into_iter().filter(|event| event.name == launch).collect();
+        read.changes_of(&of_launch)
+    });
+    assert_eq!(changes.expect("the log reads").last().map(|change| change.by.clone()), Some(by));
 }
 
 #[tokio::test]
-async fn agent_abandon_is_attributed_to_the_acting_principal() {
-    assert_abandon_attribution(PrincipalRef { namespace: "flotilla".to_string(), name: "governor agent".to_string() }).await;
+async fn an_abandon_names_the_person_who_asked() {
+    assert_abandon_attribution(By::person("ada")).await;
 }
 
 #[tokio::test]
-async fn implicit_human_abandon_remains_a_human_override() {
-    assert_abandon_attribution(PrincipalRef::implicit_for_namespace("flotilla")).await;
-}
-
-#[tokio::test]
-async fn cross_namespace_implicit_human_abandon_remains_a_human_override() {
-    assert_abandon_attribution(PrincipalRef::implicit_for_namespace("people")).await;
+async fn someone_not_known_still_abandons() {
+    assert_abandon_attribution(By::NotKnown).await;
 }
 
 #[tokio::test]
 async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
     let leader = empty_daemon_named("leader").await;
     let follower = empty_daemon_named("follower").await;
-    let principal_ref = PrincipalRef { namespace: "flotilla".into(), name: "alice".into() };
     let caller = CommandCaller {
-        principal_ref: principal_ref.clone(),
+        by: By::person("alice"),
         process: Some(CallerProcess::builder().pid(4242).uid(1000).executable("/usr/bin/flotilla".to_string()).build()),
         crew: Some(
             CallerCrew::builder()
@@ -1526,14 +1512,11 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
                 .crew_id("crew-123".to_string())
                 .build(),
         ),
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
-    let topology =
-        spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref }, caller)
-            .await
-            .expect("spawn caller-attributed topology");
+    let topology = spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, caller)
+        .await
+        .expect("spawn caller-attributed topology");
     let convoys = leader.lifecycle_reads();
     let role = "attributed-status";
     let address = format!("{role}@flotilla");
@@ -1643,8 +1626,7 @@ async fn artifact_requests_store_body_locally_and_route_envelope_to_convoy_home(
         &crew_facts("codex", "trusted"),
     );
     let caller = CommandCaller {
-        principal_ref: PrincipalRef::implicit_for_namespace(namespace),
-        process: None,
+        by: By::NotKnown,
         crew: Some(
             CallerCrew::builder()
                 .namespace(namespace.to_string())
@@ -1654,16 +1636,13 @@ async fn artifact_requests_store_body_locally_and_route_envelope_to_convoy_home(
                 .crew_id(launch.clone())
                 .build(),
         ),
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     let state = tempfile::tempdir().expect("blob state");
     let store = Arc::new(TieredBlobStore::new(state.path(), vec![]));
     let topology = spawn_in_memory_request_topology_stateful_with_caller_and_blob_store(
         Arc::clone(&leader),
         Arc::clone(&follower),
-        SurfaceDeclaration::focal_for_namespace(namespace),
         caller,
         Arc::clone(&store),
     )
@@ -1870,8 +1849,7 @@ async fn artifact_environment_reference_contract() {
         ));
         terminals.ready(&launch, "terminal-artifact-coder", &crew_facts("codex", "trusted"));
         let caller = CommandCaller {
-            principal_ref: PrincipalRef::implicit_for_namespace(namespace),
-            process: None,
+            by: By::NotKnown,
             crew: Some(
                 CallerCrew::builder()
                     .namespace(namespace.to_string())
@@ -1881,16 +1859,13 @@ async fn artifact_environment_reference_contract() {
                     .crew_id(launch.clone())
                     .build(),
             ),
-            host: None,
-            via: None,
-            session: None,
+            ..Default::default()
         };
         let state = tempfile::tempdir().expect("blob state");
         let store = Arc::new(TieredBlobStore::new(state.path(), vec![]));
         let topology = spawn_in_memory_request_topology_stateful_with_caller_and_blob_store(
             Arc::clone(&leader),
             Arc::clone(&follower),
-            SurfaceDeclaration::focal_for_namespace(namespace),
             caller,
             Arc::clone(&store),
         )
@@ -1966,15 +1941,7 @@ async fn artifact_environment_reference_contract() {
         let operator = spawn_in_memory_request_topology_stateful_with_caller_and_blob_store(
             leader.clone(),
             follower.clone(),
-            SurfaceDeclaration::focal_for_namespace(namespace),
-            CommandCaller {
-                principal_ref: PrincipalRef::implicit_for_namespace(namespace),
-                process: None,
-                crew: None,
-                host: None,
-                via: None,
-                session: None,
-            },
+            CommandCaller { by: By::NotKnown, ..Default::default() },
             store.clone(),
         )
         .await
@@ -2676,17 +2643,9 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let follower = empty_daemon_named("feta").await;
     seed_host_capacity(&follower, 100 * 1024 * 1024 * 1024, 20 * 1024 * 1024 * 1024).await;
     follower.set_local_placement_capabilities(&BTreeSet::from(["codex".to_string()]), &["cleat".to_string()]).await;
-    let expected_principal = caller.as_ref().map(|caller| caller.principal_ref.clone()).unwrap_or_default();
+    let by = caller.as_ref().map_or(By::NotKnown, |caller| caller.by.clone());
     let topology = match caller {
-        Some(caller) => {
-            spawn_in_memory_request_topology_stateful_with_caller(
-                leader,
-                follower,
-                SurfaceDeclaration { principal_ref: caller.principal_ref.clone() },
-                caller,
-            )
-            .await
-        }
+        Some(caller) => spawn_in_memory_request_topology_stateful_with_caller(leader, follower, caller).await,
         None => spawn_in_memory_request_topology_stateful(leader, follower).await,
     }
     .expect("link two in-process daemons through their front doors");
@@ -2741,11 +2700,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     let convoys = convoys_at(&topology.follower);
     assert_eq!(convoys.len(), 1, "one Convoy is homed on feta");
     let convoy = &convoys[0];
-    assert_eq!(
-        convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
-        Some(expected_principal),
-        "crew caller reaches admission across the front door"
-    );
+    assert_eq!(convoy.launch.made_by, by, "who asked reaches admission across the front door");
 
     // The daemon's lifecycle reads, which serve its convoys, as the composition root wires them.
     let reads = topology.follower.lifecycle_reads();
@@ -2800,8 +2755,7 @@ async fn convoy_start_routes_admission_to_its_projects_home_over_peer_session() 
 #[tokio::test]
 async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_session() {
     let caller = CommandCaller {
-        principal_ref: PrincipalRef { namespace: "flotilla".to_string(), name: "governor".to_string() },
-        process: None,
+        by: By::Known("host:kiwi/convoy:standing-governor/role:governor/session:crew-governor".into()),
         crew: Some(
             CallerCrew::builder()
                 .namespace("flotilla".to_string())
@@ -2811,9 +2765,7 @@ async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_se
                 .crew_id("crew-governor".to_string())
                 .build(),
         ),
-        host: None,
-        via: None,
-        session: None,
+        ..Default::default()
     };
     assert_convoy_start_routes_through_peer_session(Some(caller)).await;
 }
@@ -3683,13 +3635,7 @@ async fn operator_crew_stalls_query_reads_remote_obligations() {
     .expect("declare stall");
     // With no governor the judge tells the operator: the attention is what reaches another host.
     follower.reconcile_crew_stalls_once("flotilla").await.expect("stall judge pass");
-    let topology = spawn_in_memory_request_topology_stateful_with_surface(
-        Arc::clone(&leader),
-        follower,
-        SurfaceDeclaration::focal_for_namespace("flotilla"),
-    )
-    .await
-    .expect("operator connection");
+    let topology = spawn_in_memory_request_topology_stateful(Arc::clone(&leader), follower).await.expect("operator connection");
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the reader follows the stall's home", || async {
         convoy_seen(&leader, &launch).is_some()
     })

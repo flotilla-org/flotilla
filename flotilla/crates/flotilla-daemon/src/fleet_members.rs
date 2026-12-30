@@ -117,6 +117,11 @@ impl FleetMembers {
         self.daemon.set_fleet_homes(homes);
     }
 
+    /// Tells this host the instance it publishes through, which is the account's it runs as.
+    pub fn tell_instance(&self, own: Option<&Fingerprint>) {
+        self.daemon.set_own_instance(own.map(|own| own.0.clone()));
+    }
+
     /// The people it lists, or `None` where this host holds no designation.
     pub async fn people(&self) -> Result<Option<Vec<FleetPerson>>, String> {
         Ok(self.held().await?.map(|held| held.spec.people))

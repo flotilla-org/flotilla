@@ -735,7 +735,7 @@ fn entry(
     launch: Launch,
     retired: Retired,
 ) -> Result<Option<Result<ConvoyRecord, UnreadableLaunch>>, StoreError> {
-    let Found { home, version, value: convoy, created_at, .. } = launch;
+    let Found { home, version, value: convoy, created_at, made_by, .. } = launch;
     let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name().to_owned(), home: home.to_string() };
     let ended = match convoy.state() {
         ConvoyState::Retired { .. } if retired == Retired::Skip => return Ok(None),
@@ -879,7 +879,7 @@ fn entry(
             .map(|(name, source)| flotilla_resources::ConvoyFeature { name: name.to_string(), source: map::old_feature_source(*source) })
             .collect(),
         title: spec.title.as_ref().map(ToString::to_string),
-        started_by: spec.started_by.as_ref().map(map::old_started_by),
+        made_by,
         admission,
         stored_role: spec.role.as_ref().map(ToString::to_string),
         name: convoy.name().to_owned(),

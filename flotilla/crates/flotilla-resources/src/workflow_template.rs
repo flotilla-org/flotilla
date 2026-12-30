@@ -91,7 +91,7 @@ pub enum SupervisionTarget {
 }
 
 impl SupervisionTarget {
-    /// The supervision a workflow or a project declares, each person spelled `principal:<name>`
+    /// The supervision a workflow or a project declares, each person spelled `person:<name>`
     /// ([`crate::charter_person`]).
     pub fn declared(mut targets: Vec<SupervisionTarget>) -> Vec<SupervisionTarget> {
         for target in &mut targets {

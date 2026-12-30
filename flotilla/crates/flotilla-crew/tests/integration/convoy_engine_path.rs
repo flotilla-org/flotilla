@@ -71,10 +71,10 @@ impl EngineConvoys for Recording {
     async fn reassign(&self, _: &ConvoyRecord, _: (&str, &str), _: (&str, &str), _: &[String]) -> Result<(), String> {
         Ok(())
     }
-    async fn keep_by_verdict(&self, _: &ConvoyRecord, _: &VerdictScope, _: &str, _: &str) -> Result<Vec<String>, String> {
+    async fn keep_by_verdict(&self, _: &ConvoyRecord, _: &VerdictScope, _: &str) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
-    async fn verdict(&self, _: &ConvoyRecord, _: &str, _: bool, _: &str, _: &str) -> Result<(), String> {
+    async fn verdict(&self, _: &ConvoyRecord, _: &str, _: bool, _: &str) -> Result<(), String> {
         Ok(())
     }
     fn position(&self) -> Result<BTreeMap<String, u64>, String> {
@@ -88,23 +88,23 @@ impl EngineConvoys for Recording {
     fn delivered(&self, _: &ConvoyRecord) -> Option<String> {
         self.delivered.clone()
     }
-    async fn abandon(&self, _: &ConvoyRecord, _: &str, _: &str) -> Result<(), String> {
+    async fn abandon(&self, _: &ConvoyRecord, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn end_delivered(&self, _: &ConvoyRecord, _: &flotilla_resources::convoy::engine::ConvoyEnder, _: &str) -> Result<(), String> {
         Ok(())
     }
-    async fn delete(&self, _: &ConvoyRecord, _: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    async fn delete(&self, _: &ConvoyRecord) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(Default::default())
     }
-    async fn fail(&self, _: &ConvoyRecord, _: &str, reason: &str) -> Result<(), String> {
+    async fn fail(&self, _: &ConvoyRecord, reason: &str) -> Result<(), String> {
         self.failures.lock().expect("failures").push(reason.to_owned());
         Ok(())
     }
     fn memory(&self) -> &flotilla_resources::convoy_records::ConvoyMemory {
         &self.memory
     }
-    async fn fail_seat(&self, _: &ConvoyRecord, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+    async fn fail_seat(&self, _: &ConvoyRecord, _: &str, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
     async fn link(
@@ -112,15 +112,14 @@ impl EngineConvoys for Recording {
         _: &ConvoyRecord,
         _: &flotilla_protocol::Subject,
         _: flotilla_resources::SubjectDiscoverySource,
-        _: &str,
     ) -> Result<(), String> {
         Ok(())
     }
-    async fn unlink(&self, _: &ConvoyRecord, _: &flotilla_protocol::Subject, _: &str) -> Result<(), String> {
+    async fn unlink(&self, _: &ConvoyRecord, _: &flotilla_protocol::Subject) -> Result<(), String> {
         Ok(())
     }
 
-    async fn rename(&self, _: &ConvoyRecord, _: &str, _: &str) -> Result<(), String> {
+    async fn rename(&self, _: &ConvoyRecord, _: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -879,7 +878,12 @@ impl flotilla_messaging::EngineMessages for Turns {
     async fn fleet_role(&self, _: &str, _: &str) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler sends nothing")
     }
-    async fn person(&self, _: &str, _: &str, _: Option<&str>) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
+    async fn person(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<flotilla_address::Address, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler sends nothing")
     }
     async fn queued_briefs(

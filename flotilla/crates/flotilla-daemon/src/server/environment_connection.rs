@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
-    CallerCrew, CommandCaller, EnvironmentId, Message, PrincipalRef, Request,
+    CallerCrew, EnvironmentId, Message, Request,
 };
 use flotilla_resources::crew_sessions::{self, CrewState};
 use flotilla_transport::message::MessageSession;
@@ -102,7 +102,7 @@ pub(super) async fn serve(
             display_name: flotilla_protocol::hello_display_name(daemon.host_name().as_str(), flotilla_daemon_api::build_info::build_id()),
             session_id: daemon.session_id(),
             connection_role: Some(flotilla_protocol::ConnectionRole::Client),
-            surface: None,
+            agent: None,
             crew_claims: Default::default(),
         })
         .await
@@ -139,14 +139,7 @@ pub(super) async fn serve(
                 continue;
             }
         };
-        let caller = CommandCaller {
-            principal_ref: PrincipalRef::implicit_for_namespace(&crew.namespace),
-            process: None,
-            crew: Some(crew),
-            host: None,
-            via: None,
-            session: None,
-        };
+        let caller = super::caller::crew_caller(&daemon, crew);
         let dispatcher = RequestDispatcher::new_with_caller(
             &daemon,
             &router,

@@ -205,7 +205,7 @@ impl EngineCrew {
     }
 
     /// Sends `body` to the crew from `sender`: a fleet role (`system:<role>`) or a person
-    /// (`principal:<name>`), who sends as the role they hold in the convoy's project.
+    /// (`person:<name>`), who sends as the role they hold in the convoy's project.
     async fn send(&self, name: &str, sender: &str, relation: MessageRelation, body: &str) {
         self.send_to(&self.convoy, name, sender, relation, body).await;
     }
@@ -236,16 +236,14 @@ impl EngineCrew {
     async fn intent_at(&self, receiver: &str, sender: &str, relation: MessageRelation, body: &str) -> flotilla_messaging::Intent {
         use flotilla_crew::leaf_engine::Party;
         let messages: &dyn flotilla_messaging::EngineMessages = self.primitives.as_ref();
-        let party = match (sender.strip_prefix("system:"), sender.strip_prefix("principal:")) {
+        let party = match (sender.strip_prefix("system:"), flotilla_resources::person_name(sender)) {
             (Some(role), _) => Party::fleet(role),
-            (_, Some(principal)) => Party::Person(principal.to_owned()),
+            (_, Some(person)) => Party::Person(Some(person.to_owned())),
             _ => panic!("`{sender}` is no fleet role or person"),
         };
         let sender = party.inbox(messages, NAMESPACE, NAMESPACE).await.expect("the sender's inbox");
         let inbox = self.primitives.roles(NAMESPACE).await.expect("the fleet's roles").inbox(receiver).expect("the receiver's inbox");
-        let mut intent = flotilla_messaging::Intent::new(sender, inbox, relation, body);
-        intent.principal = party.principal();
-        intent
+        flotilla_messaging::Intent::new(sender, inbox, relation, body)
     }
 
     async fn phase(&self, name: &str) -> Option<MessagePhase> {
@@ -360,7 +358,7 @@ async fn a_sessions_pending_messages_are_typed_as_one_turn() {
     let mut delivery = crew.delivery();
     let sent = [
         ("first", "system:turn-rules", MessageRelation::System, "Complete this turn."),
-        ("second", "principal:alice", MessageRelation::Supervisor, "Continue the work."),
+        ("second", "person:alice", MessageRelation::Supervisor, "Continue the work."),
         ("third", "system:nudge", MessageRelation::System, "Please continue."),
     ];
     for (name, sender, relation, body) in sent {
@@ -405,7 +403,7 @@ async fn a_turn_from_two_inboxes_is_typed_in_admission_order() {
     let standing = format!("{NAMESPACE}/coder");
     let sent = [("one", &seat), ("two", &standing), ("three", &seat), ("four", &standing)];
     for (name, receiver) in sent {
-        crew.send_at(receiver, name, "principal:operator", MessageRelation::Supervisor, name).await;
+        crew.send_at(receiver, name, "person:operator", MessageRelation::Supervisor, name).await;
     }
     passes(&mut crew.delivery(), 20).await;
     let inputs = pool.inputs.lock().expect("typed inputs").clone();
@@ -422,7 +420,7 @@ async fn read_typing_turns(count: usize) -> (u64, u64) {
     for index in 0..count {
         let (sender, relation) = match index % 2 {
             0 => ("system:turn-rules", MessageRelation::System),
-            _ => ("principal:alice", MessageRelation::Supervisor),
+            _ => ("person:alice", MessageRelation::Supervisor),
         };
         crew.send(&format!("turn-{index}"), sender, relation, "Continue the work.").await;
     }
@@ -933,7 +931,7 @@ async fn an_operator_turn_supersedes_the_sessions_held_system_turns() {
     passes(&mut delivery, 20).await;
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
     assert!(!crew.delivered("rule-turn").await, "the system turn is held");
-    crew.send("operator-turn", "principal:alice", MessageRelation::Supervisor, "Stop and rebase.").await;
+    crew.send("operator-turn", "person:alice", MessageRelation::Supervisor, "Stop and rebase.").await;
     passes(&mut delivery, 20).await;
     assert_eq!(crew.phase("rule-turn").await, Some(MessagePhase::Superseded), "the held system turn is dropped");
     let inputs = pool.inputs.lock().expect("typed inputs").clone();
@@ -1335,7 +1333,7 @@ async fn a_message_waiting_on_a_crews_phase_settles_when_its_session_or_its_note
     };
     let messages: &dyn flotilla_messaging::EngineMessages = crew.primitives.as_ref();
     let sender = Party::fleet("turn-rules").inbox(messages, NAMESPACE, NAMESPACE).await.expect("the sender's inbox");
-    let person = Party::Person("alice".into()).inbox(messages, NAMESPACE, NAMESPACE).await.expect("a person's inbox");
+    let person = Party::Person(Some("alice".into())).inbox(messages, NAMESPACE, NAMESPACE).await.expect("a person's inbox");
     for phase in ["Working", "Stalled"] {
         let mut intent = flotilla_messaging::Intent::new(sender.clone(), person.clone(), MessageRelation::System, phase);
         let condition = flotilla_resources::address::leaf_condition(&reaches(phase), Some(NAMESPACE), &[]).expect("a condition");

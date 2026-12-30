@@ -1,12 +1,20 @@
+//! Who is calling. Every connection becomes a [`CommandCaller`] here, whatever socket or route it
+//! came by, and what it changes is recorded as asked for by who this says it is (#5696).
+
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
 use std::{fs, path::Path};
 
+use std::sync::Arc;
+
+use flotilla_address::{Address, Kind};
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_protocol::{CallerCrew, CallerProcess, CommandCaller, EnvironmentId, PrincipalRef};
+use flotilla_engine_messages::outside::{Connection, Conversation};
+use flotilla_protocol::{By, CallerCrew, CallerHost, CallerProcess, CommandCaller, EnvironmentId, SessionOpen};
 use rigging_process::running;
 
-use super::environment_sockets::SocketReach;
+use super::{environment_sockets::SocketReach, CallerPerson};
+use crate::fleet_members::FleetMembers;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PeerCredential {
@@ -26,15 +34,82 @@ pub(super) fn socket_peer_credential(stream: &tokio::net::UnixStream) -> Option<
     Some(PeerCredential { pid: credentials.pid().and_then(|pid| u32::try_from(pid).ok()), uid: credentials.uid() })
 }
 
-pub(super) fn caller_from_peer(peer: Option<PeerCredential>, namespace: &str) -> Result<CommandCaller, String> {
-    let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
+/// Another home's flotillad, calling for itself.
+pub fn host_caller(host: CallerHost) -> CommandCaller {
+    CommandCaller { host: Some(host), ..CommandCaller::default() }
+}
+
+/// A client on another home's account: the person that home's instance is listed for.
+pub async fn home_account_caller(daemon: &InProcessDaemon, host: CallerHost) -> CommandCaller {
+    CommandCaller { by: daemon.instance_by(&host.instance).await, ..host_caller(host) }
+}
+
+/// A person of the fleet, through one of their instances.
+pub fn person_caller(person: CallerPerson) -> CommandCaller {
+    CommandCaller { by: By::person(&person.person), via: Some(person.via), ..CommandCaller::default() }
+}
+
+/// A crew placed in the environment it calls from.
+pub(super) fn crew_caller(daemon: &InProcessDaemon, crew: CallerCrew) -> CommandCaller {
+    CommandCaller { by: daemon.crew_by(&crew), crew: Some(crew), ..CommandCaller::default() }
+}
+
+/// Someone holding a credential of the account this daemon runs as.
+pub async fn account_caller(daemon: &InProcessDaemon) -> CommandCaller {
+    CommandCaller { by: daemon.account_by().await, ..CommandCaller::default() }
+}
+
+/// Whom `host` calls for, as it says. A build before #5696 names a crew without its session.
+pub(super) fn on_behalf_caller(daemon: &InProcessDaemon, host: CallerHost, on_behalf_of: CommandCaller) -> CommandCaller {
+    let by = match (&on_behalf_of.by, &on_behalf_of.crew) {
+        (By::NotKnown, Some(crew)) => daemon.crew_by(crew),
+        (by, _) => by.clone(),
+    };
+    CommandCaller { by, crew: on_behalf_of.crew, via: on_behalf_of.via, ..host_caller(host) }
+}
+
+/// `caller` as the agent `agent` names, which runs the client that calls: its session, attached
+/// while the connection is held. The agent works for the person it says, else for `caller`. It
+/// grants nothing. A crew is known by its own session, and makes no second.
+pub(super) async fn agent_caller(
+    daemon: &Arc<InProcessDaemon>,
+    caller: &CommandCaller,
+    agent: SessionOpen,
+) -> Result<(CommandCaller, Option<Connection>), String> {
+    if caller.crew.is_some() {
+        return Ok((caller.clone(), None));
+    }
+    let on_behalf_of = match &agent.on_behalf_of {
+        Some(name) => Some(listed_person(&FleetMembers::new(daemon.clone()), name).await?),
+        None => caller.by.address().filter(|address| address.kind() == Kind::Person),
+    };
+    let conversation = Conversation { harness: agent.harness, id: agent.conversation };
+    let connection = daemon.message_primitives().connect_outside(conversation, on_behalf_of).await?;
+    Ok((CommandCaller { by: By::known(&connection.address), ..caller.clone() }, Some(connection)))
+}
+
+/// The address of person `name` when the fleet's designation lists them, else why not.
+async fn listed_person(members: &FleetMembers, name: &str) -> Result<Address, String> {
+    let Some(people) = members.people().await? else {
+        return Err(format!("`--for {name}`: this host holds no fleet designation, so no person is listed; leave `--for` out"));
+    };
+    if !people.iter().any(|person| person.name == name) {
+        let listed = people.iter().map(|person| person.name.as_str()).collect::<Vec<_>>().join(", ");
+        let listed = if listed.is_empty() { "nobody".to_owned() } else { listed };
+        return Err(format!("`--for {name}`: the fleet's designation lists no person `{name}`; it lists {listed}"));
+    }
+    Address::root(Kind::Person, name).map_err(|error| format!("`--for {name}`: {error}"))
+}
+
+/// The process at the other end of a socket of this machine: [`resolve_main_caller`] says who it is.
+pub(super) fn caller_from_peer(peer: Option<PeerCredential>) -> Result<CommandCaller, String> {
     let credentials = peer.ok_or("CallerIdentityUnavailable: socket peer credentials unavailable")?;
     #[cfg(target_os = "linux")]
     if credentials.pid.is_none() {
         return Err("CallerIdentityUnavailable: socket peer PID unavailable".into());
     }
     let process = credentials.pid.map(|pid| process_identity(pid, credentials.uid)).transpose()?;
-    Ok(CommandCaller { principal_ref, process, crew: None, host: None, via: None, session: None })
+    Ok(CommandCaller { by: By::NotKnown, process, ..CommandCaller::default() })
 }
 
 pub(super) fn missing_crew_message(action: &str) -> String {
@@ -195,6 +270,12 @@ pub(super) async fn resolve_main_caller(
         // Host-direct has no isolation boundary and is explicitly out of scope.
         // Preserve its existing variable-derived identity, without a new override.
         caller.crew = legacy_crew_identity(claims);
+        caller.by = match (&caller.crew, &caller.process) {
+            (Some(crew), _) => daemon.crew_by(crew),
+            // SAFETY: geteuid has no preconditions and does not mutate process state.
+            (None, Some(process)) if process.uid == unsafe { libc::geteuid() } => daemon.account_by().await,
+            (None, _) => By::NotKnown,
+        };
         return Ok(CallerResolution { caller, transport_bound: false });
     };
     let mounts = mounts.ok_or("CallerIdentityUnavailable: peer mount evidence unavailable")?;
@@ -216,7 +297,8 @@ pub(super) async fn resolve_main_caller(
         return Err("CallerIdentityMismatch: container has no matching environment socket mount".into());
     }
     let crews = super::environment_connection::environment_crews(daemon, &environment).await?;
-    caller.crew = Some(check_claims(crews, claims)?);
+    let crew = check_claims(crews, claims)?;
+    caller = CommandCaller { process: caller.process, ..crew_caller(daemon, crew) };
     Ok(CallerResolution { caller, transport_bound: true })
 }
 
@@ -310,10 +392,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn missing_peer_cgroup_refuses_identity() {
-        assert!(caller_from_peer(Some(PeerCredential { pid: Some(u32::MAX), uid: 0 }), "ns")
+        assert!(caller_from_peer(Some(PeerCredential { pid: Some(u32::MAX), uid: 0 }))
             .unwrap_err()
             .starts_with("CallerIdentityUnavailable:"));
-        assert!(caller_from_peer(None, "ns").is_err());
+        assert!(caller_from_peer(None).is_err());
         assert!(mountinfo(u32::MAX).unwrap_err().starts_with("CallerIdentityUnavailable:"));
     }
 
@@ -375,7 +457,7 @@ mod tests {
         let stream = tokio::net::UnixStream::from_std(stream).expect("tokio stream");
         let peer = socket_peer_credential(&stream).expect("peer credentials");
         assert_eq!(peer.pid, Some(child.id()));
-        let caller = caller_from_peer(Some(peer), "test-namespace").expect("peer identity");
+        let caller = caller_from_peer(Some(peer)).expect("peer identity");
         let process = caller.process.expect("peer process identity");
         assert_eq!(process.pid, child.id());
         assert!(process.executable.is_some());
@@ -425,7 +507,7 @@ mod tests {
         let (stream, _) = accepted.expect("accept unix peer");
         connected.expect("connect unix peer");
 
-        let caller = caller_from_peer(socket_peer_credential(&stream), "flotilla").expect("peer identity");
+        let caller = caller_from_peer(socket_peer_credential(&stream)).expect("peer identity");
         let process = caller.process.expect("peer process identity");
         assert_eq!(process.pid, std::process::id());
         assert_eq!(process.uid, unsafe { libc::geteuid() });

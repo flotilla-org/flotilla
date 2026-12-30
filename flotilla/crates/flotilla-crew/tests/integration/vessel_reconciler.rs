@@ -307,14 +307,12 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
     let home = &open_home();
     let lease_engine = engine(home);
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "scratch".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: Vec::new(),
@@ -481,14 +479,12 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
         ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository).await.expect("repository should create");
     }
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: vec![
@@ -646,14 +642,12 @@ async fn multi_repository_convoy(
         ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository).await.expect("repository should create");
     }
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: vec![
@@ -897,14 +891,12 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
                 .expect("repository should create");
         }
         let spec = ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             subjects: Vec::new(),
             role: String::new(),
             generation: 1,
             workflow_ref: "wf".to_string(),
-            dispatching_principal_ref: Default::default(),
             inputs: BTreeMap::new(),
             placement_policy: None,
             repositories: vec![
@@ -2054,14 +2046,12 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
     let repository_key = repository_spec.key();
     ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository_key, &repository_spec).await.expect("repository create");
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: BTreeMap::new(),
         placement_policy: None,
         repositories: vec![ConvoyRepositorySpec {
@@ -2270,14 +2260,12 @@ async fn create_convoy_with_labeled_processes(home: &EngineHome, name: &str, rep
         .await
         .expect("repository create should succeed");
     let spec = ConvoySpec {
-        started_by: None,
         title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
         generation: 1,
         workflow_ref: "wf".to_string(),
-        dispatching_principal_ref: Default::default(),
         inputs: Default::default(),
         placement_policy: None,
         repositories: vec![ConvoyRepositorySpec {

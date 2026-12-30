@@ -56,7 +56,7 @@ async fn resume_stages_credentials_before_message_and_retries_failure() {
     // Native Message attribution is separate from its unframed body.
     assert_eq!(records[0].spec.body, "continue");
     // The engine addresses a principal no charter declares as the operator role (#3513).
-    assert_eq!(records[0].spec.sender, "principal:operator");
+    assert_eq!(records[0].spec.sender, "person:operator");
 }
 
 /// The runtime's time plus an offset the test only ever moves forward.
@@ -396,21 +396,14 @@ async fn claimed_resume_delivers_information_without_reopening() {
 }
 
 // #3145: the command reports information-only delivery without a lifecycle
-// mutation; --reopen records the principal and time through the existing audit.
+// mutation; --reopen reopens the work.
 #[tokio::test(start_paused = true)]
 async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
     use flotilla_daemon_api::daemon::DaemonHandle;
-    use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, PrincipalRef};
+    use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent};
     let (daemon, _resources, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
-    let caller = CommandCaller {
-        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
-        process: None,
-        crew: None,
-        host: None,
-        via: None,
-        session: None,
-    };
+    let caller = CommandCaller { by: flotilla_protocol::By::NotKnown, ..Default::default() };
     let mut events = daemon.subscribe();
     for reopen in [false, true] {
         let id = daemon

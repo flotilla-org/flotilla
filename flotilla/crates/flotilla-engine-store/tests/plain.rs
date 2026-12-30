@@ -313,6 +313,13 @@ fn joining_touch_and_last_change() {
     assert_eq!(log.get::<Sample>("one", HOME).expect("get").expect("held").spec, spec, "a touch changes no field");
     assert_eq!(log.last_change::<Sample>("one", HOME).expect("read").expect("changed").seq, third.seq, "joined the newest");
     assert_eq!(log.last_change::<Sample>("absent", HOME).expect("read"), None);
+
+    // One reason two people gave is two changes (#5696): each says who asked for it.
+    let ada = flotilla_schema::By::person("ada");
+    let asked = flotilla_schema::by::asked(ada.clone(), || reason("manifest", 6));
+    log.create("four", &spec, &asked).expect("four");
+    let fourth = log.last_change::<Sample>("four", HOME).expect("read").expect("changed");
+    assert_eq!((fourth.by, fourth.seq > touched), (ada, true), "a change of its own");
 }
 
 // Behaviour (#3108): a create that joins an earlier change is created at its own time, not the
@@ -381,4 +388,32 @@ fn a_store_started_from_a_snapshot_joins_the_change_it_would_have() {
     log.create("six", &spec, &reason("manifest", "contested")).expect("six");
     assert!(seq(&log, "six") > seq(&log, "five"), "a new change");
     assert_eq!(["one", "two", "three", "four"].map(|name| seq(&log, name)), before);
+}
+
+// Behaviour: what a call writes is asked for by its caller wherever the call's work runs: across
+// awaits, on a blocking thread it is carried to, and not in a task it only spawns.
+#[tokio::test]
+async fn a_calls_work_is_asked_for_where_it_runs() {
+    use flotilla_schema::{
+        by::{asked, asking},
+        reads::carry,
+        By,
+    };
+    let ada = By::person("ada");
+    let here = || NewChange::new("test", Timestamp(1)).by;
+    asking(ada.clone(), async {
+        assert_eq!(here(), ada);
+        tokio::task::yield_now().await;
+        assert_eq!(here(), ada, "after an await");
+        assert_eq!(tokio::task::spawn_blocking(carry(here)).await.expect("ran"), ada, "on a blocking thread");
+        assert_eq!(
+            tokio::spawn(async { NewChange::new("test", Timestamp(1)).by }).await.expect("ran"),
+            By::Nobody,
+            "a loop it starts does its own work"
+        );
+        assert_eq!(asked(By::Nobody, here), By::Nobody);
+        assert_eq!(here(), ada, "put back");
+    })
+    .await;
+    assert_eq!(here(), By::Nobody);
 }

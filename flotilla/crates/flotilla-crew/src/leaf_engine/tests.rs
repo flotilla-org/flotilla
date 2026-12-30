@@ -440,8 +440,7 @@ async fn message_to_coder(case: &Case, name: &str, body: &str) {
     // The operator sends as the operator role of the coder's project.
     let project = inbox.get(flotilla_address::Kind::Project).expect("the coder's project").to_owned();
     let operator = flotilla_engine_messages_testkit::party(&format!("project:{project}/role:operator"));
-    let mut spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, body);
-    spec.principal = Some("implicit".into());
+    let spec = flotilla_messaging::Intent::new(operator, inbox, flotilla_resources::MessageRelation::Supervisor, body);
     case.home.messages().primitives().admit(name, &spec).await.expect("message accepted");
 }
 
@@ -551,7 +550,7 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
         GovernorUnavailable::DeliveryError => delivery.unavailable.store(true, Ordering::SeqCst),
         GovernorUnavailable::NoLiveGeneration => {
             let governor = case.home.view(&first);
-            case.home.engine().abandon(&governor.launch, "operator", "abandoned").await.expect("abandon the governor");
+            case.home.engine().abandon(&governor.launch, "abandoned").await.expect("abandon the governor");
         }
         GovernorUnavailable::CrewMissing => {}
     }
@@ -588,7 +587,7 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
         // A new live generation follows rather than resurrecting the old one.
         if !crewed {
             let governor = case.home.view(&first);
-            case.home.engine().abandon(&governor.launch, "operator", "abandoned").await.expect("end the crewless governor");
+            case.home.engine().abandon(&governor.launch, "abandoned").await.expect("end the crewless governor");
         }
         admit_governor(&case, "governor", 2, "governor").await
     };
@@ -908,7 +907,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         )];
         if !open_ledger {
             operations.push((
-                Actor::Operator { principal: "operator".into() },
+                Actor::Operator,
                 PromiseOperation::Retract { id: "template/decision-ledger".into(), reason: "not required in this scenario".into() },
             ));
         }
@@ -1204,7 +1203,7 @@ async fn produced_pr_launch(home: &EngineHome, workflow_ref: &str, role: &str, p
         .await;
     let vessel = home.vessel(&launch, "work", "env");
     let convoy = home.view(&launch);
-    home.engine().link(&convoy.launch, &produced_pr(), SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
+    home.engine().link(&convoy.launch, &produced_pr(), SubjectDiscoverySource::Claim).await.expect("the crew claims its PR");
     let session = format!("{}-{role}", launch.replace('#', "-"));
     home.seat(&launch, (&vessel, "work"), (role, &session), phase).await;
     // What is observed of the PR comes after the work started: evidence no newer asks for nothing.

@@ -75,4 +75,4 @@ pub use machine::{
 };
 pub use read::{Admission, Gathered, Handle, InputRead, Judged, Kind, Ref, Source, Table, Version};
 pub use record::{EdgeEventOf, EdgePayload, Transport};
-pub use stored::{kinds, StoredState, StoredWrite};
+pub use stored::{kinds, retire_started_by, StoredState, StoredWrite};

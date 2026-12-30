@@ -58,7 +58,7 @@ use crate::{
     roles::{FleetRoles, TURN_RULES},
     session_address,
     sweep::{ended_convoy, replies_to},
-    MessagePrimitives, PERSON,
+    MessagePrimitives, PEOPLE,
 };
 
 pub const INBOX: &str = "inbox";
@@ -374,7 +374,7 @@ impl<'a> Reader<'a> {
     /// `address` as the table names a party.
     fn called(&self, address: &Address) -> String {
         if self.people.contains(address) {
-            PERSON.to_owned()
+            PEOPLE.to_owned()
         } else {
             address.to_string()
         }

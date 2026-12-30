@@ -1294,12 +1294,7 @@ fn convoy_description(row: &ConvoySummary) -> Vec<DetailField> {
         DetailField { label: "Namespace", value: row.namespace.clone() },
         DetailField { label: "Convoy", value: row.display_name() },
         DetailField { label: "Workflow", value: row.workflow_ref.clone() },
-        DetailField {
-            label: "Dispatcher",
-            value: (row.dispatching_principal_ref.as_ref())
-                .map(|principal| format!("{}/{}", principal.namespace, principal.name))
-                .unwrap_or_default(),
-        },
+        DetailField { label: "Made by", value: row.made_by.clone().unwrap_or_default() },
         DetailField { label: "Phase", value: convoy_phase_detail(row) },
         DetailField { label: "Message", value: row.message.clone().unwrap_or_default() },
         DetailField { label: "Vessels", value: convoy_progress(row).text },
@@ -1597,7 +1592,7 @@ mod tests {
             name: "tables".into(),
             origin_host: None,
             workflow_ref: "implement-review".into(),
-            dispatching_principal_ref: Some(Default::default()),
+            made_by: None,
             phase: Some(ConvoyPhase::Active),
             unreadable: None,
             message: None,
@@ -1984,11 +1979,13 @@ mod tests {
             repository_key: Some(RepositoryKey("repo_flotilla".into())),
         });
 
+        row.made_by = Some("person:ada".into());
+
         let view = project_convoys("convoys/dev", &[&row]).expect("project table");
 
         let pr_index = view.columns.iter().position(|column| column.id == "pr").expect("PR column");
         assert_eq!(view.rows[0].cells[pr_index], CellValue::plain("!815"));
-        assert!(view.rows[0].describe.contains(&DetailField { label: "Dispatcher", value: "flotilla/implicit".into() }));
+        assert!(view.rows[0].describe.contains(&DetailField { label: "Made by", value: "person:ada".into() }));
         assert!(view.rows[0].describe.contains(&DetailField {
             label: "Subjects",
             value: "produces flotilla!815 · https://github.com/flotilla-org/flotilla/pull/815".into(),

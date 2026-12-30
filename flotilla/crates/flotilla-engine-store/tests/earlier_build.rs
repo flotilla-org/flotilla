@@ -111,7 +111,6 @@ fn convoy_store(kinds: KindRegistry) -> (Store, Resource<Convoy>) {
     };
     let request = ConvoyRequest {
         wanted: None,
-        started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
@@ -212,20 +211,26 @@ fn rendered(kinds: &KindRegistry, table: &str) -> String {
     ddl[start..end].to_owned()
 }
 
-/// `table`'s rendered text as a build before #4959 stored it: without the `started_by` columns
-/// (and `title`, which only Convoy has) and the guard that holds them together.
-fn predating_started_by(kinds: &KindRegistry, table: &str) -> String {
-    let rendered = rendered(kinds, table);
-    let guard = rendered.find("  CHECK (CASE WHEN \"started_by_harness\"").expect("the started_by guard");
-    let guard = guard..guard + rendered[guard..].find("END),\n").expect("its end") + "END),\n".len();
-    let mut earlier = rendered.clone();
-    earlier.replace_range(guard, "");
-    earlier.lines().filter(|line| !line.starts_with("  \"started_by_") && !line.starts_with("  \"title\"")).collect::<Vec<_>>().join("\n")
+// Behaviour (#5696): a build before it kept the session that started a convoy or a session in
+// columns of its own, which no build reads now: the tables move without them.
+#[tokio::test]
+async fn columns_that_said_what_started_a_record_stay_behind() {
+    let (store, created) = convoy_store(registry().expect("registry"));
+    let columns = ["started_by_harness", "started_by_thread", "started_by_call", "started_by_session"];
+    let held: String = ["convoy", "agent_session"]
+        .iter()
+        .flat_map(|table| columns.map(|column| format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER;")))
+        .chain(["INSERT INTO strings (domain, s) VALUES ('hn', 'claude-code');".to_owned()])
+        .chain(["UPDATE convoy SET started_by_harness = (SELECT id FROM strings WHERE s = 'claude-code');".to_owned()])
+        .collect();
+    let (_dir, mut store) = moved(&store, &held, registry().expect("registry")).expect("moves");
+    let read = load::<Resource<Convoy>>(&mut store, created.name());
+    assert_eq!((read.spec(), read.state()), (created.spec(), created.state()));
 }
 
 // Behaviour (ADR 0047 N→N+1, #4906, #4959, #5323): an `agent_session` table from before a session's
-// convoy, vessel and role, its observed harness and thread id, the harness's stop notice, what
-// started it and whom it works for: the session moves with none of them, and this build writes a
+// convoy, vessel and role, its observed harness and thread id, the harness's stop notice
+// and whom it works for: the session moves with none of them, and this build writes a
 // session that has them.
 #[tokio::test]
 async fn a_session_from_before_its_convoy_and_harness_moves_without_them() {
@@ -236,7 +241,7 @@ async fn a_session_from_before_its_convoy_and_harness_moves_without_them() {
     drop(sessions);
     let store = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner();
     // SQLite drops no referencing column, so the earlier table is rebuilt without them.
-    let before: String = predating_started_by(&registry().expect("registry"), "agent_session")
+    let before: String = rendered(&registry().expect("registry"), "agent_session")
         .replace("\"agent_session\" (", "\"agent_session_before\" (")
         .lines()
         .filter(|line| {

@@ -164,7 +164,7 @@ pub trait EngineMessages: Send + Sync {
     async fn person(
         &self,
         namespace: &str,
-        principal: &str,
+        person: Option<&str>,
         project: Option<&str>,
     ) -> Result<flotilla_address::Address, flotilla_resources::ResourceError>;
     /// Where the message `record` in `inbox` stands, local or replicated.

@@ -29,8 +29,8 @@ pub enum Actor {
     /// An observer recording what it saw: the kind's evidence, or branch
     /// discovery on the owner's behalf.
     Observer,
-    /// An operator's attributed verdict.
-    Operator { principal: String },
+    /// A person's verdict, or a supervisor's.
+    Operator,
 }
 
 /// Which seats an operator's verdict covers: one crew, or every crew of a
@@ -115,7 +115,7 @@ pub const ENDED_DISPOSITION: &str = "ended";
 pub enum ConvoyEnder {
     /// An operator, or a supervisor acting with an operator's authority: every open promise is
     /// retracted.
-    Operator { principal: String },
+    Operator,
     /// The convoy's own crew member, by its vessel and role: only the promises its seat may
     /// retract as their owner.
     Crew { vessel: String, role: String },
@@ -163,16 +163,10 @@ pub trait EngineConvoys: Send + Sync {
 
     /// An operator keeps every open promise in `scope` by verdict, with a
     /// reason; returns the labels kept.
-    async fn keep_by_verdict(
-        &self,
-        convoy: &ConvoyRecord,
-        scope: &VerdictScope,
-        principal: &str,
-        reason: &str,
-    ) -> Result<Vec<String>, String>;
+    async fn keep_by_verdict(&self, convoy: &ConvoyRecord, scope: &VerdictScope, reason: &str) -> Result<Vec<String>, String>;
 
     /// An operator keeps or retracts one promise by its label, with a reason.
-    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String>;
+    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, reason: &str) -> Result<(), String>;
 
     /// Each home's log sequence now: a settlement reads its evidence after it, so the delivery it
     /// chooses can be refused if any of it is written in between.
@@ -190,7 +184,7 @@ pub trait EngineConvoys: Send + Sync {
 
     /// An operator's abandonment, with a reason. A convoy that has already ended refuses, saying how
     /// it ended.
-    async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String>;
+    async fn abandon(&self, convoy: &ConvoyRecord, reason: &str) -> Result<(), String>;
 
     /// Ends `convoy` as delivered, with disposition [`ENDED_DISPOSITION`] (#4958): an operator's
     /// end retracts every promise still open, with `reason`, and retires the duties holding
@@ -202,32 +196,31 @@ pub trait EngineConvoys: Send + Sync {
     /// A reap: `convoy` is abandoned if it is open, and retired in this call when nothing holds
     /// it, so a read after the reap does not list it. One still held retires as its holds release;
     /// what still holds it is returned, empty once it retired.
-    async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String>;
+    async fn delete(&self, convoy: &ConvoyRecord) -> Result<BTreeSet<String>, String>;
 
-    /// Ends `convoy` as failed, as `principal` judged its work, with a reason. An ended convoy is
+    /// Ends `convoy` as failed, with a reason. An ended convoy is
     /// left as it is.
-    async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String>;
+    async fn fail(&self, convoy: &ConvoyRecord, reason: &str) -> Result<(), String>;
 
-    /// `(vessel, role)`'s seat failed, as `principal` ruled, with a reason.
-    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String>;
+    /// `(vessel, role)`'s seat failed, with a reason.
+    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, reason: &str) -> Result<(), String>;
 
-    /// Links `subject`, as `source` found it, on behalf of `principal`; a subject linked now is
+    /// Links `subject`, as `source` found it; a subject linked now is
     /// left as it is.
     async fn link(
         &self,
         convoy: &ConvoyRecord,
         subject: &flotilla_protocol::Subject,
         source: super::SubjectDiscoverySource,
-        principal: &str,
     ) -> Result<(), String>;
 
-    /// Unlinks `subject` on behalf of `principal`; a subject not linked now is left as it is.
-    async fn unlink(&self, convoy: &ConvoyRecord, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String>;
+    /// Unlinks `subject`; a subject not linked now is left as it is.
+    async fn unlink(&self, convoy: &ConvoyRecord, subject: &flotilla_protocol::Subject) -> Result<(), String>;
 
-    /// Renames the convoy in place, on behalf of `principal` (#4959): `title` is its new title,
+    /// Renames the convoy in place (#4959): `title` is its new title,
     /// and an empty one removes it. Its name and address never change. A rename to the title it
     /// has changes nothing.
-    async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String>;
+    async fn rename(&self, convoy: &ConvoyRecord, title: &str) -> Result<(), String>;
 
     /// `convoy`'s promises with what its log records beyond its record: each submission's time, the
     /// verdict that settled it and a retraction's reason (run 3 F7); `None` when its home's engine

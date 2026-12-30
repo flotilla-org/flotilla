@@ -185,7 +185,7 @@ async fn standing_dependency_changes_emit_wakes() {
                 let opened = flotilla_engine_convoys_testkit::open_role(&path, NAMESPACE, "governor").await;
                 let named = StandingSelection::Named([opened.clone()].into());
                 assert_eq!(next_wake(&mut wakes, "a role's convoy opening").await, std::slice::from_ref(&named));
-                path.abandon(&home.convoy(&opened).launch, "operator", "abandoned").await.expect("end the convoy");
+                path.abandon(&home.convoy(&opened).launch, "abandoned").await.expect("end the convoy");
                 assert!(next_wake(&mut wakes, "a role's convoy ending").await.iter().all(|wake| *wake == named));
                 // A finite convoy holds no role: its admission wakes none.
                 let finite = ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref(NAMESPACE.into()).build();
@@ -541,7 +541,6 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
                 id: "1367".to_string(),
             },
             flotilla_resources::SubjectDiscoverySource::Branch,
-            "operator",
         )
         .await
         .expect("link the branch's change request");
@@ -549,7 +548,6 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         .keep_by_verdict(
             &admitted.launch,
             &flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None },
-            "operator",
             "done",
         )
         .await

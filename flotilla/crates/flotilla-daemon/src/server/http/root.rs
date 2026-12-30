@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Extension,
 };
-use flotilla_engine_messages::PERSON;
+use flotilla_engine_messages::PEOPLE;
 use serde::Serialize;
 
 use rigging_http_wire::{self as wire, Encoding};
@@ -92,7 +92,7 @@ pub(super) async fn handle(
     let encoding = if matches!(chosen, ROOT_CBOR | "application/cbor") { Encoding::Cbor } else { Encoding::Json };
     let root = Root {
         fleet,
-        person: caller.refusal_unless_user().is_none().then_some(PERSON),
+        person: caller.refusal_unless_user().is_none().then_some(PEOPLE),
         build_id: flotilla_daemon_api::build_info::build_id().to_owned(),
         versions: flotilla_protocol::versions::all(),
         link_prefix,

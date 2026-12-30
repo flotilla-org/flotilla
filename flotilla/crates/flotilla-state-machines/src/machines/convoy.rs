@@ -61,7 +61,6 @@ use flotilla_schema::{
 use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
-use super::agent_session::StartedBy;
 use crate::{
     edges, states, Admission, EdgeDef, Ended, Handle, Kind, Machine, MachineDef, RecordWrite, Ref, Resource, Source, StoredWrite, Table,
     Version, WrongState,
@@ -503,11 +502,6 @@ pub struct ConvoySpec {
     /// on a launch an older build admitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Text>,
-    /// The session and thread that started the convoy (#4959), fixed at admission: absent when a
-    /// person or an ensure started it, and on a launch an older build admitted.
-    #[store(flatten)]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<StartedBy>,
 }
 
 states! {
@@ -673,9 +667,6 @@ pub struct ConvoyRequest {
     /// a Message, and from one started without a title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The session and thread that started it (#4959): absent when a person or an ensure did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_by: Option<StartedBy>,
 }
 
 /// The authority class a caller works out from seat relations, as the spec's
@@ -802,10 +793,6 @@ pub struct FailSeat {
 pub struct Link {
     pub subject: Address,
     pub source: LinkSource,
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -813,10 +800,6 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unlink {
     pub subject: Address,
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -826,10 +809,6 @@ pub struct Unlink {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rename {
     pub title: String,
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub authority: Ref<Authorisation>,
 }
 
@@ -926,10 +905,6 @@ pub struct Deliver {
 /// abandons a convoy automatically.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Abandon {
-    /// Shim `convoy-edge-by`: absent where a later build wrote the edge, whose change says who
-    /// asked (#5696).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by: Option<SeatName>,
     pub cause: AbandonCause,
     pub reason: String,
     pub authority: Ref<Authorisation>,
@@ -1426,9 +1401,6 @@ impl Machine for Convoy {
             parts: &[Part::Otherwise { field: "title", parts: &[Part::Field { field: "launch_of", after: "", until: None }] }],
         },
         Described::Role { column: "named", role: "caption" },
-        // What started it (#4959): the starter's session row, so "what did this start" is a
-        // filter on the starter's address, derived on read.
-        Described::Parent { column: "started_by_session", table: "agent_session", key: "address" },
         Described::Retired { column: "state", state: "Retired" },
     ];
     // A subject link is a row under its convoy's subject row, named by its address. An unlinked
@@ -1740,7 +1712,6 @@ impl Machine for Convoy {
             promises: Records::new(),
             features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
             title: request.title.filter(|title| !title.is_empty()).map(Text::from),
-            started_by: request.started_by,
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");

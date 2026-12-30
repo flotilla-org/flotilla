@@ -75,10 +75,10 @@ fn told_role(stall: &StalledCondition) -> Option<String> {
     stalled_source_actor(stall).map(|(_, role)| role.to_owned())
 }
 
-/// The person `target` names, by their principal.
+/// The person `target` names, by their address.
 pub(super) fn named_person(target: &SupervisionTarget) -> Option<&str> {
     match target {
-        SupervisionTarget::Address { address } if address.starts_with("principal:") => Some(address),
+        SupervisionTarget::Address { address } if flotilla_resources::person_name(address).is_some() => Some(address),
         _ => None,
     }
 }
@@ -2609,7 +2609,7 @@ impl super::LeafSubscriptionTable {
         has_it
     }
 
-    /// The principal who hears a question of `convoy` when the session that started it does not: the
+    /// The person who hears a question of `convoy` when the session that started it does not: the
     /// person the session says it works for, else whoever holds the project's operator role. None
     /// for a convoy no such session started.
     async fn session_person(&self, namespace: &str, convoy: &ConvoyRead) -> Option<String> {
@@ -2619,17 +2619,17 @@ impl super::LeafSubscriptionTable {
             None
         });
         if let Some(person) = session.and_then(|session| session.on_behalf_of) {
-            return Some(format!("principal:{}", person.name()));
+            return Some(person.to_string());
         }
-        let operator = flotilla_protocol::PrincipalRef::OPERATOR_ROLE;
+        let operator = flotilla_resources::OPERATOR_ROLE;
         let project = self.inner.reads.projects.get_read(namespace, &convoy.launch.project).await.inspect_err(|error| {
             tracing::warn!(convoy = %convoy.name(), %error, "who holds the project's operator role does not read");
         });
         let holder = project.ok().and_then(|project| project.object.spec.role_definitions.get(operator)?.holder().map(Cow::into_owned));
-        Some(holder.unwrap_or_else(|| format!("principal:{operator}")))
+        Some(holder.unwrap_or_else(|| format!("person:{operator}")))
     }
 
-    /// Tells `person`, or without one the convoy's dispatching principal, of the stall
+    /// Tells `person`, or without one whoever dispatched the convoy, of the stall
     /// `condition`; whether it was told.
     async fn tell_operator(&self, namespace: &str, convoy: &ConvoyRead, condition: &StalledCondition, person: Option<&str>) -> bool {
         // A list of what waits on a person shows a message's first line: why the crew stopped.
@@ -2930,7 +2930,7 @@ impl super::LeafSubscriptionTable {
     }
 
     /// Raises the one attention about the stall `condition` of `convoy`, saying `reason`, to
-    /// `person`, a principal, or without one to the convoy's dispatching principal. Raised again
+    /// `person`, or without one to whoever dispatched the convoy. Raised again
     /// for another reason it is replaced, and once acknowledged it waits for the next stall. A convoy
     /// that ended since `convoy` was read has no stall to tell of.
     pub(super) async fn tell_person(

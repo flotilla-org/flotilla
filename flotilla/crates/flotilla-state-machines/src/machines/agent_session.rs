@@ -16,7 +16,6 @@
 use std::collections::BTreeSet;
 
 use flotilla_schema::{Address, Described, Part, Reach, Stored, Text, Timestamp};
-use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -408,26 +407,6 @@ pub struct Identify {
     pub thread_id: String,
 }
 
-/// The thread and tool call that started a convoy or a session (#4959): the harness thread that
-/// asked, as session logs key it (a `StreamKey`: `harness` and `thread`), the tool call within it
-/// when a tool call asked, and the starter's own session, for routing and listing. Fearnought's
-/// `parent` on a subagent's run names a child thread the same way, so a child thread, a seat's
-/// session and a convoy are linked by one shape. Absent when a person or an ensure started it.
-/// Set at creation and never changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored, HeapBytes)]
-pub struct StartedBy {
-    /// The starting thread's harness, as its `StreamKey` names it, interned (domain `hn`).
-    #[store(intern = "hn")]
-    pub harness: Text,
-    /// The starting thread's id within its harness.
-    pub thread: Text,
-    /// The tool call that started it; absent when a typed command did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call: Option<Text>,
-    /// The starter's AgentSession, by address.
-    pub session: Address,
-}
-
 /// The session's name is its identity (kind code `as`). A crew's acts for a role of its convoy,
 /// maybe on a vessel; one flotilla did not start ([`is_outside`]) sits directly under its home. Identity removal checks every reference column, so each has an index.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Stored)]
@@ -446,10 +425,6 @@ pub struct AgentSessionSpec {
     /// None where `convoy` is.
     #[store(intern = "rl")]
     pub role: Option<Text>,
-    /// The session and thread that asked for this session's seat (#4959): absent when a person or
-    /// an ensure did, and on a session an older build created.
-    #[store(flatten)]
-    pub started_by: Option<StartedBy>,
     /// Whom the session said it works for, such as `person:robert`: a claim, not proof, that
     /// grants nothing (#5323). Absent when it said none, on a crew's session, and on a session an
     /// older build created. Set at creation and never changed.
@@ -494,9 +469,6 @@ pub struct AgentSessionRequest {
     pub convoy: ConvoyId,
     pub role: String,
     pub vessel: Option<VesselRef>,
-    /// The session that asked for this session's seat (#4959): absent when a person or an ensure
-    /// did.
-    pub started_by: Option<StartedBy>,
 }
 
 impl Machine for AgentSession {
@@ -684,8 +656,8 @@ impl Machine for AgentSession {
         request: SessionRequest,
     ) -> Result<(AgentSessionSpec, AgentSessionState), AgentSessionRefusal> {
         let spec = match request {
-            SessionRequest::Crew(AgentSessionRequest { convoy, role, vessel, started_by }) => {
-                AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), started_by, on_behalf_of: None }
+            SessionRequest::Crew(AgentSessionRequest { convoy, role, vessel }) => {
+                AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), on_behalf_of: None }
             }
             SessionRequest::Outside { on_behalf_of } => AgentSessionSpec { on_behalf_of, ..AgentSessionSpec::default() },
         };

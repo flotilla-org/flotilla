@@ -22,11 +22,11 @@ pub fn validate_message_address(address: &str) -> Result<(), ResourceError> {
     if address.starts_with("topic:") {
         return if crate::parse_topic_address(address).is_some() { Ok(()) } else { Err(ResourceError::invalid("invalid topic address")) };
     }
-    if let Some(principal) = address.strip_prefix("principal:").or_else(|| address.strip_prefix("system:")) {
-        return if !principal.is_empty() && !principal.contains('/') {
+    if let Some(name) = person_name(address).or_else(|| address.strip_prefix("system:")) {
+        return if !name.is_empty() && !name.contains('/') {
             Ok(())
         } else {
-            Err(ResourceError::invalid("invalid principal or system address"))
+            Err(ResourceError::invalid("invalid person or system address"))
         };
     }
     let parts: Vec<_> = address.split('/').collect();
@@ -38,12 +38,19 @@ pub fn validate_message_address(address: &str) -> Result<(), ResourceError> {
     Ok(())
 }
 
-/// A person as a charter names them, spelled `principal:<name>` as every reader here compares it;
-/// any other address as it is. Shim `charter-person-principal`: a charter may already say
-/// `person:<name>`, the spelling that replaces it (#5696).
+/// The person role every fleet and project has: whoever holds it, where its charter names no one.
+pub const OPERATOR_ROLE: &str = "operator";
+
+/// The name of the person `address`, a `person:<name>`, is of. Shim `charter-person-principal`: a
+/// charter, a workflow frozen from one and an earlier build's record may say `principal:<name>`.
+pub fn person_name(address: &str) -> Option<&str> {
+    address.strip_prefix("person:").or_else(|| address.strip_prefix("principal:"))
+}
+
+/// A person as a charter names them, spelled `person:<name>`; any other address as it is.
 pub fn charter_person(address: &str) -> Cow<'_, str> {
-    match address.strip_prefix("person:") {
-        Some(name) => Cow::Owned(format!("principal:{name}")),
+    match address.strip_prefix("principal:") {
+        Some(name) => Cow::Owned(format!("person:{name}")),
         None => Cow::Borrowed(address),
     }
 }
@@ -111,7 +118,7 @@ pub fn convoy_of_segment(segment: &str) -> String {
 pub fn qualify_message_address(address: &str, context: &MessageAddressContext) -> Result<String, ResourceError> {
     let parts: Vec<_> = address.split('/').collect();
     let qualified = match parts.as_slice() {
-        [role] if !address.starts_with("principal:") && !address.starts_with("system:") => {
+        [role] if person_name(address).is_none() && !address.starts_with("system:") => {
             crew_role_address(&context.project, &context.convoy, &context.vessel, role)
         }
         // Two segments already name a project holder. Convoy-relative targets

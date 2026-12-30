@@ -259,7 +259,7 @@ fn a_listing_tells_every_convoy_not_retired() {
         ("unread#1", HERE, a_convoy(open())),
     ];
     let held = held(&all, &[]).later("convoy", "unread#1", "state", Cell::Text("zz"));
-    let read = |open| Some(ListedRecord { open, project: "p".into(), title: None, started_by: None });
+    let read = |open| Some(ListedRecord { open, project: "p".into(), title: None, made_by: Default::default() });
     let expected: Vec<ListedConvoy> =
         [("a#1", HERE, read(true)), ("b#1", HERE, read(false)), ("unread#1", HERE, None), ("open#1", THERE, read(true))]
             .into_iter()
