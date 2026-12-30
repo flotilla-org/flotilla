@@ -10,10 +10,15 @@ use super::{
 const SEEN_TYPED: Duration = Duration::from_secs(30);
 
 async fn codex(scenario: &str) -> Playback {
+    codex_showing(scenario, ScreenActivity::Stable).await
+}
+
+/// [`codex`], over a screen that looks `screen` throughout: a busy one has each turn seen typed.
+async fn codex_showing(scenario: &str, screen: ScreenActivity) -> Playback {
     let recording = include_str!("../../../../../flotilla-connector-codex/tests/fixtures/prompts-0.179.0.json");
     let recording = serde_json::from_str(recording).expect("a recording");
     // The version flotilla-org/flotilla#5671 was seen with, whose log is not declared.
-    let mut crew = Playback::of_recording(&recording, scenario, Some("0.177.3"), ScreenActivity::Stable).await;
+    let mut crew = Playback::of_recording(&recording, scenario, Some("0.177.3"), screen).await;
     crew.play_through("task_complete").await;
     crew
 }
@@ -251,4 +256,43 @@ async fn a_message_codex_never_took_up_is_typed_again_once_its_hold_runs_out() {
     tokio::time::sleep(HOLD).await;
     assert_eq!(received(&crew, ["dropped"]).await, [false]);
     assert_eq!(crew.typed().await.len(), 2);
+}
+
+// Behaviour (#5496): a message typed behind a turn as the daemon stops gracefully is not received by the
+// stop. Its launch ends without it, and it is typed to the next launch, once.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_at_a_graceful_stop_is_typed_to_the_next_launch_where_its_own_ends_without_it() {
+    let mut crew = codex_showing("absorbed_mid_turn", ScreenActivity::Active).await;
+    crew.play_through("PreToolUse").await;
+    crew.send("waiting", "Waiting message 1.").await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.stop_daemon().await;
+    assert_eq!(received(&crew, ["waiting"]).await, [false], "nothing shows it taken up");
+    crew.start_daemon().await;
+    let first = crew.crew.launch.clone();
+    crew.end(&first).await;
+    crew.relaunch();
+    tokio::time::sleep(SEEN_TYPED).await;
+    assert_eq!(crew.typed().await.len(), 2, "typed once to each launch");
+}
+
+// Behaviour (#5496): the same, but its launch takes it up after the restart, with a message sent since:
+// each is typed once and received by its own prompt.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_at_a_graceful_stop_is_received_once_its_launch_takes_it_up() {
+    let mut crew = codex_showing("absorbed_mid_turn", ScreenActivity::Active).await;
+    crew.play_through("PreToolUse").await;
+    crew.send("waiting", "Waiting message 1.").await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.stop_daemon().await;
+    crew.start_daemon().await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.send("newer", "Waiting message 2.").await;
+    tokio::time::sleep(SEEN_TYPED).await;
+    crew.play_through("UserMessage").await;
+    assert_eq!(received(&crew, ["waiting", "newer"]).await, [true, false]);
+    crew.play_through("task_complete").await;
+    assert_eq!(received(&crew, ["waiting", "newer"]).await, [true, true]);
+    tokio::time::sleep(2 * HOLD).await;
+    assert_eq!(crew.typed().await.len(), 2, "each is typed once");
 }

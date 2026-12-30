@@ -244,7 +244,7 @@ impl Playback {
         self.unheard = true;
     }
 
-    async fn stop_daemon(&mut self) {
+    pub(super) async fn stop_daemon(&mut self) {
         assert!(self.crew.state.delivery_stop.settle(Duration::from_secs(10)).await, "delivery answers the stop");
         (&mut self.delivery).await.expect("delivery ends at the stop");
     }
