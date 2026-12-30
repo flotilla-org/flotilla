@@ -270,6 +270,7 @@ async fn independent_pools_receive_only_their_own_endpoints_and_inventory_errors
         running: vec![session("relay", "recorded", "work", Some("coder")), session("mux", "bare", "other", Some("pane"))],
         unavailable: vec![("mux".into(), "gone: mux environment runner unavailable: gone".into())],
         errors: vec!["session inventory unavailable".into()],
+        ..Default::default()
     };
     let tools = tempfile::tempdir().expect("tools root");
     let report = GenerationTurnovers::new(&manager, &pools).advance(request(&sessions, tools.path())).await;

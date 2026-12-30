@@ -50,6 +50,8 @@ pub struct RecordedSessions {
     pub running: Vec<RecordedSession>,
     /// Diagnostics for sessions whose local environment is not registered, by pool.
     pub unavailable: Vec<(String, String)>,
+    /// Vessels released already, their environments no longer registered, by pool.
+    pub released: Vec<(String, String)>,
     /// Inventory failures that apply to every pool.
     pub errors: Vec<String>,
 }
@@ -71,6 +73,10 @@ pub struct AdvanceRequest<'a> {
 pub struct GenerationTurnovers<'a> {
     environments: &'a EnvironmentManager,
     pools: &'a [PoolTurnover],
+}
+
+fn released_line(vessel: &str) -> String {
+    format!("{vessel}: vessel gone, released during the turnover")
 }
 
 impl<'a> GenerationTurnovers<'a> {
@@ -191,6 +197,10 @@ impl<'a> GenerationTurnovers<'a> {
         let incoming = IncomingBuild { generation: request.generation.to_string(), installed: request.incoming.to_path_buf(), guest };
         let mut report =
             RollReport::builder().host(request.host).generation(request.generation.to_string()).attempts(vec![]).errors(errors).build();
+        let offered = |pool: &str| self.pools.iter().any(|offering| offering.pool == pool && offering.facility.is_some());
+        let released: BTreeSet<_> =
+            request.sessions.released.iter().filter(|(pool, _)| offered(pool)).map(|(_, vessel)| released_line(vessel)).collect();
+        report.information.extend(released);
         let mut settled = Vec::new();
         // Side by side, so an environment that does not answer holds up none of the others, and
         // reported in the order they were listed.
@@ -216,7 +226,7 @@ impl<'a> GenerationTurnovers<'a> {
                 Outcome::Turned(turnover) => turnover,
                 Outcome::Released => {
                     if gone.insert(id) {
-                        report.information.push(format!("{label}: vessel gone, released during the turnover"));
+                        report.information.push(released_line(&label));
                     }
                     continue;
                 }

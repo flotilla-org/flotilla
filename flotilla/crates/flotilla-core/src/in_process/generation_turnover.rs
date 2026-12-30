@@ -43,7 +43,9 @@ impl InProcessDaemon {
             let (pool, env_ref) = (record.pool, record.environment);
             if let Some(environment) = self.resolve_environment_ref(&env_ref) {
                 recorded.running.push(RecordedSession { pool, environment: environment.id, vessel, endpoint });
-            } else if endpoint.is_some() && !self.environment_released(&env_ref) {
+            } else if endpoint.is_some() && self.environment_released(&env_ref) {
+                recorded.released.push((pool, vessel));
+            } else if endpoint.is_some() {
                 let environment =
                     self.lifecycle_reads().environments().ok().and_then(|environments| environments.find(&env_ref).ok().flatten());
                 if environment
@@ -355,7 +357,7 @@ mod tests {
     // A replaced vessel's registration can go before its crew's session is seen to end. Its
     // environment is released, so it is no unreachable runner.
     #[tokio::test(start_paused = true)]
-    async fn a_released_vessel_whose_session_is_still_recorded_is_no_error() {
+    async fn a_released_vessel_whose_session_is_still_recorded_is_gone() {
         let (daemon, directory, records) = daemon_and_records_with_unadopted_vessel().await;
         records.environments.finish("vessel-env", flotilla_provisioning_testkit::Ending::Released);
         let report = daemon
@@ -363,6 +365,7 @@ mod tests {
             .await
             .expect("report");
         assert!(!report.errors.iter().any(|error| error.contains("runner unavailable")), "{:?}", report.errors);
+        assert_eq!(report.information, ["work-vessel: vessel gone, released during the turnover"]);
     }
 
     // A crew's relaunch replaces its vessel: the vessel's launch ends first, while its environment
