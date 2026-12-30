@@ -841,7 +841,11 @@ async fn an_owned_builder_on_another_engine_is_made_again() {
                 state_directory: directory.path().join("state"),
                 scratch: directory.path().join("scratch"),
             };
-            let engine = DockerEngine { endpoint: ENGINE.into(), source: "the account's current Docker context `rootless`".into() };
+            let engine = DockerEngine {
+                endpoint: ENGINE.into(),
+                source: "the account's current Docker context `rootless`".into(),
+                account_certificates: false,
+            };
             let service = OwnedBuildKitService::on(engine, runner.clone(), settings);
             let mut log = String::new();
             for _ in 0..2 {

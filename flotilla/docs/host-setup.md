@@ -58,8 +58,8 @@ flotillad's user, says which it is. It is read when flotillad finds Docker, so r
 flotillad after changing it.
 
 A build runs with a private Docker configuration that holds only its registry login, and is
-given the engine's endpoint. The TLS certificates of a context are not in it, so a context
-for a remote engine over TLS cannot build images here.
+given the engine's endpoint. The TLS certificates of a context are not in it, so where the
+context holds some, images are not built here, though crews run there as before.
 
 flotillad keeps one Buildx builder of its own. One made on another engine is removed and made
 again, without its build cache. Its container on the former engine stays if that engine does
@@ -76,6 +76,7 @@ flotilla host <name> refresh            # after installing the agent again
 flotilla host <name> accept-adapters    # after removing it on purpose
 ```
 
+flotillad notices a removal when it starts: restart it after removing the agent, and then accept.
 `accept-adapters` holds the host to the adapters it has now, and prints those it dropped. An
 adapter whose program has not answered counts as missing.
 

@@ -3380,15 +3380,17 @@ impl AdmissionReadContext<'_> {
                 }
                 _ => facts.and_then(|facts| facts.free_vessel_slots),
             };
-            let missing_agents =
-                host.and_then(|host| host.status.as_ref()).and_then(|status| missing_agents_refusal(&kind, &host_ref, status));
+            let missing_agents = host
+                .and_then(|host| host.status.as_ref())
+                .filter(|status| status.sleeping_until.is_none_or(|until| until <= self.runtime.clock.now()))
+                .and_then(|status| missing_agents_refusal(&kind, &host_ref, status));
             let host_ready = host.and_then(|host| host.status.as_ref()).is_some_and(|status| {
                 let mut status = status.clone();
                 status.apply_heartbeat_readiness(self.runtime.clock.now());
                 status.ready && missing_agents.is_none()
             });
             let sleeping_until = host.and_then(|host| host.status.as_ref()).and_then(|status| status.sleeping_until);
-            // A sleeping host may queue work for its wake-up time. A host
+            // A sleeping host may queue work for its wake-up time, when its agents are judged. A host
             // that is simply not ready cannot be admitted, even when it
             // is the only fulfilment that covers the requested needs.
             if purpose == PlacementPurpose::Admission {

@@ -130,8 +130,8 @@ impl RuntimeHealth {
         self.failures.lock().expect("runtime health lock poisoned").insert(condition.condition_type.clone(), condition);
     }
 
-    fn clear_capability_regression(&self) -> Option<HostCondition> {
-        self.failures.lock().expect("runtime health lock poisoned").remove(CAPABILITY_REGRESSION_CONDITION_TYPE)
+    fn clear_capability_regression(&self) {
+        self.failures.lock().expect("runtime health lock poisoned").remove(CAPABILITY_REGRESSION_CONDITION_TYPE);
     }
 
     pub(super) fn with_restart_history_dir(mut self, path: PathBuf) -> Self {
@@ -448,13 +448,12 @@ async fn beat(
     };
     let mut dropped = host.status.as_ref().and_then(expected_adapters).unwrap_or_default();
     dropped.retain(|adapter| !adapter_assessment.baseline.contains(adapter));
-    // Put back if the acceptance is not recorded.
-    let mut accepted = None;
     if let Some(condition) = adapter_assessment.regression {
         runtime_health.report_capability_regression(condition);
-    } else if expectation == Expectation::Present {
-        accepted = runtime_health.clear_capability_regression();
-    } else if !adapter_assessment.baseline.is_empty() && adapter_assessment.baseline.is_subset(&profile.available_agent_adapters) {
+    } else if expectation == Expectation::Kept
+        && !adapter_assessment.baseline.is_empty()
+        && adapter_assessment.baseline.is_subset(&profile.available_agent_adapters)
+    {
         // Every adapter expected here is back: a probe answered late, or the tool was installed.
         runtime_health.clear_capability_regression();
     }
@@ -469,6 +468,8 @@ async fn beat(
     };
     let free_space = FreeSpace { free_bytes: disk_free_bytes, floor_bytes: Some(daemon.admission().admission_free_space_floor_bytes()?) };
     let mut conditions = runtime_health.conditions().await;
+    // Held in `runtime_health` until the acceptance is published, so one that fails changes nothing.
+    conditions.retain(|condition| expectation == Expectation::Kept || condition.condition_type != CAPABILITY_REGRESSION_CONDITION_TYPE);
     conditions.extend(daemon.project_image_layer_conditions().await);
     conditions.extend(daemon.observation_credential_conditions().await);
     if let Some(error) = disk_probe_error {
@@ -509,16 +510,14 @@ async fn beat(
     if memory.published.as_ref().is_some_and(|published| published.same_as(&report)) {
         return Ok(dropped);
     }
-    let published = runtime_health
+    runtime_health
         .heartbeat_publish
         .0
         .publish(&*hosts, namespace, &profile.host_id, &report.patch(profile, daemon.clock().now()))
-        .await;
-    if let Err(error) = published {
-        if let Some(regression) = accepted {
-            runtime_health.report_capability_regression(regression);
-        }
-        return Err(error.to_string());
+        .await
+        .map_err(|err| err.to_string())?;
+    if expectation == Expectation::Present {
+        runtime_health.clear_capability_regression();
     }
     memory.published = Some(report);
     Ok(dropped)

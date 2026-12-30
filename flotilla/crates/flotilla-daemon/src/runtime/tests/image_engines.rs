@@ -204,7 +204,7 @@ async fn image_check(daemon: &Arc<InProcessDaemon>, told: impl Fn(&ImageBuildRep
     }
 }
 
-// Behaviour (#5936): on a host whose rootless engine is chosen by the account's Docker context
+// Behaviour: on a host whose rootless engine is chosen by the account's Docker context
 // alone, an image builds there, with its builder and its probes; the private configuration they
 // run with holds nothing of the account's.
 #[tokio::test(start_paused = true)]
@@ -219,7 +219,7 @@ async fn an_image_builds_on_the_engine_of_the_accounts_docker_context() {
     runtime.shutdown().await;
 }
 
-// Behaviour (#5936): the owned builder of an earlier run, on another engine, is made again on this
+// Behaviour: the owned builder of an earlier run, on another engine, is made again on this
 // one before the build.
 #[tokio::test(start_paused = true)]
 async fn a_builder_made_on_another_engine_is_made_again() {
@@ -232,7 +232,7 @@ async fn a_builder_made_on_another_engine_is_made_again() {
     runtime.shutdown().await;
 }
 
-// Behaviour (#5936): a build whose engine does not answer names the endpoint and what chose it.
+// Behaviour: a build whose engine does not answer names the endpoint and what chose it.
 #[tokio::test(start_paused = true)]
 async fn a_build_without_an_engine_names_the_endpoint_and_its_source() {
     let docker = RootlessDocker::new(false, None);

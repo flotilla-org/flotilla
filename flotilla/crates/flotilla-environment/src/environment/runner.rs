@@ -95,17 +95,20 @@ pub struct DockerEngine {
     pub endpoint: String,
     /// What chose the endpoint, in words an operator can look up.
     pub source: String,
+    /// It is reached with certificates of the account's own Docker configuration, which a command
+    /// told the endpoint does not read.
+    pub account_certificates: bool,
 }
 
 impl DockerEngine {
     pub fn of(facts: &EnvironmentBag) -> Option<Self> {
-        let (endpoint, source) = facts.find_service_endpoint("docker")?;
-        Some(Self { endpoint: endpoint.to_owned(), source: source.to_owned() })
+        let (endpoint, source, account_certificates) = facts.find_service_endpoint("docker")?;
+        Some(Self { endpoint: endpoint.to_owned(), source: source.to_owned(), account_certificates })
     }
 
     /// `inner`, with each Docker command it runs sent to this engine.
     pub fn reached_by(&self, inner: Arc<dyn CommandRunner>) -> Arc<dyn CommandRunner> {
-        Arc::new(DockerEngineRunner { endpoint: self.endpoint.clone(), inner })
+        Arc::new(DockerEngineRunner { engine: self.clone(), inner })
     }
 
     /// `error`, saying first which engine did not answer and what chose it, where that is why.
@@ -122,7 +125,7 @@ impl DockerEngine {
 const NO_ENGINE: [&str; 3] = ["cannot connect to the docker daemon", "failed to connect to the docker api", "error during connect"];
 
 struct DockerEngineRunner {
-    endpoint: String,
+    engine: DockerEngine,
     inner: Arc<dyn CommandRunner>,
 }
 
@@ -135,7 +138,9 @@ impl CommandRewrite for DockerEngineRunner {
     }
 
     async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
-        let engine = if cmd == "docker" { vec!["--host", &self.endpoint] } else { Vec::new() };
+        // A command that reads the account's configuration finds the engine, and its certificates, itself.
+        let by_context = self.engine.account_certificates && args.first() != Some(&"--config");
+        let engine = if cmd == "docker" && !by_context { vec!["--host", &self.engine.endpoint] } else { Vec::new() };
         Ok((cmd.to_owned(), engine.iter().chain(args).map(|arg| (*arg).to_owned()).collect()))
     }
 }

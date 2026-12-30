@@ -68,6 +68,9 @@ pub enum EnvironmentAssertion {
         name: String,
         endpoint: String,
         source: String,
+        /// The endpoint is reached with certificates that only the account's own configuration of
+        /// the program holds.
+        account_certificates: bool,
     },
 }
 
@@ -277,10 +280,13 @@ impl EnvironmentBag {
         })
     }
 
-    /// The endpoint the program `name` reaches its server at, and what chose it.
-    pub fn find_service_endpoint(&self, name: &str) -> Option<(&str, &str)> {
+    /// The endpoint the program `name` reaches its server at, what chose it, and whether it needs
+    /// the account's own certificates.
+    pub fn find_service_endpoint(&self, name: &str) -> Option<(&str, &str, bool)> {
         self.assertions.iter().find_map(|a| match a {
-            EnvironmentAssertion::ServiceEndpoint { name: n, endpoint, source } if n == name => Some((endpoint.as_str(), source.as_str())),
+            EnvironmentAssertion::ServiceEndpoint { name: n, endpoint, source, account_certificates } if n == name => {
+                Some((endpoint.as_str(), source.as_str(), *account_certificates))
+            }
             _ => None,
         })
     }

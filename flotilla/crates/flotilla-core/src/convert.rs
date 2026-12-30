@@ -63,7 +63,7 @@ pub fn assertion_to_discovery_entry(assertion: &EnvironmentAssertion) -> Discove
             detail.insert("path".into(), path.as_path().display().to_string());
             "socket_available"
         }
-        EnvironmentAssertion::ServiceEndpoint { name, endpoint, source } => {
+        EnvironmentAssertion::ServiceEndpoint { name, endpoint, source, .. } => {
             detail.insert("name".into(), name.clone());
             detail.insert("endpoint".into(), endpoint.clone());
             detail.insert("source".into(), source.clone());
