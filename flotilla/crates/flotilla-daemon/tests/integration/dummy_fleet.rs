@@ -178,26 +178,32 @@ async fn a_named_convoy_records_its_naming_and_has_its_project() {
 }
 
 // Behaviour: a crew keeps its own role's promises through a handoff (#3574 decision 3). A
-// co-located coder and reviewer, with change requests merged at once, each settle their own
-// promises after the review exchange: none is refused, each delivers its two turns, and every
-// convoy lands. Many convoys at once give the merge many chances to come before the handoff.
+// co-located coder and reviewer each settle their own promises after the review exchange, whether
+// the coder's change request merged before it handed its work over or after: none is refused, each
+// delivers its two turns, and the convoy lands. The forge's delay sets the order, and the log says
+// that it held.
 #[tokio::test(start_paused = true)]
 async fn co_located_reviewed_coders_settle_their_own_promises() {
     use flotilla_resources::promises::{PromiseKind, PromiseState};
 
-    const CONVOYS: usize = 24;
-    let fleet = TestDaemon::builder().start().await;
-    let mut names = Vec::new();
-    for _ in 0..CONVOYS {
-        names.push(fleet.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await);
-    }
-    for name in &names {
-        let landed = fleet.wait_convoy("Landed", in_phase(name, ConvoyPhase::Landed)).await;
-        assert!(
-            landed.crew.values().flat_map(|crew| crew.values()).all(|work| work.phase == CrewWorkPhase::Done),
-            "{name}: {:?}",
-            landed.crew
-        );
+    // A change request merged as it opens is kept by its submission, which comes before the
+    // handoff. One that takes a minute is merged once the review is over.
+    for (merge_after_ms, merged_first) in [(0, true), (60_000, false)] {
+        let fleet = TestDaemon::builder().change_request(&format!("merge_after_ms = {merge_after_ms}")).start().await;
+        let (landed, snapshot) = deliver(&fleet, CrewMix::CoderReviewer).await;
+        let name = landed.name();
+
+        // Messages and convoys share one log, so their entries' sequences are in one order.
+        let first = |entries: Vec<Row>, holds: fn(&Row) -> bool| {
+            entries.iter().filter(|entry| holds(entry)).filter_map(|entry| entry["sequence"].as_u64()).min().expect("an entry")
+        };
+        let kept = first(fleet.rows("convoy.log", "").await, |entry| text(entry, "edge") == "Keep");
+        let handed_off = first(fleet.rows("message.log", "").await, |entry| {
+            text(entry, "cause") == "Create" && text(entry, "name").contains("/role:reviewer/")
+        });
+        assert_eq!(kept < handed_off, merged_first, "merged after {merge_after_ms} ms: kept at {kept}, handed off at {handed_off}");
+
+        assert!(landed.crew.values().flat_map(|crew| crew.values()).all(|work| work.phase == CrewWorkPhase::Done), "{:?}", landed.crew);
         // Each role's promises are its own and kept: the change request stays with the coder.
         for (role, holds_pr) in [("coder", true), ("reviewer", false)] {
             let held = promises(&fleet, name, "coder", role).await;
@@ -206,10 +212,8 @@ async fn co_located_reviewed_coders_settle_their_own_promises() {
             let prs: Vec<_> = held.iter().filter(|promise| promise.kind == PromiseKind::Pr).map(|promise| promise.id.as_str()).collect();
             assert_eq!(prs, if holds_pr { vec!["template/pr"] } else { vec![] }, "{name} {role}: {held:?}");
         }
+        assert_eq!((snapshot.command_errors, snapshot.crews_completed, snapshot.turns_received), (0, 2, 2), "{snapshot:?}");
     }
-    let snapshot = fleet.counts();
-    assert_eq!(snapshot.command_errors, 0, "{snapshot:?}");
-    assert_eq!((snapshot.crews_completed, snapshot.turns_received), (2 * CONVOYS as u64, 2 * CONVOYS as u64), "{snapshot:?}");
 }
 
 // Behaviour: a handoff reassigns only promises its sender names, each its own and open; naming one
