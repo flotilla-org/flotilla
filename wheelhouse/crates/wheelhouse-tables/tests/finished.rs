@@ -9,6 +9,7 @@ use support::*;
 use wheelhouse_core::lifecycle::{Outcome, CLOSE_FINISHED_AFTER_MS};
 use wheelhouse_core::presentation::FINISHED_KIND;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
+use wheelhouse_core::suggested_layout::{Content, LocalRecipe, RebindPolicy, ViewSpec};
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataValue, PlacementKey, WorkspaceId, LOCAL_PROVIDER};
 
 const GROUP: &str = "Finished, still open";
@@ -73,6 +74,14 @@ impl Host {
 
     fn state(&mut self, name: &str, state: &str) {
         self.fleet.upsert("convoys", json!([name]), convoy(name, "wheelhouse", name, state));
+        self.follow();
+    }
+
+    /// It failed, for `why`; the fleet lists it still.
+    fn fail(&mut self, name: &str, why: &str) {
+        let mut row = convoy(name, "wheelhouse", name, "Failed");
+        row["status.message"] = json!(why);
+        self.fleet.upsert("convoys", json!([name]), row);
         self.follow();
     }
 
@@ -147,6 +156,11 @@ impl Host {
         self.fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
         self.fleet.rows("convoys", crews);
         self.fleet.read();
+    }
+
+    /// Why the row of the crew `name` says it failed.
+    fn why(&self, name: &str) -> Option<String> {
+        find(&self.fleet.sidebar, "convoy", name).expect("it has a row").why.clone()
     }
 
     /// The project's rows, each with how it says its crew ended, those of
@@ -351,6 +365,91 @@ fn a_crew_due_while_wheelhouse_was_closed_closes_after_the_restart() {
     host.retire("beta");
     let mut host = host.restart();
     host.now += 2 * CLOSE_FINISHED_AFTER_MS;
+    host.read(vec![convoy("alpha", "wheelhouse", "alpha", "Active")]);
+    assert!(!host.open_after(0, "beta"));
+}
+
+/// One its fleet still lists can be run again: its row stays in the list, and
+/// says why it failed.
+#[test]
+fn a_failed_crew_still_listed_keeps_its_row_and_says_why() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.fail("beta", "GitHub refused\n  an access token");
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, "beta", Some(Outcome::Failed))]));
+    assert_eq!(host.why("beta").as_deref(), Some("GitHub refused an access token"));
+    assert!(host.open_after(10 * CLOSE_FINISHED_AFTER_MS, "beta"));
+    // It runs again, and what its fleet says of it is no longer a failure.
+    host.state("beta", "Active");
+    assert_eq!((host.rows()[1].2, host.why("beta")), (None, None));
+}
+
+/// One its fleet dropped, with nothing to open, doesn't wait the four hours.
+#[test]
+fn a_failed_crew_no_longer_listed_goes_when_it_has_nothing_to_open() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.fail("beta", "GitHub refused an access token");
+    host.retire("beta");
+    assert!(!host.open_after(0, "beta"));
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None)]));
+}
+
+/// It doesn't go from under the person, and goes once they look elsewhere.
+#[test]
+fn a_failed_crew_being_shown_stays_until_another_is_shown() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.show("beta");
+    host.fail("beta", "GitHub refused an access token");
+    host.retire("beta");
+    assert!(host.open_after(CLOSE_FINISHED_AFTER_MS, "beta"));
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, "beta", Some(Outcome::Failed))]));
+    assert_eq!(host.why("beta").as_deref(), Some("GitHub refused an access token"));
+    host.show("alpha");
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None)]));
+}
+
+/// What a person put in it, or a pin, keeps it as any finished crew's is kept.
+#[test]
+fn a_failed_crew_with_something_of_the_persons_waits_as_any_finished_one() {
+    let mut host = Host::new(&["alpha", "beta", "gamma"]);
+    let spec = ViewSpec { content: Content::Local(LocalRecipe::Url { url: "wheelhouse:text".into() }), presentation: None, role: None };
+    host.fleet.sidebar.set_slot(host.workspace("beta"), "u:1", spec, RebindPolicy::Replace).unwrap();
+    let pin = host.pin("gamma");
+    for name in ["beta", "gamma"] {
+        host.fail(name, "GitHub refused an access token");
+        host.retire(name);
+        host.follow();
+    }
+    let failed = Some(Outcome::Failed);
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "beta", failed), (1, "gamma", failed)]));
+    assert!(host.open_after(CLOSE_FINISHED_AFTER_MS - 1, "beta"));
+    assert!(!host.open_after(1, "beta"));
+    host.fleet.sidebar.remove_local(&pin);
+    assert!(!host.open_after(0, "gamma"));
+}
+
+/// One an agent worked in has that to go back to, though the fleet drops the
+/// agent with it.
+#[test]
+fn a_failed_crew_that_had_an_agent_waits_as_any_finished_one() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.fleet.rows("agent_session", vec![session("s1", "beta", "coder", "Live")]);
+    host.follow();
+    host.fail("beta", "GitHub refused an access token");
+    host.fleet.rows("agent_session", vec![]);
+    host.retire("beta");
+    host.follow();
+    assert!(host.open_after(CLOSE_FINISHED_AFTER_MS - 1, "beta"));
+    assert!(!host.open_after(1, "beta"));
+}
+
+/// Silence from a fleet out of reach is no word that the crew has gone.
+#[test]
+fn a_failed_crew_doesnt_go_while_its_fleet_is_out_of_reach() {
+    let mut host = Host::new(&["alpha", "beta"]);
+    host.fail("beta", "GitHub refused an access token");
+    let mut host = host.restart();
+    assert!(host.open_after(10 * CLOSE_FINISHED_AFTER_MS, "beta"));
+    assert_eq!(host.why("beta").as_deref(), Some("GitHub refused an access token"), "kept with its workspace");
     host.read(vec![convoy("alpha", "wheelhouse", "alpha", "Active")]);
     assert!(!host.open_after(0, "beta"));
 }

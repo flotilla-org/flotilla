@@ -153,6 +153,8 @@ illustrative. They show the shape, not the final grammar.
       that still exists or is kept.
     - A reference in one of your groups stays, marked gone, until you
       remove it.
+    - The workspace of a crew that failed, that its fleet no longer lists
+      and that holds nothing to open closes by itself (15).
 14. **What expanded state is keyed by:**
     - a subject at its home: the subject;
     - a reference: its group plus the subject;
@@ -180,6 +182,14 @@ illustrative. They show the shape, not the final grammar.
       `lifecycle.rs`). The time is kept in the workspace's record. It doesn't
       close while it is shown, while it or its crew is pinned, or while a
       terminal the person opened in it still runs.
+    - A crew that failed can be run again while its fleet lists it, so it
+      hasn't finished: it stays in the list. Its row says Failed, and why,
+      in its fleet's words (#997). Once its fleet drops it, it has finished
+      as Failed. If its workspace then holds nothing but its own empty page,
+      it closes at once rather than after 4 hours, with the same exceptions.
+    - Crews of one project with the same name, such as the attempts at a
+      standing role, are told apart by the number of their launch:
+      "governor #5973".
     - Close all closes the group's workspaces, the one shown included. It
       leaves open those pinned or with such a terminal, and says which.
 

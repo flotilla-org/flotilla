@@ -62,7 +62,10 @@ impl Sidebar {
             entry.record.finished.follow(&mut self.clock, |finished| finished.idle_since_ms = idle_since);
             let (Some(crew), Some(since)) = (crew, idle_since) else { continue };
             let held = shown == Some(id) || self.kept_open(id, subject, &crew, &pinned).is_some();
-            let at = since.saturating_add(lifecycle::CLOSE_FINISHED_AFTER_MS);
+            let at = match self.nothing_to_open(id, subject, &crew) {
+                true => unix_ms,
+                false => since.saturating_add(lifecycle::CLOSE_FINISHED_AFTER_MS),
+            };
             if !held && at <= unix_ms {
                 due.push(id);
             } else if !held {
@@ -157,6 +160,15 @@ impl Sidebar {
         } else {
             None
         }
+    }
+
+    /// Whether the workspace `id` is of a crew that failed for good and holds
+    /// nothing, so that there is nothing to go back to: it closes at once
+    /// (wheelhouse#997).
+    fn nothing_to_open(&self, id: WorkspaceId, subject: Option<&EntityRef>, crew: &EntityRef) -> bool {
+        subject == Some(crew)
+            && self.state.crew_failed_for_good(crew)
+            && self.workspaces.get(&id).is_some_and(|entry| entry.record.holds_nothing())
     }
 
     /// The crew a workspace of `subject` is of, if it has finished.

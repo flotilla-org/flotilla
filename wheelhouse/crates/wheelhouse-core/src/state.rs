@@ -213,7 +213,7 @@ const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 /// A project's kind: what a local workspace's `flotilla.project` names.
 const KIND_PROJECT: &str = "project";
 /// A crew's kind.
-const KIND_CONVOY: &str = "convoy";
+pub(crate) const KIND_CONVOY: &str = "convoy";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
 use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON};
@@ -1034,8 +1034,8 @@ enum SubjectLifecycle {
 /// The states that say a subject is over.
 const ENDED_STATES: [&str; 5] = ["landed", "abandoned", "cancelled", "ended", "retired"];
 
-/// How the crew `facts` are of ended, if it is a crew that has: `Finished`
-/// where its last state doesn't say.
+/// How the crew `facts` are of ended or failed, if it is a crew that has:
+/// `Finished` where its last state doesn't say.
 pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
     let text = |key: &str| match facts.get(key) {
         Some(MetadataValue::Text(text)) => Some(&**text),
@@ -1055,6 +1055,8 @@ pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
         Some(Outcome::Landed)
     } else if said("abandoned") {
         Some(Outcome::Abandoned)
+    } else if said("failed") {
+        Some(Outcome::Failed)
     } else {
         let ended = matches!(facts.get(KEY_PRESENTATION_ENDED), Some(MetadataValue::Bool(true)));
         (ended || ENDED_STATES.iter().any(|state| said(state))).then_some(Outcome::Finished)
@@ -4318,9 +4320,12 @@ impl ControllerState {
         (catalog.loop_bindings(), catalog.display_variables().iter().map(|variable| variable.name.clone()).collect())
     }
 
-    /// Fact keys placement reads, for subject records.
-    pub(crate) fn placement_fact_keys(&self) -> BTreeSet<String> {
-        self.template_catalog.as_ref().map(|catalog| catalog.placement_fact_keys()).unwrap_or_default()
+    /// Fact keys subject records keep: those placement reads, and why a crew
+    /// failed, which its row says for as long as it shows.
+    pub(crate) fn recorded_fact_keys(&self) -> BTreeSet<String> {
+        let mut keys = self.template_catalog.as_ref().map(|catalog| catalog.placement_fact_keys()).unwrap_or_default();
+        keys.insert(KEY_CONVOY_MESSAGE.to_owned());
+        keys
     }
 
     /// Display variables a record keeps: declared ones that persist, and any
@@ -5093,6 +5098,14 @@ impl ControllerState {
     /// Whether `crew` has finished, by its provider's last word.
     pub(crate) fn crew_finished(&self, crew: &EntityRef) -> bool {
         self.ended_subjects.contains(crew) || stated_lifecycle(crew, &self.last_facts(crew)) == SubjectLifecycle::Ended
+    }
+
+    /// Whether `crew` failed, by its provider's last word, and its provider,
+    /// which is connected, no longer lists it: it can't be run again.
+    pub(crate) fn crew_failed_for_good(&self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew)
+            && !self.metadata.is_stale(&crew.provider)
+            && metadata_entry_text(&self.last_facts(crew), KEY_SUBJECT_STATE).is_some_and(|state| state.eq_ignore_ascii_case("failed"))
     }
 
     /// Whether `crew` ended in a way its last state doesn't say, so that

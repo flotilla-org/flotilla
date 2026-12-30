@@ -19,7 +19,7 @@ use crate::{
         flag, Arrangement, ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, StoredArrangement,
         WorkspaceSlots,
     },
-    suggested_layout::{Content, RebindPolicy, ViewSpec},
+    suggested_layout::{Content, RebindPolicy, ViewSpec, PRIMARY_SLOT},
     target_resolution::{PortableResolution, SavedResolution, SavedResolutions},
     versioned::{Clock, CommitError, Versioned},
     workspace_layout::{LayoutPlan, Planner},
@@ -135,6 +135,15 @@ impl WorkspaceRecord {
 
     pub fn subject(&self) -> Option<&EntityRef> {
         self.subject.get().entity.as_ref()
+    }
+
+    /// Whether it has nothing but its subject's own primary, which no
+    /// resolution is saved for, and nothing of the user's.
+    pub fn holds_nothing(&self) -> bool {
+        let slots = self.slots.get();
+        let provided = slots.baseline.iter().flat_map(|baseline| &baseline.slots).any(|slot| slot.key != PRIMARY_SLOT);
+        let theirs = !slots.user.is_empty() || !slots.edits.is_empty() || slots.name.is_some();
+        !provided && !theirs && slots.departed.is_empty() && self.resolutions.get().by_slot.is_empty()
     }
 
     /// Whether the user's own slots include `key` (`u:<id>`).

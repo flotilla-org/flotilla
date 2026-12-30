@@ -629,7 +629,7 @@ impl Sidebar {
     pub fn configure(&mut self, config_kdl: &str) -> Result<(), String> {
         let templates = parse_template_config_kdl(config_kdl).map_err(|e| e.to_string())?;
         self.state.set_template_catalog(Some(TemplateConfigCatalog::with_bundled_defaults(templates)));
-        self.placement_keys = self.state.placement_fact_keys();
+        self.placement_keys = self.state.recorded_fact_keys();
         // How a finished crew ended, which its row says after a restart.
         self.placement_keys.insert(KEY_SUBJECT_STATE.to_owned());
         self.invalidate();
