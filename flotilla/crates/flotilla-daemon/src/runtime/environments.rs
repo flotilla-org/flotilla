@@ -458,13 +458,7 @@ async fn judge_cloud_environment(
             ObservationState::Running => {
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
-                    match handle.reach_agent().await {
-                        Ok(_) => state.agent_answers(&id),
-                        Err(reason) => {
-                            state.agent_silent(&id, &reason.to_string());
-                            warn!(environment = %environment.name, %reason, "environment's agent does not answer; will retry");
-                        }
-                    }
+                    look_at_agent(state, &id, handle.as_ref()).await;
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {
@@ -490,12 +484,32 @@ async fn judge_cloud_environment(
                 mark_lost_environment(state, &id, &how_it_ended(state, &id, &ended)).await
             }
             ObservationState::Unknown { reason } => {
+                // A drydock says so of a running vessel whose agent does not answer, for which launches
+                // wait: each look counts towards telling a person.
+                if held == Held::Yes {
+                    look_at_agent(state, &id, handle.as_ref()).await;
+                }
                 let message = format!("environment {id} observation unknown: {reason:?}");
                 warn!(environment = %environment.name, %message, "environment liveness unknown; will retry");
                 Err(message)
             }
         },
         None => mark_lost_environment(state, &id, &missing(state, &id)).await,
+    }
+}
+
+/// Records whether the agent of environment `id` answers `handle` now.
+async fn look_at_agent(
+    state: &ControllerRuntimeState,
+    id: &EnvironmentId,
+    handle: &dyn flotilla_environment::environment::ProvisionedEnvironment,
+) {
+    match handle.reach_agent().await {
+        Ok(_) => state.agent_answers(id),
+        Err(reason) => {
+            state.agent_silent(id, &reason.to_string());
+            warn!(environment = %id, %reason, "environment's agent does not answer; will retry");
+        }
     }
 }
 
@@ -522,11 +536,13 @@ fn how_it_ended(
         ObservationState::Running | ObservationState::Unknown { .. } => ("stopped", None),
     };
     let observed = last_observed(state, env_id);
-    // A SIGKILL beside its engine's own record of a memory kill in it; an exit code alone tells nothing.
-    let for_memory = cause.is_none() && observed.exit_code == Some(137) && observed.killed_in_it().is_some();
-    let explained = observed.termination.is_some() || for_memory;
-    let cause = (!explained).then(|| cause.unwrap_or_else(|| "cause unknown, its provider stated none".to_owned()));
-    let why = cause.into_iter().chain(observed.ending()).collect::<Vec<_>>().join("; ");
+    let known = observed.ending();
+    if observed.termination.is_none() && cause.is_none() && observed.out_of_memory == Some(true) {
+        let known = known.unwrap_or_default();
+        return format!("environment {env_id} {ended}: {known}; its provider did not say whether that stopped it");
+    }
+    let cause = observed.termination.is_none().then(|| cause.unwrap_or_else(|| "cause unknown, its provider stated none".to_owned()));
+    let why = cause.into_iter().chain(known).collect::<Vec<_>>().join("; ");
     format!("environment {env_id} {ended}: {why}")
 }
 
@@ -624,15 +640,6 @@ pub(super) async fn gone_or_silent(state: &Arc<ControllerRuntimeState>, env_ref:
         state.agent_silent(&id, &reason.to_string());
     }
     state.waits_for_agent(env_ref)
-}
-
-/// `failure`, of a launch in environment `env_ref`, which runs on, with the memory kill in it that
-/// its provider last stated.
-pub(super) fn beside_memory_kill(state: &ControllerRuntimeState, env_ref: &str, failure: String) -> String {
-    match last_observed(state, &EnvironmentId::new(env_ref)).killed_in_it() {
-        Some(killed) => format!("{failure}; of environment {env_ref}, its provider says {killed}"),
-        None => failure,
-    }
 }
 
 /// Ends environment `env_id` Lost. `message` is the positive fact that says so: its provider

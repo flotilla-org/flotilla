@@ -67,7 +67,7 @@ use super::{
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{brief_body, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew},
     environment_waits::EnvironmentWaits,
-    environments::{beside_memory_kill, gone_or_silent},
+    environments::gone_or_silent,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     given_turns::{newest, Again, Unshown},
@@ -958,11 +958,12 @@ impl FeederProvider for FearnoughtServers {
             let gone = gone_or_silent(&self.state, &record.environment).await;
             if self.waits.missing(&record.environment).await.is_none() {
                 return Err(match gone {
-                    Some(gone) => LaunchFailure::waits(gone),
-                    None => {
-                        let message = beside_memory_kill(&self.state, &record.environment, failure.message);
-                        LaunchFailure { message, ..failure }
+                    Some(gone) => {
+                        // Its agent answered meanwhile: the next look that finds it answering asks for the next try.
+                        self.wait(record);
+                        LaunchFailure::waits(gone)
                     }
+                    None => failure,
                 });
             }
         }

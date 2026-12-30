@@ -369,7 +369,9 @@ async fn a_vessels_memory_and_its_kill_for_it_are_explained(kind: &str) {
     let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
     let message = read.work["coder"].message.as_deref().unwrap_or_default();
     assert_eq!(read.phase, ConvoyPhase::Interrupted);
-    assert!(message.contains("memory") && message.contains("exit code 137") && !message.contains("no cause"), "{message}");
+    assert!(message.contains("memory") && message.contains("exit code 137"), "{message}");
+    // A drydock's engine says a process was killed for memory, not that the vessel ended for it.
+    assert_eq!(message.contains("did not say whether that stopped it"), kind == DUMMY_CLOUD_FULFILMENT_KIND, "{message}");
     let ended = explained(&daemon, &convoy).await.and_then(|observed| observed.ending()).unwrap_or_default();
     assert!(ended.contains("memory") && ended.contains("exit code 137"), "{ended}");
 

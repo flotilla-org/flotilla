@@ -101,14 +101,10 @@ pub fn kept_promises(
         .then(|| format!("{KEPT_PROMISES_HEADING}\n\nA crew in your role kept these before you. Do not deliver them again.\n\n{kept}")))
 }
 
-/// The most earlier losses a brief lists: the newest say what goes wrong now.
-const LOSSES_TOLD: usize = 3;
-
 /// What a crew launched aboard vessel `vessel` is told of the vessels its own replaces: when each
 /// stopped and why, as its host recorded it. `None` for a vessel that replaces no lost one.
 pub fn lost_vessels(reads: &dyn LifecycleReads, vessel: &VesselRecord) -> Result<Option<String>, String> {
-    let losses = relaunches::losses_before(reads, vessel)?;
-    let told = losses[losses.len().saturating_sub(LOSSES_TOLD)..]
+    let told = relaunches::losses_before(reads, vessel)?
         .iter()
         .map(|loss| {
             let reason = loss.reason.as_deref().unwrap_or("cause unknown, its host recorded none");
@@ -117,8 +113,8 @@ pub fn lost_vessels(reads: &dyn LifecycleReads, vessel: &VesselRecord) -> Result
         .collect::<String>();
     Ok((!told.is_empty()).then(|| {
         format!(
-            "{LOST_VESSELS_HEADING}\n\nThis vessel replaces one that stopped under your role's crew. When each stopped, and why:\n\n{told}\n\
-             Look in your checkout for any work it left. Where memory ran out, do not run the command that was running again as it was: \
+            "{LOST_VESSELS_HEADING}\n\nThis vessel replaces one that was lost, whether or not a crew had started in it. When each was lost, and why:\n\n{told}\n\
+             Work that was not pushed may be gone with it: look in your checkout and at its branch's remote. Where memory ran out, do not run the command that was running again as it was: \
              run it narrower (fewer jobs, fewer test threads, named tests), and one at a time.\n"
         )
     }))
