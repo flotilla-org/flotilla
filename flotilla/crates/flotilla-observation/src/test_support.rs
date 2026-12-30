@@ -10,7 +10,7 @@ use flotilla_resources::{HostSpec, HostStatus, InputMeta};
 use crate::forge_observation::SourceOwnership;
 
 /// What judges `reads`' home's forge sources, as the composition root wires it, with no election
-/// made yet.
+/// made yet. The testkit cannot build it: it links the library, whose types are not this test build's.
 pub(crate) fn ownership(reads: &EngineReads) -> SourceOwnership {
     SourceOwnership {
         home: NodeId::new(reads.home()),
