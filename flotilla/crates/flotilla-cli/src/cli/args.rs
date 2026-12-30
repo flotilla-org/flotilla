@@ -525,7 +525,8 @@ pub enum ArtifactSubCommand {
         output: Option<PathBuf>,
     },
     List {
-        #[arg(long)]
+        /// Only this convoy's, named as `convoy explain` takes it
+        #[arg(long, value_parser = flotilla_client::address_context::convoy_reference)]
         convoy: Option<String>,
         /// A crew's project, whose artifacts it lists
         #[arg(long)]
@@ -1496,6 +1497,19 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
+    }
+
+    // `--convoy` takes a convoy as `convoy explain` does, an address among its forms (#5864).
+    #[test]
+    fn artifact_list_takes_a_convoy_as_explain_does() {
+        let listed = |convoy: &str| {
+            let cli = Cli::try_parse_from(["flotilla", "artifact", "list", "--convoy", convoy]).ok()?;
+            let Some(SubCommand::Artifact { command: ArtifactSubCommand::List { convoy, .. } }) = cli.command else { panic!("a listing") };
+            convoy
+        };
+        assert_eq!(listed("draws@flotilla").as_deref(), Some("draws@flotilla"));
+        assert_eq!(listed("project:flotilla/convoy:draws").as_deref(), Some("draws@flotilla"));
+        assert_eq!(listed("project:flotilla"), None, "a project is no convoy");
     }
 
     #[test]

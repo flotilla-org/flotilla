@@ -380,8 +380,25 @@ impl<'a> RequestDispatcher<'a> {
             let artifacts = reads.listed::<Artifact>();
             let namespace = self.daemon.provisioning_namespace().await;
             let service = ArtifactService { artifacts: &*artifacts, blobs: blobs.as_ref(), namespace: &namespace };
+            // A convoy is named here as to `convoy explain`, and one that is not found is refused:
+            // an empty listing says it stored nothing (#5864).
+            let convoy = match convoy {
+                Some(name) => {
+                    let typed = flotilla_store::ConvoyName::parse(&name);
+                    let found = typed.lookup(self.daemon.lifecycle_reads().as_ref())?;
+                    let missing = || DispatcherError::new(DispatcherErrorClass::Missing, format!("no convoy matches `{typed}`"));
+                    Some(found.ok_or_else(missing)?.launch.name)
+                }
+                None => None,
+            };
             let mut items = service.list(convoy.as_deref(), kind.as_deref(), subject.as_deref()).await?;
             if let Some(caller) = self.caller.crew.as_ref() {
+                if let Some(convoy) = &convoy {
+                    if self.in_crew_project(caller, BTreeSet::from([convoy.clone()])).await?.is_empty() {
+                        let message = format!("convoy `{convoy}` is outside this crew's project");
+                        return Err(DispatcherError::new(DispatcherErrorClass::Forbidden, message));
+                    }
+                }
                 let project = self.in_crew_project(caller, items.iter().map(|item| item.spec.convoy.clone()).collect()).await?;
                 items.retain(|item| project.contains(&item.spec.convoy));
             }
@@ -396,7 +413,7 @@ impl<'a> RequestDispatcher<'a> {
                     Ok::<_, String>(value)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok::<_, String>(Response::ArtifactList { items })
+            Ok::<_, DispatcherError>(Response::ArtifactList { items })
         })
         .await;
         match result {
