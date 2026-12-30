@@ -14,9 +14,6 @@ pub const SHRINK_US: u64 = 220_000;
 /// How long a fleet is gone before the window says so: a launch, or a
 /// connection that comes straight back, says nothing.
 pub const GRACE_US: u64 = 5_000_000;
-/// The most notices kept. A view that fails in a new way each frame forgets
-/// its oldest.
-pub const MOST: usize = 200;
 
 /// One moment on two clocks: a monotonic one for what is timed, and the
 /// person's own, in seconds since 1970 where they are, for what is said.
@@ -116,11 +113,6 @@ impl Notices {
         };
         let id = notice.id;
         self.notices.push(notice);
-        if self.notices.len() > MOST {
-            if let Some(oldest) = self.notices.iter().position(|n| n.held.is_none()) {
-                self.notices.remove(oldest);
-            }
-        }
         if post.just_done {
             self.pop = Some(Pop { id, window: post.window, until_us: now.us + POP_US });
         }
@@ -385,17 +377,6 @@ mod tests {
         assert_eq!(when(&n, 0, at(301)), "just now");
         n.post(Post { from: "elsewhere", ..post("one") }, at(301));
         assert_eq!(texts(&n).len(), 3);
-    }
-
-    #[test]
-    fn only_so_many_are_kept() {
-        let mut n = Notices::default();
-        n.hold("core", &[post("held")], at(0));
-        for i in 0..MOST + 10 {
-            n.post(post(&format!("{i}")), at(1));
-        }
-        assert_eq!(n.frame(at(2), false, false).count, MOST);
-        assert_eq!(texts(&n).last(), Some(&"held"));
     }
 
     #[test]

@@ -2787,7 +2787,6 @@ typedef struct {
   WheelhouseText from;
   // When it last happened, in words. Borrowed until the next get.
   WheelhouseText when;
-  uint64_t window;
   const uint8_t *place;
   size_t place_len;
 } WheelhouseNotice;
@@ -5369,22 +5368,22 @@ uint64_t wheelhouse_notices_post(WheelhouseNotices *n,
 
 // Everything `source` has to say for now, each notice until it is no longer
 // given. One dismissed meanwhile stays away until it goes and comes back.
-uint32_t wheelhouse_notices_hold(WheelhouseNotices *n,
-                                 WheelhouseText source,
-                                 const WheelhouseNoticePost *posts,
-                                 size_t count,
-                                 WheelhouseNoticeTime now);
+void wheelhouse_notices_hold(WheelhouseNotices *n,
+                             WheelhouseText source,
+                             const WheelhouseNoticePost *posts,
+                             size_t count,
+                             WheelhouseNoticeTime now);
 
 void wheelhouse_notices_dismiss(WheelhouseNotices *n, uint64_t id);
 
 // How the fleet `key` stands. Once it has been gone for a few seconds, that
 // takes over until it is back. `why` is what its connection says meanwhile.
-uint32_t wheelhouse_notices_fleet(WheelhouseNotices *n,
-                                  WheelhouseText key,
-                                  WheelhouseText name,
-                                  WheelhouseText why,
-                                  uint32_t connected,
-                                  WheelhouseNoticeTime now);
+void wheelhouse_notices_fleet(WheelhouseNotices *n,
+                              WheelhouseText key,
+                              WheelhouseText name,
+                              WheelhouseText why,
+                              uint32_t connected,
+                              WheelhouseNoticeTime now);
 
 // The Dashboard no longer reads the fleet `key`.
 void wheelhouse_notices_forget_fleet(WheelhouseNotices *n, WheelhouseText key);

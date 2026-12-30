@@ -27,14 +27,14 @@ fn post(words: &'static str, place: &[u8]) -> WheelhouseNoticePost {
 
 fn empty() -> WheelhouseNotice {
     let place = std::ptr::null();
-    WheelhouseNotice { id: 0, text: text(""), from: text(""), when: text(""), window: 0, place, place_len: 0 }
+    WheelhouseNotice { id: 0, text: text(""), from: text(""), when: text(""), place, place_len: 0 }
 }
 
 unsafe fn idle(n: *mut WheelhouseNotices, held: &[WheelhouseNoticePost], connected: u32) -> u64 {
     let frame = |i: u64| {
         let now = at(20_000_000 + i);
-        assert_eq!(wheelhouse_notices_hold(n, text("sidebar"), held.as_ptr(), held.len(), now), 1);
-        assert_eq!(wheelhouse_notices_fleet(n, text("s"), text("kiwi"), text("no route"), connected, now), 1);
+        wheelhouse_notices_hold(n, text("sidebar"), held.as_ptr(), held.len(), now);
+        wheelhouse_notices_fleet(n, text("s"), text("kiwi"), text("no route"), connected, now);
         let shown = wheelhouse_notices_frame(n, now, 1, 0);
         let mut notice = empty();
         for index in 0..shown.count {
@@ -70,7 +70,7 @@ fn a_notice_reads_back_as_it_was_posted() {
         let id = wheelhouse_notices_post(n, &post("Couldn't save your settings.", &[1, 2, 3]), at(0));
         let mut notice = empty();
         assert_eq!(wheelhouse_notices_get(n, 0, at(120_000_000), &mut notice), 1);
-        assert_eq!((notice.id, notice.window, read(notice.when)), (id, 7, "2 min ago".into()));
+        assert_eq!((notice.id, read(notice.when)), (id, "2 min ago".into()));
         assert_eq!((read(notice.text), read(notice.from)), ("Couldn't save your settings.".into(), "Settings".into()));
         assert_eq!(std::slice::from_raw_parts(notice.place, notice.place_len), [1, 2, 3]);
         let bad = WheelhouseNoticePost { text: Text { data: [0xffu8].as_ptr(), len: 1 }, ..post("", &[]) };

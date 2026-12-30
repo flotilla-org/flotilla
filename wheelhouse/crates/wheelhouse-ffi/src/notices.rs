@@ -45,7 +45,6 @@ pub struct WheelhouseNotice {
     pub from: Text,
     /// When it last happened, in words. Borrowed until the next get.
     pub when: Text,
-    pub window: u64,
     pub place: *const u8,
     pub place_len: usize,
 }
@@ -114,24 +113,23 @@ pub unsafe extern "C" fn wheelhouse_notices_hold(
     posts: *const WheelhouseNoticePost,
     count: usize,
     now: WheelhouseNoticeTime,
-) -> u32 {
-    let (Some(n), Ok(source), Ok(posts)) = (n.as_mut(), source.borrow(), slice(posts, count)) else { return 0 };
+) {
+    let (Some(n), Ok(source), Ok(posts)) = (n.as_mut(), source.borrow(), slice(posts, count)) else { return };
     // Few enough for the stack nearly always.
     let mut few = [Post::default(); 8];
     let read = |to: &mut [Post]| to.iter_mut().zip(posts).try_for_each(|(to, post)| post.get().map(|post| *to = post));
     if count <= few.len() {
         if read(&mut few).is_err() {
-            return 0;
+            return;
         }
         n.notices.hold(source, &few[..count], now.get());
     } else {
         let mut many = vec![Post::default(); count];
         if read(&mut many).is_err() {
-            return 0;
+            return;
         }
         n.notices.hold(source, &many, now.get());
     }
-    1
 }
 
 #[no_mangle]
@@ -151,10 +149,9 @@ pub unsafe extern "C" fn wheelhouse_notices_fleet(
     why: Text,
     connected: u32,
     now: WheelhouseNoticeTime,
-) -> u32 {
-    let (Some(n), Ok(key), Ok(name), Ok(why)) = (n.as_mut(), key.borrow(), name.borrow(), why.borrow()) else { return 0 };
+) {
+    let (Some(n), Ok(key), Ok(name), Ok(why)) = (n.as_mut(), key.borrow(), name.borrow(), why.borrow()) else { return };
     n.notices.fleet(key, name, why, connected != 0, now.get());
-    1
 }
 
 /// The Dashboard no longer reads the fleet `key`.
@@ -211,7 +208,6 @@ pub unsafe extern "C" fn wheelhouse_notices_get(
         text: Text::borrowed(&notice.text),
         from: Text::borrowed(&notice.from),
         when: Text::borrowed(&n.when),
-        window: notice.window,
         place: notice.place.as_ptr(),
         place_len: notice.place.len(),
     };
