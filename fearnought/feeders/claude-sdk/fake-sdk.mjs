@@ -47,7 +47,7 @@ export function query({ prompt, options }) {
   current = options.sessionId ?? options.resume;
   note({ call: 'query', cwd: options.cwd, sessionId: options.sessionId, resume: options.resume, permissionMode: options.permissionMode,
     skipPermissions: options.allowDangerouslySkipPermissions,
-    systemPrompt: options.systemPrompt, settingSources: options.settingSources, settings: options.settings, claude: options.pathToClaudeCodeExecutable,
+    systemPrompt: options.systemPrompt, settingSources: options.settingSources, settings: options.settings, mcpServers: options.mcpServers, claude: options.pathToClaudeCodeExecutable,
     apiKey: 'ANTHROPIC_API_KEY' in (options.env ?? process.env) });
   const out = channel();
   let interrupted = null;

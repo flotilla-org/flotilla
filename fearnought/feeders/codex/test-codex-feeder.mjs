@@ -166,7 +166,7 @@ test('a question is an interrupt whose every answer must be given', async () => 
 
 test('a feeder without an app-server to reach, or with a bad flag, exits at once', async () => {
   const url = ['--url', 'ws://127.0.0.1:1'];
-  for (const args of [[], [...url, '--approval', 'sometimes'], [...url, '--new', '--model'], ['--url'], [...url, '--spawn'], [...url, '--codex', 'codex']]) {
+  for (const args of [[], [...url, '--approval', 'sometimes'], [...url, '--new', '--model'], ['--url'], [...url, '--spawn'], [...url, '--codex', 'codex'], [...url, '--config', 'a=1'], ['--spawn', '--new', '--config']]) {
     const child = spawn(process.execPath, [FEEDER, ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
     const code = await new Promise((resolve) => child.on('exit', resolve));
     assert.equal(code, 2, args.join(' '));
@@ -364,6 +364,19 @@ test('a feeder whose app-server dies unasked exits non-zero, and one told to sto
       if (asked) spawned.child.stdin.end();
       else process.kill(Number(spawned.stderr.match(/fake-codex (\d+) listening/)[1]), 'SIGKILL');
       assert.equal(await exited, asked ? 0 : 1);
+    } finally {
+      spawned.child.kill();
+    }
+  }
+});
+
+test("--config reaches the app-server --spawn starts, as Codex's own -c", async () => {
+  const servers = 'mcp_servers.mine={command="mine",args=["mcp"]}';
+  for (const start of [['--new'], ['--thread', MAIN]]) {
+    const spawned = startFeeder(['--spawn', '--codex', FAKE_CODEX, ...start, '--cwd', '/w', '--config', servers, '--config', 'a.b=1']);
+    try {
+      await until(() => spawned.stderr.includes('fake-codex given '), 'the app-server');
+      assert.deepEqual(JSON.parse(spawned.stderr.match(/fake-codex given (.*)/)[1]), ['-c', servers, '-c', 'a.b=1']);
     } finally {
       spawned.child.kill();
     }

@@ -5,6 +5,7 @@
 //
 //   node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT | --spawn [--codex PATH])
 //     (--new [--cwd DIR] | --thread ID) [--approval untrusted|on-request|never] [--model M]
+//     [--config KEY=VALUE]...
 import { spawn } from 'node:child_process';
 import { connect, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -24,7 +25,11 @@ const opt = (name) => {
 const own = args.includes('--spawn');
 if (own === args.includes('--url')) fail('--url names an app-server started elsewhere, and --spawn starts one: give one of them');
 if (!own && args.includes('--codex')) fail('--codex is the program --spawn starts');
-const url = own ? await startAppServer(opt('--codex') ?? 'codex') : opt('--url');
+if (!own && args.includes('--config')) fail('--config is for the app-server --spawn starts');
+if (args.at(-1) === '--config') fail('--config takes a value');
+// Codex's own `-c`, for this session alone: nothing is written to its config file.
+const overrides = args.flatMap((arg, i) => (args[i - 1] === '--config' ? ['-c', arg] : []));
+const url = own ? await startAppServer(opt('--codex') ?? 'codex', overrides) : opt('--url');
 const cwd = opt('--cwd') ?? process.cwd();
 // Codex's approval policy for the turns it starts.
 const approvalPolicy = opt('--approval');
@@ -38,7 +43,7 @@ const model = opt('--model');
 // feeder's exit ends the app-server. Its stdout is the feeder's stderr, as
 // this feeder's own stdout is the protocol's. Codex gives no readiness
 // signal, so the port is tried until it accepts.
-async function startAppServer(codex) {
+async function startAppServer(codex, overrides) {
   // Another process can take the port between the probe closing and codex
   // binding it, and the feeder would then reach that process; loopback only
   // narrows that.
@@ -46,7 +51,7 @@ async function startAppServer(codex) {
   await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
   const { port } = probe.address();
   await new Promise((resolve) => probe.close(resolve));
-  const child = spawn(codex, ['app-server', '--listen', `ws://127.0.0.1:${port}`], { stdio: ['ignore', 2, 'inherit'] });
+  const child = spawn(codex, ['app-server', '--listen', `ws://127.0.0.1:${port}`, ...overrides], { stdio: ['ignore', 2, 'inherit'] });
   let died = null;
   child.on('error', (err) => { died = `didn't start: ${err.message}`; });
   child.on('exit', (code, signal) => { died = `exited: ${signal ?? code}`; });
