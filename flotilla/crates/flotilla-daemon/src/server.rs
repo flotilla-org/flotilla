@@ -319,8 +319,10 @@ impl EnvironmentFrontDoor {
             // The socket binds the caller to its environment, as the framed protocol does.
             let caller =
                 move |kernel_peer| http::CallerAuth::Environment { environment, peer: caller::reach_evidence(reach, Some(kernel_peer)) };
-            let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown.clone()));
-            serve_until_drained(serving, shutdown, "environment socket").await;
+            let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown));
+            if let Err(error) = serving.await {
+                warn!(%error, "environment socket HTTP serving failed");
+            }
             return;
         }
         let claims = match tokio::task::spawn_blocking(move || caller::claims_from_peer(peer)).await {
