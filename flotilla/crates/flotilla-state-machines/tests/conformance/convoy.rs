@@ -203,7 +203,7 @@ fn parts(spec: &ConvoySpec, state: &ConvoyState) -> Value {
         ConvoyState::Abandoned { cause, reason, .. } => {
             variant("Abandoned", json!({ "cause": bare(cause_name(*cause)), "reason": reason }))
         }
-        ConvoyState::Retired => bare("Retired"),
+        ConvoyState::Retired { .. } => bare("Retired"),
     };
     let promises = spec.promises.iter().map(|row| {
         let promise = &row.record;
