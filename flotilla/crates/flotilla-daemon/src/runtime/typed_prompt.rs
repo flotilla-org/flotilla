@@ -20,7 +20,7 @@ use flotilla_resources::{
     agent_activity::{held_in, lines},
     terminal_records::TerminalRecord,
 };
-use flotilla_session_log_shipper::{transcripts, ByteSource, Follow, SourceFile};
+use flotilla_session_log_shipper::{transcripts, ByteSource, SourceFile, VesselTranscript};
 use futures::StreamExt;
 use tokio::task::JoinHandle;
 use tracing::{debug, Instrument};
@@ -111,7 +111,7 @@ impl Reading {
     /// long as it was listed with, is read.
     pub(super) async fn read_on(
         &mut self,
-        follow: &Follow,
+        follow: &VesselTranscript,
         file: &SourceFile,
         log: &dyn SessionLog,
         see: &mut (dyn FnMut(PromptRecord) + Send),
@@ -125,7 +125,6 @@ impl Reading {
             return Err(format!("{} ended before the length it was listed with", file.path));
         }
         self.take(log, &file.path, from, &bytes, see);
-        follow.release(file, from + bytes.len() as u64).await;
         Ok(true)
     }
 }
@@ -187,10 +186,10 @@ impl Transcript {
 
     /// The thread's transcript in the launch's vessel; none while it has none, or where the vessel's
     /// agent cannot follow a file.
-    async fn find(&self) -> Result<Option<(Source, Follow, SourceFile)>, String> {
+    async fn find(&self) -> Result<Option<(Source, VesselTranscript, SourceFile)>, String> {
         let Some((_, thread)) = self.identity()? else { return Ok(None) };
         let Some(source) = transcript_source(&self.state, &self.launch).await? else { return Ok(None) };
-        let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), thread);
+        let follow = VesselTranscript::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), thread);
         let file = follow.transcript().await.map_err(|error| error.to_string())?;
         Ok(file.map(|file| (source, follow, file)))
     }

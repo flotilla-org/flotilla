@@ -134,6 +134,14 @@ impl VesselFiles for Home {
         Ok((path == Path::new(HOME) || !listed.is_empty()).then(|| listed.into_values().collect()))
     }
 
+    async fn entry(&self, _: &Path) -> io::Result<Option<Listed>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    async fn read_range(&self, _: &Path, _: u64, _: usize) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     async fn follow(&self, _: &Path, _: u64) -> io::Result<Followed> {
         Err(io::ErrorKind::Unsupported.into())
     }

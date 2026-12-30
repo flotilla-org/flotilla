@@ -559,7 +559,7 @@ async fn read(path: &Path, headers: &HeaderMap, head: bool, follow: bool) -> Ref
             },
             _ => 0,
         };
-        file.seek(io::SeekFrom::Start(start)).await.map_err(|e| AgentError::io(OP, path.display(), e))?;
+        let file = file.into_std().await;
         return Ok(Response::builder()
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::ETAG, header_value(&tag))
@@ -591,35 +591,55 @@ async fn read(path: &Path, headers: &HeaderMap, head: bool, follow: bool) -> Ref
     Ok(response.body(Body::from_stream(stream)).unwrap())
 }
 const FOLLOW_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// The most bytes read at once of a followed file.
+const FOLLOW_CHUNK: u64 = 256 * 1024;
 /// The file's bytes from where it was opened, then each append, until the
 /// path names another file or the file shrinks below what was sent. Appends
 /// are noticed by polling, which works alike on every platform.
 fn follow_file(
-    file: tokio::fs::File,
+    file: std::fs::File,
     opened: std::fs::Metadata,
     path: PathBuf,
     start: u64,
 ) -> impl futures_util::Stream<Item = io::Result<bytes::Bytes>> {
     let opened = (opened.dev(), opened.ino());
-    futures_util::stream::unfold(Some((file, start, bytes::BytesMut::new())), move |state| {
-        let path = path.clone();
+    let (file, path) = (std::sync::Arc::new(file), std::sync::Arc::new(path));
+    futures_util::stream::unfold(Some(start), move |sent| {
+        let (file, path) = (file.clone(), path.clone());
         async move {
-            let (mut file, sent, mut buffer) = state?;
+            let sent = sent?;
             loop {
-                // Checked before reading, so bytes written before a
-                // replacement or truncation are still sent.
-                let same = tokio::fs::metadata(&path).await.is_ok_and(|now| (now.dev(), now.ino()) == opened);
-                let shrunk = !file.metadata().await.is_ok_and(|now| now.len() >= sent);
-                buffer.reserve(256 * 1024);
-                match file.read_buf(&mut buffer).await {
-                    Ok(0) if !same || shrunk => return None,
-                    Ok(0) => tokio::time::sleep(FOLLOW_POLL).await,
-                    Ok(n) => return Some((Ok(buffer.split().freeze()), Some((file, sent + n as u64, buffer)))),
+                let (file, path) = (file.clone(), path.clone());
+                match tokio::task::spawn_blocking(move || appended(&file, &path, opened, sent)).await.map_err(io::Error::other).flatten() {
+                    Ok(None) => return None,
+                    Ok(Some(bytes)) if bytes.is_empty() => tokio::time::sleep(FOLLOW_POLL).await,
+                    Ok(Some(bytes)) => {
+                        let sent = sent + bytes.len() as u64;
+                        return Some((Ok(bytes.into()), Some(sent)));
+                    }
                     Err(error) => return Some((Err(error), None)),
                 }
             }
         }
     })
+}
+/// The bytes `file` has past `sent`, at most [`FOLLOW_CHUNK`]: none yet, or
+/// `None` once it has ended. The buffer is of the bytes that are there, so a
+/// follow with nothing to send holds none.
+fn appended(file: &std::fs::File, path: &Path, opened: (u64, u64), sent: u64) -> io::Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::FileExt;
+    // Checked before the length, so bytes written before a replacement are
+    // still sent.
+    let same = std::fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == opened);
+    let Ok(length) = file.metadata().map(|now| now.len()) else { return Ok(None) };
+    if length <= sent {
+        return Ok((same && length == sent).then(Vec::new));
+    }
+    let mut bytes = vec![0; (length - sent).min(FOLLOW_CHUNK) as usize];
+    let read = file.read_at(&mut bytes, sent)?;
+    bytes.truncate(read);
+    bytes.shrink_to_fit();
+    Ok(Some(bytes))
 }
 pub(crate) async fn get_file(uri: Uri, headers: HeaderMap, Query(query): Query<ReadQuery>) -> Refusal<Response> {
     read(&tail_path("file.read", &uri, "/files")?, &headers, false, query.follow).await

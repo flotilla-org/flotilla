@@ -414,6 +414,16 @@ pub trait VesselAgent: Send + Sync {
     async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, VesselError> {
         Err(format!("this vessel agent cannot list {}", path.display()).into())
     }
+    /// What is at `path`, never following a final symbolic link, or `None` when nothing is there: one
+    /// entry as [`Self::list_dir`] tells it. A directory's `modified_ns` changes with the names in it.
+    async fn entry(&self, path: &Path) -> Result<Option<DirEntry>, VesselError> {
+        Err(format!("this vessel agent cannot say what is at {}", path.display()).into())
+    }
+    /// Up to `len` bytes of the regular file at `path` from `start`, fewer only where the file ends.
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
+        let _ = (start, len);
+        Err(format!("this vessel agent cannot read part of {}", path.display()).into())
+    }
     /// Follow the file at `path` from `start`, as [`FileFollow`] describes.
     #[cfg(unix)]
     async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {

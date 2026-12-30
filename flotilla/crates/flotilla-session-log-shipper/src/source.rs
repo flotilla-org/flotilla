@@ -12,8 +12,7 @@ pub struct SourceFile {
     pub len: u64,
 }
 
-/// The bytes of one thread's transcript. A host reading a mounted home is one implementation; a
-/// vessel agent following the file is another.
+/// The bytes of one thread's transcript: a file read through its vessel's agent, or what a store holds.
 #[async_trait]
 pub trait ByteSource: Send + Sync {
     /// The thread's transcript now, or none while it has none.
@@ -23,9 +22,4 @@ pub trait ByteSource: Send + Sync {
     fn acted(&self) {}
     /// Up to `len` bytes of `file` from `offset`, fewer only where the file ends.
     async fn read(&self, file: &SourceFile, offset: u64, len: usize) -> io::Result<Vec<u8>>;
-    /// No read of `file` before `offset` follows, while it is the file being shipped: the store
-    /// holds a chunk that ends there.
-    async fn release(&self, file: &SourceFile, offset: u64) {
-        let _ = (file, offset);
-    }
 }

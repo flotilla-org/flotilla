@@ -594,7 +594,7 @@ impl VesselAgent for Arc<AgentRunner> {
     }
     async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, VesselError> {
         match self.client().await?.stat(path).await {
-            Ok(kind) => Ok(Some(kind)),
+            Ok(entry) => Ok(Some(entry.kind)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(failed(format_args!("stat {}", path.display()))(error)),
         }
@@ -627,6 +627,16 @@ impl VesselAgent for Arc<AgentRunner> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(failed(format_args!("list {}", path.display()))(error)),
         }
+    }
+    async fn entry(&self, path: &Path) -> Result<Option<DirEntry>, VesselError> {
+        match self.client().await?.stat(path).await {
+            Ok(entry) => Ok(Some(entry)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(failed(format_args!("stat {}", path.display()))(error)),
+        }
+    }
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> Result<Vec<u8>, VesselError> {
+        self.client().await?.read_range(path, start, len).await.map_err(failed(format_args!("read {}", path.display())))
     }
     async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, VesselError> {
         self.client().await?.follow_file(path, start).await.map_err(failed(format_args!("follow {}", path.display())))

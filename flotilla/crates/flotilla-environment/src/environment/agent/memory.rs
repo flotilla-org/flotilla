@@ -216,25 +216,17 @@ impl AgentClient for Agent {
         self.live()?;
         tokio::fs::read_link(path).await
     }
-    async fn stat(&self, path: &Path) -> io::Result<EntryKind> {
+    async fn stat(&self, path: &Path) -> io::Result<DirEntry> {
         self.live()?;
-        let kind = tokio::fs::symlink_metadata(path).await?.file_type();
-        Ok(if kind.is_symlink() {
-            EntryKind::Symlink
-        } else if kind.is_dir() {
-            EntryKind::Directory
-        } else if kind.is_file() {
-            EntryKind::File
-        } else {
-            EntryKind::Other
-        })
+        let entry = self.files().entry(path).await.map_err(io::Error::other)?;
+        entry.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
     }
     async fn create_dir(&self, path: &Path, options: &FileOptions) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         self.live()?;
         parents(path, options).await?;
         match tokio::fs::create_dir(path).await {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && self.stat(path).await? == EntryKind::Directory => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && self.stat(path).await?.kind == EntryKind::Directory => {}
             result => result?,
         }
         if let Some(mode) = options.mode {
@@ -247,6 +239,10 @@ impl AgentClient for Agent {
         self.live()?;
         let listed = self.files().list_dir(path).await.map_err(io::Error::other)?;
         listed.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+    }
+    async fn read_range(&self, path: &Path, start: u64, len: usize) -> io::Result<Vec<u8>> {
+        self.live()?;
+        self.files().read_range(path, start, len).await.map_err(io::Error::other)
     }
     async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow> {
         self.live()?;

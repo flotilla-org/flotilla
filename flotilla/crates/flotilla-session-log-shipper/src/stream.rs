@@ -6,6 +6,7 @@ use bytes::Bytes;
 use flotilla_agent_connector::StreamKey;
 use futures::TryStreamExt;
 use object_store::{path::Path, ObjectStore, PutMode, PutOptions, PutPayload};
+use rigging_alloc::held::Figure;
 
 use crate::{
     chunk::{chain, Header, FORMAT},
@@ -103,13 +104,22 @@ pub struct Stream {
     launch: String,
     chunk_bytes: usize,
     tail: Option<Tail>,
+    /// The chunk being written, in `flotilla memory`.
+    writing: Arc<Figure>,
 }
 
 impl Stream {
     /// Opens `key` for `launch` from the store: one listing of its generations, one of the
     /// newest generation and a read of its last object. Chunks are cut at about `chunk_bytes`.
     pub async fn open(store: Arc<dyn ObjectStore>, key: StreamKey, launch: &str, chunk_bytes: usize) -> Result<Self, ShipError> {
-        let mut stream = Self { store, key, launch: launch.to_owned(), chunk_bytes: chunk_bytes.max(1), tail: None };
+        let mut stream = Self {
+            store,
+            key,
+            launch: launch.to_owned(),
+            chunk_bytes: chunk_bytes.max(1),
+            tail: None,
+            writing: Figure::new("session log bytes to ship"),
+        };
         stream.reload().await?;
         Ok(stream)
     }
@@ -208,9 +218,9 @@ impl Stream {
             close: false,
         };
         let bytes = body.len() as u64;
+        let _held = self.writing.claim(body.capacity(), 1);
         match self.put(generation, seq, &header, body).await? {
             Put::Done => {
-                source.release(file, header.end).await;
                 self.tail = Some(Tail { generation, next_seq: seq + 1, header });
                 Ok(Step::Wrote(bytes))
             }

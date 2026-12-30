@@ -330,6 +330,11 @@ impl Translate for Thread {
         self.status(false);
         std::mem::take(&mut self.events)
     }
+
+    fn held(&self) -> usize {
+        let run = self.run.as_ref().map_or(0, String::capacity);
+        size_of::<Self>() + self.id.capacity() + run + self.events.capacity() * size_of::<Event>()
+    }
 }
 
 impl Thread {

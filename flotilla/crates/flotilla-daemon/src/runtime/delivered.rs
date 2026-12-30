@@ -31,6 +31,10 @@ impl Translate for Delivered {
     fn end(&mut self, len: u64) -> Vec<Event> {
         attributed(self.reading.end(len), self.byte, self.brief.as_deref())
     }
+
+    fn held(&self) -> usize {
+        size_of::<Self>() + self.reading.held()
+    }
 }
 
 /// `events`, one line's, each user message that is a delivered turn given its senders: one for each
