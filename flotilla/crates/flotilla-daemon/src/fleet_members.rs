@@ -12,6 +12,7 @@
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_protocol::By;
 use flotilla_resources::{
     definition_provenance::MANIFEST_SOURCE_ANNOTATION, engine_records::Change, FleetDesignation, FleetDesignationSpec, FleetPerson,
     ResourceError, ResourceObject, FLEET_DESIGNATION_NAME,
@@ -120,6 +121,25 @@ impl FleetMembers {
     /// Tells this host the instance it publishes through, which is the account's it runs as.
     pub fn tell_instance(&self, own: Option<&Fingerprint>) {
         self.daemon.set_own_instance(own.map(|own| own.0.clone()));
+    }
+
+    /// Who acts from the account this host runs as: the person its designation lists that account's
+    /// instance for, else someone not known.
+    pub async fn account_by(&self) -> By {
+        match self.daemon.own_instance() {
+            Some(own) => self.instance_by(&own).await,
+            None => By::NotKnown,
+        }
+    }
+
+    /// Who acts from Tender instance `instance`: the person its designation lists it for, else
+    /// someone not known.
+    pub async fn instance_by(&self, instance: &str) -> By {
+        let held = self.held().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "who acts from an instance is not known");
+            None
+        });
+        held.and_then(|held| held.spec.person_of(instance).map(By::person)).unwrap_or(By::NotKnown)
     }
 
     /// The people it lists, or `None` where this host holds no designation.

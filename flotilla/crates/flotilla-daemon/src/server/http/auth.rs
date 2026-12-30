@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 #[cfg(test)]
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
+
+use std::sync::Arc;
 
 use axum::{
     extract::FromRequestParts,
@@ -216,13 +218,16 @@ pub(super) async fn table_reader(
 /// one, else a person; `Err` carries the refusal's
 /// status and message. An environment's crew is transport-bound, as is a contained crew on the
 /// main socket.
-pub(super) async fn command_caller(daemon: &InProcessDaemon, authenticated: &CallerAuth) -> Result<CallerResolution, (StatusCode, String)> {
+pub(super) async fn command_caller(
+    daemon: &Arc<InProcessDaemon>,
+    authenticated: &CallerAuth,
+) -> Result<CallerResolution, (StatusCode, String)> {
     command_caller_claiming(daemon, authenticated, &Default::default()).await
 }
 
 /// [`command_caller`], with the claims an environment's caller states in-band beside its peer's.
 async fn command_caller_claiming(
-    daemon: &InProcessDaemon,
+    daemon: &Arc<InProcessDaemon>,
     authenticated: &CallerAuth,
     in_band: &BTreeMap<String, String>,
 ) -> Result<CallerResolution, (StatusCode, String)> {
@@ -252,7 +257,7 @@ async fn command_caller_claiming(
 }
 
 /// The caller on the main socket, from its peer's kernel and process evidence.
-async fn main_socket_caller(daemon: &InProcessDaemon, peer: PeerCredential) -> Result<CallerResolution, (StatusCode, String)> {
+async fn main_socket_caller(daemon: &Arc<InProcessDaemon>, peer: PeerCredential) -> Result<CallerResolution, (StatusCode, String)> {
     #[cfg(test)]
     let injected_evidence = INJECTED_EVIDENCE.try_with(Arc::clone).ok();
     let evidence = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {

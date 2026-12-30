@@ -40,8 +40,8 @@ pub fn host_caller(host: CallerHost) -> CommandCaller {
 }
 
 /// A client on another home's account: the person that home's instance is listed for.
-pub async fn home_account_caller(daemon: &InProcessDaemon, host: CallerHost) -> CommandCaller {
-    CommandCaller { by: daemon.instance_by(&host.instance).await, ..host_caller(host) }
+pub async fn home_account_caller(daemon: &Arc<InProcessDaemon>, host: CallerHost) -> CommandCaller {
+    CommandCaller { by: FleetMembers::new(Arc::clone(daemon)).instance_by(&host.instance).await, ..host_caller(host) }
 }
 
 /// A person of the fleet, through one of their instances.
@@ -55,8 +55,8 @@ pub(super) fn crew_caller(daemon: &InProcessDaemon, crew: CallerCrew) -> Command
 }
 
 /// Someone holding a credential of the account this daemon runs as.
-pub async fn account_caller(daemon: &InProcessDaemon) -> CommandCaller {
-    CommandCaller { by: daemon.account_by().await, ..CommandCaller::default() }
+pub async fn account_caller(daemon: &Arc<InProcessDaemon>) -> CommandCaller {
+    CommandCaller { by: FleetMembers::new(Arc::clone(daemon)).account_by().await, ..CommandCaller::default() }
 }
 
 /// Whom `host` calls for, as it says. A build before #5696 names a crew without its session.
@@ -261,7 +261,7 @@ fn environment_socket_is_mounted(environment: &EnvironmentId, mounts: &str) -> R
 }
 
 pub(super) async fn resolve_main_caller(
-    daemon: &InProcessDaemon,
+    daemon: &Arc<InProcessDaemon>,
     mut caller: CommandCaller,
     claims: &HashMap<String, String>,
     mounts: Option<&str>,
@@ -273,7 +273,7 @@ pub(super) async fn resolve_main_caller(
         caller.by = match (&caller.crew, &caller.process) {
             (Some(crew), _) => daemon.crew_by(crew),
             // SAFETY: geteuid has no preconditions and does not mutate process state.
-            (None, Some(process)) if process.uid == unsafe { libc::geteuid() } => daemon.account_by().await,
+            (None, Some(process)) if process.uid == unsafe { libc::geteuid() } => FleetMembers::new(Arc::clone(daemon)).account_by().await,
             (None, _) => By::NotKnown,
         };
         return Ok(CallerResolution { caller, transport_bound: false });

@@ -288,11 +288,6 @@ impl SocketDaemon {
         Self::from_session_speaking(session, Interface::ClientSocket, None).await
     }
 
-    /// [`Self::from_session_stateful`], for a client that runs in the agent `agent` names.
-    pub async fn from_session_run_by(session: MessageSession, agent: SessionOpen) -> Result<Arc<Self>, String> {
-        Self::from_session_speaking(session, Interface::ClientSocket, Some(agent)).await
-    }
-
     async fn from_session_speaking(session: MessageSession, interface: Interface, agent: Option<SessionOpen>) -> Result<Arc<Self>, String> {
         let daemon_build_id = client_hello(&session, interface, agent, process_crew_claims()).await?;
         Self::from_session_with_build_id(session, daemon_build_id)

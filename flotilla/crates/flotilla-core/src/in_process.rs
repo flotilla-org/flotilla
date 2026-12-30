@@ -3143,29 +3143,9 @@ impl InProcessDaemon {
         *self.own_instance.lock().expect("own instance") = instance;
     }
 
-    /// Who acts from the account this daemon runs as: the person whose instance the fleet's
-    /// designation lists it as, else someone not known.
-    pub async fn account_by(&self) -> By {
-        let own = self.own_instance.lock().expect("own instance").clone();
-        match own {
-            Some(own) => self.instance_by(&own).await,
-            None => By::NotKnown,
-        }
-    }
-
-    /// Who acts from Tender instance `instance`: the person the fleet's designation lists it for,
-    /// else someone not known.
-    pub async fn instance_by(&self, instance: &str) -> By {
-        let namespace = self.provisioning_namespace().await;
-        let designations = self.resource_reads.keyed::<flotilla_resources::FleetDesignation>();
-        match designations.get(&namespace, flotilla_resources::FLEET_DESIGNATION_NAME).await {
-            Ok(designation) => designation.spec.person_of(instance).map_or(By::NotKnown, By::person),
-            Err(flotilla_resources::ResourceError::NotFound { .. }) => By::NotKnown,
-            Err(error) => {
-                warn!(%error, "who acts from an instance is not known: the FleetDesignation is unreadable");
-                By::NotKnown
-            }
-        }
+    /// The instance [`Self::set_own_instance`] told of.
+    pub fn own_instance(&self) -> Option<String> {
+        self.own_instance.lock().expect("own instance").clone()
     }
 
     /// The homes the fleet lists, from now: each telling of others is a change.

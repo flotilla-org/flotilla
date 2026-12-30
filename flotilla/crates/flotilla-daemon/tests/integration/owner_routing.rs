@@ -162,19 +162,21 @@ async fn a_call_streams_the_commands_progress_before_its_outcome() {
     assert!(matches!(progress.first(), Some(CallEvent::Started { .. })), "{progress:?}");
 }
 
-// A host's call names the person it acts for, and the home runs the command as theirs.
+// A host's call names whom it acts for, and the home records the command as theirs: a person, someone
+// not known, or, passing on a call another host made for itself, nobody.
 #[tokio::test(start_paused = true)]
-async fn a_hosts_call_runs_as_the_person_it_acts_for() {
+async fn a_hosts_call_runs_as_whoever_it_acts_for() {
     let (here, there, _peering, _convoy) = convoy_homed_at_the_other(true).await;
-    let alice = By::person("alice");
-    let call = CommandCall {
-        command: Command::builder().action(catalog::dispatch("for-alice", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build(),
-        on_behalf_of: Some(CommandCaller { by: alice.clone(), ..Default::default() }),
-    };
-    let (called, _) = here.call_home(&there.home(), call).await;
-    assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
-    let started = there.wait_convoy("alice's convoy", |convoy: &ConvoyRead| convoy.role() == "for-alice").await;
-    assert_eq!(started.launch.made_by, alice);
+    for (role, by) in [("for-alice", By::person("alice")), ("for-someone", By::NotKnown), ("for-a-host", By::Nobody)] {
+        let call = CommandCall {
+            command: Command::builder().action(catalog::dispatch(role, CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build(),
+            on_behalf_of: CommandCaller { by: by.clone(), ..Default::default() }.forwarded(),
+        };
+        let (called, _) = here.call_home(&there.home(), call).await;
+        assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
+        let started = there.wait_convoy("its convoy", |convoy: &ConvoyRead| convoy.role() == role).await;
+        assert_eq!(started.launch.made_by, by, "{role}");
+    }
 }
 
 /// The home's `gh`: opening a change request in the browser starts and never finishes, until the

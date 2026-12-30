@@ -33,8 +33,13 @@ impl CommandCaller {
     /// What a call this host makes of another names it for: whoever asked for the work that makes it.
     /// None for the host's own work.
     pub fn asking() -> Option<Self> {
-        let by = By::current();
-        (!by.is_nobody()).then(|| Self { by, ..Self::default() })
+        Self { by: By::current(), ..Self::default() }.forwarded()
+    }
+
+    /// Whom a call this host passes on for this caller names. None where the caller is a host
+    /// calling for itself: the call is then this host's own, as one nobody asked for.
+    pub fn forwarded(self) -> Option<Self> {
+        (!self.by.is_nobody()).then_some(self)
     }
 
     /// The agent session it calls as, where flotilla did not start it (#5323): it may do what a
