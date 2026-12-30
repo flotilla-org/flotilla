@@ -704,6 +704,7 @@ typedef enum RD_ChromeElementKind
   RD_ChromeElementKind_WorkspacePath,
   RD_ChromeElementKind_OverviewToggle,
   RD_ChromeElementKind_RevealWorkspace,
+  RD_ChromeElementKind_NoticeCount,  // only while the sidebar, whose footer has it, is hidden
   RD_ChromeElementKind_COUNT
 }
 RD_ChromeElementKind;
@@ -803,6 +804,9 @@ struct RD_WindowState
   // Arrange mode, and what the core says of it for this frame.
   WheelhouseArrange *arrange;
   WheelhouseArrangeState arrange_state;
+
+  // What this frame shows of the notices (uishell_notices.c).
+  WheelhouseNoticesShown notices;
 
   // Its fingers, once one has touched it, and the pointer they leave behind.
   WheelhouseTouch *touch;

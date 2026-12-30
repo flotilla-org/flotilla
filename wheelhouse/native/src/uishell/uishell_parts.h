@@ -298,6 +298,17 @@ struct UIShell_MenuRow
   B32 dimmed;
 };
 
+// Something to tell the person: what it says, under it where it is from and
+// when, and then what they can do about it.
+typedef struct UIShell_NoticeRow UIShell_NoticeRow;
+struct UIShell_NoticeRow
+{
+  String8 text;
+  String8 from;
+  String8 links[4];
+  U64 link_count;
+};
+
 // What a list row's value is changed with.
 typedef enum UIShell_ListControl
 {

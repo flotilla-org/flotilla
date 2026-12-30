@@ -526,8 +526,9 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     // Relinquishing the field leaves normal button activation available.
     ui_release_text_field_focus();ui_clear_edit_owner(test);
     uishell_jackstay_input_test_frame(ws,&v,enter);
-    JSInputCheck(test->next_ctx_menu_open);
-    ui_ctx_menu_close();
+    // Enter presses the footer's first shortcut, Settings.
+    JSInputCheck(rd_state->cmds[0].count==before+1 && rd_state->cmds[0].last &&
+      str8_match(rd_state->cmds[0].last->cmd.regs->cmd_name,str8_lit("user_settings"),0));
   }
 #undef JSInputCheck
   wh_js_stop(v.media.session);

@@ -72,7 +72,7 @@ Sections and groups look the same whoever made them.
 
 **Closing and deleting.**
 
-- A section's × hides it, and it is restored from Sections…. The × may become "minimise", with Sections… as a tray.
+- A section's × hides it, and [arranging](arrange-mode.md) lists it above the sidebar's footer, to bring back.
 - Deleting is explicit, from the section and group menus:
   - right-click a section's title or hold its ×; right-click a group's header;
   - the menus hold Rename, New group, Hide, Delete, Reset order and New workspace here;

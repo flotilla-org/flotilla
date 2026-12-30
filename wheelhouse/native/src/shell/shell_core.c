@@ -7881,7 +7881,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   rd_boundary_resize_show(scratch.arena, &mount);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   ws->sidebar->rect = rect;
-  F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws));
+  F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws, dim_2f32(rect)));
   Rng2F32 panels_rect = rect;
   panels_rect.y1 -= footer_height;
   ws->sidebar->pin_before = 0;
@@ -7896,6 +7896,15 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
       }
     }
     uishell_sidebar_size_panels(split, &mount, panels_rect);
+    if(uishell_footer_arranging(ws) && mount.panel_tree.root != &rd_nil_panel_node)
+    {
+      UIShell_Look look = uishell_look();
+      for(RD_PanelNode *p = mount.panel_tree.root->first; p != &rd_nil_panel_node; p = p->next)
+      {
+        Rng2F32 section = pad_2f32(rd_target_rect_from_panel_node(panels_rect, mount.panel_tree.root, p), -look.space_xs);
+        if(dim_2f32(section).y > look.line) { uishell_dashed_edge(&look, section); }
+      }
+    }
     rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0);
   }
   uishell_sidebar_footer_ui(r2f32p(rect.x0, panels_rect.y1, rect.x1, rect.y1), split);
@@ -8550,10 +8559,11 @@ rd_window_frame(void)
     B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
+    B32 sidebar_shown = dim_2f32(control_surface_rect).x > control_surface_border && dim_2f32(control_surface_rect).y > control_surface_border;
+    uishell_notices_frame(ws);
+    uishell_notices_list_ui(ws);
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
-    uishell_sidebar_cards_ui(ws, (dim_2f32(control_surface_rect).x > control_surface_border &&
-                                  dim_2f32(control_surface_rect).y > control_surface_border) ||
-                                 dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
+    uishell_sidebar_cards_ui(ws, sidebar_shown || dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
 
     
     ////////////////////////////
@@ -9402,6 +9412,15 @@ rd_window_frame(void)
           RD_ChromeElementKind_RevealWorkspace, icon_button_w, 1,
           {RD_ChromeNiche_TitleBarTrailing, RD_ChromeNiche_SidebarActions},
           cfg_node_child_from_string(window, str8_lit("control_split_collapsed")) != &cfg_nil_node ? 1 : 2};
+        F32 count_w = 0;
+        ws->chrome_niche[RD_ChromeElementKind_NoticeCount] = RD_ChromeNiche_Hidden;
+        if(!sidebar_shown && ws->notices.count)
+        {
+          UIShell_Look look = uishell_look();
+          count_w = uishell_count_width(&look, ws->notices.count, 0) + look.space_s;
+          chrome_elements[chrome_element_count++] = (RD_ChromeElement){
+            RD_ChromeElementKind_NoticeCount, count_w, 6, {RD_ChromeNiche_TitleBarTrailing}, 1};
+        }
         rd_chrome_resolve(chrome_elements, chrome_element_count, title_bar_budget, ws->chrome_niche);
 
         // pixel extent actually occupied at each end of the title bar, for the
@@ -9418,7 +9437,7 @@ rd_window_frame(void)
         ws->chrome_trailing_px = trailing +
           (ws->chrome_niche[RD_ChromeElementKind_OverviewToggle]  == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
           (ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing ? icon_button_w : 0) +
-          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) +
+          (ws->chrome_niche[RD_ChromeElementKind_ProjectSelector] == RD_ChromeNiche_TitleBarTrailing ? project_w : 0) + count_w +
           // the compact (kebab) menu renders as the rightmost trailing element
           (compact_menu_bar && ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu ? icon_button_w : 0) +
           gap;
@@ -9606,6 +9625,22 @@ rd_window_frame(void)
           ui_spacer(ui_pct(1, 0));
 
           //- rjf: trailing buttons ("b") niche — elements resolved here (ADR-0006)
+
+          // The first of them, so the others stay put as it comes and goes.
+          if(ws->chrome_niche[RD_ChromeElementKind_NoticeCount] == RD_ChromeNiche_TitleBarTrailing)
+          {
+            UIShell_Look look = uishell_look();
+            F32 count_w = uishell_count_width(&look, ws->notices.count, 0), bar_h = dim_2f32(top_bar_rect).y;
+            UI_Box *slot = &ui_nil_box;
+            UI_PrefWidth(ui_px(count_w + look.space_s, 1)) UI_HeightFill { slot = ui_build_box_from_key(0, ui_key_zero()); }
+            UI_Parent(slot)
+            {
+              F32 y = floor_f32((bar_h - look.control_h)/2);
+              UI_Signal sig = uishell_count(&look, r2f32p(0, y, count_w, y + look.control_h), ws->notices.count, 0, uishell_notices_list_is_open(), uishell_notices_count_key());
+              if(ui_pressed(sig)) { uishell_notices_list_toggle(sig.box->key, 0); }
+              wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
+            }
+          }
 
           if(ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_TitleBarTrailing)
             UI_PrefWidth(ui_em(2.25f, 1.f)) UI_HeightFill RD_TitleBarButtonStyle(ui_top_font_size()*2.25f, dim_2f32(top_bar_rect).y)

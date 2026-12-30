@@ -143,6 +143,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_border_diagnostics.c"
 #include "uishell/uishell_panel_diagnostics.c"
 #include "uishell/uishell_arrange_diagnostics.c"
+#include "uishell/uishell_notices_diagnostics.c"
 #include "uishell/uishell_touch_diagnostics.c"
 #include "uishell/uishell_hosting_diagnostics.c"
 #include "uishell/uishell_remote_terminal_diagnostics.c"
@@ -593,6 +594,11 @@ entry_point(CmdLine *cmd_line)
         { abort_self(uishell_glass_diagnostics(cmd_line) ? 0 : 1); }
         if(cmd_line_has_flag(cmd_line, str8_lit("arrange_diagnostics")))
         { abort_self(uishell_arrange_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("notices_diagnostics")))
+        {
+          uishell_notices_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("notices_screenshots"));
+          abort_self(uishell_notices_diagnostics() ? 0 : 1);
+        }
         if(cmd_line_has_flag(cmd_line, str8_lit("touch_diagnostics")))
         { abort_self(uishell_touch_diagnostics() ? 0 : 1); }
         if(run_scroll_diagnostics)
@@ -728,6 +734,7 @@ entry_point(CmdLine *cmd_line)
                                     "--rich_text_diagnostics\nCheck the Rich Text View over synthetic markdown and a conversation, print RICH_TEXT_BENCH layout costs for the 10k-line document and RICH_TEXT_CONVERSATION_BENCH for the 35 MB transcript, and exit.\n\n"
                                     "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"
                                     "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, wide and narrow, the composer with one line and with many, and the completion popup; then the same in the light theme. Fails if the conversation is not evenly spaced.\n\n"
+                                    "--notices_diagnostics [--notices_screenshots:DIR]\nCheck the notices' count and list and the sidebar's footer, write each state into DIR, and exit.\n\n"
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--picker_page_diagnostics [--picker_page_screenshots:DIR]\nCheck the picker's page over canned answers, write each of its states light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--connect_page_diagnostics [--connect_page_screenshots:DIR]\nCheck the connecting screen in each state, write each light and dark at a narrow and a wide pane into DIR, and exit.\n\n"

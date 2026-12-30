@@ -3463,7 +3463,7 @@ struct UIShell_SidebarRenderParams
   String8 section_key;
 };
 
-internal F32 uishell_sidebar_footer_height(RD_WindowState *ws);
+internal F32 uishell_sidebar_footer_height(RD_WindowState *ws, Vec2F32 dim);
 internal void uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split);
 
 // The core's fallback section holds subjectless workspaces. Its header hosts
@@ -4291,7 +4291,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   U64 *rows = push_array(scratch.arena, U64, section_count);
   F32 *content_heights = push_array(scratch.arena, F32, section_count);
   U64 *entries = push_array(scratch.arena, U64, section_count);
-  F32 footer_height = section_panel ? 0 : uishell_sidebar_footer_height(ws);
+  F32 footer_height = section_panel ? 0 : uishell_sidebar_footer_height(ws, dim);
   F32 available = Max(0.f, dim.y-footer_height-section_count*row_height);
   U64 flexible = section_count;
   for(U64 n = 0; n < section_count; n++)
@@ -4678,8 +4678,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           // A section you made: holding × opens its menu (Delete lives there).
           // × closes the whole section: every View it holds.
           UI_Signal close = uishell_sidebar_header_button(str8_lit("×"), str8_lit("section_close"), 0, engaged,
-            str8_lit("Close section"), local_section ? str8_lit("Restore it from Sections… · hold for more") :
-            str8_lit("Restore it from Sections…"));
+            str8_lit("Close section"), local_section ? str8_lit("Arrange Panels and Sidebar brings it back · hold for more") :
+            str8_lit("Arrange Panels and Sidebar brings it back"));
           if(local_section && uishell_sidebar_held(state, close))
           {
             state->confirm_delete = 0;
@@ -5576,7 +5576,7 @@ uishell_sidebar_dock_layout(UIShell_ControlledSplit *split)
   uishell_sidebar_pin_migrate(split->owner_cfg);
 }
 
-// The Sections menu's Restore: the core places the section by its hints,
+// Brings a closed section back: the core places the section by its hints,
 // with an equal share of the dock. A section that has a View is left where
 // it is, and an undeclared one, or one with no view to name it, fails
 // without changing anything.
@@ -5593,18 +5593,18 @@ uishell_sidebar_restore_region(UIShell_ControlledSplit *split, String8 key)
   return restored;
 }
 
-// Keep failed restoration visible through the same footer action used by UI.
+// The footer's Bring back.
 internal B32
-uishell_sidebar_restore_from_menu(UIShell_ControlledSplit *split, String8 key)
+uishell_sidebar_bring_back(UIShell_ControlledSplit *split, String8 key)
 {
-  if(uishell_sidebar_restore_region(split, key)) { ui_ctx_menu_close(); return 1; }
+  if(uishell_sidebar_restore_region(split, key)) { return 1; }
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   if(ws != &rd_nil_window_state && ws->sidebar)
-  { uishell_sidebar_set_error(ws->sidebar, str8_lit("Section could not be restored")); }
-  rd_request_frame(); return 0;
+  { uishell_sidebar_say(ws->sidebar, str8_lit("The section couldn't be brought back.")); }
+  return 0;
 }
 
-// Sections… → New section (sidebar-headers.md): an empty section of its own
+// The footer's New section (sidebar-headers.md): an empty section of its own
 // at the sidebar's end, its name field open. A sidebar that is one panel
 // takes it as a View beside its others.
 internal CFG_Node *
@@ -5993,105 +5993,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
   scratch_end(scratch);
 }
 
-internal F32
-uishell_sidebar_footer_height(RD_WindowState *ws)
-{
-  return uishell_sidebar_row_height();
-}
-
-internal void
-uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
-{
-  RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
-  if(ws == &rd_nil_window_state || !ws->sidebar) { return; }
-  UIShell_SidebarState *state = ws->sidebar;
-  F32 row_height = uishell_sidebar_row_height();
-  Vec2F32 dim = dim_2f32(rect);
-  UI_Box *root;
-  // The footer takes the focus it is built under, not focus of its own:
-  // forced on, it became the window's default navigation root, built as it
-  // is before the workspace's panels, and ate every View's arrow keys.
-  UI_Focus(UI_FocusKind_Null) UI_Rect(rect)
-  { root = ui_build_box_from_string(UI_BoxFlag_Clip|UI_BoxFlag_DefaultFocusNav, str8_lit("###sidebar_footer")); }
-  UI_Parent(root)
-  {
-    // One row: Sections…, any notice, and the sidebar's chrome actions
-    // (ADR-0006: New workspace while Workspaces isn't showing it, and what
-    // the title bar has no room for) at its trailing end.
-    UI_Box *notice;
-    UI_Rect(r2f32p(0, 0, dim.x, dim.y)) UI_ChildLayoutAxis(Axis2_X)
-    { notice = ui_build_box_from_string(rd_panels_on_ground() ? 0 : UI_BoxFlag_DrawSideTop, str8_lit("###sidebar_notice")); }
-    // Only the notice uses that absolute rectangle. Its controls and popup
-    // must use their own layout, otherwise they inherit a clipped hit area.
-    UI_Parent(notice) UI_PrefHeight(ui_pct(1, 1))
-    {
-      // The footer survives an empty sidebar. Section restoration
-      // must remain reachable after closing the last selector section too.
-      UI_Key menu_key = ui_key_from_string(root->key, str8_lit("section_restore_menu"));
-      F32 menu_width = ui_top_font_size()*24.f;
-      if(ui_ctx_menu_is_open(menu_key))
-      {
-        uishell_sidebar_section_titles(state);
-        for(U64 i = 0; uishell_sidebar_viewing(state) && i < state->title_count; i++)
-        {
-          UIShell_SectionTitle region = state->titles[i];
-          if(region.hidden || uishell_sidebar_region_view(split->owner_cfg, region.key) != &cfg_nil_node) { continue; }
-          String8 text = push_str8f(ui_build_arena(), "Restore %S", region.title);
-          menu_width = Max(menu_width, fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, text).x+2*ui_top_text_padding());
-        }
-        menu_width = Min(menu_width, dim_2f32(wm_client_rect_from_window(ws->os)).x);
-      }
-      // Do not wrap UI_CtxMenu in UI_Rect: fixed layout stacks would leak
-      // the notice rectangle into its popup rows and clip their hit areas.
-      UI_CtxMenu(menu_key) UI_PrefWidth(ui_px(menu_width, 1)) UI_PrefHeight(ui_px(row_height, 1))
-      {
-        if(ui_clicked(uishell_sidebar_button(str8_lit("New section###section_new"))))
-        { uishell_sidebar_new_section(state, split->owner_cfg); ui_ctx_menu_close(); }
-        B32 available = 0;
-        // The declared sections with no View: those the core records as
-        // closed, and any closed since the last commit.
-        uishell_sidebar_section_titles(state);
-        for(U64 i = 0; uishell_sidebar_viewing(state) && i < state->title_count; i++)
-        {
-          UIShell_SectionTitle region = state->titles[i];
-          if(region.hidden || uishell_sidebar_region_view(split->owner_cfg, region.key) != &cfg_nil_node) { continue; }
-          available = 1;
-          UI_Signal restore = uishell_sidebar_button(push_str8f(ui_build_arena(), "Restore %S###restore_%S", region.title, region.key));
-          if(ui_clicked(restore))
-          {
-            uishell_sidebar_restore_from_menu(split, region.key);
-          }
-        }
-        if(!available) UI_TagF("weak") { ui_label(uishell_sidebar_viewing(state) ? str8_lit("All sections are open") : str8_lit("Sections unavailable")); }
-      }
-      UI_PrefWidth(ui_text_dim(8, 1))
-      {
-        UI_Signal sections = uishell_sidebar_button(str8_lit("Sections…###section_restore"));
-        if(ui_clicked(sections))
-        {
-          ui_ctx_menu_open_above(menu_key, sections.box->key);
-          rd_request_frame();
-        }
-      }
-      UI_PrefWidth(ui_pct(1, 0)) { ui_label(uishell_notice_newest()); }
-      UI_PrefWidth(ui_em(1.5f, 1))
-      {
-        WheelhouseNotice newest = {0};
-        if(wheelhouse_notices_get(uishell_notices()->store, 0, uishell_notices_now(), &newest) && ui_clicked(uishell_sidebar_button(str8_lit("×###sidebar_dismiss"))))
-        {
-          wheelhouse_notices_dismiss(uishell_notices()->store, newest.id);
-          rd_request_frame();
-        }
-      }
-      UI_PrefWidth(ui_em(2.25f, 1))
-      {
-        if(ws->chrome_niche[RD_ChromeElementKind_NewWorkspace] == RD_ChromeNiche_SidebarActions) { rd_chrome_build_new_workspace(split->owner_cfg); }
-        if(ws->chrome_niche[RD_ChromeElementKind_RevealWorkspace] == RD_ChromeNiche_SidebarActions) { rd_chrome_build_reveal_workspace(split->owner_cfg); }
-        if(ws->chrome_niche[RD_ChromeElementKind_OverviewToggle] == RD_ChromeNiche_SidebarActions) { rd_chrome_build_overview_toggle(ws); }
-      }
-    }
-  }
-}
+#include "uishell/uishell_footer.c"
 
 // Exercises the native host adapter, not just andamento's own C fixture.
 // Exercise disclosure geometry with the same font/padding as the shell.

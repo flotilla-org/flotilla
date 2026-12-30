@@ -1,104 +1,52 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// Drive the footer button through real UI press/release frames. It must open
-// above its anchor, including when there are no remaining section Views.
+// While arranging, the footer lists a closed section and brings it back at a
+// click, in full however long its title is.
 internal B32
-uishell_sidebar_restore_menu_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *split)
+uishell_sidebar_bring_back_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *split)
 {
   UI_State *saved = ui_state, *test = ui_state_alloc();
   ui_select_state(test);
-  UI_Box *button = &ui_nil_box;
   UIShell_SidebarState *state = ws->sidebar;
+  WheelhouseArrangeState saved_arrange = ws->arrange_state;
   uishell_sidebar_section_titles(state);
-  String8 saved_title = state->titles[0].title;
-  CFG_Node *view = uishell_sidebar_region_view(split->owner_cfg, state->titles[0].key);
+  String8 key = state->titles[0].key, saved_title = state->titles[0].title;
+  CFG_Node *view = uishell_sidebar_region_view(split->owner_cfg, key);
   CFG_Node *parent = view->parent, *prev = view->prev;
   cfg_node_unhook(rd_state->cfg, parent, view);
-  state->titles[0].title = str8_lit("Long section declaration with a deliberately extended title for review");
+  state->titles[0].title = str8_lit("A closed section with a long title");
   B32 ok = 1;
-  for(U32 frame = 0; frame < 8; frame++)
+  Vec2F32 dim = v2f32(300, 600);
+  for(U32 arranging = 0; arranging < 2; arranging++)
   {
-    UI_IconInfo icons = ws->ui->icon_info;
-    UI_AnimationInfo animation = {.menu_animation_rate = 1};
-    UI_EventNode event = {0}; UI_EventList events = {0};
-    Vec2F32 mouse = ui_box_is_nil(button) ? v2f32(0, 0) : center_2f32(button->rect);
-    if(frame == 3 || frame == 4)
-    {
-      event.v = (UI_Event){.kind = frame == 3 ? UI_EventKind_Press : UI_EventKind_Release,
-        .key = WM_Key_LeftMouseButton, .pos = mouse};
-      events.first = events.last = &event; events.count = 1;
-    }
-    ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
-    ui_state->mouse = mouse;
-    if(frame == 6) { state->titles[0].title = str8_lit("Changed long section declaration with a deliberately extended title for review"); }
-    // Changing font size while open changes both row size and toolkit padding.
-    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(frame >= 6 ? 15 : 11) UI_TextPadding(3)
-    { uishell_sidebar_footer_ui(r2f32p(100, 200, 400, 250), split); }
-    ui_end_build();
-    for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
-    { if(str8_match(ui_box_display_string(box), str8_lit("Sections…"), 0)) { button = box; break; } }
-    if(frame == 4 && !test->next_ctx_menu_open)
-    { ok = 0; fprintf(stderr, "FAIL section restore footer activation: button [%g,%g,%g,%g]\n", button->rect.x0, button->rect.y0, button->rect.x1, button->rect.y1); }
-    // First open must already use measured title width, without a warm cache.
-    if(frame == 5 && dim_2f32(test->ctx_menu_root->rect).x <= 11.f*24.f)
-    { ok = 0; fprintf(stderr, "FAIL first-open section title measurement\n"); }
-    if(frame == 7 && (!test->ctx_menu_open || test->ctx_menu_root->rect.y1 > button->rect.y0+1))
-    { ok = 0; fprintf(stderr, "FAIL section restore footer menu placement/open\n"); }
-  }
-  UI_Box *restore = ui_box_from_key(ui_key_from_stringf(test->ctx_menu_root->key, "###restore_%S", state->titles[0].key));
-  F32 text_width = fnt_dim_from_tag_size_string(restore->font, restore->font_size, 0, 0, ui_box_display_string(restore)).x;
-  if(dim_2f32(restore->rect).x < text_width || dim_2f32(restore->rect).x <= restore->font_size*24.f)
-  { ok = 0; fprintf(stderr, "FAIL long section restore menu title width\n"); }
-  // A short native window forces the upward anchor above y=0; ui_end_build
-  // must contain the popup after anchoring, leaving the restore row reachable.
-  // The menu (New section, a label, the row) must still fit the client area
-  // that Windows leaves after its frame.
-  WM_Window short_window = wm_window_open(r2f32p(0, 0, 360, 120), 0, str8_lit("Restore containment diagnostic"));
-  UI_State *short_test = ui_state_alloc();
-  ui_select_state(short_test);
-  WM_Window original_window = ws->os;
-  ws->os = short_window;
-  for(U32 frame = 0; frame < 3; frame++)
-  {
+    ws->arrange_state.arranging = arranging;
     UI_EventList events = {0};
     UI_IconInfo icons = ws->ui->icon_info;
     UI_AnimationInfo animation = {.menu_animation_rate = 1};
-    ui_begin_build(short_window, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+    ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
     UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-    { uishell_sidebar_footer_ui(r2f32p(0, 0, 360, 50), split); }
-    ui_end_build();
-    if(frame == 0)
     {
-      UI_Key footer_key = ui_key_from_string(short_test->root->key, str8_lit("###sidebar_footer"));
-      for(UI_Box *box = short_test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, short_test->root).next)
-      {
-        if(str8_match(ui_box_display_string(box), str8_lit("Sections…"), 0))
-        { ui_ctx_menu_open_above(ui_key_from_string(footer_key, str8_lit("section_restore_menu")), box->key); break; }
-      }
+      F32 height = uishell_sidebar_footer_height(ws, dim);
+      uishell_sidebar_footer_ui(r2f32p(0, dim.y - height, dim.x, dim.y), split);
     }
+    ui_end_build();
+    UI_Box *row = ui_box_from_key(ui_key_from_stringf(ui_key_from_string(test->root->key, str8_lit("###closed_sections")), "###closed_%S", key));
+    if(!arranging) { if(!ui_box_is_nil(row)) { ok = 0; fprintf(stderr, "FAIL closed sections show without arranging\n"); } continue; }
+    if(ui_box_is_nil(row) || row->rect.x1 > dim.x || row->rect.y1 > dim.y || row->display_fruns.dim.x > dim_2f32(row->rect).x)
+    { ok = 0; fprintf(stderr, "FAIL a closed section's row: [%g %g %g %g] for %g\n", row->rect.x0, row->rect.y0, row->rect.x1, row->rect.y1, row->display_fruns.dim.x); }
   }
-  Rng2F32 bounds = wm_window_facts(short_window)->client_rect;
-  restore = ui_box_from_key(ui_key_from_stringf(short_test->ctx_menu_root->key, "###restore_%S", state->titles[0].key));
-  if(!short_test->ctx_menu_open || ui_box_is_nil(restore) || short_test->ctx_menu_root->rect.y0 < bounds.y0 ||
-     short_test->ctx_menu_root->rect.x0 < bounds.x0 || restore->rect.y0 < bounds.y0 ||
-     restore->rect.y1 > bounds.y1 || restore->rect.x1 > bounds.x1)
-  { ok = 0; fprintf(stderr, "FAIL short-window upward restore menu containment/reachability\n"); }
-  ws->os = original_window;
-  wm_window_close(short_window);
-  ui_select_state(test);
-  ui_state_release(short_test);
+  ws->arrange_state = saved_arrange;
   state->titles[0].title = saved_title;
   cfg_node_insert_child(rd_state->cfg, parent, prev, view);
   uishell_sidebar_dock_layout(split);
   U64 generation = cfg_change_gen();
   uishell_notices_dismiss_all();
-  if(uishell_sidebar_restore_from_menu(split, str8_lit("not-declared")) || !test->next_ctx_menu_open ||
-     uishell_notice_newest().size == 0 || cfg_change_gen() != generation)
-  { ok = 0; fprintf(stderr, "FAIL failed section restore must leave menu open with a notice\n"); }
-  if(!uishell_sidebar_restore_from_menu(split, state->titles[0].key) || test->next_ctx_menu_open)
-  { ok = 0; fprintf(stderr, "FAIL successful section restore must close menu\n"); }
+  if(uishell_sidebar_bring_back(split, str8_lit("not-declared")) || uishell_notice_newest().size == 0 || cfg_change_gen() != generation)
+  { ok = 0; fprintf(stderr, "FAIL a section that can't be brought back must say so\n"); }
   uishell_notices_dismiss_all();
+  if(!uishell_sidebar_bring_back(split, key) || uishell_notice_newest().size != 0)
+  { ok = 0; fprintf(stderr, "FAIL bringing back a section that is open\n"); }
   ui_select_state(saved); ui_state_release(test);
   return ok;
 }
@@ -488,7 +436,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   uishell_sidebar_fixture_repos(state, 1);
   uishell_sidebar_dock_layout(&split);
   DockFailure(rd_arrangement_live(sidebar_owner)->root == &rd_nil_arrangement_panel);
-  DockFailure(!uishell_sidebar_restore_menu_diagnostics(ws, &split));
+  DockFailure(!uishell_sidebar_bring_back_diagnostics(ws, &split));
   DockFailure(!uishell_sidebar_tab_overflow_diagnostics(ws));
   DockFailure(!uishell_sidebar_saved_header_diagnostics(ws, &split, 1));
   DockFailure(!uishell_sidebar_saved_header_diagnostics(ws, &split, 0));
@@ -599,7 +547,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
       // Sizing the sidebar again keeps sizes set by hand.
       UIShell_WorkspaceMount sized_mount = uishell_workspace_mount_from_sidebar(scratch.arena, window);
       UI_FontSize(11)
-      { uishell_sidebar_size_panels(&split, &sized_mount, r2f32p(17, 29, 337, 229-uishell_sidebar_footer_height(ws))); }
+      { uishell_sidebar_size_panels(&split, &sized_mount, r2f32p(17, 29, 337, 229-uishell_sidebar_footer_height(ws, v2f32(320, 200)))); }
       DockFailure(abs_f32(uishell_sidebar_docking_weight(first_panel)-dragged) > .0001f);
     }
   }

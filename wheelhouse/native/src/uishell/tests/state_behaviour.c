@@ -1505,7 +1505,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   state_frame(ws);
   StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), before, 0));
   UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
-  StateCheck(uishell_sidebar_restore_from_menu(&split, str8_lit("inbox")));
+  StateCheck(uishell_sidebar_bring_back(&split, str8_lit("inbox")));
   state_frame(ws);
   StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), push_str8f(scratch.arena, "inbox %S", before), 0));
   InboxShows(InboxRows);

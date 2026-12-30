@@ -151,7 +151,7 @@ startup failure cannot save an empty host. Regions added by later templates are
 not inserted into an existing saved arrangement; placement hints and migration
 policy remain #162's work.
 
-The persistent footer's Sections menu restores intentionally closed sections
+The sidebar's footer brings intentionally closed sections back while arranging
 (#183); it remains outside the saved panels when all of them are closed.
 Singleton section headers, compact tabs and ordinary tabs share the left-side
 dotted grip and ten-point drag threshold (#184). The operator accepted the grips
