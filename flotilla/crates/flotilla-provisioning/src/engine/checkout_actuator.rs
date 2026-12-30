@@ -126,6 +126,12 @@ pub trait BranchValidation: Send + Sync + 'static {
         continuing: bool,
         asking: &str,
     ) -> Result<Option<String>, BranchLookupError>;
+
+    /// Returns once a home other than `home`, which a lookup never reached, looks up `repository`'s
+    /// branches.
+    async fn looked_up_elsewhere(&self, _repository: &str, _home: &str) {
+        std::future::pending().await
+    }
 }
 
 /// Why a branch was not validated.
@@ -133,7 +139,7 @@ pub trait BranchValidation: Send + Sync + 'static {
 pub enum BranchLookupError {
     /// The lookup never reached `home`, whose forge observer looks the branch up in forge
     /// repository `repository` (`<forge> <repository>`): nothing is learned of the branch until
-    /// `home` is heard again.
+    /// `home` is heard again, or another home looks it up.
     /// `host` names `home` to a person.
     Unreached { home: String, host: String, repository: String, reason: String },
     /// The lookup was asked and is not answered yet (#4800): request `message`, held at
@@ -684,7 +690,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             Ok(Some(conflict)) => Err(refused(conflict)),
             Err(BranchLookupError::Unreached { home, host, repository, reason }) => Err(ProviderFailure::unreached(
                 transient_cause(format!(
-                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host}'s front door changes",
+                    "validate checkout branch {}: waiting for {host}, which observes change requests of {repository} and is unreachable ({reason}); asking again when {host}'s front door changes or another host observes them",
                     request.branch
                 )),
                 home,
@@ -845,6 +851,10 @@ impl<P> Actuator<CheckoutKind> for CheckoutActuator<P>
 where
     P: CheckoutProvider,
 {
+    async fn asked_elsewhere(&self, request: &CheckoutRequest, home: &str) {
+        self.validation.looked_up_elsewhere(&request.repository, home).await
+    }
+
     async fn observe(&self, name: &str, request: &CheckoutRequest) -> Result<Backing, Cause> {
         match self.provider.path_exists(&request.environment.name, &request.path).await {
             Ok(Some(true)) => {

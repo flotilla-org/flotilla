@@ -28,7 +28,7 @@ use flotilla_store::{
 
 use crate::{
     engine_observers::EngineObservers,
-    forge_observation::{elect, SourceOwnership},
+    forge_observation::{elect, until, SourceOwnership},
 };
 
 const KIND: &str = "ChangeRequest";
@@ -1240,14 +1240,6 @@ fn change_request_subjects(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(St
 /// The earlier of two instants, where there is one.
 fn earliest(one: Option<DateTime<Utc>>, other: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
     one.into_iter().chain(other).min()
-}
-
-/// Waits until `at` on the daemon's clock; forever without one.
-async fn until(at: Option<DateTime<Utc>>) {
-    match at {
-        Some(at) => tokio::time::sleep((at - flotilla_resources::clock::now()).to_std().unwrap_or_default()).await,
-        None => std::future::pending().await,
-    }
 }
 
 /// Takes `event` into the next pass: a convoy change lists the convoys again, and a checkout
