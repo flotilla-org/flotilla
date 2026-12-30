@@ -2,6 +2,7 @@
 
 use std::{fmt, io, sync::Arc};
 
+use bytes::Bytes;
 use flotilla_agent_connector::StreamKey;
 use futures::TryStreamExt;
 use object_store::{path::Path, ObjectStore, PutMode, PutOptions, PutPayload};
@@ -206,10 +207,10 @@ impl Stream {
             chain: chain(&previous, &body),
             close: false,
         };
-        match self.put(generation, seq, &header, &body).await? {
+        let bytes = body.len() as u64;
+        match self.put(generation, seq, &header, body).await? {
             Put::Done => {
                 source.release(file, header.end).await;
-                let bytes = body.len() as u64;
                 self.tail = Some(Tail { generation, next_seq: seq + 1, header });
                 Ok(Step::Wrote(bytes))
             }
@@ -251,16 +252,16 @@ impl Stream {
 
     async fn close_generation(&mut self, tail: &Tail) -> Result<Put, ShipError> {
         let header = Header { offset: tail.header.end, close: true, ..tail.header.clone() };
-        let put = self.put(tail.generation, tail.next_seq, &header, &[]).await?;
+        let put = self.put(tail.generation, tail.next_seq, &header, Vec::new()).await?;
         if let Put::Done = put {
             self.tail = Some(Tail { generation: tail.generation, next_seq: tail.next_seq + 1, header });
         }
         Ok(put)
     }
 
-    async fn put(&self, generation: u64, seq: u64, header: &Header, body: &[u8]) -> Result<Put, ShipError> {
+    async fn put(&self, generation: u64, seq: u64, header: &Header, body: Vec<u8>) -> Result<Put, ShipError> {
         let options = PutOptions { mode: PutMode::Create, ..PutOptions::default() };
-        let payload = PutPayload::from(header.encode(body));
+        let payload = PutPayload::from_iter([Bytes::from(header.encode()), Bytes::from(body)]);
         match self.store.put_opts(&path(&self.key.chunk(generation, seq))?, payload, options).await {
             Ok(_) => Ok(Put::Done),
             Err(object_store::Error::AlreadyExists { .. }) => Ok(Put::Taken),

@@ -22348,6 +22348,7 @@ rust_library(
         "//flotilla:flotilla-build-features-http",
         "//flotilla:flotilla-build-features-logging",
         "//flotilla:flotilla-build-features-types",
+        "//rigging:rigging-alloc",
         "//third-party:async-trait",
         "//third-party:bytes",
         "//third-party:chrono",

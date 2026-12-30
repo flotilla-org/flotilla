@@ -110,7 +110,7 @@ impl Shipped {
                 (chunks.count() as u64, last.end)
             }
         };
-        let header = Header { close: false, ..last.clone() }.encode(&[]).len() as u64;
+        let header = Header { close: false, ..last.clone() }.encode().len() as u64;
         let body = |seq: u64| Some(self.sizes.get(&Cursor { generation, seq })?.saturating_sub(header).max(1));
         loop {
             let back = offset < start;

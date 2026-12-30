@@ -690,8 +690,12 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         Self::trim(&mut state);
     }
 
+    fn consumer_bytes(consumer: &Receiver) -> usize {
+        resident::receiver(consumer) + 64
+    }
+
     fn register(state: &mut State<L>, consumer: Receiver, port: Box<dyn ConsumerPort>) -> Result<(), Error> {
-        let extra = if state.consumers.contains_key(&consumer) { 0 } else { resident::receiver(&consumer) + 64 };
+        let extra = if state.consumers.contains_key(&consumer) { 0 } else { Self::consumer_bytes(&consumer) };
         if state.control_bytes.saturating_add(extra) > state.budget.min(resident::CONTROL_BUDGET) {
             return Err(Error::Storage("resident budget exhausted by consumer keys".into()));
         }
@@ -866,6 +870,17 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
 
     pub async fn register_async(&self, consumer: Receiver, port: impl ConsumerPort + 'static) -> Result<(), Error> {
         self.access(move |_, state| Self::register(state, consumer, Box::new(port))).await
+    }
+
+    /// Lets go of `consumer`'s port: it takes no more receipts until it is registered again.
+    pub async fn unregister_async(&self, consumer: Receiver) -> Result<(), Error> {
+        self.access(move |_, state| {
+            if state.consumers.remove(&consumer).is_some() {
+                state.control_bytes -= Self::consumer_bytes(&consumer);
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn get_async(&self, message: &str) -> Result<Option<Resource<Message>>, Error> {

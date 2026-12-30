@@ -1216,14 +1216,13 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     .await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!((shipped[0].launch.as_str(), shipped[0].bytes.clone()), (session.as_str(), fs::read(&rollout).unwrap()));
-    let closed = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(closed.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{closed:?}");
+    settled("the streams no longer listed", || async { table_rows(&stand_in.state.daemon, "session_logs").await.is_empty() }).await;
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }
 
 // A vessel's teardown ships its feeder's last lines and closes the generation before the vessel
-// and its agent go, though the feeder was never seen to stop; the row reads closed.
+// and its agent go, though the feeder was never seen to stop; the stream is no longer listed.
 #[tokio::test(start_paused = true)]
 async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
@@ -1254,12 +1253,11 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     assert_eq!(shipped.len(), 1);
     assert!(shipped[0].closed);
     assert_eq!(shipped[0].bytes, fs::read(&rollout).unwrap());
-    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(rows.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{rows:?}");
+    settled("the stream no longer listed", || async { table_rows(&stand_in.state.daemon, "session_logs").await.is_empty() }).await;
 }
 
-// A vessel killed out from under its feeder's shipper leaves the generation open, and the row
-// says why the close failed.
+// A vessel killed out from under its feeder's shipper leaves the generation open, and the stream
+// is no longer listed: nothing ships it.
 #[tokio::test(start_paused = true)]
 async fn a_killed_vessels_session_log_stays_open() {
     use crate::runtime::session_logs::{CrewLaunch, Shippers};
@@ -1276,12 +1274,7 @@ async fn a_killed_vessels_session_log_stays_open() {
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
     held(logs.follow(Vec::new(), Vec::new())).await;
-    settled("the close failed", || async {
-        table_rows(&stand_in.state.daemon, "session_logs").await.iter().any(|row| row["store"] == "memory" && row["error"].is_string())
-    })
-    .await;
-    let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
-    assert!(rows.iter().all(|row| row["closed"] == json!(false)), "{rows:?}");
+    settled("the close failed", || async { table_rows(&stand_in.state.daemon, "session_logs").await.is_empty() }).await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert!(!shipped[0].closed);
 }
