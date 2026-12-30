@@ -1087,9 +1087,34 @@ The token file contains only the install's consumer token. Keep it readable
 only by the daemon's account. Flotilla reads it on each connection, so rotation
 takes effect on reconnect. This daemon-owned file is never staged to crews.
 The daemon stores its mailbox cursor under its state directory. It tries a
-WebSocket first and uses long polling if the upgrade is unavailable. A healthy
-connection slows change-request polling to a 15-minute backstop; disconnects
-and retention gaps trigger a full refresh of locally owned demanded subjects.
+WebSocket first and uses long polling if the upgrade is unavailable.
+
+An event reads the change request or issue it names, and only what that kind of
+event can have changed: a check event reads the checks alone. The read begins
+after the event arrived, two seconds later, so that the events of one change are
+answered together; one subject is read for events at most once every 10 seconds.
+
+An event of a repository shows that its events arrive, and slows the regular
+check of that repository's change requests to every 15 minutes; an issue's event
+does the same for its issues. A connection alone, or another repository's event,
+slows nothing. The ordinary check returns, and everything followed is read once,
+when the connection is lost; for one repository, also when a regular check finds
+a change that no event said. A retention gap reads everything followed once.
+
+For a new pull request on a convoy's branch to be found by its event, the relay's
+GitHub source must pass on the branch, as the field `head_ref`:
+
+```json
+"fields": { "action": "/action", "head_ref": "/pull_request/head/ref" }
+```
+
+Without it such a pull request is found by the regular lookup of the branch,
+every 15 minutes, and the daemon warns once.
+
+`flotilla_forge_calls_total` in `/metrics` counts the calls made to forges by the
+job that made them (`caller`): `pr_event_read` and `issue_event_read` for events,
+`pr_observer_bound_batch` and `issue_observer_read` for the regular checks and
+`branch probes` for the branch lookups.
 
 ### GitHub App tokens minted by flotilla.work
 

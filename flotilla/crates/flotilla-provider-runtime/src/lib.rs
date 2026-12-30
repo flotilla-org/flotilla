@@ -188,6 +188,27 @@ pub fn forge_caller() -> std::sync::Arc<str> {
         .map_or_else(flotilla_schema::reads::current_name, std::sync::Arc::from)
 }
 
+/// Who made a forge call: the caller it is attributed to, as whom, and against which budget.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ForgeCaller {
+    pub caller: std::sync::Arc<str>,
+    pub identity: String,
+    pub budget: String,
+}
+
+static FORGE_CALLS: std::sync::Mutex<std::collections::BTreeMap<ForgeCaller, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Counts one call to a forge.
+pub fn count_forge_call(caller: ForgeCaller) {
+    *FORGE_CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(caller).or_default() += 1;
+}
+
+/// The calls this process has made to forges, by who made them.
+pub fn forge_calls() -> std::collections::BTreeMap<ForgeCaller, u64> {
+    FORGE_CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
 #[cfg(test)]
 mod forge_caller_tests {
     use flotilla_schema::reads;

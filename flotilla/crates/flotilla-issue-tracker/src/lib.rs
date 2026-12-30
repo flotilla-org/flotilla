@@ -42,6 +42,11 @@ pub trait IssueProvider: Send + Sync {
 
     async fn fetch_by_id(&self, reference: &IssueRef) -> Result<Issue, String>;
 
+    /// [`Self::fetch_by_id`], read from the issue system now, whatever is kept of an earlier read.
+    async fn fetch_by_id_afresh(&self, reference: &IssueRef) -> Result<Issue, String> {
+        self.fetch_by_id(reference).await
+    }
+
     async fn fetch_by_ids(&self, source: &IssueSource, ids: &[String]) -> Result<Vec<Issue>, String> {
         let fetches = ids.iter().cloned().map(|id| {
             let reference = IssueRef { source: source.clone(), id };

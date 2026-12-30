@@ -6,7 +6,10 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind};
-use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
+use flotilla_change_request::{
+    observation::{ChangeRequestKey, ChangeRequestObservationSource},
+    ChangedPart,
+};
 use flotilla_protocol::{IssueSource, ReferenceContext, Relationship, SubjectKind as ConvoySubjectKind};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
@@ -28,6 +31,7 @@ use flotilla_store::{
 
 use crate::{
     engine_observers::EngineObservers,
+    forge_events::{Announcing, Due, ForgeEvent, Schedule},
     forge_observation::{elect, until, SourceOwnership},
 };
 
@@ -40,11 +44,13 @@ use tokio::{
     task::JoinHandle,
 };
 
-const RELAYED_REFRESH_FLOOR: Duration = Duration::from_secs(15 * 60);
 /// How often a live convoy's branch is looked up on its forge while the convoy produces no change
-/// request: the forge observer's edge probe (#3108). The webhook relay's change request hints are
-/// to replace this cadence.
+/// request: the forge observer's edge probe (#3108). An event about a change request from the
+/// branch looks it up at once; this is for the event that never came.
 const BRANCH_PROBE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// How soon a lookup that an event asked for is made again when it fails, doubling from there to
+/// [`BRANCH_PROBE_INTERVAL`].
+const BRANCH_PROBE_RETRY: Duration = Duration::from_secs(60);
 
 /// How many confirmed records the leaf engine may fall behind by before it judges every row again.
 /// Each is told of after a write or a read of its own, and with sixty convoys running it was at most
@@ -135,9 +141,18 @@ enum DemandEvent {
     Checkout(RecordChange),
 }
 
+/// When a convoy's branch is looked up next.
+#[derive(Debug, Clone, Copy)]
+struct BranchLookup {
+    at: tokio::time::Instant,
+    /// Set while an event has asked for a lookup that has not succeeded: how long after a failure
+    /// it is made again.
+    retry: Option<Duration>,
+}
+
 struct ActiveRefresh {
     demands: HashMap<uuid::Uuid, Option<DateTime<Utc>>>,
-    wake: Arc<Notify>,
+    schedule: Schedule,
     task: JoinHandle<()>,
     next_refresh_at: DateTime<Utc>,
     scheduled_cadence: Duration,
@@ -171,13 +186,14 @@ struct ChangeRequestRefresherInner {
     active: Mutex<HashMap<ChangeRequestKey, ActiveRefresh>>,
     observation_errors: Mutex<HashMap<ChangeRequestKey, ObservationError>>,
     subject_locks: Mutex<HashMap<ChangeRequestKey, Weak<Mutex<()>>>>,
-    relay_healthy: std::sync::atomic::AtomicBool,
-    relay_wake: Notify,
+    announcing: Announcing,
     grace_schedule_reads: std::sync::atomic::AtomicUsize,
     engine: EngineObservers,
     branch_probe: std::sync::OnceLock<Arc<dyn BranchProbe>>,
     /// The convoy branches this observer looks up, each with when its next lookup is due.
-    branch_schedule: std::sync::Mutex<HashMap<(Address, String), tokio::time::Instant>>,
+    branch_schedule: std::sync::Mutex<HashMap<(Address, String), BranchLookup>>,
+    /// Warns once that an event which may be about a new change request names no branch.
+    branch_unnamed: std::sync::Once,
     /// Wakes the branch scheduler when a branch is added.
     branch_wake: Arc<Notify>,
     /// The one task that runs the branch lookups as they fall due; it ends with the observer.
@@ -224,12 +240,12 @@ impl ChangeRequestRefresher {
                 active: Mutex::new(HashMap::new()),
                 observation_errors: Mutex::new(HashMap::new()),
                 subject_locks: Mutex::new(HashMap::new()),
-                relay_healthy: std::sync::atomic::AtomicBool::new(false),
-                relay_wake: Notify::new(),
+                announcing: Announcing::default(),
                 grace_schedule_reads: Default::default(),
                 engine: EngineObservers::default(),
                 branch_probe: std::sync::OnceLock::new(),
                 branch_schedule: std::sync::Mutex::new(HashMap::new()),
+                branch_unnamed: std::sync::Once::new(),
                 branch_wake: Arc::new(Notify::new()),
                 branch_scheduler: std::sync::OnceLock::new(),
                 stopped: std::sync::atomic::AtomicBool::new(false),
@@ -635,7 +651,7 @@ impl ChangeRequestRefresher {
         let mut added = false;
         for key in owned {
             if let Entry::Vacant(entry) = schedule.entry(key) {
-                entry.insert(tokio::time::Instant::now());
+                entry.insert(BranchLookup { at: tokio::time::Instant::now(), retry: None });
                 added = true;
             }
         }
@@ -734,7 +750,30 @@ impl ChangeRequestRefresher {
     /// Refresh a claim-time observation even before Landing has armed its
     /// standing leaf subscriptions.
     pub async fn refresh_once(&self, subject: &ChangeRequestKey) -> Result<(), ObservationError> {
-        self.refresh_once_with_creation(subject, true).await
+        if self.selected_merged(subject).await? {
+            self.inner.observation_errors.lock().await.remove(subject);
+            return Ok(());
+        }
+        let record_name = subject.record_name();
+        let lock = self.subject_lock(subject).await;
+        let _guard = lock.lock().await;
+        // Ownership and publication use the resource store's string errors, not
+        // forge observations. Tag them explicitly as ordinary failures.
+        if !self.owns_record(subject, false).await.map_err(ObservationError::Failed)? {
+            return Ok(());
+        }
+        let status = match self.inner.source.observe_for_completion(subject).await {
+            Ok(status) => {
+                self.inner.observation_errors.lock().await.remove(subject);
+                status
+            }
+            Err(error) => {
+                self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
+                self.inner.engine.failed(KIND, &record_name).await;
+                return Err(error);
+            }
+        };
+        self.publish(subject, &record_name, status, true, false).await.map_err(ObservationError::Failed)
     }
 
     async fn selected_merged(&self, subject: &ChangeRequestKey) -> Result<bool, ObservationError> {
@@ -760,47 +799,6 @@ impl ChangeRequestRefresher {
         }))
     }
 
-    async fn refresh_once_with_creation(&self, subject: &ChangeRequestKey, create_missing: bool) -> Result<(), ObservationError> {
-        if self.selected_merged(subject).await? {
-            self.inner.observation_errors.lock().await.remove(subject);
-            return Ok(());
-        }
-        let record_name = subject.record_name();
-        let lock = self.subject_lock(subject).await;
-        let _guard = lock.lock().await;
-        // Ownership and publication use the resource store's string errors, not
-        // forge observations. Tag them explicitly as ordinary failures.
-        if !self.owns_record(subject, false, create_missing).await.map_err(ObservationError::Failed)? {
-            return Ok(());
-        }
-        let status = if create_missing {
-            self.inner.source.observe_for_completion(subject).await
-        } else {
-            let group = self
-                .inner
-                .active
-                .lock()
-                .await
-                .iter()
-                .filter(|(candidate, _)| same_repository(candidate, subject))
-                .map(|(candidate, _)| candidate.clone())
-                .collect::<Vec<_>>();
-            self.inner.source.observe_group(&group, subject).await
-        };
-        let status = match status {
-            Ok(status) => {
-                self.inner.observation_errors.lock().await.remove(subject);
-                status
-            }
-            Err(error) => {
-                self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
-                self.inner.engine.failed(KIND, &record_name).await;
-                return Err(error);
-            }
-        };
-        self.publish(subject, &record_name, status, true, false, create_missing).await.map_err(ObservationError::Failed)
-    }
-
     pub async fn demand(
         &self,
         subscription_id: uuid::Uuid,
@@ -815,7 +813,7 @@ impl ChangeRequestRefresher {
             if freshness.is_some() {
                 refresh.next_refresh_at = self.now();
                 refresh.scheduled_cadence = self.inner.cadence.freshness_demanded;
-                refresh.wake.notify_one();
+                refresh.schedule.read_now();
             }
             return Ok(());
         }
@@ -829,7 +827,7 @@ impl ChangeRequestRefresher {
             subject,
             ActiveRefresh {
                 demands: HashMap::from([(subscription_id, freshness)]),
-                wake: Arc::new(Notify::new()),
+                schedule: Schedule::new(),
                 task,
                 next_refresh_at: self.now(),
                 scheduled_cadence: self.inner.cadence.freshness_demanded,
@@ -873,57 +871,129 @@ impl ChangeRequestRefresher {
         }
     }
 
-    /// The relay only acts on live demand, and the same authority check used by
-    /// refresh_once is repeated just before the forge read.
-    pub async fn demanded_owned(&self) -> Result<Vec<ChangeRequestKey>, String> {
-        let subjects = self.inner.active.lock().await.keys().cloned().collect::<Vec<_>>();
-        let mut owned = Vec::new();
-        for subject in subjects {
-            if self.owns_record(&subject, false, false).await? {
-                owned.push(subject);
-            }
+    /// An event says that a change request changed: it is read after the event where it is
+    /// followed, and where its branch is one a convoy works on, the branch is looked up.
+    pub(crate) async fn event_arrived(&self, event: &ForgeEvent) {
+        if event.subject.kind() != Kind::ChangeRequest {
+            return;
         }
-        Ok(owned)
+        self.inner.announcing.heard(&event.subject);
+        let mut followed = false;
+        // One daemon can follow the change request in several namespaces, which no event names.
+        for (_, refresh) in self.inner.active.lock().await.iter_mut().filter(|(subject, _)| subject.address() == &event.subject) {
+            refresh.schedule.event(event.changed);
+            followed = true;
+        }
+        if !followed && event.changed == ChangedPart::Anything {
+            self.look_up_branch_of(event);
+        }
     }
 
-    /// Match a relay address across all namespaces with live demand. The wire
-    /// subject has no namespace, while one daemon can serve several.
-    pub async fn refresh_hint(&self, hint: &Address) -> Result<(), String> {
-        if hint.kind() != Kind::ChangeRequest {
-            return Ok(());
-        }
-        let subjects = self
-            .inner
-            .active
-            .lock()
-            .await
-            .iter()
-            .filter(|(subject, _)| subject.address() == hint)
-            .map(|(subject, _)| subject.clone())
-            .collect::<Vec<_>>();
-        let mut first_error = None;
-        for subject in subjects {
-            if let Err(error) = self.refresh_once_with_creation(&subject, false).await {
-                first_error.get_or_insert(error);
+    /// Looks up the branch of an event's change request now, where a convoy that has produced none
+    /// works on it.
+    fn look_up_branch_of(&self, event: &ForgeEvent) {
+        let Some(repository) = event.subject.parent() else { return };
+        let mut schedule = self.inner.branch_schedule.lock().expect("branch schedule");
+        let Some(branch) = &event.head_branch else {
+            if schedule.keys().any(|(wanted, _)| *wanted == repository) {
+                self.inner.branch_unnamed.call_once(|| {
+                    tracing::warn!(subject = %event.subject, "a change request's event names no branch, so a new one is found only by the regular branch lookup; have the event source pass on the branch as the field head_ref");
+                });
             }
+            return;
+        };
+        if let Some(lookup) = schedule.get_mut(&(repository, branch.clone())) {
+            *lookup = BranchLookup { at: tokio::time::Instant::now(), retry: Some(BRANCH_PROBE_RETRY) };
+            self.inner.branch_wake.notify_one();
         }
-        first_error.map_or(Ok(()), |error| Err(error.to_string()))
     }
 
-    pub async fn refresh_demanded_owned(&self) -> Result<(), String> {
-        let mut first_error = None;
-        for subject in self.demanded_owned().await? {
-            if let Err(error) = self.refresh_once_with_creation(&subject, false).await {
-                first_error.get_or_insert(error);
-            }
+    /// Events were lost, and which is not known: every change request followed is read once, and
+    /// every branch looked up.
+    pub(crate) async fn events_missed(&self) {
+        self.read_followed_afresh(|_| true).await;
+        for lookup in self.inner.branch_schedule.lock().expect("branch schedule").values_mut() {
+            lookup.at = tokio::time::Instant::now();
         }
-        first_error.map_or(Ok(()), |error| Err(error.to_string()))
+        self.inner.branch_wake.notify_one();
     }
 
-    pub fn set_relay_healthy(&self, healthy: bool) {
-        use std::sync::atomic::Ordering;
-        if self.inner.relay_healthy.swap(healthy, Ordering::SeqCst) != healthy {
-            self.inner.relay_wake.notify_waiters();
+    /// No event arrives from now on: every change request followed is read once, and then as often
+    /// as without events.
+    pub(crate) async fn events_stopped(&self) {
+        self.inner.announcing.clear();
+        self.read_followed_afresh(|_| true).await;
+    }
+
+    async fn read_followed_afresh(&self, wanted: impl Fn(&ChangeRequestKey) -> bool) {
+        for (_, refresh) in self.inner.active.lock().await.iter_mut().filter(|(subject, _)| wanted(subject)) {
+            refresh.schedule.read_afresh();
+        }
+    }
+
+    /// Waits until `subject` is to be read; None once nothing demands it.
+    async fn next_read(&self, subject: &ChangeRequestKey) -> Option<Due> {
+        loop {
+            let (next, wake) = {
+                let mut active = self.inner.active.lock().await;
+                let schedule = &mut active.get_mut(subject)?.schedule;
+                if let Some(due) = schedule.take() {
+                    return Some(due);
+                }
+                (schedule.next(), Arc::clone(&schedule.wake))
+            };
+            tokio::select! {
+                () = async { match next { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {}
+                () = wake.notified() => {}
+            }
+        }
+    }
+
+    /// Schedules `subject`'s next regular read `delay` from now, `outcome` saying what became of
+    /// the read just taken.
+    async fn schedule_next(&self, subject: &ChangeRequestKey, outcome: Result<(), &Due>, delay: Duration, cadence: Duration) {
+        let mut active = self.inner.active.lock().await;
+        let Some(refresh) = active.get_mut(subject) else { return };
+        refresh.next_refresh_at = cadence_deadline(self.now(), delay);
+        refresh.scheduled_cadence = cadence;
+        match outcome {
+            Ok(()) => refresh.schedule.answered(delay),
+            Err(due) => refresh.schedule.failed(due, delay),
+        }
+    }
+
+    /// How long until `subject`, now observed as `status`, is read again without an event.
+    async fn cadence_after(&self, subject: &ChangeRequestKey, status: &ChangeRequestStatus) -> Duration {
+        let demands = self.inner.active.lock().await.get(subject).map(|refresh| refresh.demands.values().flatten().copied().collect());
+        let demands: Vec<DateTime<Utc>> = demands.unwrap_or_default();
+        let cadence = if !demands.is_empty() {
+            self.inner.cadence.freshness_demanded
+        } else if status.checks.value == Some(ObservedChecks::Pending) {
+            self.inner.cadence.checks_pending
+        } else {
+            self.inner.cadence.state
+        };
+        // No event says when the forge has worked out whether a change request merges.
+        let open = matches!(status.state.value, Some(ObservedChangeRequestState::Open | ObservedChangeRequestState::Draft));
+        let unsettled = open && status.mergeable.value.is_none();
+        let unmet = demands.iter().any(|demanded| status.state.observed_at < *demanded);
+        if unsettled || unmet {
+            cadence
+        } else {
+            self.inner.announcing.slowed(&subject.repository(), cadence)
+        }
+    }
+
+    /// Takes a regular read's `status` of a repository whose events are known to arrive. A change
+    /// it shows that no event said is of an event that was lost: from here the repository is read
+    /// as often as without events, everything followed of it once now, until one arrives again.
+    async fn judge_announced(&self, subject: &ChangeRequestKey, held: Option<&ChangeRequestStatus>, status: &ChangeRequestStatus) {
+        let repository = subject.repository();
+        let changed = held.is_some_and(|held| held.state.value.is_some() && announced_values_differ(held, status));
+        if changed && self.inner.announcing.contains(&repository) {
+            tracing::warn!(change_request = %subject.address(), "a change request changed and no event said so; its repository is read as often as without events");
+            self.inner.announcing.lost(&repository);
+            self.read_followed_afresh(|other| other != subject && other.repository() == repository).await;
         }
     }
 
@@ -946,7 +1016,8 @@ impl ChangeRequestRefresher {
 
     async fn refresh_loop(&self, subject: ChangeRequestKey) {
         let record_name = subject.record_name();
-        loop {
+        let (state, retry) = (self.inner.cadence.state, self.inner.cadence.checks_pending);
+        while let Some(due) = self.next_read(&subject).await {
             match self.selected_merged(&subject).await {
                 Ok(true) => {
                     self.inner.observation_errors.lock().await.remove(&subject);
@@ -955,38 +1026,32 @@ impl ChangeRequestRefresher {
                 Ok(false) => {}
                 Err(error) => {
                     self.inner.observation_errors.lock().await.insert(subject.clone(), error);
-                    if !self.wait_for_next(&subject, self.inner.cadence.checks_pending, self.inner.cadence.checks_pending).await {
-                        return;
-                    }
+                    self.schedule_next(&subject, Err(&due), retry, retry).await;
                     continue;
                 }
             }
-            match self.owns_record(&subject, true, true).await {
+            match self.owns_record(&subject, true).await {
                 Ok(false) => {
-                    if !self.wait_for_next(&subject, self.inner.cadence.state, self.inner.cadence.state).await {
-                        break;
-                    }
+                    self.schedule_next(&subject, Ok(()), state, state).await;
                     continue;
                 }
                 Err(error) => {
                     self.inner.observation_errors.lock().await.insert(subject.clone(), ObservationError::Failed(error));
-                    if !self.wait_for_next(&subject, self.inner.cadence.checks_pending, self.inner.cadence.checks_pending).await {
-                        break;
-                    }
+                    self.schedule_next(&subject, Err(&due), retry, retry).await;
                     continue;
                 }
                 Ok(true) => {}
             }
-            let group = self
-                .inner
-                .active
-                .lock()
-                .await
-                .iter()
-                .filter(|(candidate, _)| same_repository(candidate, &subject))
-                .map(|(candidate, _)| candidate.clone())
-                .collect::<Vec<_>>();
-            match self.inner.source.observe_group(&group, &subject).await {
+            let read = match due.changed() {
+                Some(changed) => self.inner.source.observe_change(&subject, changed).await,
+                None => {
+                    let active = self.inner.active.lock().await;
+                    let group = active.keys().filter(|candidate| same_repository(candidate, &subject)).cloned().collect::<Vec<_>>();
+                    drop(active);
+                    self.inner.source.observe_group(&group, &subject, due.after()).await
+                }
+            };
+            match read {
                 Ok(status) => {
                     let demanded =
                         self.inner.active.lock().await.get(&subject).is_some_and(|refresh| refresh.demands.values().any(Option::is_some));
@@ -995,48 +1060,40 @@ impl ChangeRequestRefresher {
                     if !self.inner.active.lock().await.contains_key(&subject) {
                         return;
                     }
-                    if let Err(error) = self.publish(&subject, &record_name, status.clone(), demanded, true, true).await {
-                        self.inner.observation_errors.lock().await.insert(subject.clone(), ObservationError::Failed(error.clone()));
+                    if due.changed().is_none() && due.after().is_none() {
+                        let held = self.inner.reads.change_requests.get(subject.namespace(), &record_name).await.ok();
+                        self.judge_announced(&subject, held.and_then(|held| held.status).as_ref(), &status).await;
+                    }
+                    // A read an event asked for confirms what it read, changed or not.
+                    let heartbeat = demanded || due.changed().is_some();
+                    let published = self.publish(&subject, &record_name, status.clone(), heartbeat, true).await;
+                    drop(guard);
+                    let delay = self.cadence_after(&subject, &status).await;
+                    if let Err(error) = published {
                         tracing::warn!(change_request = %subject.address(), %error, "publish change request observation failed");
+                        self.inner.observation_errors.lock().await.insert(subject.clone(), ObservationError::Failed(error));
+                        self.schedule_next(&subject, Err(&due), delay.min(state), delay.min(state)).await;
                     } else {
                         self.inner.observation_errors.lock().await.remove(&subject);
-                    }
-                    drop(guard);
-                    let delay = if demanded {
-                        self.inner.cadence.freshness_demanded
-                    } else if status.checks.value == Some(ObservedChecks::Pending) {
-                        self.inner.cadence.checks_pending
-                    } else {
-                        self.inner.cadence.state
-                    };
-                    let delay = if self.inner.relay_healthy.load(std::sync::atomic::Ordering::SeqCst) {
-                        delay.max(RELAYED_REFRESH_FLOOR)
-                    } else {
-                        delay
-                    };
-                    if !self.wait_for_next(&subject, delay, delay).await {
-                        break;
+                        self.schedule_next(&subject, Ok(()), delay, delay).await;
                     }
                 }
                 Err(error) => {
                     self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
                     self.inner.engine.failed(KIND, &record_name).await;
                     tracing::warn!(change_request = %subject.address(), %error, "change request observation failed");
-                    let ordinary_delay = self.inner.cadence.checks_pending;
                     let delay = error
                         .retry_at()
                         .and_then(|retry_at| retry_at.signed_duration_since(flotilla_resources::clock::now()).to_std().ok())
                         .filter(|delay| !delay.is_zero())
-                        .unwrap_or(ordinary_delay);
-                    if !self.wait_for_next(&subject, delay, ordinary_delay).await {
-                        break;
-                    }
+                        .unwrap_or(retry);
+                    self.schedule_next(&subject, Err(&due), delay, retry).await;
                 }
             }
         }
     }
 
-    async fn owns_record(&self, subject: &ChangeRequestKey, allow_takeover: bool, create_missing: bool) -> Result<bool, String> {
+    async fn owns_record(&self, subject: &ChangeRequestKey, allow_takeover: bool) -> Result<bool, String> {
         let source = stored_source(subject);
         if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, subject.namespace(), &source).await? {
             if owner.to_string() != self.inner.authority {
@@ -1047,9 +1104,7 @@ impl ChangeRequestRefresher {
             }
             let name = subject.record_name();
             let records = &self.inner.reads.change_requests;
-            if create_missing {
-                self.get_or_create_record(subject, &name).await?;
-            }
+            self.get_or_create_record(subject, &name).await?;
             loop {
                 let current = match records.get(subject.namespace(), &name).await {
                     Ok(current) => current,
@@ -1086,9 +1141,6 @@ impl ChangeRequestRefresher {
             |item| (&item.object, matches!(item.provenance, ResourceProvenance::Local)),
         );
         let Some(record) = record else {
-            if !create_missing {
-                return Ok(false);
-            }
             let created = self.get_or_create_record(subject, &name).await?;
             return Ok(created.spec.observing_authority == self.inner.authority);
         };
@@ -1131,22 +1183,6 @@ impl ChangeRequestRefresher {
         }
     }
 
-    async fn wait_for_next(&self, subject: &ChangeRequestKey, delay: Duration, cadence: Duration) -> bool {
-        let Some(wake) = self.inner.active.lock().await.get_mut(subject).map(|refresh| {
-            refresh.next_refresh_at = cadence_deadline(self.now(), delay);
-            refresh.scheduled_cadence = cadence;
-            Arc::clone(&refresh.wake)
-        }) else {
-            return false;
-        };
-        tokio::select! {
-            () = tokio::time::sleep(delay) => {}
-            () = wake.notified() => {}
-            () = self.inner.relay_wake.notified() => {}
-        }
-        true
-    }
-
     async fn publish(
         &self,
         subject: &ChangeRequestKey,
@@ -1154,9 +1190,8 @@ impl ChangeRequestRefresher {
         status: ChangeRequestStatus,
         heartbeat: bool,
         allow_takeover: bool,
-        create_missing: bool,
     ) -> Result<(), String> {
-        if !self.owns_record(subject, allow_takeover, create_missing).await? {
+        if !self.owns_record(subject, allow_takeover).await? {
             return Ok(());
         }
         let records = &self.inner.reads.change_requests;
@@ -1167,7 +1202,7 @@ impl ChangeRequestRefresher {
         let stale_after = chrono::Duration::from_std(self.inner.cadence.stale_after).map_err(|error| error.to_string())?;
         if !heartbeat
             && current.status.as_ref().is_some_and(|current| {
-                observed_values_equal(current, &status) && self.now().signed_duration_since(current.state.observed_at) < stale_after
+                observed_values_equal(current, &status) && self.now().signed_duration_since(oldest_value(current)) < stale_after
             })
         {
             return Ok(());
@@ -1330,7 +1365,7 @@ async fn run_branch_probes(inner: Weak<ChangeRequestRefresherInner>, wake: Arc<N
         let next = {
             let Some(inner) = inner.upgrade() else { return };
             let schedule = inner.branch_schedule.lock().expect("branch schedule");
-            schedule.values().min().copied()
+            schedule.values().map(|lookup| lookup.at).min()
         };
         match next {
             Some(at) if at > tokio::time::Instant::now() => {
@@ -1353,20 +1388,43 @@ async fn run_branch_probes(inner: Weak<ChangeRequestRefresherInner>, wake: Arc<N
             .lock()
             .expect("branch schedule")
             .iter()
-            .filter(|(_, at)| **at <= now)
+            .filter(|(_, lookup)| lookup.at <= now)
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
         for key in due {
             let (repository, branch) = &key;
-            match probe.probe(repository, branch).await {
+            // Put off before the lookup, so an event that arrives during it asks for another.
+            if let Some(lookup) = inner.branch_schedule.lock().expect("branch schedule").get_mut(&key) {
+                lookup.at = tokio::time::Instant::now() + BRANCH_PROBE_INTERVAL;
+            }
+            let found = probe.probe(repository, branch).await;
+            match &found {
                 Ok(()) => tracing::debug!(%repository, %branch, "convoy branch looked up"),
                 Err(error) => tracing::warn!(%repository, %branch, %error, "convoy branch lookup failed"),
             }
-            if let Some(at) = inner.branch_schedule.lock().expect("branch schedule").get_mut(&key) {
-                *at = tokio::time::Instant::now() + BRANCH_PROBE_INTERVAL;
+            let mut schedule = inner.branch_schedule.lock().expect("branch schedule");
+            // One due again already has been asked for meanwhile.
+            let done = schedule.get_mut(&key).filter(|lookup| lookup.at > tokio::time::Instant::now());
+            if let Some(lookup) = done {
+                let failed_for = lookup.retry.take().filter(|retry| found.is_err() && *retry < BRANCH_PROBE_INTERVAL);
+                if let Some(retry) = failed_for {
+                    *lookup = BranchLookup { at: tokio::time::Instant::now() + retry, retry: Some(retry * 2) };
+                }
             }
         }
     }
+}
+
+/// When the part of `status` read longest ago was read: a read after an event leaves the parts the
+/// event is not about as they were.
+fn oldest_value(status: &ChangeRequestStatus) -> DateTime<Utc> {
+    let ChangeRequestStatus { state, checks, mergeable, review: ChangeRequestReviewObservation { actionable_at_head }, .. } = status;
+    let known = [
+        checks.value.map(|_| checks.observed_at),
+        mergeable.value.map(|_| mergeable.observed_at),
+        actionable_at_head.value.map(|_| actionable_at_head.observed_at),
+    ];
+    known.into_iter().flatten().fold(state.observed_at, DateTime::min)
 }
 
 fn stored_source(subject: &ChangeRequestKey) -> IssueSource {
@@ -1383,6 +1441,15 @@ fn same_repository(candidate: &ChangeRequestKey, subject: &ChangeRequestKey) -> 
 /// a forge id), which needs no Forge directory to read back.
 fn spec_names(spec: &ChangeRequestSpec, subject: &ChangeRequestKey) -> bool {
     stored_spelling_names(subject.address(), &spec.service, &spec.scope, spec.number, &[])
+}
+
+/// Whether two statuses differ in a value whose every change GitHub sends an event about.
+fn announced_values_differ(held: &ChangeRequestStatus, read: &ChangeRequestStatus) -> bool {
+    held.state.value != read.state.value
+        || held.head_sha.value != read.head_sha.value
+        || held.checks.value != read.checks.value
+        || held.failing_checks != read.failing_checks
+        || held.review_decision.value != read.review_decision.value
 }
 
 /// Whether two statuses carry the same observed values. Every stored field is
@@ -2208,81 +2275,6 @@ mod tests {
             Some(flotilla_resources::ObservedReviewDecision::Approved),
             "the stored record carries the approval"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn relay_health_slows_polling_and_disconnect_restores_normal_cadence() {
-        let home = home("authority");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
-        refresher.set_relay_healthy(true);
-        let subject = ChangeRequestKey::new(
-            NS,
-            flotilla_resources::address::stored_change_request_address("GitHub.com", "Flotilla-Org/Flotilla", 2051, &[]).expect("address"),
-        )
-        .expect("key");
-        refresher.demand(uuid::Uuid::new_v4(), subject, None).await.expect("demand");
-        wait_for_calls(&calls, 1).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        tokio::time::advance(Duration::from_secs(90)).await;
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "healthy relay uses slow backstop");
-        refresher.set_relay_healthy(false);
-        wait_for_calls(&calls, 2).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "disconnect wakes the normal refresher");
-        tokio::time::advance(Duration::from_secs(90)).await;
-        wait_for_calls(&calls, 3).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn relay_hint_refreshes_a_demand_without_recreating_a_missing_record() {
-        let home = home("authority");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
-        let address =
-            flotilla_resources::address::stored_change_request_address("GitHub.com", "Flotilla-Org/Flotilla", 2051, &[]).expect("address");
-        refresher.demand(uuid::Uuid::new_v4(), ChangeRequestKey::new(NS, address).expect("key"), None).await.expect("demand");
-        wait_for_calls(&calls, 1).await;
-        let before = calls.load(Ordering::SeqCst);
-        let hint =
-            flotilla_address::Address::change_request(&flotilla_address::Forge::github(), "flotilla-org/flotilla", 2051).expect("hint");
-        refresher.refresh_hint(&hint).await.expect("hint");
-        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "the demand refreshes once");
-
-        let name = cr_name("github.com", "flotilla-org/flotilla", 2051);
-        home.keyed::<ChangeRequest>().delete(NS, &name).await.expect("delete record during live demand");
-        refresher.refresh_hint(&hint).await.expect("hint after record deletion");
-        assert!(
-            matches!(home.keyed::<ChangeRequest>().get(NS, &name).await, Err(ResourceError::NotFound { .. })),
-            "hint does not recreate a missing record"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "a demand whose record is gone is not refreshed by a hint");
-    }
-
-    // A hint spells public GitHub by host (`cr/github.com/...`) while a
-    // stored subject may spell it by forge id (`github`) in any repository
-    // case. Both are one address, so the hint refreshes that demand.
-    #[tokio::test(start_paused = true)]
-    async fn host_spelled_relay_hint_matches_a_forge_id_spelled_demand() {
-        let home = home("authority");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let refresher = observer(&home, Arc::new(CountingSource(Arc::clone(&calls))));
-        let address =
-            flotilla_resources::address::stored_change_request_address("github", "Flotilla-Org/Flotilla", 2053, &[]).expect("address");
-        refresher.demand(uuid::Uuid::new_v4(), ChangeRequestKey::new(NS, address).expect("key"), None).await.expect("demand");
-        wait_for_calls(&calls, 1).await;
-        let before = calls.load(Ordering::SeqCst);
-
-        let other = flotilla_address::Address::change_request(&flotilla_address::Forge::github(), "flotilla-org/flotilla", 2054)
-            .expect("other hint");
-        refresher.refresh_hint(&other).await.expect("other hint");
-        assert_eq!(calls.load(Ordering::SeqCst), before, "another change request's hint refreshes nothing");
-
-        let hint =
-            flotilla_address::Address::change_request(&flotilla_address::Forge::github(), "flotilla-org/flotilla", 2053).expect("hint");
-        refresher.refresh_hint(&hint).await.expect("hint");
-        assert_eq!(calls.load(Ordering::SeqCst), before + 1, "the host-spelled hint names the forge-id-spelled demand");
     }
 
     #[tokio::test(start_paused = true)]

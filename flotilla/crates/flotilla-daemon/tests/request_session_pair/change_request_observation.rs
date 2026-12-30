@@ -276,7 +276,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         "true"
     );
     *forge.0.lock().await = ObservedChangeRequestState::Merged;
-    owner_observer.refresh_demanded_owned().await.unwrap();
+    owner_observer.refresh_once(&subject).await.expect("a claim-time read");
     // The producer's convoy reconciler observes the merged record and keeps the promise on the
     // engine, one edge a pass.
     let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(

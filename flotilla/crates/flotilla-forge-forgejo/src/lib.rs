@@ -36,7 +36,13 @@ impl ForgejoCallTrace {
         self.pending = false;
     }
     fn emit(&self, status: Option<u16>, fallback: &str) {
-        tracing::info!(target: "flotilla::forge_call", caller = &*self.caller, identity = "configured Forgejo credential", budget = "REST",
+        let (identity, budget) = ("configured Forgejo credential", "REST");
+        flotilla_provider_runtime::count_forge_call(flotilla_provider_runtime::ForgeCaller {
+            caller: Arc::clone(&self.caller),
+            identity: identity.into(),
+            budget: budget.into(),
+        });
+        tracing::info!(target: "flotilla::forge_call", caller = &*self.caller, identity, budget,
             method = %self.method, endpoint = %self.endpoint, status = %status.map(|code| code.to_string()).unwrap_or_else(|| fallback.to_string()),
             charged_cost = %status.map(|code| u64::from(code != 304).to_string()).unwrap_or_else(|| "unknown".into()),
             not_modified = status == Some(304), "forge call");
