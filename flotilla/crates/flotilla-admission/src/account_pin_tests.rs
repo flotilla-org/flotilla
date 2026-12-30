@@ -144,9 +144,6 @@ impl EngineConvoys for Interleaved {
     fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {
         self.inner.relaunches(convoy)
     }
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
-        self.inner.changes()
-    }
     fn memory(&self) -> &ConvoyMemory {
         self.inner.memory()
     }

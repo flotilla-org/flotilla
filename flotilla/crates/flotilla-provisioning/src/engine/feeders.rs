@@ -18,7 +18,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, EACH_CREW},
     terminals::{agent_view, holder_vessel, time},
     EngineError, Lifecycles,
 };
@@ -99,7 +99,7 @@ impl EngineFeeders {
     /// The port over `service`'s store, making each new launch's AgentSession with `sessions`.
     pub fn over(lifecycles: Arc<dyn Lifecycles<ProcessKind>>, service: Arc<Service>, sessions: SessionMaker) -> Self {
         let reads = StoreReads::new(service.store());
-        let feed = RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]);
+        let feed = RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE], EACH_CREW);
         Self { lifecycles, reads, homes: Arc::new(move || service.homes()), sessions, feed }
     }
 

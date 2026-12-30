@@ -273,8 +273,13 @@ pub struct TieredBlobStore {
     peers: std::sync::OnceLock<Arc<dyn BlobPeers>>,
 }
 
-/// How many unwritten blobs retention may fall behind by before it sweeps the stores instead.
-const UNWRITTEN: usize = 256;
+/// How many unwritten blobs retention may fall behind by before it sweeps the stores instead: each is
+/// one artifact whose write failed.
+const UNWRITTEN: usize = 32;
+
+/// How many uploads their recorder may fall behind by before it looks at every artifact awaiting one:
+/// a sync after an outage uploads many in a row, and a look that fails leaves the rest unrecorded.
+const UPLOADED: usize = 256;
 
 struct SyncInventory {
     initialized: bool,
@@ -350,7 +355,7 @@ impl TieredBlobStore {
     }
     fn with_targets(state_dir: &Path, fleet: Vec<FleetTarget>) -> Self {
         let ((unwritten, uploaded), _told_held) =
-            held::made("blobs being told", || (broadcast::channel(UNWRITTEN).0, broadcast::channel(UNWRITTEN).0));
+            held::made("blobs being told", || (broadcast::channel(UNWRITTEN).0, broadcast::channel(UPLOADED).0));
         Self {
             local: Arc::new(LocalBlobStore::new(state_dir)),
             fleet,

@@ -443,9 +443,31 @@ pub struct WatchView<T: Resource> {
     task: Arc<ViewTask>,
     flush: tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
     materialized: Arc<std::sync::atomic::AtomicU64>,
-    keys: tokio::sync::broadcast::Sender<Option<String>>,
-    keys_held: Arc<Claim>,
+    keys: Arc<ChangedNames>,
 }
+
+/// How many changed names a view's reader may fall behind by. One that lags judges every row again,
+/// and as sixty convoys start at once it is some 350 behind.
+const NAMES: usize = 512;
+
+/// The names a view tells its readers of, in a buffer made for the first of them: most views have
+/// none, and are read as their revision moves.
+#[derive(Default)]
+struct ChangedNames(std::sync::OnceLock<(tokio::sync::broadcast::Sender<Option<String>>, Claim)>);
+
+impl ChangedNames {
+    fn follow(&self) -> tokio::sync::broadcast::Receiver<Option<String>> {
+        let made = || held::made("watch views' changed names", || tokio::sync::broadcast::channel(NAMES).0);
+        self.0.get_or_init(made).0.subscribe()
+    }
+
+    fn tell(&self, name: Option<String>) {
+        if let Some((names, _)) = self.0.get() {
+            let _ = names.send(name);
+        }
+    }
+}
+
 impl<T: Resource> Clone for WatchView<T> {
     fn clone(&self) -> Self {
         Self {
@@ -454,8 +476,7 @@ impl<T: Resource> Clone for WatchView<T> {
             task: self.task.clone(),
             flush: self.flush.clone(),
             materialized: self.materialized.clone(),
-            keys: self.keys.clone(),
-            keys_held: Arc::clone(&self.keys_held),
+            keys: Arc::clone(&self.keys),
         }
     }
 }
@@ -485,9 +506,8 @@ impl<T: Resource> WatchView<T> {
         let (tx, changes) = watch::channel(0_u64);
         let worker_state = state.clone();
         let (flush, mut flush_rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(16);
-        let ((keys, _), keys_held) = held::made("watch views' changed names", || tokio::sync::broadcast::channel(1024));
-        let keys_held = Arc::new(keys_held);
-        let worker_keys = keys.clone();
+        let keys = Arc::new(ChangedNames::default());
+        let worker_keys = Arc::clone(&keys);
         let task = tokio::spawn(crate::load_metrics::attributed(crate::load_metrics::caller(VIEW_WORKER), async move {
             let mut warnings = RecoveryWarnings::default();
             loop {
@@ -495,7 +515,7 @@ impl<T: Resource> WatchView<T> {
                     event = events.next() => {
                         let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                         let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                        let _ = worker_keys.send(if recovered { None } else { key });
+                        worker_keys.tell(if recovered { None } else { key });
                     }
                     request = flush_rx.recv() => {
                         let Some(request) = request else { break };
@@ -512,7 +532,7 @@ impl<T: Resource> WatchView<T> {
                                 event = events.next() => {
                                     let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                                     let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                                    let _ = worker_keys.send(if recovered { None } else { key });
+                                    worker_keys.tell(if recovered { None } else { key });
                                     changed = true;
                                     if recovered {
                                         recovered_early = true;
@@ -524,7 +544,7 @@ impl<T: Resource> WatchView<T> {
                         while let Some(event) = (!recovered_early).then(|| events.next().now_or_never()).flatten() {
                             let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                             let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                            let _ = worker_keys.send(if recovered { None } else { key });
+                            worker_keys.tell(if recovered { None } else { key });
                             changed = true;
                             // A fresh snapshot is a coherent read boundary. Do
                             // not chase immediately ended replacement streams.
@@ -539,7 +559,7 @@ impl<T: Resource> WatchView<T> {
                 tx.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
         }));
-        Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys, keys_held })
+        Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys })
     }
     /// Drain queued events before reading, stopping at a fresh resync snapshot,
     /// once the source has queued every change committed before the call.
@@ -556,7 +576,7 @@ impl<T: Resource> WatchView<T> {
     /// Bounded key deltas. None means a replacement snapshot; lagging readers
     /// must reselect their inventory. Bodies remain in the indexed view.
     pub fn subscribe_keys(&self) -> tokio::sync::broadcast::Receiver<Option<String>> {
-        self.keys.subscribe()
+        self.keys.follow()
     }
     pub async fn shared_named(&self, name: &str) -> Result<Vec<Arc<ReadResourceObject<T>>>, ResourceError> {
         self.flush().await?;

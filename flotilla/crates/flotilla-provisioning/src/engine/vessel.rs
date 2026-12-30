@@ -59,7 +59,7 @@ use super::{
     evidence,
     leasing::{self, realisation, Caps, Leasing},
     reads::{indexed, keyed, newest_of, scan, view, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, EACH_CREW},
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
@@ -221,7 +221,7 @@ impl EngineVessels {
             store: Arc::clone(&store),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<Vessel> as Kind>::CODE]),
+            feed: RecordFeed::new([<Resource<Vessel> as Kind>::CODE], EACH_CREW),
             launches_read: AtomicU64::new(0),
         }
     }

@@ -327,6 +327,7 @@ pub struct EngineHosts {
     changes: SharedChanges,
     /// What [`EngineHosts::follow`] finds changed, for the planners' wakes.
     host_changes: tokio::sync::broadcast::Sender<RecordChange>,
+    _host_changes_held: rigging_alloc::held::Claim,
     /// Held across a write's read and its edit, so the observers at this home write one at a time.
     writing: tokio::sync::Mutex<()>,
     /// This run, which no change outside the log is counted in: a reading resumes only within it,
@@ -346,9 +347,12 @@ impl EngineHosts {
     pub fn open(service: Arc<Service>, own_host: String, clock: Arc<dyn flotilla_resources::Clock>) -> Result<Self, String> {
         let log = PlainLog::new(service.store());
         let home = log.home().to_owned();
+        let (host_changes, _host_changes_held) =
+            rigging_alloc::held::made("record changes being told", || tokio::sync::broadcast::channel(HOST_CHANGES).0);
         Ok(Self {
             changes: SharedChanges::new(Arc::clone(&service), [HOST, OBSERVATION], "hosts"),
-            host_changes: tokio::sync::broadcast::channel(HOST_CHANGES).0,
+            host_changes,
+            _host_changes_held,
             reads: StoreReads::new(service.store()),
             service,
             home,

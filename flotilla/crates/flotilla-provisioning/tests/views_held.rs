@@ -80,7 +80,7 @@ impl LogSource for Only {
 async fn what_the_views_hold_of_each_kind() {
     let path = PathBuf::from(std::env::var_os("FLOTILLA_VIEWS_STORE").expect("FLOTILLA_VIEWS_STORE names a store"));
     let home = std::env::var("FLOTILLA_VIEWS_HOME").expect("FLOTILLA_VIEWS_HOME names its home");
-    let kinds = decided_registry().expect("registry");
+    let kinds = Arc::new(decided_registry().expect("registry"));
     // What a view of any store holds once: the kinds' descriptions and plans.
     let before = held();
     let service = Arc::new(Service::open(&path, &home, decided_registry().expect("registry")).expect("store"));
@@ -88,7 +88,7 @@ async fn what_the_views_hold_of_each_kind() {
     let view = |only: Vec<KindCode>| {
         let before = held();
         let source = Only { of: StoreLogSource::new(service.store(), &kinds), kinds: only };
-        let views = Views::open(Arc::new(source), decided_registry().expect("registry")).expect("views");
+        let views = Views::open(Arc::new(source), Arc::clone(&kinds)).expect("views");
         ((held().0 - before.0, held().1 - before.1), views)
     };
     // The first opens what the process keeps once.

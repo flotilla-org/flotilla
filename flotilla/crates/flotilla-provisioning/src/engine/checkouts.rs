@@ -42,7 +42,7 @@ use super::{
     checkout_actuator,
     launch_log::StagedFacts,
     reads::{indexed, keyed, latest, scan, unreadable_record, view, ReadError, Reading, Scan, StoreReads, View},
-    record_feed::RecordFeed,
+    record_feed::{RecordFeed, EACH_CREW},
     EngineError, Lifecycles, LiveKind,
 };
 use crate::stored::{
@@ -252,7 +252,7 @@ impl EngineCheckouts {
             reads: StoreReads::new(store),
             inputs,
             homes: Arc::new(homes),
-            feed: RecordFeed::new([<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE]),
+            feed: RecordFeed::new([<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE], EACH_CREW),
             inspections: Default::default(),
         }
     }
