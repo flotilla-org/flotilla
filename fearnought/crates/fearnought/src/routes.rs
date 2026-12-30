@@ -363,7 +363,7 @@ async fn add_feeder(State(server): State<Arc<Server>>, Wire(asked): Wire<AddFeed
         },
         _ => return refuse(StatusCode::BAD_REQUEST, "name the feeder by argv or command, one of them"),
     };
-    match Feeder::spawn(&server, argv, asked.cwd, asked.env) {
+    match Feeder::spawn(&server, argv, asked.cwd, asked.env).await {
         Ok(feeder) => (StatusCode::CREATED, entry_once(&feeder, asked.until).await).into_response(),
         Err(error) => refuse(StatusCode::BAD_REQUEST, format!("the feeder didn't start: {error}")),
     }

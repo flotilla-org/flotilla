@@ -3,7 +3,7 @@
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
 //!   [--title-env VAR] [--ignore-term] [--start-after MS] [--no-withdraw]
-//!   [--resume] [--undeclared]
+//!   [--resume] [--undeclared] [--with-child ADDRESS]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `hang`, which leaves its run open until
@@ -17,9 +17,11 @@
 //! is refused after a second, and task `cut`'s output fails after its first
 //! part.
 use std::collections::{HashMap, HashSet};
-use std::env::{args, var};
+use std::env::{args, current_exe, var};
 use std::io::{stdin, stdout, BufRead, Write};
-use std::process::exit;
+use std::mem::forget;
+use std::net::TcpStream;
+use std::process::{exit, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -63,6 +65,11 @@ fn message(thread: &str, id: &str, role: &str, text: &str) {
 
 fn status(thread: &str, value: &str) {
     emit(thread, "StateSnapshot", json!({"key": "status", "mediaType": "application/json", "snapshot": value}));
+}
+
+/// Connects to `address` until this process ends.
+fn hold(address: &str) {
+    forget(TcpStream::connect(address).expect("the test listens"));
 }
 
 impl Feeder {
@@ -249,6 +256,7 @@ fn title(thread: &str, env: Option<&str>) -> String {
 fn main() {
     let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
     let (mut start_after, mut withdraw, mut undeclared) = (0, true, false);
+    let mut with_child = None;
     let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -261,6 +269,12 @@ fn main() {
             "--no-withdraw" => withdraw = false,
             // Tells its threads' history and never declares them, as one still telling it.
             "--undeclared" => undeclared = true,
+            // Connects there, as does a child it starts, so that a test sees each end.
+            "--with-child" => with_child = args.next(),
+            "--child" => {
+                hold(&args.next().unwrap_or_default());
+                sleep(Duration::MAX);
+            }
             // It keeps no transcript, so continuing its threads is declaring them again.
             "--resume" => {}
             // Writes nothing for this long, as a feeder loading its harness's SDK.
@@ -276,6 +290,13 @@ fn main() {
                 exit(2);
             }
         }
+    }
+    if let Some(address) = with_child {
+        hold(&address);
+        let child = current_exe().and_then(|feeder| {
+            Command::new(feeder).args(["--child", &address]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        });
+        forget(child.expect("its child"));
     }
     if ignore_term {
         // A feeder that outlives its stdin and TERM, so only the kill ends it.
