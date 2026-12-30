@@ -56,8 +56,6 @@ struct CachedObservation {
 enum Read {
     /// The repository's last read while it is held, if it began after the instant given.
     Shared { after: Option<tokio::time::Instant> },
-    /// A read of the repository made now.
-    Fresh,
     /// A read of the subject alone made now, as far as an event says it changed.
     Change(ChangedPart),
 }
@@ -308,7 +306,6 @@ impl ProviderChangeRequestObservationSource {
         self.query(subjects, subject, read).await
     }
 
-    #[tracing::instrument(name = "pr_event_read", skip_all)]
     async fn query_change(
         &self,
         subject: &ChangeRequestKey,
@@ -366,7 +363,7 @@ impl ProviderChangeRequestObservationSource {
         // Hold only this repository's lock through its forge read. Other
         // repositories can continue observing even when one query is slow.
         let mut cache = scope_cache.lock().await;
-        // A completion read and a newly admitted subject must respect a forge
+        // An event's or a submission's read and a newly admitted subject must respect a forge
         // cooldown too. Check before discovery and regardless of the cached batch.
         if let Some(entry) = cache.as_ref().filter(|entry| tokio::time::Instant::now() < entry.expires_at) {
             if let Some(error) = entry.rate_limit_error() {
@@ -567,13 +564,6 @@ impl ChangeRequestObservationSource for ProviderChangeRequestObservationSource {
         changed: ChangedPart,
     ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
         self.query_change(subject, changed).await
-    }
-
-    async fn observe_for_completion(
-        &self,
-        subject: &ChangeRequestKey,
-    ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
-        self.query_group(std::slice::from_ref(subject), subject, Read::Fresh).await
     }
 }
 

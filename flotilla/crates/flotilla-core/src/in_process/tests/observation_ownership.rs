@@ -122,9 +122,11 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
         flotilla_resources::address::stored_change_request_address("github.com", "org/shared", 7, &[]).expect("address"),
     )
     .expect("key");
-    let refreshers = daemons
-        .iter()
-        .map(|daemon| {
+    // Every daemon follows the change request until each has made its first read of it, which is
+    // no other round's: the last one's answer is no longer held.
+    let read_everywhere = || async {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let refreshers = daemons.iter().map(|daemon| {
             flotilla_observation::change_request_observer::ChangeRequestRefresher::new(
                 flotilla_observation::change_request_observer::ChangeRequestObserverReads {
                     namespace: "flotilla".to_owned(),
@@ -136,8 +138,14 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
                 daemon.change_request_observation_source.clone(),
                 Default::default(),
             )
-        })
-        .collect::<Vec<_>>();
+        });
+        for refresher in refreshers {
+            refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!(refresher.observation_error(&subject).await, None);
+            refresher.stop().await;
+        }
+    };
 
     // Each daemon writes its own Host and heartbeats: only Hosts that have sent a
     // heartbeat are observer candidates.
@@ -160,9 +168,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     let host = hosts.get("flotilla", &own_hosts[0]).await.unwrap();
     hosts.set_status("flotilla", &own_hosts[0], &host.metadata.resource_version, &heartbeat()).await.unwrap();
     replicate(&daemons);
-    for refresher in &refreshers {
-        refresher.refresh_once(&subject).await.unwrap();
-    }
+    read_everywhere().await;
     assert_eq!(request_providers.iter().map(|p| p.0.load(Ordering::SeqCst)).collect::<Vec<_>>(), vec![1, 0, 0]);
     replicate(&daemons);
     for daemon in &daemons {
@@ -233,9 +239,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
             Some(expected.clone())
         );
     }
-    for refresher in &refreshers {
-        refresher.refresh_once(&subject).await.unwrap();
-    }
+    read_everywhere().await;
     assert_eq!(request_providers[0].0.load(Ordering::SeqCst), 1);
     assert_eq!(request_providers[1..].iter().map(|p| p.0.load(Ordering::SeqCst)).sum::<usize>(), 1);
 
@@ -249,9 +253,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
             Some(daemons[0].node_id().clone())
         );
     }
-    for refresher in &refreshers {
-        refresher.refresh_once(&subject).await.unwrap();
-    }
+    read_everywhere().await;
     assert_eq!(request_providers[0].0.load(Ordering::SeqCst), 2);
     assert_eq!(request_providers[1..].iter().map(|p| p.0.load(Ordering::SeqCst)).sum::<usize>(), 1);
 }

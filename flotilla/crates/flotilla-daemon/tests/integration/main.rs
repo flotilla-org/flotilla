@@ -68,6 +68,7 @@ mod start_preview;
 mod started_convoys;
 mod store_inspection;
 mod stored_corpus;
+mod submitted_pull_requests;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
