@@ -613,7 +613,8 @@ fn fetch_http_status_controls_retry_class(tc: hegel::TestCase) {
 }
 
 // A registry's 429 and every 5xx are transient on a push, a pull and a token request, in each
-// form BuildKit reports them; any other status is final. Ports and tags in the URL are not statuses.
+// form BuildKit reports them, with or without the registry's own message on the lines after it; any
+// other status is final. Ports and tags in the URL are not statuses.
 #[hegel::test]
 fn registry_http_status_controls_retry_class(tc: hegel::TestCase) {
     let status = tc.draw(gs::integers::<u16>().min_value(400).max_value(599));
@@ -626,10 +627,17 @@ fn registry_http_status_controls_retry_class(tc: hegel::TestCase) {
         3 => format!("failed to copy: httpReadSeeker: failed open: unexpected status code {url}: {status} Answer"),
         _ => format!("failed to copy: unexpected status: {status} Answer"),
     };
-    let output = format!("#9 ERROR: {answer}\n------\nERROR: failed to solve: {answer}\n");
+    let message = match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => "",
+        1 => "unknown: unknown error\n",
+        _ => "errors:\ndenied: refused\nunknown: unknown error\n",
+    };
+    let output = format!("#9 ERROR: {answer}\n{message}------\nERROR: failed to solve: {answer}\n{message}");
     let expected =
         if status == 429 || (500..600).contains(&status) { ImageBuildFailureClass::Infrastructure } else { ImageBuildFailureClass::Recipe };
     assert_eq!(super::docker_image::classify_build_failure(Some(1), &output), expected, "{output}");
+    let reason = super::docker_image::failure_summary(&output, Some(1));
+    assert!(reason.starts_with("ERROR: failed to solve: ") && reason.contains(&format!("{status} Answer")), "{reason}");
 }
 
 // A failing RUN step whose own command or output quotes a registry's answer stays a recipe failure.

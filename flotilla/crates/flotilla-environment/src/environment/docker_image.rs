@@ -373,9 +373,9 @@ impl OwnedBuildKitService {
                 "--tag".into(),
                 format!("{repository}:{tag}"),
                 "--cache-to".into(),
-                // BuildKit writes the cache after it has pushed the image. A cache that can't be
-                // written only slows later builds, so it doesn't fail this one: BuildKit's error
-                // stays in the build log.
+                // A cache that can't be written only slows later builds, so it doesn't fail this
+                // one. BuildKit drops the cache's error alone, and it stays in the build log; a
+                // failed push of the image still fails the build.
                 format!("type=registry,ref={cache_repository},mode=max,ignore-error=true"),
                 "--cache-from".into(),
                 format!("type=registry,ref={cache_repository}"),
@@ -673,8 +673,12 @@ const MAX_REASON_CHARS: usize = 2048;
 // arbitrary Dockerfile/probe output as infrastructure evidence; only recognized
 // apt/curl diagnostics before that summary can override a failed RUN step.
 pub fn failure_summary(stderr: &str, exit_code: Option<i32>) -> String {
-    let tail = stderr.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
-    let summary = if tail.is_empty() { format!("Docker process exited with {exit_code:?}") } else { tail.to_string() };
+    let lines = stderr.lines().filter(|line| !line.trim().is_empty()).collect::<Vec<_>>();
+    // Buildx's error can take several lines: containerd puts the registry's own message on the
+    // lines after its status. A step's output is indented or prefixed, so it never starts one.
+    let start = lines.iter().rposition(|line| line.starts_with("ERROR: ")).unwrap_or(lines.len().saturating_sub(1));
+    let tail = lines[start..].iter().map(|line| line.trim()).collect::<Vec<_>>().join(" ");
+    let summary = if tail.is_empty() { format!("Docker process exited with {exit_code:?}") } else { tail };
     summary.chars().take(MAX_REASON_CHARS).collect()
 }
 
