@@ -13,10 +13,7 @@ use std::{
     sync::{Arc, OnceLock},
     task::{Context, Poll},
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
-    sync::oneshot,
-};
+use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 
 /// A compiled-in provider, called as a file's is.
 pub struct Provided {
@@ -84,46 +81,16 @@ impl Provided {
     }
 }
 /// `stream` as one stream each way. It is dropped with the answer.
-///
-/// An input that fails says that its writer has gone. The answer then ends once all that came
-/// before is written, which is how drydock-host knows that it may drop the call.
 fn split(stream: ByteStream, input: Option<Reader>) -> Reader {
     let (read, mut write) = tokio::io::split(stream);
-    let Some(mut input) = input else { return Box::pin(read) };
-    let (gone, left) = oneshot::channel();
     let writing = async move {
-        let mut bytes = vec![0; 16 << 10];
-        let mut open = true;
-        let ended = loop {
-            match input.read(&mut bytes).await {
-                Ok(0) => break Ok(()),
-                // Read on when the provider takes no more: its answer may go on, and the end still counts.
-                Ok(count) => open = open && write.write_all(&bytes[..count]).await.is_ok(),
-                Err(_) => break Err(()),
-            }
-            // A provider may hold what it is given until it is flushed.
-            open = open && write.flush().await.is_ok();
-        };
-        let _ = write.shutdown().await;
-        if ended.is_err() {
-            let _ = gone.send(());
+        if let Some(mut input) = input {
+            // How its caller's end failed is nothing a ByteStream can say to a provider.
+            let _ = tokio::io::copy(&mut input, &mut write).await;
+            let _ = write.shutdown().await;
         }
     };
-    with(Box::pin(Until { reader: Box::pin(read), left }), writing)
-}
-/// `reader`, ended early when `left` is sent.
-struct Until {
-    reader: Reader,
-    left: oneshot::Receiver<()>,
-}
-impl AsyncRead for Until {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        // Terminated: the input ended well, and the answer ends by itself.
-        if !self.left.is_terminated() && matches!(Pin::new(&mut self.left).poll(cx), Poll::Ready(Ok(()))) {
-            return Poll::Ready(Ok(()));
-        }
-        self.reader.as_mut().poll_read(cx, buffer)
-    }
+    with(Box::pin(read), writing)
 }
 /// `reader`, with `task` running until it ends or `reader` is dropped.
 pub(crate) fn with(reader: Reader, task: impl Future<Output = ()> + Send + 'static) -> Reader {
@@ -280,32 +247,21 @@ impl Part for Arc<Provided> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures::FutureExt;
     use rigging_part::pipe;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
-    async fn an_input_that_fails_is_written_out_and_then_ends_the_answer() {
-        for fails in [true, false] {
-            // The provider's stream holds little, so that writing waits for the vendor.
-            let (stream, mut vendor) = tokio::io::duplex(16);
-            let (mut writer, input) = pipe(1 << 10);
-            let mut answer = split(Box::new(stream), Some(input));
-            writer.write_all(&[7; 1000]).await.unwrap();
-            if fails {
-                writer.end(Err("the client has gone".into()));
-            }
-            drop(writer);
-            assert!(futures::poll!(answer.read_u8().boxed()).is_pending(), "the input is not written yet");
-            let mut written = vec![0; 1000];
-            vendor.read_exact(&mut written).await.unwrap();
-            assert_eq!(written, [7; 1000]);
-            assert_eq!(vendor.read(&mut written).await.unwrap(), 0);
-            if fails {
-                assert_eq!(answer.read(&mut written).await.unwrap(), 0);
-            } else {
-                vendor.write_all(b"more").await.unwrap();
-                assert_eq!(answer.read(&mut written).await.unwrap(), 4);
-            }
-        }
+    async fn dropping_the_answer_drops_a_stream_that_takes_no_more() {
+        let (stream, mut vendor) = tokio::io::duplex(16);
+        let (mut writer, input) = pipe(1 << 10);
+        let mut answer = split(Box::new(stream), Some(input));
+        writer.write_all(&[7; 1000]).await.unwrap();
+        vendor.write_all(b"output").await.unwrap();
+        answer.read_exact(&mut [0; 6]).await.unwrap();
+        drop(answer);
+        // The vendor sees it closed, having read none of the input that waits for it.
+        let mut written = Vec::new();
+        vendor.read_to_end(&mut written).await.unwrap();
+        assert!(written.len() < 1000);
     }
 }

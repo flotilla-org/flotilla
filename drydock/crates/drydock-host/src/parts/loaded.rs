@@ -12,13 +12,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
-    io,
-    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    task::{Context, Poll},
     time::Duration,
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// How much of a stream waits for its reader.
 const WAITING: usize = 64 << 10;
@@ -184,52 +180,12 @@ fn finished<T>(call: Call, answer: std::result::Result<std::result::Result<T, St
         Err(gone) => Err(unfinished(call, gone)),
     }
 }
-/// A stream both ways through `ask`.
+/// A stream both ways through `ask`. Dropping it cancels the call at once.
 async fn both_ways(call: Call, ask: impl FnOnce(Reader) -> Answer<std::result::Result<Reader, String>>) -> Result<ByteStream> {
     let (writer, input) = pipe(WAITING);
     let reader = finished(call, ask(input).await)?;
-    Ok(Box::new(Exchange { joined: Some(Joined { reader, writer }), written: false }))
+    Ok(Box::new(Joined { reader, writer }))
 }
-struct Exchange {
-    joined: Option<Joined>,
-    /// The client has said it writes no more.
-    written: bool,
-}
-impl Exchange {
-    fn joined(self: Pin<&mut Self>) -> Pin<&mut Joined> {
-        Pin::new(self.get_mut().joined.as_mut().expect("taken only by drop"))
-    }
-}
-impl AsyncRead for Exchange {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        self.joined().poll_read(cx, buffer)
-    }
-}
-impl AsyncWrite for Exchange {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
-        self.joined().poll_write(cx, bytes)
-    }
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.joined().poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.written = true;
-        self.joined().poll_shutdown(cx)
-    }
-}
-impl Drop for Exchange {
-    /// What the client wrote last still arrives: an input that ends in failure is written out by
-    /// the copy, which then ends its answer. Dropping the answer cancels the call at once.
-    fn drop(&mut self) {
-        let (Some(Joined { mut reader, mut writer }), false) = (self.joined.take(), self.written) else { return };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            writer.end(Err("the client has gone".into()));
-            drop(writer);
-            runtime.spawn(async move { tokio::io::copy(&mut reader, &mut tokio::io::sink()).await });
-        }
-    }
-}
-
 #[async_trait]
 impl Provider for Loaded {
     fn operations(&self) -> Operations<'_> {
