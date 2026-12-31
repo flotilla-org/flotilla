@@ -131,6 +131,10 @@ export function watch(table: DescribedTable, options: WatchOptions): Watch {
             // The table asked for another watch while the body was read: that one opens.
             if (stopped) return;
             if (replaced()) continue;
+            if (table.refused(response.status)) {
+              request = table.pollRequest();
+              continue;
+            }
             fail({ status: response.status, message }, true);
             await halt(target);
             continue;

@@ -623,6 +623,13 @@ impl WebDescribed {
         fed.finish(&mut self.source, notices)
     }
 
+    /// The server refused the watch, with HTTP `status` where there is one:
+    /// `true` where the source asks for another in its place, without what
+    /// it read from an earlier description ([`DescribedSource::refused`]).
+    pub fn refused(&mut self, status: Option<u16>) -> bool {
+        self.source.refused(status)
+    }
+
     /// The Typed Values where `row_keys` and `col_keys` cross, one array per
     /// row; `undefined` for a row or column the source does not hold.
     pub fn cells(&self, row_keys: &[u64], col_keys: &[u64]) -> js_sys::Array {

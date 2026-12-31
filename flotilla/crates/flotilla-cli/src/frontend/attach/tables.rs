@@ -32,15 +32,22 @@ impl Watched {
 
     /// Serves what the source asks: its watch, opened (again).
     async fn serve(&mut self, daemon: &DaemonEndpoint) -> Result<(), Failure> {
-        while let Some(HostRequest::OpenWatch(watch)) = self.source.poll_request() {
-            self.pending = Some(watch);
-        }
-        if let Some(watch) = &self.pending {
+        loop {
+            while let Some(HostRequest::OpenWatch(watch)) = self.source.poll_request() {
+                self.pending = Some(watch);
+            }
+            let Some(watch) = &self.pending else { return Ok(()) };
             self.lines = None;
-            self.lines = Some(get_from(daemon, &watch.target(), "application/x-ndjson").await?);
-            self.pending = None;
+            match get_from(daemon, &watch.target(), "application/x-ndjson").await {
+                Ok(lines) => {
+                    self.lines = Some(lines);
+                    self.pending = None;
+                }
+                // It asks again without what it read from an earlier description.
+                Err(Failure::Refused(_)) if self.source.refused(None) => {}
+                Err(failure) => return Err(failure),
+            }
         }
-        Ok(())
     }
 
     /// Opens the watch and takes its rows.
