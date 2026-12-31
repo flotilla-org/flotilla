@@ -1,9 +1,18 @@
 //! The commands' bytes, held to what serde's derives wrote before `Shaped` replaced them (#4539).
 //!
-//! The inputs come from the descriptions, so they reach every variant of every type a command
-//! holds. `recorded.jsonl` is what the build before did with each. A variant or field added since
-//! has no recording: write the inputs with `WRITE_INPUTS=<file>`, record them with the code in
-//! `recorded.rs`, and review the difference.
+//! `recorded.jsonl` holds values and what the build before did with each. They are replayed as they
+//! were recorded, so what was written once stays readable and is written back the same. A field that
+//! is left out when absent, or a new variant, changes none of them.
+//!
+//! It fails when a change to a command type changes what an old value gives: a field always written,
+//! renamed or removed. If that is meant, record again and review the difference, where nothing but
+//! your change should show:
+//!
+//! ```text
+//! buck2 test //flotilla:flotilla-protocol-test-command_bytes -- --env RECORD=$PWD/flotilla/crates/flotilla-protocol/tests/command_bytes/recorded.jsonl
+//! ```
+//!
+//! Recording also takes in the fields and variants added since, which are not held until then.
 
 mod recorded;
 
@@ -143,16 +152,19 @@ fn inputs() -> Vec<(&'static str, Value)> {
 
 #[test]
 fn commands_keep_their_bytes_and_what_they_refuse() {
-    let inputs = inputs();
-    if let Ok(file) = std::env::var("WRITE_INPUTS") {
-        let lines: Vec<String> = inputs.iter().map(|(root, input)| json!([root, input]).to_string()).collect();
-        std::fs::write(file, lines.join("\n")).expect("write the inputs");
-        return;
+    let recorded = include_str!("recorded.jsonl").lines().map(|line| serde_json::from_str::<Recorded>(line).expect("a recording"));
+    if std::env::var_os("RECORD").is_none() {
+        recorded.for_each(|recorded| assert_eq!(record(&recorded.root, recorded.input.clone()), recorded));
     }
-    let recorded: Vec<Recorded> =
-        include_str!("recorded.jsonl").lines().map(|line| serde_json::from_str(line).expect("a recording")).collect();
-    assert_eq!(inputs.len(), recorded.len(), "a recording for each input");
-    for ((root, input), recorded) in inputs.into_iter().zip(recorded) {
-        assert_eq!(record(root, input), recorded);
+}
+
+// Behaviour: every variant a command holds, those added since the recording too, reads back as it
+// was written, in JSON and CBOR.
+#[test]
+fn every_variant_is_read_back_as_written() {
+    let recorded: Vec<Recorded> = inputs().into_iter().map(|(root, input)| record(root, input)).collect();
+    if let Some(file) = std::env::var_os("RECORD") {
+        let lines: String = recorded.iter().map(|recorded| serde_json::to_string(recorded).expect("a recording") + "\n").collect();
+        std::fs::write(file, lines).expect("write the recordings");
     }
 }
