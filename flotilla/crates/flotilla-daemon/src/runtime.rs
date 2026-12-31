@@ -716,7 +716,8 @@ impl DaemonRuntime {
                 .maybe_front_door(front_door.clone())
                 .maybe_drydock_scope(drydock_scope)
                 .maybe_replication(replication)
-                .named_for_pushes(named_for_pushes).fleet(fleet)
+                .named_for_pushes(named_for_pushes)
+                .fleet(fleet)
                 .build(),
         ));
 
