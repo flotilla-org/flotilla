@@ -761,6 +761,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('pm', 'tries_answers.answer', 'ac', 'Accepted'),
   ('pm', 'tries_answers.answer', 'sb', 'SentBack'),
   ('pm', 'log:edge', 'ac', 'Accept'),
+  ('pm', 'log:edge', 'de', 'Decide'),
   ('pm', 'log:edge', 'dr', 'Drop'),
   ('pm', 'log:edge', 'gi', 'Give'),
   ('pm', 'log:edge', 'ke', 'Keep'),
