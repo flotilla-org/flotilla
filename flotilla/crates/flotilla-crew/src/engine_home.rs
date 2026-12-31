@@ -139,6 +139,7 @@ impl EngineHome {
             change_requests: reads.listed(),
             convoys: self.reads(),
             ownership: self.ownership(),
+            crews: Arc::default(),
         }
     }
 
@@ -292,7 +293,7 @@ impl EngineHome {
             CrewWorkPhase::Working => {}
             CrewWorkPhase::Interrupted => self.fixture().terminals.lost(&started, "pool lost the session"),
             CrewWorkPhase::Done => self.keep(launch, work, role).await,
-            CrewWorkPhase::Failed => engine.fail_seat(&convoy.launch, work, role, "supervisor", "failed").await.expect("fail the seat"),
+            CrewWorkPhase::Failed => engine.fail_seat(&convoy.launch, work, role, "failed").await.expect("fail the seat"),
             CrewWorkPhase::HandedBack => {
                 // A seat is handed back once it has handed every open promise on.
                 let open: Vec<String> = flotilla_resources::promises::owned(&convoy.launch.promises, work, role)
@@ -313,7 +314,7 @@ impl EngineHome {
     pub async fn keep(&self, launch: &str, work: &str, role: &str) {
         let convoy = self.view(launch);
         let scope = VerdictScope { vessel: work.to_owned(), role: Some(role.to_owned()) };
-        self.engine().keep_by_verdict(&convoy.launch, &scope, "operator", "done").await.expect("keep by verdict");
+        self.engine().keep_by_verdict(&convoy.launch, &scope, "done").await.expect("keep by verdict");
     }
 
     /// Ends launch `launch` as `phase` says: Landed is its delivery, Failed and Abandoned an
@@ -326,8 +327,8 @@ impl EngineHome {
                 let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
                 engine.deliver(&convoy.launch, "claim", &evidence).await.map(drop)
             }
-            ConvoyPhase::Failed => engine.fail(&convoy.launch, "operator", "failed").await,
-            ConvoyPhase::Abandoned => engine.abandon(&convoy.launch, "operator", "abandoned").await,
+            ConvoyPhase::Failed => engine.fail(&convoy.launch, "failed").await,
+            ConvoyPhase::Abandoned => engine.abandon(&convoy.launch, "abandoned").await,
             other => panic!("{other:?} is no ending"),
         }
         .expect("end the launch");

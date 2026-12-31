@@ -164,8 +164,7 @@ async fn each_conversation_is_a_session_that_starts_convoys_as_itself() {
         assert!(address.starts_with(&format!("host:{}/session:", fleet.fleet.home())), "directly under its host: {address}");
         assert_eq!((text(session, "harness").as_str(), text(session, "channel").as_str()), ("codex", "Attached"), "{session:?}");
         let convoy = fleet.convoy(convoy).await;
-        let starter = ["started_by_session", "started_by_harness", "started_by_thread"].map(|column| text(&convoy, column));
-        assert_eq!(starter, [address, "codex".to_owned(), thread.to_owned()], "{convoy:?}");
+        assert_eq!(text(&convoy, "made_by"), address, "{convoy:?}");
     }
 
     let sender = text(sessions.iter().find(|row| text(row, "thread_id") == "thread-1").expect("one's"), "address");
@@ -185,10 +184,9 @@ async fn each_conversation_is_a_session_that_starts_convoys_as_itself() {
 
 // Behaviour (#5323): a harness's subagents are one session with it. Codex gives each subagent a
 // thread, and an MCP connection, of its own under its root thread's `sessionId`: calls of two
-// threads are one session, known by the root's id, and what each starts names its own thread, by
-// which session logs are kept.
+// threads are one session, known by the root's id, and what each starts is the session's.
 #[tokio::test(start_paused = true)]
-async fn a_harnesss_subagents_are_one_session_and_start_as_their_own_threads() {
+async fn a_harnesss_subagents_are_one_session() {
     let fleet = Fleet::start().await;
     let (root, subagent) = (fleet.agent(None), fleet.agent(None));
     for (agent, thread, name) in [(&subagent, "child", "by-child"), (&root, "root", "by-root")] {
@@ -197,10 +195,8 @@ async fn a_harnesss_subagents_are_one_session_and_start_as_their_own_threads() {
     }
     let session = fleet.session().await;
     assert_eq!((text(&session, "harness"), text(&session, "thread_id")), ("codex".to_owned(), "root".to_owned()));
-    for (name, thread) in [("by-child", "child"), ("by-root", "root")] {
-        let convoy = fleet.convoy(name).await;
-        let starter = ["started_by_session", "started_by_thread"].map(|column| text(&convoy, column));
-        assert_eq!(starter, [text(&session, "address"), thread.to_owned()], "{name}");
+    for name in ["by-child", "by-root"] {
+        assert_eq!(text(&fleet.convoy(name).await, "made_by"), text(&session, "address"), "{name}");
     }
 }
 
@@ -306,7 +302,7 @@ async fn an_agent_that_names_no_conversation_calls_as_the_user() {
     let fleet = Fleet::start().await;
     fleet.agent(None).start(None, "plain", "supervisor").await;
     let started = fleet.convoy("plain").await;
-    assert!(started.get("started_by_session").is_none_or(Value::is_null), "{started:?}");
+    assert_eq!(text(&started, "made_by"), "not known", "the account is listed for no one: {started:?}");
     assert_eq!(fleet.sessions().await, Vec::<Row>::new());
 
     let environment = |key: &str| (key == "CLAUDE_CODE_SESSION_ID").then(|| "claude-1".to_owned());

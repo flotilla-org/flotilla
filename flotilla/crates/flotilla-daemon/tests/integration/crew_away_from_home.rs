@@ -197,7 +197,7 @@ async fn a_crew_away_from_its_convoys_home_starts_a_child_answers_it_and_is_told
     away.there.wait_convoy_named(&parent, "the starter Landed", in_phase(ConvoyPhase::Landed)).await;
     assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
     let child =
-        away.there.every_convoy().await.into_iter().find(|convoy| convoy.launch.name != parent && convoy.launch.started_by.is_some());
+        away.there.every_convoy().await.into_iter().find(|convoy| convoy.launch.name != parent && convoy.launch.starter().is_some());
     let child = child.expect("the child the starter started");
     assert_eq!(child.launch.project, catalog::FLEET_PROJECT);
     assert_eq!(
@@ -240,7 +240,7 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
     crew.done("convoy.start", &fleet, task("middle", "delegator ask=Which-line?")).await;
     let middle = away.record("middle").await;
     let started_by_middle =
-        |convoy: &ConvoyRead| convoy.launch.started_by.as_ref().is_some_and(|starter| starter.session.contains(&convoy_address(&middle)));
+        |convoy: &ConvoyRead| convoy.launch.starter().is_some_and(|starter| starter.as_str().contains(&convoy_address(&middle)));
     let grandchild = away.here.wait_convoy("the middle's child's copy here", started_by_middle).await.launch.name;
     crew.done("convoy.explain", &convoy_address(&grandchild), json!({})).await;
 

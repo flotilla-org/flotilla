@@ -17,7 +17,7 @@ module manifest_root_rules {
   // A complete pass that no longer reaches `b` drops its baseline, suspension and resolution.
   run completePassPrunesUndeclaredDocumentsTest = {
     val suspended = moved(R::step(both, R::Suspend({ document: b })))
-    val requested = moved(R::step(suspended, R::RequestResolution({ document: b, act: R::Sync, token: "t", by: "op" })))
+    val requested = moved(R::step(suspended, R::RequestResolution({ document: b, act: R::Sync, token: "t" })))
     val after = records(moved(R::step(requested, R::Applied({ revision: "r2", complete: true, reached: Set(a), baselines: Map(a -> "ha"), refusals: Map(), removals: Map() }))))
     all { not(after.baselines.keys().contains(b)), not(after.suspended.contains(b)), not(after.resolutions.keys().contains(b)) }
   }
@@ -44,16 +44,16 @@ module manifest_root_rules {
   }
   // A request is claimed once and settled once; repeating its token never restarts it.
   run resolutionsSettleOnceTest = {
-    val requested = moved(R::step(both, R::RequestResolution({ document: a, act: R::Sync, token: "t", by: "op" })))
+    val requested = moved(R::step(both, R::RequestResolution({ document: a, act: R::Sync, token: "t" })))
     val claimed = moved(R::step(requested, R::Resolve({ document: a, token: "t", outcome: R::Started })))
     val synced = moved(R::step(claimed, R::Resolve({ document: a, token: "t", outcome: R::Synced })))
     all {
       refused(R::step(requested, R::Resolve({ document: a, token: "t", outcome: R::Synced })), R::Unclaimed),
       refused(R::step(claimed, R::Resolve({ document: a, token: "t", outcome: R::Started })), R::Unchanged),
-      refused(R::step(synced, R::RequestResolution({ document: a, act: R::Sync, token: "t", by: "op" })), R::Unchanged),
+      refused(R::step(synced, R::RequestResolution({ document: a, act: R::Sync, token: "t" })), R::Unchanged),
       refused(R::step(synced, R::Resolve({ document: a, token: "t", outcome: R::Adopted })), R::Settled),
       refused(R::step(claimed, R::Resolve({ document: a, token: "t", outcome: R::Failed("") })), R::Empty),
-      records(moved(R::step(synced, R::RequestResolution({ document: a, act: R::Adopt, token: "u", by: "op" })))).resolutions.get(a).outcome == R::Requested,
+      records(moved(R::step(synced, R::RequestResolution({ document: a, act: R::Adopt, token: "u" })))).resolutions.get(a).outcome == R::Requested,
     }
   }
   // The binding changes by Rebind; a retired root refuses every event and keeps its records.

@@ -202,13 +202,11 @@ impl ExecutorActions<'_> {
     }
 
     pub async fn execute_action_resource_manifest_resolve(&self, id: u64, command: &Command) -> Result<u64, String> {
-        let CommandAction::ResourceManifestResolve { namespace, kind, name, resolution, requested_by } = &command.action else {
+        let CommandAction::ResourceManifestResolve { namespace, kind, name, resolution } = &command.action else {
             return Err("ResourceManifestResolve action selected the wrong handler".to_string());
         };
         self.run_action(id, command, async {
-            let result =
-                request_manifest_resolution(self.resource_reads, self.manifest_roots, namespace, kind, name, *resolution, requested_by)
-                    .await;
+            let result = request_manifest_resolution(self.resource_reads, self.manifest_roots, namespace, kind, name, *resolution).await;
             Ok(match result {
                 Ok(root) => CommandValue::ResourceObject(Box::new(root)),
                 Err(error) => CommandValue::Error { message: error },

@@ -42,7 +42,6 @@ pub fn body(tc: &TestCase, pick: Pick) -> Frozen<MessageBody> {
         0 => MessageBody::Text(text(tc)),
         _ => MessageBody::Request(RequestBody::Convoy(Box::new(ConvoyRequest {
             wanted: None,
-            started_by: None,
             title: None,
             branches: Vec::new(),
             role: String::new(),

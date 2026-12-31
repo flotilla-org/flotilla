@@ -29,7 +29,7 @@ fn workload(mixed: bool) -> TerminalRenderUpdate {
         rows: 40,
         ops: vec![TerminalRenderUpdateOp {
             kind: TerminalRenderUpdateOpKind::RowReplace,
-            rows: (0..40).map(|row| TerminalRenderRow { row, cells: cells.clone(), ..Default::default() }).collect(),
+            rows: (0..40).map(|row| TerminalRenderRow { row, cells: cells.clone().into(), ..Default::default() }).collect(),
             ..Default::default()
         }],
         ..Default::default()

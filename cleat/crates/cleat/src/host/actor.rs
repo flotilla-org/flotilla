@@ -39,12 +39,12 @@ use super::{
     },
 };
 #[cfg(unix)]
-use crate::platform::pty::PtyChild;
+use crate::host::source::ByteSource;
 use cleat_protocol::{
     protocol::{ChildExit, InspectResult},
     provider::{
         DirtyState, TerminalModifiers, TerminalMouseButton, TerminalMouseEvent, TerminalMouseEventKind, TerminalRenderUpdate,
-        TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
+        TerminalSnapshot, ViewportCommand,
     },
 };
 
@@ -67,7 +67,6 @@ const ACTOR_REPLY_DEADLINE: Duration = Duration::from_secs(5);
 const RAW_OUTPUT_TAP_CHUNKS: usize = 64;
 
 pub(crate) type WakeCallback = Arc<dyn Fn() + Send + Sync + 'static>;
-pub(crate) type ImageResourceDataCallback = Box<dyn FnMut(&[u8]) -> bool + Send>;
 
 pub(crate) struct RawOutputTap {
     rx: Receiver<RawOutputChunk>,
@@ -118,10 +117,14 @@ pub(crate) struct ObservationState {
     terminal_modes: Option<cleat_protocol::vt::TerminalModeState>,
     /// Publication is held for an open synchronized-output batch.
     held: bool,
+    /// The host was woken for this damage but could not read it, so the next
+    /// damage wakes it again.
+    unread: bool,
     mirror: Option<Arc<ObservationMirror>>,
 }
 
 impl ObservationState {
+    #[cfg(test)]
     pub(crate) fn new(rows: u16) -> Self {
         Self::new_with_mirror(rows, None)
     }
@@ -134,6 +137,7 @@ impl ObservationState {
             dirty_rows: Vec::new(),
             terminal_modes: None,
             held: false,
+            unread: false,
             mirror,
         };
         state.mark_full(rows);
@@ -170,40 +174,29 @@ impl ObservationState {
         !held && self.dirty() != DirtyState::Clean
     }
 
+    /// Hosts are woken when a clean screen becomes dirty, not for each change.
+    fn next_damage_wakes(&mut self) -> bool {
+        !self.held && (std::mem::take(&mut self.unread) || self.pending_dirty() == DirtyState::Clean)
+    }
+
     pub(crate) fn mark_full(&mut self, _rows: u16) -> bool {
-        let was_clean = self.dirty() == DirtyState::Clean;
+        let wake = self.next_damage_wakes();
         self.render_generation = self.render_generation.saturating_add(1);
         self.dirty = DirtyState::Full;
         self.dirty_rows.clear();
         self.publish_mirror();
-        was_clean && !self.held
-    }
-
-    pub(crate) fn mark_partial_rows(&mut self, rows: impl IntoIterator<Item = u16>) -> bool {
-        let was_clean = self.dirty() == DirtyState::Clean;
-        self.render_generation = self.render_generation.saturating_add(1);
-        if self.dirty != DirtyState::Full {
-            self.dirty = DirtyState::Partial;
-            for row in rows {
-                if !self.dirty_rows.contains(&row) {
-                    self.dirty_rows.push(row);
-                }
-            }
-            self.dirty_rows.sort_unstable();
-        }
-        self.publish_mirror();
-        was_clean && !self.held
+        wake
     }
 
     pub(crate) fn mark_partial_unknown(&mut self) -> bool {
-        let was_clean = self.dirty() == DirtyState::Clean;
+        let wake = self.next_damage_wakes();
         self.render_generation = self.render_generation.saturating_add(1);
         if self.dirty != DirtyState::Full {
             self.dirty = DirtyState::Partial;
             self.dirty_rows.clear();
         }
         self.publish_mirror();
-        was_clean && !self.held
+        wake
     }
 
     /// Publish the child's exit code to the mirror (once), waking observers
@@ -231,26 +224,13 @@ impl ObservationState {
             return false;
         }
         self.observed_generation = self.observed_generation.max(generation);
+        self.unread = false;
         if self.observed_generation >= self.render_generation {
             self.dirty = DirtyState::Clean;
             self.dirty_rows.clear();
         }
         self.publish_mirror();
         true
-    }
-
-    pub(crate) fn annotate_snapshot(&self, snapshot: &mut TerminalSnapshot) {
-        snapshot.render_generation = self.render_generation;
-        snapshot.dirty = self.pending_dirty();
-        snapshot.dirty_rows = if snapshot.dirty == DirtyState::Partial {
-            if self.dirty_rows.is_empty() {
-                snapshot.dirty_rows.clone()
-            } else {
-                self.dirty_rows.clone()
-            }
-        } else {
-            Vec::new()
-        };
     }
 
     pub(crate) fn annotate_render_update(&self, update: &mut TerminalRenderUpdate) {
@@ -394,24 +374,9 @@ pub(crate) enum SessionCommand {
         target: Option<u128>,
         reply: mpsc::Sender<Result<(), String>>,
     },
-    DrainClipboard {
-        target: u128,
-        reply: mpsc::Sender<Result<Vec<cleat_protocol::clipboard::ClipboardEvent>, String>>,
-    },
-    ClipboardSupported {
-        reply: mpsc::Sender<Result<bool, String>>,
-    },
-    ClipboardLoss {
-        reply: mpsc::Sender<Result<u64, String>>,
-    },
     RetainInputSources {
         sources: Vec<u128>,
         reply: mpsc::Sender<Result<(), String>>,
-    },
-    Key {
-        source: u128,
-        event: Box<cleat_protocol::provider::TerminalKeyEvent>,
-        reply: mpsc::Sender<Result<usize, String>>,
     },
     ReleaseInput {
         source: u128,
@@ -473,10 +438,6 @@ pub(crate) enum SessionCommand {
         bytes: Vec<u8>,
         reply: mpsc::Sender<Result<(), String>>,
     },
-    Wheel {
-        event: SessionWheelEvent,
-        reply: mpsc::Sender<Result<usize, String>>,
-    },
     ApplicationWheel {
         event: SessionWheelEvent,
         reply: mpsc::Sender<Result<usize, String>>,
@@ -490,16 +451,6 @@ pub(crate) enum SessionCommand {
         text: Vec<u8>,
         reply: mpsc::Sender<Result<usize, String>>,
     },
-    ScrollViewport {
-        command: ViewportCommand,
-        reply: mpsc::Sender<Result<ViewportCommandOutcome, String>>,
-    },
-    Snapshot {
-        reply: mpsc::Sender<Result<TerminalSnapshot, String>>,
-    },
-    RenderUpdate {
-        reply: mpsc::Sender<Result<TerminalRenderUpdate, String>>,
-    },
     PacketRender {
         full: bool,
         reply: mpsc::Sender<Result<Option<cleat_protocol::image_delivery::RenderBundle>, String>>,
@@ -509,12 +460,6 @@ pub(crate) enum SessionCommand {
     },
     FullSnapshot {
         reply: mpsc::Sender<Result<TerminalSnapshot, String>>,
-    },
-    ImageResourceData {
-        image_id: u32,
-        generation: u64,
-        callback: ImageResourceDataCallback,
-        reply: mpsc::Sender<Result<bool, String>>,
     },
     Inspect {
         has_controller: bool,
@@ -609,16 +554,6 @@ pub(crate) enum SessionCommand {
     ShouldKeepSessionDir {
         reply: mpsc::Sender<Result<bool, String>>,
     },
-    MarkObserved {
-        generation: u64,
-        reply: mpsc::Sender<bool>,
-    },
-    ScrollbackExtent {
-        reply: mpsc::Sender<TerminalScrollbackExtent>,
-    },
-    ScrollbarState {
-        reply: mpsc::Sender<TerminalScrollbarState>,
-    },
     SetQueryPassthrough {
         enabled: bool,
         reply: mpsc::Sender<Result<(), String>>,
@@ -684,15 +619,6 @@ impl CommandSender {
         Self { tx }
     }
 
-    #[cfg(test)]
-    fn inert(tx: mpsc::Sender<SessionCommand>) -> Self {
-        Self {
-            tx,
-            #[cfg(unix)]
-            wake: CommandWakeWriter::noop(),
-        }
-    }
-
     // The error carries the unsent command back; it only crosses the threshold with the send key.
     #[allow(clippy::result_large_err)]
     fn send(&self, command: SessionCommand) -> Result<(), mpsc::SendError<SessionCommand>> {
@@ -706,27 +632,19 @@ impl CommandSender {
 #[cfg(unix)]
 #[derive(Clone)]
 struct CommandWakeWriter {
-    fd: Option<Arc<OwnedFd>>,
+    fd: Arc<OwnedFd>,
 }
 
 #[cfg(unix)]
 impl CommandWakeWriter {
     fn new(fd: OwnedFd) -> Self {
-        Self { fd: Some(Arc::new(fd)) }
-    }
-
-    #[cfg(test)]
-    fn noop() -> Self {
-        Self { fd: None }
+        Self { fd: Arc::new(fd) }
     }
 
     fn wake(&self) {
-        let Some(fd) = &self.fd else {
-            return;
-        };
         let byte = [1u8];
         loop {
-            let written = unsafe { libc::write(fd.as_raw_fd(), byte.as_ptr().cast(), byte.len()) };
+            let written = unsafe { libc::write(self.fd.as_raw_fd(), byte.as_ptr().cast(), byte.len()) };
             if written >= 0 {
                 return;
             }
@@ -800,18 +718,18 @@ struct ActorReadiness {
 #[cfg(unix)]
 /// Wait for PTY output or a command, or until `timeout` (the presentation
 /// recovery deadline) elapses with neither.
-fn wait_actor_ready(pty_child: &PtyChild, command_fd: RawFd, timeout: Option<Duration>) -> Result<ActorReadiness, String> {
+fn wait_actor_ready(source: &dyn ByteSource, command_fd: RawFd, timeout: Option<Duration>) -> Result<ActorReadiness, String> {
     #[cfg(target_os = "macos")]
     {
-        wait_actor_ready_kqueue(pty_child.master_fd(), command_fd, timeout)
+        wait_actor_ready_kqueue(source.readable_fd(), command_fd, timeout)
     }
     #[cfg(target_os = "linux")]
     {
-        wait_actor_ready_epoll(pty_child.master_fd(), command_fd, timeout)
+        wait_actor_ready_epoll(source.readable_fd(), command_fd, timeout)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        wait_actor_ready_poll(pty_child.master_fd(), command_fd, timeout)
+        wait_actor_ready_poll(source.readable_fd(), command_fd, timeout)
     }
 }
 
@@ -992,23 +910,6 @@ impl SessionActor {
         }
     }
 
-    #[cfg(test)]
-    // The inert handle has no actor, so its clipboard stays empty and unsupported (`supported == false`).
-    pub(crate) fn from_parts(
-        tx: mpsc::Sender<SessionCommand>,
-        observation: Arc<ObservationMirror>,
-        worker: Option<thread::JoinHandle<()>>,
-    ) -> Self {
-        Self {
-            tx: CommandSender::inert(tx),
-            observation,
-            screen_activity: ScreenActivityTracker::new(0),
-            program_status: None,
-            clipboard: Default::default(),
-            worker,
-        }
-    }
-
     /// Pending clipboard events and the loss count, shared with the actor.
     pub(crate) fn clipboard(&self) -> &crate::clipboard::SharedClipboard {
         &self.clipboard
@@ -1027,14 +928,6 @@ impl SessionActor {
     /// its child — the session must be faulted.
     pub(crate) fn worker_finished(&self) -> bool {
         self.worker.as_ref().map(|worker| worker.is_finished()).unwrap_or(true)
-    }
-
-    pub(crate) fn request<T>(&self, make_command: impl FnOnce(mpsc::Sender<T>) -> SessionCommand, fallback: T) -> T {
-        let (reply, recv) = mpsc::channel();
-        if self.tx.send(make_command(reply)).is_err() {
-            return fallback;
-        }
-        recv.recv_timeout(ACTOR_REPLY_DEADLINE).unwrap_or(fallback)
     }
 
     pub(crate) fn request_result<T>(
@@ -1058,15 +951,6 @@ impl SessionActor {
 
     pub(crate) fn set_clipboard_target(&self, target: Option<u128>) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::SetClipboardTarget { target, reply })
-    }
-    pub(crate) fn drain_clipboard(&self, target: u128) -> Result<Vec<cleat_protocol::clipboard::ClipboardEvent>, String> {
-        self.request_result(|reply| SessionCommand::DrainClipboard { target, reply })
-    }
-    pub(crate) fn clipboard_supported(&self) -> Result<bool, String> {
-        self.request_result(|reply| SessionCommand::ClipboardSupported { reply })
-    }
-    pub(crate) fn clipboard_loss(&self) -> Result<u64, String> {
-        self.request_result(|reply| SessionCommand::ClipboardLoss { reply })
     }
     pub(crate) fn subscribe_raw_output(&self) -> Result<RawOutputTap, String> {
         let (reply, recv) = mpsc::channel();
@@ -1101,6 +985,10 @@ impl SessionActor {
                 .map(|(generation, records, roles, reported)| (generation, true, records, roles, reported)),
             None => (generation != Some(0)).then(|| (0, false, Vec::new(), Vec::new(), false)),
         }
+    }
+
+    pub(crate) fn program_status_tracker(&self) -> Option<&crate::program_status::ProgramStatusTracker> {
+        self.program_status.as_ref()
     }
 
     pub(crate) fn inspect(&self, has_controller: bool, watcher_count: usize) -> Result<InspectResult, String> {
@@ -1181,9 +1069,6 @@ impl SessionActor {
         self.request_result(|reply| SessionCommand::ApplicationWheel { event, reply })
     }
 
-    pub(crate) fn key(&self, source: u128, event: cleat_protocol::provider::TerminalKeyEvent) -> Result<usize, String> {
-        self.request_result(|reply| SessionCommand::Key { source, event: Box::new(event), reply })
-    }
     pub(crate) fn retain_input_sources(&self, sources: Vec<u128>) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::RetainInputSources { sources, reply })
     }
@@ -1450,22 +1335,6 @@ fn mark_partial_unknown_and_wake(observation: &mut ObservationState, wake: &Wake
     }
 }
 
-/// Record that the host observed `generation`, re-arming the wake if the
-/// session is still dirty afterwards.
-///
-/// Wakes are edge-triggered on the clean-to-dirty transition. Output that
-/// arrives between a host's render and its (asynchronous) observation of that
-/// render advances the generation while the session is already dirty, so it
-/// fires no wake of its own; a stale observation then leaves the session dirty
-/// with no wake pending. Waking again here gives the host the edge it missed.
-fn mark_observed_and_wake(observation: &mut ObservationState, generation: u64, wake: &WakeCallback) -> bool {
-    let marked = observation.mark_observed(generation);
-    if marked && observation.dirty() != DirtyState::Clean {
-        wake();
-    }
-    marked
-}
-
 fn sync_terminal_modes_and_wake(runtime: &SessionRuntime, observation: &mut ObservationState, wake: &WakeCallback) {
     if let Ok(terminal_modes) = runtime.terminal_mode_state() {
         if observation.sync_terminal_modes(terminal_modes) {
@@ -1530,7 +1399,7 @@ fn session_actor_loop(
                 .chain(runtime.recognition_deadline())
                 .min();
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            let readiness = match wait_actor_ready(runtime.pty_child(), command_wake.raw_fd(), timeout) {
+            let readiness = match wait_actor_ready(runtime.source(), command_wake.raw_fd(), timeout) {
                 Ok(readiness) => readiness,
                 Err(_) => {
                     let _ = runtime.dispatch_signal(POSIX_SIGTERM, SignalTarget::Leader);
@@ -1607,15 +1476,6 @@ fn session_actor_handle_command(
             state.clipboard.lock().set_target(target);
             let _ = reply.send(Ok(()));
         }
-        SessionCommand::DrainClipboard { target, reply } => {
-            let _ = reply.send(Ok(state.clipboard.lock().drain(target)));
-        }
-        SessionCommand::ClipboardSupported { reply } => {
-            let _ = reply.send(Ok(runtime.clipboard_supported()));
-        }
-        SessionCommand::ClipboardLoss { reply } => {
-            let _ = reply.send(Ok(state.clipboard.lock().queue.dropped));
-        }
         SessionCommand::Resize { cols, rows, reply } => {
             // Nothing redraws an exited program's screen, and the alternate
             // screen does not reflow: keep its last frame, clipped by smaller
@@ -1632,6 +1492,10 @@ fn session_actor_handle_command(
             let _ = reply.send(result);
         }
         SessionCommand::SetCellSize { cell_width_px, cell_height_px, reply } => {
+            if state.exited {
+                let _ = reply.send(Ok(()));
+                return false;
+            }
             let result = runtime.set_cell_size(cell_width_px, cell_height_px).map(|_| {
                 let rows = runtime.inspect(false, 0).terminal.rows;
                 mark_full_and_wake(&mut state.observation, rows, wake);
@@ -1767,19 +1631,11 @@ fn session_actor_handle_command(
             };
             let _ = reply.send(result);
         }
-        SessionCommand::Wheel { event, reply } => {
-            let result = if state.submission.is_some() {
-                Err("submission busy: wheel input refused".into())
-            } else {
-                route_wheel_event_on_actor(wake, runtime, &mut state.observation, event, true)
-            };
-            let _ = reply.send(result);
-        }
         SessionCommand::ApplicationWheel { event, reply } => {
             let result = if state.submission.is_some() {
                 Err("submission busy: wheel input refused".into())
             } else {
-                route_wheel_event_on_actor(wake, runtime, &mut state.observation, event, false)
+                route_wheel_event_on_actor(runtime, event)
             };
             let _ = reply.send(result);
         }
@@ -1788,14 +1644,6 @@ fn session_actor_handle_command(
                 state.controller_queue.push(QueuedControllerInput::Retain(sources))
             } else {
                 runtime.retain_input_sources(&sources)
-            };
-            let _ = reply.send(result);
-        }
-        SessionCommand::Key { source, event, reply } => {
-            let result = if state.submission.is_some() {
-                Err("submission busy: direct key input refused".into())
-            } else {
-                runtime.key(source, *event)
             };
             let _ = reply.send(result);
         }
@@ -1820,34 +1668,6 @@ fn session_actor_handle_command(
             };
             let _ = reply.send(result);
         }
-        SessionCommand::ScrollViewport { command, reply } => {
-            let result = runtime.scroll_viewport(command).inspect(|outcome| {
-                if *outcome == ViewportCommandOutcome::Moved {
-                    let rows = runtime.inspect(false, 0).terminal.rows;
-                    mark_full_and_wake(&mut state.observation, rows, wake);
-                }
-            });
-            let _ = reply.send(result);
-        }
-        SessionCommand::Snapshot { reply } => {
-            sync_terminal_modes_and_wake(runtime, &mut state.observation, wake);
-            let result = runtime.snapshot(state.observation.pending_dirty()).map(|mut snapshot| {
-                state.observation.annotate_snapshot(&mut snapshot);
-                snapshot
-            });
-            let _ = reply.send(result);
-        }
-        SessionCommand::RenderUpdate { reply } => {
-            sync_terminal_modes_and_wake(runtime, &mut state.observation, wake);
-            let observation = &state.observation;
-            let result = state.presentation.present(|| {
-                runtime.render_update(observation.pending_dirty()).map(|mut update| {
-                    observation.annotate_render_update(&mut update);
-                    update
-                })
-            });
-            let _ = reply.send(result);
-        }
         SessionCommand::PacketRender { full, reply } => {
             if full {
                 session_actor_pump(runtime, state, wake);
@@ -1868,13 +1688,17 @@ fn session_actor_handle_command(
                 let images = state.images.capture(&update.image_resources, |id, generation, callback| {
                     runtime.with_image_resource_data(id, generation, callback)
                 })?;
-                state.presentation.retain(&update);
+                state.presentation.published();
                 Ok(Some(cleat_protocol::image_delivery::RenderBundle::live(update, images)))
             })();
-            if let Ok(Some(bundle)) = &result {
+            match &result {
                 // The daemon cache owns this captured generation, independently
                 // of when each attachment acknowledges its delivered view.
-                state.observation.mark_observed(bundle.packet.update.render_generation);
+                Ok(Some(bundle)) => {
+                    state.observation.mark_observed(bundle.packet.update.render_generation);
+                }
+                Ok(None) => {}
+                Err(_) => state.observation.unread = true,
             }
             let _ = reply.send(result);
         }
@@ -1902,10 +1726,6 @@ fn session_actor_handle_command(
         SessionCommand::FullSnapshot { reply } => {
             session_actor_pump(runtime, state, wake);
             let _ = reply.send(runtime.snapshot(DirtyState::Full));
-        }
-        SessionCommand::ImageResourceData { image_id, generation, mut callback, reply } => {
-            let result = runtime.with_image_resource_data(image_id, generation, &mut callback);
-            let _ = reply.send(result);
         }
         SessionCommand::Inspect { has_controller, watcher_count, reply } => {
             let mut inspect = runtime.inspect(has_controller, watcher_count);
@@ -2014,23 +1834,6 @@ fn session_actor_handle_command(
         }
         SessionCommand::ShouldKeepSessionDir { reply } => {
             let _ = reply.send(Ok(runtime.should_keep_session_dir()));
-        }
-        SessionCommand::MarkObserved { generation, reply } => {
-            let _ = reply.send(mark_observed_and_wake(&mut state.observation, generation, wake));
-        }
-        SessionCommand::ScrollbackExtent { reply } => {
-            let extent = runtime.scrollback_extent().unwrap_or_else(|_| TerminalScrollbackExtent {
-                normal_scrollback_rows: 0,
-                live_rows: runtime.inspect(false, 0).terminal.rows,
-                alternate_screen: false,
-            });
-            let _ = reply.send(extent);
-        }
-        SessionCommand::ScrollbarState { reply } => {
-            let scrollbar = runtime.scrollbar_state().unwrap_or_else(|_| {
-                TerminalScrollbarState::for_live_viewport(TerminalViewportKind::LiveNormal, runtime.inspect(false, 0).terminal.rows)
-            });
-            let _ = reply.send(scrollbar);
         }
         SessionCommand::SetQueryPassthrough { enabled, reply } => {
             state.queries_forwarded_to_client = enabled;
@@ -2332,13 +2135,7 @@ fn route_paste_on_actor(runtime: &mut SessionRuntime, text: &[u8]) -> Result<usi
     Ok(1)
 }
 
-fn route_wheel_event_on_actor(
-    wake: &WakeCallback,
-    runtime: &mut SessionRuntime,
-    observation: &mut ObservationState,
-    event: SessionWheelEvent,
-    scroll_fallback: bool,
-) -> Result<usize, String> {
+fn route_wheel_event_on_actor(runtime: &mut SessionRuntime, event: SessionWheelEvent) -> Result<usize, String> {
     let modes = runtime.terminal_mode_state()?;
     if modes.mouse_tracking {
         let bytes = mouse_report_bytes_from_wheel(event, modes).ok_or_else(|| "mouse wheel event cannot be encoded".to_string())?;
@@ -2358,23 +2155,7 @@ fn route_wheel_event_on_actor(
         return Ok(1);
     }
 
-    if !scroll_fallback {
-        return Ok(0);
-    }
-
-    let delta_rows = viewport_delta_rows_from_wheel(event);
-    if delta_rows == 0 {
-        return Ok(0);
-    }
-    match runtime.scroll_viewport(ViewportCommand::DeltaRows(delta_rows)) {
-        Ok(ViewportCommandOutcome::Moved) => {
-            let rows = runtime.inspect(false, 0).terminal.rows;
-            mark_full_and_wake(observation, rows, wake);
-            Ok(0)
-        }
-        Ok(ViewportCommandOutcome::NoOp | ViewportCommandOutcome::Unsupported) => Ok(0),
-        Err(err) => Err(err),
-    }
+    Ok(0)
 }
 
 fn wheel_tick_count(delta: f32) -> usize {
@@ -2389,24 +2170,6 @@ fn wheel_tick_count(delta: f32) -> usize {
     } else {
         rounded as usize
     }
-}
-
-fn viewport_delta_rows_from_wheel(event: SessionWheelEvent) -> i64 {
-    if !event.wheel_delta_y.is_finite() {
-        return 0;
-    }
-    let rounded = event.wheel_delta_y.round();
-    if rounded == 0.0 {
-        return 0;
-    }
-    let rows = if rounded > i64::MAX as f32 {
-        i64::MAX
-    } else if rounded < i64::MIN as f32 {
-        i64::MIN
-    } else {
-        rounded as i64
-    };
-    rows.saturating_neg()
 }
 
 /// A mouse event as the actor takes it.
@@ -2591,6 +2354,48 @@ mod idle_tests {
         }
     }
 
+    // The screen stays dirty after a failed render, so only this wakes a host
+    // that sleeps until it is told of something new.
+    #[cfg(unix)]
+    #[test]
+    fn output_after_a_failed_render_wakes_the_host_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        let wakes = Arc::new(AtomicU64::new(0));
+        let counter = wakes.clone();
+        let wake: WakeCallback = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let actor = SessionActor::spawn(24, wake, move || {
+            let session = crate::runtime::SessionMetadata {
+                id: "failed-render".into(),
+                vt_engine: cleat_protocol::vt::VtEngineKind::Passthrough,
+                cwd: None,
+                cmd: Some("stty raw -echo; cat".into()),
+                argv: None,
+                tags: vec![],
+                environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+                environment: vec![],
+                record: false,
+                initial_size: Default::default(),
+                colors: Default::default(),
+            };
+            // It has no screen to read, so every render fails.
+            SessionRuntime::spawn(dir, &session, Box::new(vt::passthrough::PassthroughVtEngine::new(80, 24)))
+        })
+        .unwrap();
+        for _ in 0..2 {
+            assert!(actor.packet_render(false).is_err());
+            let before = wakes.load(Ordering::SeqCst);
+            actor.write_input(b"output".to_vec()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while wakes.load(Ordering::SeqCst) == before {
+                assert!(Instant::now() < deadline, "output after a failed render woke nobody");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
     #[test]
     fn exited_session_is_idle_but_final_output_remains_queryable() {
         let temp = tempfile::tempdir().unwrap();
@@ -2714,12 +2519,7 @@ mod synchronized_output_tests {
     }
 
     fn render(actor: &SessionActor) -> TerminalRenderUpdate {
-        actor.request_result(|reply| SessionCommand::RenderUpdate { reply }).unwrap()
-    }
-
-    fn observe(actor: &SessionActor, update: &TerminalRenderUpdate) {
-        let generation = update.render_generation;
-        assert!(actor.request(|reply| SessionCommand::MarkObserved { generation, reply }, false));
+        actor.packet_render(false).unwrap().expect("a frame is published").packet.update
     }
 
     fn text(update: &TerminalRenderUpdate) -> String {
@@ -2733,15 +2533,15 @@ mod synchronized_output_tests {
             .collect()
     }
 
-    /// Render and observe until `ready` holds, as a polling host does.
+    /// Render until `ready` holds, as a polling host does.
     fn present_until(actor: &SessionActor, what: &str, ready: impl Fn(&TerminalRenderUpdate) -> bool) -> TerminalRenderUpdate {
         let mut seen = None;
         wait_until(what, Duration::from_secs(10), || {
             if actor.observation().dirty() == DirtyState::Clean && seen.is_some() {
                 return false;
             }
-            let update = render(actor);
-            observe(actor, &update);
+            let Some(bundle) = actor.packet_render(false).unwrap() else { return false };
+            let update = bundle.packet.update;
             let done = ready(&update);
             seen = Some(update);
             done
@@ -2763,13 +2563,8 @@ mod synchronized_output_tests {
         let wakes_mid_batch = wakes.load(Ordering::SeqCst);
 
         // Parsed but not published: pollers see nothing new, and a render
-        // serves the retained frame without acknowledging pending damage.
+        // gives no frame and leaves the damage pending.
         assert_eq!(actor.observation().dirty(), DirtyState::Clean);
-        let held = render(&actor);
-        assert!(held.cursor.visible, "published the batch's hidden cursor");
-        assert!(held.ops.is_empty());
-        assert_eq!(held.render_generation, first.render_generation, "a withheld frame is not a new presentation");
-        observe(&actor, &held);
         assert!(actor.packet_render(false).unwrap().is_none(), "packet path published mid-batch");
         assert_eq!(actor.observation().dirty(), DirtyState::Clean);
         assert_eq!(wakes.load(Ordering::SeqCst), wakes_mid_batch, "woke the host for a withheld frame");
@@ -2784,8 +2579,7 @@ mod synchronized_output_tests {
         let completed = render(&actor);
         assert!(completed.cursor.visible);
         assert!(text(&completed).contains("MID"), "completed frame lost mid-batch damage: {:?}", text(&completed));
-        assert!(completed.render_generation > held.render_generation);
-        observe(&actor, &completed);
+        assert!(completed.render_generation > first.render_generation);
     }
 
     #[test]
@@ -2871,66 +2665,6 @@ mod synchronized_output_tests {
         assert_eq!(size(&actor), (20, 3));
         actor.resize(20, 3).unwrap();
         assert!(actor.capture_text().unwrap().contains("mark"));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::AtomicUsize;
-
-    use super::*;
-
-    fn counting_wake() -> (WakeCallback, Arc<AtomicUsize>) {
-        let count = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&count);
-        let wake: WakeCallback = Arc::new(move || {
-            counter.fetch_add(1, AtomicOrdering::SeqCst);
-        });
-        (wake, count)
-    }
-
-    #[test]
-    fn stale_mark_observed_rewakes_when_output_arrived_after_render() {
-        let (wake, wakes) = counting_wake();
-        let mut observation = ObservationState::new(24);
-        let initial = observation.render_generation;
-        assert!(mark_observed_and_wake(&mut observation, initial, &wake));
-        assert_eq!(observation.dirty(), DirtyState::Clean);
-        assert_eq!(wakes.load(AtomicOrdering::SeqCst), 0, "observing the latest render needs no wake");
-
-        // Output makes the session dirty: the clean-to-dirty edge wakes the host.
-        mark_partial_unknown_and_wake(&mut observation, &wake);
-        assert_eq!(wakes.load(AtomicOrdering::SeqCst), 1);
-
-        // The host renders this generation...
-        let mut update = TerminalRenderUpdate::default();
-        observation.annotate_render_update(&mut update);
-        let rendered = update.render_generation;
-
-        // ...more output lands before its mark_observed. Already dirty, so no edge.
-        mark_partial_unknown_and_wake(&mut observation, &wake);
-        assert_eq!(wakes.load(AtomicOrdering::SeqCst), 1);
-
-        // The stale observation leaves the session dirty and must wake again,
-        // or the host never renders the newer output.
-        assert!(mark_observed_and_wake(&mut observation, rendered, &wake));
-        assert_eq!(observation.dirty(), DirtyState::Partial);
-        assert_eq!(wakes.load(AtomicOrdering::SeqCst), 2, "stale observation must re-arm the wake");
-
-        // Observing the newer render cleans the session without a spurious wake.
-        let latest = observation.render_generation;
-        assert!(mark_observed_and_wake(&mut observation, latest, &wake));
-        assert_eq!(observation.dirty(), DirtyState::Clean);
-        assert_eq!(wakes.load(AtomicOrdering::SeqCst), 2);
-    }
-
-    #[test]
-    fn rejected_mark_observed_does_not_wake() {
-        let (wake, wakes) = counting_wake();
-        let mut observation = ObservationState::new(24);
-        let future = observation.render_generation + 1;
-        assert!(!mark_observed_and_wake(&mut observation, future, &wake));
-        assert_eq!(wakes.load(AtomicOrdering::SeqCst), 0);
     }
 }
 

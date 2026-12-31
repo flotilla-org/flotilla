@@ -75,6 +75,7 @@ use std::{fmt, marker::PhantomData};
 use serde::de::DeserializeOwned;
 
 use crate::{
+    by::By,
     cell::{held_code, AsCell, Cell, RecordName},
     code::Code,
     codec::EncodeError,
@@ -135,6 +136,8 @@ pub trait RowCells<'a>: Copy {
 pub trait HeldRecord {
     fn name(&self) -> RecordName<'_>;
     fn created(&self) -> Result<Option<CreatedAt>, ReadError>;
+    /// Who asked for the change that created it.
+    fn made_by(&self) -> Result<By, ReadError>;
     /// The position of its last write in its home's log.
     fn version(&self) -> Result<u64, ReadError>;
     /// The rows of the kind's table `table`, in key order.
@@ -264,6 +267,11 @@ impl<K, H: HeldRecord> Record<K, H> {
 
     pub fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         self.held.created()
+    }
+
+    /// Who asked for the change that created it.
+    pub fn made_by(&self) -> Result<By, ReadError> {
+        self.held.made_by()
     }
 
     /// The position of its last write in its home's log.

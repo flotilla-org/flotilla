@@ -40,6 +40,26 @@ uishell_look_mix_seen(Vec4F32 a, Vec4F32 b, F32 t)
   return linear_from_srgba(mix_4f32(srgba_from_linear(a), srgba_from_linear(b), t));
 }
 
+// How opaque a scrim of `background` is to take what is drawn on that
+// background `fade` of the way to it, as the eye sees it. A scrim blends linear
+// light, where a light one covers dark text far more than a dark one covers
+// light, so one opacity can't serve both. Measured on `text`, or where that
+// isn't meant for this background (a dark terminal in a light theme), on a grey
+// that would be.
+internal F32
+uishell_look_fade_alpha(Vec4F32 background, Vec4F32 text, F32 fade)
+{
+  background.w = text.w = 1.f;
+  if(uishell_look_contrast(background, text) < 3.f)
+  {
+    F32 grey = uishell_look_luminance(background) < 0.2f ? 0.9f : 0.2f;
+    text = linear_from_srgba(v4f32(grey, grey, grey, 1.f));
+  }
+  F32 from = uishell_look_luminance(text), to = uishell_look_luminance(background);
+  F32 seen = uishell_look_luminance(uishell_look_mix_seen(text, background, fade));
+  return Clamp(0.f, (from - seen)/(from - to), 1.f);
+}
+
 // The window's look adds these, a share of the text's size as the shell's
 // own rows are measured.
 internal F32

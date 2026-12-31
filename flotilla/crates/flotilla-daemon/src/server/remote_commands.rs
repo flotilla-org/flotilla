@@ -183,8 +183,6 @@ impl RemoteCommandRouter {
         if route.home == *local {
             return Box::pin(self.daemon.execute_for_caller_typed(command, caller)).await;
         }
-        // The home sees this host as the caller, so the caller's starter is stamped here (#4959).
-        let command = self.daemon.with_starter(command, caller.as_ref()).await;
         Ok(Box::pin(self.follow_at_home(command, caller, route)).await)
     }
 
@@ -315,7 +313,7 @@ impl RemoteCommandRouter {
         let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
         // A command about a record is refused as unreached by the record's host, which names it.
         let about_record = command.about_record().is_some();
-        let call = CommandCall { command, on_behalf_of: caller };
+        let call = CommandCall { command, on_behalf_of: caller.and_then(CommandCaller::forwarded) };
         match calls.call(route.home.as_str(), call, progress).await {
             Called::Answered(value, written) => Ok((*value, written)),
             Called::Refused(message) => Err(NotRun::Refused(message)),

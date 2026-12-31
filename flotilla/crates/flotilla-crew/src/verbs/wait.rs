@@ -375,18 +375,11 @@ mod tests {
         let home = EngineHome::open("flotilla", "test-host");
         let spec = flotilla_resources::ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
         let launch = home.admit("failing", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
-        home.engine().fail_seat(&home.view(&launch).launch, "work", "coder", "alice", "cannot reach the forge").await.expect("failed");
+        home.engine().fail_seat(&home.view(&launch).launch, "work", "coder", "cannot reach the forge").await.expect("failed");
         assert!(home.view(&launch).finished_at().is_none(), "its end is not recorded");
         let address = Address::root(flotilla_address::Kind::Convoy, &launch).expect("the convoy's address");
         let row = serde_json::from_value(json!({ "metadata.namespace": "flotilla" })).expect("a row");
-        let caller = flotilla_protocol::CommandCaller {
-            principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
-            process: None,
-            crew: None,
-            host: None,
-            via: None,
-            session: None,
-        };
+        let caller = flotilla_protocol::CommandCaller::default();
         let call = Call { caller: &caller, subjects: &[flotilla_verbs::Subject { address, row }], invocation: "wait" };
         let wait = WaitConvoys { commands: Arc::new(Read(home)) };
         let answered = wait.run(call, &Wait { timeout: Some("1s".into()) }).await.expect("an answer").expect("a value");

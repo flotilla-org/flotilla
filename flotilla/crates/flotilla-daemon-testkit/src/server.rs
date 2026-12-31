@@ -4,7 +4,7 @@ use flotilla_client::SocketDaemon;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{
     result_set::{ConvoyPhase, ConvoyRow},
-    CommandCaller, HostName, ResourceRef, SurfaceDeclaration,
+    By, CommandCaller, HostName, ResourceRef,
 };
 use flotilla_resources::{convoy_reads, InputMeta, Project, ProjectSpec, WorkflowTemplate};
 use tokio::sync::{mpsc, watch, Notify};
@@ -265,7 +265,7 @@ async fn spawn_request_graph(
     for host in &hosts {
         let (client, shutdown_tx, task) = serve_client(Arc::clone(host), build_remote_command_router(host), None);
         tasks.push(task);
-        clients.push(client.connect(None).await?);
+        clients.push(client.connect().await?);
         shutdown_txs.push(shutdown_tx);
     }
     Ok(InMemoryRequestMesh { hosts, clients, shutdown_txs, _doors: doors, _tasks: tasks, _homes: Vec::new() })
@@ -292,7 +292,7 @@ fn serve_client(
             Arc::new(Notify::new()),
             flotilla_agent::shared_in_memory_agent_state_store(),
             None,
-            caller,
+            caller.unwrap_or_else(|| CommandCaller { by: By::NotKnown, ..CommandCaller::default() }),
         )
         .await;
     });
@@ -303,11 +303,8 @@ fn serve_client(
 struct PendingClient(flotilla_transport::message::MessageSession);
 
 impl PendingClient {
-    async fn connect(self, surface: Option<SurfaceDeclaration>) -> Result<Arc<SocketDaemon>, String> {
-        match surface {
-            Some(surface) => SocketDaemon::from_session_stateful_with_surface(self.0, surface).await,
-            None => SocketDaemon::from_session_stateful(self.0).await,
-        }
+    async fn connect(self) -> Result<Arc<SocketDaemon>, String> {
+        SocketDaemon::from_session_stateful(self.0).await
     }
 }
 
@@ -324,42 +321,29 @@ pub async fn spawn_in_memory_request_topology_stateful(
     leader: impl Into<HomedDaemon>,
     follower: impl Into<HomedDaemon>,
 ) -> Result<InMemoryRequestTopology, String> {
-    spawn_in_memory_request_topology_stateful_with_options(leader, follower, None, None, None).await
-}
-
-/// Stateful in-memory topology whose client declares an explicit attention
-/// character during the Hello handshake.
-pub async fn spawn_in_memory_request_topology_stateful_with_surface(
-    leader: impl Into<HomedDaemon>,
-    follower: impl Into<HomedDaemon>,
-    surface: SurfaceDeclaration,
-) -> Result<InMemoryRequestTopology, String> {
-    spawn_in_memory_request_topology_stateful_with_options(leader, follower, Some(surface), None, None).await
+    spawn_in_memory_request_topology_stateful_with_options(leader, follower, None, None).await
 }
 
 pub async fn spawn_in_memory_request_topology_stateful_with_caller(
     leader: impl Into<HomedDaemon>,
     follower: impl Into<HomedDaemon>,
-    surface: SurfaceDeclaration,
     caller: CommandCaller,
 ) -> Result<InMemoryRequestTopology, String> {
-    spawn_in_memory_request_topology_stateful_with_options(leader, follower, Some(surface), Some(caller), None).await
+    spawn_in_memory_request_topology_stateful_with_options(leader, follower, Some(caller), None).await
 }
 
 pub async fn spawn_in_memory_request_topology_stateful_with_caller_and_blob_store(
     leader: impl Into<HomedDaemon>,
     follower: impl Into<HomedDaemon>,
-    surface: SurfaceDeclaration,
     caller: CommandCaller,
     blob_store: Arc<TieredBlobStore>,
 ) -> Result<InMemoryRequestTopology, String> {
-    spawn_in_memory_request_topology_stateful_with_options(leader, follower, Some(surface), Some(caller), Some(blob_store)).await
+    spawn_in_memory_request_topology_stateful_with_options(leader, follower, Some(caller), Some(blob_store)).await
 }
 
 async fn spawn_in_memory_request_topology_stateful_with_options(
     leader: impl Into<HomedDaemon>,
     follower: impl Into<HomedDaemon>,
-    surface: Option<SurfaceDeclaration>,
     caller: Option<CommandCaller>,
     blob_store: Option<Arc<TieredBlobStore>>,
 ) -> Result<InMemoryRequestTopology, String> {
@@ -381,7 +365,7 @@ async fn spawn_in_memory_request_topology_stateful_with_options(
     )
     .await?;
     let (client, shutdown_tx, client_session_handle) = serve_client(Arc::clone(&leader), leader_remote_router, caller);
-    let client = client.connect(surface).await?;
+    let client = client.connect().await?;
     Ok(InMemoryRequestTopology {
         leader,
         follower,

@@ -21,7 +21,7 @@ use flotilla_address::Kind;
 use flotilla_core::in_process::{InProcessDaemon, RecentTurns};
 use flotilla_engine_messages::{
     inbox_view::{spoken_for, waiting_at},
-    PERSON,
+    PEOPLE,
 };
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem};
 
@@ -48,7 +48,7 @@ struct Question {
 
 /// The Message at `address` while it waits on the person; `None` once it waits no more.
 async fn question(daemon: &InProcessDaemon, address: &str) -> Result<Option<Question>, String> {
-    let Some(row) = waiting_at(daemon.inbox_table()?.as_ref(), address, PERSON).await? else { return Ok(None) };
+    let Some(row) = waiting_at(daemon.inbox_table()?.as_ref(), address, PEOPLE).await? else { return Ok(None) };
     let Some((sender, item)) = spoken_for(&row).zip(PersonInboxItem::of_row(&row)) else { return Ok(None) };
     Ok(Some(Question {
         address: address.to_owned(),
@@ -259,7 +259,7 @@ pub(super) async fn answer(
         );
     };
     let namespace = daemon.provisioning_namespace().await;
-    let caller = match command_caller(daemon, &namespace, &caller).await {
+    let caller = match command_caller(daemon, &caller).await {
         Ok(resolved) => resolved.caller,
         Err((status, error)) => return super::auth::refusal(status, &error),
     };

@@ -402,7 +402,7 @@ async fn fed(
         .stdout(stdout)
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|error| spawn_error(error, cwd))?;
+        .map_err(|error| spawn_error(command.as_std().get_program(), error, cwd))?;
     #[cfg(unix)]
     let mut guard = ProcessGroupGuard::for_child(&child)?;
     // Stdin was requested as piped at spawn and has not been taken.
@@ -499,18 +499,32 @@ pub fn check_working_directory(cwd: &Path) -> Result<(), String> {
 }
 
 /// A failed spawn reads the same whether its program or its working directory is missing.
-pub(crate) fn spawn_error(error: std::io::Error, cwd: &Path) -> String {
-    check_working_directory(cwd).err().unwrap_or_else(|| error.to_string())
+pub(crate) fn spawn_error(program: &std::ffi::OsStr, error: std::io::Error, cwd: &Path) -> String {
+    check_working_directory(cwd).err().unwrap_or_else(|| cannot_run(&program.to_string_lossy(), &error.to_string()))
 }
 
-/// Whether `error`, from a [`CommandRunner`], says there is no such program to start: a definite
-/// answer, where any other failure to start one may pass.
-pub fn is_program_missing(error: &str) -> bool {
+fn cannot_run(program: &str, why: &str) -> String {
+    format!("cannot run `{program}`: {why}")
+}
+
+/// What the system says of a program that is not there.
+fn no_such_program() -> String {
     #[cfg(unix)]
-    return error == std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
+    return std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
     // The standard library looks programs up itself on Windows, and has no OS error to give.
     #[cfg(not(unix))]
-    return error == "program not found";
+    return "program not found".to_owned();
+}
+
+/// How a [`CommandRunner`] says there is no `program` to start.
+pub fn program_missing(program: &str) -> String {
+    cannot_run(program, &no_such_program())
+}
+
+/// Whether `error`, from a [`CommandRunner`] asked to run `program`, says there is no such program
+/// to start: a definite answer, where any other failure to start one may pass.
+pub fn is_program_missing(program: &str, error: &str) -> bool {
+    error == program_missing(program)
 }
 
 impl<G: CommandGuard> ProcessRunner<G> {
@@ -535,7 +549,7 @@ impl<G: CommandGuard> ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| spawn_error(e, cwd))?;
+            .map_err(|e| spawn_error(cmd.as_ref(), e, cwd))?;
         #[cfg(unix)]
         let mut guard = ProcessGroupGuard::for_child(&child)?;
         let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
@@ -664,7 +678,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|error| spawn_error(error, cwd))?;
+            .map_err(|error| spawn_error(cmd.as_ref(), error, cwd))?;
         #[cfg(unix)]
         let mut guard = ProcessGroupGuard::for_child(&child)?;
         async fn drain(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
@@ -786,7 +800,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| spawn_error(e, cwd))?;
+            .map_err(|e| spawn_error(cmd.as_ref(), e, cwd))?;
         // The pipes are drained by their own tasks, which outlive a dropped
         // caller: a command cancelling after SIGTERM still writes its
         // diagnostics, and a closed pipe would kill it with SIGPIPE first.
@@ -837,7 +851,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|error| spawn_error(error, cwd))?;
+            .map_err(|error| spawn_error(cmd.as_ref(), error, cwd))?;
         let mut output = tokio::fs::File::create(destination).await.map_err(|error| error.to_string())?;
         tokio::io::copy(&mut child.stdout.take().expect("piped stdout"), &mut output).await.map_err(|error| error.to_string())?;
         let status = child.wait().await.map_err(|error| error.to_string())?;
@@ -1011,7 +1025,7 @@ mod tests {
     }
 
     // Behaviour: a command that cannot start because of its working directory names that directory,
-    // however it is run; one whose program is missing does not blame the directory.
+    // however it is run.
     #[tokio::test]
     async fn a_command_that_cannot_enter_its_working_directory_names_it() {
         let root = tempfile::tempdir().expect("root");
@@ -1035,9 +1049,31 @@ mod tests {
                 assert!(refusal.contains(&cwd.display().to_string()), "{refusal}");
             }
         }
-        let absent = ProcessCommandRunner.run("rigging-no-such-program", &[], root.path(), &ChannelLabel::Default).await;
-        let absent = absent.expect_err("the program is missing");
-        assert!(!absent.contains(&root.path().display().to_string()), "{absent}");
+    }
+
+    // Behaviour: a command whose program is not there names the program, however it is run, and that
+    // is told apart from the program another command lacks.
+    #[tokio::test]
+    async fn a_command_whose_program_is_missing_names_the_program() {
+        const ABSENT: &str = "rigging-no-such-program";
+        let root = tempfile::tempdir().expect("root");
+        let (cwd, label, runner) = (root.path(), ChannelLabel::Default, ProcessCommandRunner);
+        let file = cwd.join("file");
+        std::fs::write(&file, "").expect("file");
+        let refusals = [
+            runner.run(ABSENT, &[], cwd, &label).await.err(),
+            runner.run_with_timeout(ABSENT, &[], cwd, &label, Duration::from_secs(5)).await.err(),
+            runner.run_output_with_grace(ABSENT, &[], cwd, &label, Duration::from_secs(5)).await.err(),
+            runner.run_with_input(ABSENT, &[], cwd, &label, Cow::Borrowed(b"")).await.err(),
+            runner.run_to_file(ABSENT, &[], cwd, &cwd.join("out")).await.err(),
+            runner.run_from_file(ABSENT, &[], cwd, &file).await.err(),
+            runner.stream_lines(ABSENT, &[], cwd, &label).await.err(),
+        ];
+        for refusal in refusals {
+            let refusal = refusal.expect("the program is missing");
+            assert!(refusal.contains(ABSENT) && !refusal.contains(&cwd.display().to_string()), "{refusal}");
+            assert!(is_program_missing(ABSENT, &refusal) && !is_program_missing("another", &refusal), "{refusal}");
+        }
     }
 
     struct PanicLabeler;

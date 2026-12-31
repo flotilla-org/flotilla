@@ -564,6 +564,26 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
                    push_str8f(scratch.arena, "%s: secondary text is one grey that reads on a card, and a dimmed row's aside is its label's", theme).str);
         Vec4F32 chip_label = uishell_parts_diag_text(str8_lit("Low tide"))->text_color;
         PartsCheck(chip_label.w >= 0.99f && uishell_look_contrast(chip_label, look.surface) >= 4.5f, push_str8f(scratch.arena, "%s: a chip's label reads on a card", theme).str);
+        // An inactive panel's scrim leaves text some way to its own background
+        // whichever of the two is light, in a terminal whose colors aren't the
+        // theme's too.
+        Vec4F32 grounds[] = {look.background, rgba_from_u32(0x1e1e1eff), rgba_from_u32(0xffffffff)};
+        Vec4F32 inks[] = {look.text, rgba_from_u32(0xe5e5e5ff), rgba_from_u32(0x222222ff)};
+        for EachElement(i, grounds)
+        {
+          Vec4F32 ground = i == 0 ? grounds[i] : linear_from_srgba(grounds[i]), ink = i == 0 ? inks[i] : linear_from_srgba(inks[i]);
+          F32 before = uishell_look_contrast(ink, ground);
+          F32 after = uishell_look_contrast(mix_4f32(ink, ground, uishell_look_fade_alpha(ground, look.text, 0.3f)), ground);
+          PartsCheck(after > 0.3f*before && after < 0.85f*before,
+                     push_str8f(scratch.arena, "%s: inactive text on ground %u is fainter and reads (%.1f to %.1f)", theme, (U32)i, before, after).str);
+        }
+        // A project's color shows on its card in the sidebar, whether the theme
+        // is dark or light, and text still reads on it.
+        UIShell_SidebarNode project = {.entity = {.kind = {(U8 *)"project", 7}, .id = {(U8 *)"harbour", 7}}};
+        Vec4F32 tinted = uishell_sidebar_card_fill(project), tint = srgba_from_linear(tinted), plain = srgba_from_linear(ui_color_from_name(str8_lit("background")));
+        F32 tint_step = length_3f32(v3f32(tint.x - plain.x, tint.y - plain.y, tint.z - plain.z));
+        PartsCheck(tint_step >= 0.035f && tint_step < 0.2f && uishell_look_contrast(look.text, tinted) >= 3.f,
+                   push_str8f(scratch.arena, "%s: a project's card shows its color (%.3f)", theme, tint_step).str);
         UI_Box *start = uishell_parts_diag_box(str8_lit("###parts_start_button"));
         Vec4F32 card = uishell_parts_diag_box(str8_lit("###parts_dock_card"))->background_color;
         Vec4F32 fill = srgba_from_linear(start->background_color), under = srgba_from_linear(card);

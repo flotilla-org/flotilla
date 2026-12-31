@@ -823,7 +823,7 @@ impl MessageDelivery {
         }
         let changed = self.holders(now, &roles).instrument(info_span!("message_delivery.holders")).await?;
         if self.wanted.is_none() || touched(&self.kinds.roles) || touched(&self.kinds.people) {
-            let person = self.primitives.register_person(now).instrument(info_span!("message_delivery.register_person")).await?;
+            let person = self.primitives.register_person(None, now).instrument(info_span!("message_delivery.register_person")).await?;
             let mut consumers: BTreeSet<_> = self
                 .primitives
                 .person_inboxes(&self.namespace)
@@ -1997,8 +1997,12 @@ impl MessageDelivery {
             if !self.primitives.unreceived(message)? {
                 continue;
             }
-            let found = self.primitives.load_at(message.name.to_string(), message.home.to_string()).map_err(|error| error.to_string())?;
-            loaded.extend(found.map(|(_, _, resource)| Waiting { message: message.clone(), resource }));
+            let found = self.primitives.found_at(&message.name, &message.home).map_err(|error| error.to_string())?;
+            loaded.extend(found.map(|found| Waiting {
+                message: message.clone(),
+                resource: Arc::unwrap_or_clone(found.value),
+                made_by: found.made_by,
+            }));
         }
         let held = loaded;
         let headers = self.headers(&held, roles, records).await?;
@@ -2061,7 +2065,9 @@ impl MessageDelivery {
         records: &mut flotilla_engine_messages::FramingRecords,
     ) -> Result<Vec<Result<TurnHeader, String>>, String> {
         self.primitives
-            .spell(records, |records| messages.iter().map(|waiting| turn_header(&waiting.resource, roles, records)).collect())
+            .spell(records, |records| {
+                messages.iter().map(|waiting| turn_header(&waiting.resource, &waiting.made_by, roles, records)).collect()
+            })
             .await
             .map_err(|error| error.to_string())
     }

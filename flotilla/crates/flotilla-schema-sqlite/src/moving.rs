@@ -23,7 +23,7 @@ use std::{
 
 use flotilla_schema::{
     engine::{start_logs, Entry, EntryLog, FullCopy, LogError, LogStep, LogWrite, Logged, PageLimit, SnapshotPart, StateRecord, Why},
-    Event, Hash, KindCode, KindRegistry, Timestamp,
+    By, Event, Hash, KindCode, KindRegistry, Timestamp,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -407,6 +407,7 @@ fn old_records(
                             name: snapshot.name,
                             position: snapshot.version,
                             created: read.created(id)?,
+                            made_by: By::Nobody,
                             why: read.last_change(id)?.as_ref().map(Why::from),
                             rows,
                             unread: false,

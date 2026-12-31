@@ -1,5 +1,5 @@
 id = "claude-code"
-revision = 4
+revision = 5
 min_engine = "0.1.0"
 verified = ["claude-code =2.1.287", "claude-code =2.1.303", "claude-code =2.1.337", "claude-code =2.1.354"]
 
@@ -76,3 +76,8 @@ role = "dialog"
 value = ""
 state = "blocked"
 kind = "question"
+
+# The line that says what it is doing: its star turns, and its words and times change.
+[[rule]]
+select = 'row:matches(/^[·✢✳✶✻✽*] \S+…/):last-match'
+animation = true

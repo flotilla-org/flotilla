@@ -59,19 +59,18 @@ async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_fi
     let session = crate::crew_terminal(&fleet, &governor, "governor").await;
     let crew_id = crate::text(&session, "resource.name").to_owned();
 
-    let started_by = child.launch.started_by.clone().expect("a convoy a crew started records its starter");
-    let address: flotilla_address::Address = started_by.session.parse().expect("the starter's session address");
+    let address = child.launch.starter().expect("a convoy a crew started records its starter");
     assert_eq!(
         (address.get(flotilla_address::Kind::Convoy), address.get(flotilla_address::Kind::Role), address.name()),
         (Some(governor.as_str()), Some("governor"), crew_id.as_str()),
         "the starter is the governor's own session"
     );
     let sessions = fleet.rows("agent_session", "").await;
-    let own = sessions.iter().find(|row| row["address"] == started_by.session.as_str()).unwrap_or_else(|| panic!("{sessions:?}"));
-    assert_eq!((&own["harness"], &own["thread_id"]), (&started_by.harness.as_str().into(), &started_by.thread.as_str().into()), "{own:?}");
+    let own = sessions.iter().find(|row| row["address"] == address.as_str()).unwrap_or_else(|| panic!("{sessions:?}"));
+    assert!(own["harness"].is_string() && own["thread_id"].is_string(), "its harness and thread are on its own record: {own:?}");
     assert_eq!(child.launch.title.as_deref(), Some("Review"));
 
-    let under = fleet.rows("convoy", &format!("started_by_session == \"{}\"", started_by.session)).await;
+    let under = fleet.rows("convoy", &format!("made_by == \"{address}\"")).await;
     let listed: Vec<_> = under.iter().map(|row| row["launch_of"].as_str().unwrap_or_default().to_owned()).collect();
     assert_eq!(listed, [flotilla_resources::convoy::launch_of(&child.launch.name).to_owned()], "{under:?}");
     // The operator's convoys are started now, so each is still open when the governor asks.
@@ -79,7 +78,7 @@ async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_fi
     start_titled(&fleet, "twin-a", "Twin").await;
     start_titled(&fleet, "twin-b", "twin").await;
     let elsewhere = fleet.every_convoy().await.into_iter().find(|convoy| convoy.role() == "elsewhere").expect("elsewhere");
-    assert_eq!(elsewhere.launch.started_by, None, "an operator's start records no starter");
+    assert_eq!(elsewhere.launch.starter(), None, "an operator's start records no starter");
     assert!(!elsewhere.is_over(), "the same-titled convoy is open");
 
     let review = contacts(&fleet, &crew_id, "review").await;

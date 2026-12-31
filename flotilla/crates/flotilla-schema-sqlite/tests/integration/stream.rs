@@ -573,8 +573,14 @@ fn a_change_past_the_next_sequence_is_refused() {
     insert(&mut a, "m");
     sync(&mut a, &mut b, None, 1).expect("snapshot");
     let at = mark(&mut b, "a");
-    let ahead =
-        flotilla_schema::ChangeHeader { home: "a".into(), seq: at.home_seq + 2, writer: "w".into(), at: Timestamp(3), items: vec![] };
+    let ahead = flotilla_schema::ChangeHeader {
+        home: "a".into(),
+        seq: at.home_seq + 2,
+        writer: "w".into(),
+        at: Timestamp(3),
+        items: vec![],
+        by: flotilla_schema::By::Nobody,
+    };
     let refused = Follower::new(&mut b).receive("a", |sink| sink(&Frame::Reason(Box::new(ahead.clone())).encode()?));
     assert!(matches!(refused, Err(StoreError::Stream(_))), "{refused:?}");
     assert_eq!(mark(&mut b, "a"), at);

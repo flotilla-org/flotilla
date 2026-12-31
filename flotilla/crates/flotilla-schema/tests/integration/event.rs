@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use flotilla_cbor::ErrorKind;
-use flotilla_schema::{Cause, Change, Code, CreatedAt, Effect, Event, Hash, Identity, KindCode, Named, Step, Value, LOG_LIMITS};
+use flotilla_schema::{
+    By, Cause, Change, ChangeHeader, Code, CreatedAt, Effect, Event, Hash, Identity, KindCode, Named, Step, Timestamp, Value, LOG_LIMITS,
+};
 use hegel::{generators as gs, TestCase};
 
 /// Every variant, with integers across the whole `i64` range (bounds included), empty and
@@ -110,6 +112,31 @@ fn events_round_trip_through_cbor(tc: TestCase) {
     assert_eq!(event.clone().encode().expect("encode"), bytes);
     let effect = event.effect.encode().expect("encode");
     assert_eq!(Effect::decode(&effect).expect("decode"), event.effect);
+}
+
+// Behaviour (#5696): a change header leaves out who asked while nobody did, as every header before
+// said nothing, says null for someone not known, and else the address as written, one this build
+// cannot parse included. A build that knows no such field reads the header without it.
+#[test]
+fn a_change_says_who_asked_for_it() {
+    #[derive(serde::Deserialize)]
+    struct Before {
+        #[serde(rename = "w")]
+        writer: String,
+    }
+    let header = |by: By| ChangeHeader { home: "h".into(), seq: 1, writer: "w".into(), at: Timestamp(1), items: Vec::new(), by };
+    for (by, written) in [
+        (By::Nobody, None),
+        (By::NotKnown, Some(serde_json::Value::Null)),
+        (By::person("ada"), Some("person:ada".into())),
+        (By::Known("host:h/ghost:x".into()), Some("host:h/ghost:x".into())),
+    ] {
+        let bytes = flotilla_cbor::to_vec(&header(by.clone()), &LOG_LIMITS).expect("encode");
+        let json: serde_json::Value = flotilla_cbor::from_slice(&bytes, &LOG_LIMITS).expect("decode");
+        assert_eq!(json.get("b").cloned(), written);
+        assert_eq!(flotilla_cbor::from_slice::<ChangeHeader>(&bytes, &LOG_LIMITS).expect("decode"), header(by));
+        assert_eq!(flotilla_cbor::from_slice::<Before>(&bytes, &LOG_LIMITS).expect("an earlier build reads it").writer, "w");
+    }
 }
 
 fn append(n: u32) -> Change {

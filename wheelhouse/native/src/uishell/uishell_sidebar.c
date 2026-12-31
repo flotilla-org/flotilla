@@ -2414,7 +2414,7 @@ uishell_sidebar_project_accent(String8 identity)
     v4f32(0.74f, 0.64f, 0.40f, 1.f), v4f32(0.43f, 0.72f, 0.61f, 1.f),
     v4f32(0.78f, 0.53f, 0.49f, 1.f), v4f32(0.46f, 0.69f, 0.72f, 1.f),
   };
-  return colors[u64_hash_from_str8(identity)%ArrayCount(colors)];
+  return linear_from_srgba(colors[u64_hash_from_str8(identity)%ArrayCount(colors)]);
 }
 
 // A card's accent: a project's own colour; a local group's is neutral.
@@ -2424,6 +2424,15 @@ uishell_sidebar_card_accent(UIShell_SidebarNode node)
   if(str8_match(uishell_sidebar_string(node.entity.kind), str8_lit(".group"), 0))
   { Vec4F32 text = ui_color_from_name(str8_lit("text")); text.w = 0.35f; return text; }
   return uishell_sidebar_project_accent(uishell_sidebar_string(node.entity.id));
+}
+
+// A card's fill: the sidebar's own background, tinted. Mixed as the eye sees
+// it, as a small share of linear light shows on a dark theme and not a light one.
+internal Vec4F32
+uishell_sidebar_card_fill(UIShell_SidebarNode node)
+{
+  Vec4F32 accent = uishell_sidebar_card_accent(node);
+  return uishell_look_mix_seen(ui_color_from_name(str8_lit("background")), accent, 0.16f*accent.w);
 }
 
 // Press and hold: true on the frame a press on `sig` reaches the hold time,
@@ -4997,11 +5006,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
 
           if(project)
           {
-            Vec4F32 accent = uishell_sidebar_card_accent(node);
             // Keep rounded strokes and their antialiasing inside the viewport clip.
             UI_FixedX(2.f+card_inset) UI_PrefWidth(ui_px(Max(0.f, dim_2f32(region.viewport).x-4.f-side_margin-card_inset), 1))
             UI_PrefHeight(ui_children_sum(1)) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(uishell_corner_group())
-            UI_BackgroundColor(mix_4f32(ui_color_from_name(str8_lit("background")), accent, 0.035f))
+            UI_BackgroundColor(uishell_sidebar_card_fill(node))
             {
               project_box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground, "###project_%S", node_key);
             }
@@ -5095,7 +5103,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               .renaming = str8_match(kind, str8_lit(".group"), 0) &&
                 uishell_sidebar_local_renaming(state, uishell_sidebar_local_handle(str8_lit(".group"), uishell_sidebar_string(node.entity.id)))};
             r.background = owner != WHEELHOUSE_NONE && owner != i ?
-              mix_4f32(ui_color_from_name(str8_lit("background")), uishell_sidebar_card_accent(nodes[owner]), 0.035f) :
+              uishell_sidebar_card_fill(nodes[owner]) :
               ui_color_from_name(str8_lit("background"));
             // Persistent workspace selection remains visible while the terminal
             // has focus, without borrowing the keyboard-focus border.

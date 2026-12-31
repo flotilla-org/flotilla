@@ -39,7 +39,7 @@ async fn person_inboxes_follow_the_projects_changes() {
         project(&home, "alpha", Some(("owner", alice))).await;
         let inboxes = primitives.person_inboxes(NAMESPACE).await.expect("inboxes");
         assert!(inboxes.contains(&owner) && inboxes.contains(&operator), "alpha's declared and person roles: {inboxes:?}");
-        let hers = primitives.person_role(NAMESPACE, "alice", Some("alpha")).await.expect("alice's inbox");
+        let hers = primitives.person_role(NAMESPACE, Some("alice"), Some("alpha")).await.expect("alice's inbox");
         assert_eq!(hers, owner, "{alice}");
         assert_eq!(primitives.person_holding(NAMESPACE, &owner).await.expect("holder").as_deref(), Some("alice"), "{alice}");
 

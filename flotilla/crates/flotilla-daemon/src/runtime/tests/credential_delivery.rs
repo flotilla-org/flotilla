@@ -1122,7 +1122,7 @@ async fn a_convoy_change_refreshes_no_card() {
         id: "1".into(),
     };
     let path = cards.daemon.convoy_engine_path();
-    path.link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator").await.expect("link a subject");
+    path.link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Operator).await.expect("link a subject");
     let linked = convoy_reads::held(cards.daemon.lifecycle_reads().as_ref(), &cards.convoys[0]).expect("convoy");
     assert_ne!(linked.revision(), convoy.revision(), "the convoy changed");
 

@@ -13,6 +13,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
+use flotilla_protocol::{CommandAction, CommandValue};
 use flotilla_resources::{ConvoyPhase, ResourceObject};
 use serde_json::{json, Value};
 
@@ -168,6 +169,37 @@ async fn a_starting_seat_is_told_its_childs_question_and_then_its_report() {
     assert!(text.contains("asks: Which file decides X?") && text.contains("landed: report follows"), "the starter was told both: {answer}");
     assert!(text.contains("[from flotilla (system) · started convoys · until end]"), "the turns are framed as the child's news: {text}");
     assert_eq!(answer["report"]["truncated"], json!(false), "{answer}");
+}
+
+// Behaviour (#5123): a crew whose harness never says which thread it runs, as Gemini's and
+// OpenCode's do not, is recorded as what started its child, by its session's address. The child's
+// question and report reach it, and its `convoy.resume` of the child is not refused.
+#[tokio::test(start_paused = true)]
+async fn a_crew_whose_harness_names_no_thread_still_started_its_child() {
+    let fleet = fleet_of(TestDaemon::builder().agent("hooks_unheard = true").start().await);
+    fleet.start("parent", "delegator ask=Which-file-decides-X?").await;
+    let parent = fleet.convoy("parent").await.launch.name;
+    let child =
+        fleet.fleet.wait_convoy("the child", |convoy: &ConvoyRead| convoy.launch.name != parent && convoy.launch.starter().is_some()).await;
+    let made_by = child.launch.starter().expect("who started it");
+    let sessions = fleet.fleet.rows("agent_session", "").await;
+    let session = sessions.iter().find(|row| row["address"] == made_by.as_str()).unwrap_or_else(|| panic!("{made_by}: {sessions:?}"));
+    assert_eq!((&session["convoy"], &session["thread_id"]), (&json!(parent), &Value::Null), "{session:?}");
+
+    // A launch that never says it takes input has each turn typed to it once its hold is over. That it
+    // took one up is never known either, so its landing waits (#6008) until it is ended by hand.
+    tokio::time::sleep(Duration::from_secs(40 * 60)).await;
+    let child = child.launch.name;
+    let end = CommandAction::ConvoyEnd { namespace: None, name: child.clone(), reason: Some("its report is in".into()) };
+    let ended = fleet.fleet.execute(end).await;
+    assert!(!matches!(ended, CommandValue::Error { .. }), "{ended:?}");
+    fleet.fleet.wait_convoy_named(&child, "the child Landed", landed).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let told = fleet.told("Child ").await;
+    let of = |said: &str| told.iter().filter(|body| body.contains(said)).count();
+    assert_eq!((of("asks: Which file decides X?"), of(" landed: report follows")), (1, 1), "{told:?}");
+    assert!(told.iter().any(|body| body.contains(flotilla_dummy_fleet::CHILD_ANSWER)), "its answer reached the child: {told:?}");
+    assert!(fleet.fleet.command_error_samples().is_empty(), "{:?}", fleet.fleet.command_error_samples());
 }
 
 // Behaviour (#4969): an outside caller, who cannot be pushed a turn, calls `convoy.wait` again

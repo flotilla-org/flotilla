@@ -27,6 +27,7 @@ use std::{
 use flotilla_agent::account_access::{AccountProvisioner, AccountProvisioners};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, PLACEHOLDER};
+use flotilla_environment::environment::VesselError;
 use flotilla_protocol::LifecycleReading;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
@@ -197,27 +198,27 @@ async fn placed_material<'a>(
     family: &dyn AccountProvisioner,
     credential: &str,
     material: &'a str,
-) -> Result<&'a str, String> {
+) -> Result<&'a str, VesselError> {
     let Some(purser) = state.purser.as_ref().filter(|purser| purser.captured(place)) else {
         let captured = state
             .environment(place)
             .await?
             .is_some_and(|environment| environment.spec.cloud_sandbox.as_ref().is_some_and(|cloud| cloud.capture.is_some()));
         return match captured {
-            true => Err(format!("{place} runs captured and is not captured yet; its account is placed once it is")),
+            true => Err(format!("{place} runs captured and is not captured yet; its account is placed once it is").into()),
             false => Ok(material),
         };
     };
     let name = format!("{}-{credential}", family.home_name());
     let credential = CapturedCredential { name: &name, shared: true, headers: family.injected()?, material: material.trim() };
-    purser.put(place, credential).await?;
+    purser.put_credential(place, credential).await?;
     Ok(PLACEHOLDER)
 }
 
 /// Puts every account copy delivered at `place` back to its purser, once `place` is captured
 /// again: a restart's re-adoption holds a fresh client, and nothing else would bind it the
 /// account. The copies in the vessel already hold the placeholder.
-pub(super) async fn recapture_accounts(state: &ControllerRuntimeState, place: &str) -> Result<(), String> {
+pub(super) async fn recapture_accounts(state: &ControllerRuntimeState, place: &str) -> Result<(), VesselError> {
     let Some(store) = state.credential_store.as_ref() else { return Ok(()) };
     let accounts = state.daemon.account_records();
     let provisioners = AccountProvisioners::seeded();

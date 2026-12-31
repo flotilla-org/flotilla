@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
+    by::By,
     engine::{log::SnapshotPart, state::Why},
     time::CreatedAt,
     value::{Hash, Value},
@@ -69,6 +70,9 @@ pub struct SnapshotRecord {
     /// When it was created, in nanoseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c: Option<CreatedAt>,
+    /// Who asked for the change that created it.
+    #[serde(default, skip_serializing_if = "By::is_nobody")]
+    pub m: By,
     /// Why it is as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub w: Option<Why>,

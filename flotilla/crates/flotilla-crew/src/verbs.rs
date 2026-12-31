@@ -75,8 +75,8 @@ pub trait ConvoyCommands: Send + Sync {
     }
 
     /// What a start of `intent` for `caller` would use and refuse.
-    async fn preview(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<Value, String> {
-        let _ = (caller, intent);
+    async fn preview(&self, intent: ConvoyStartIntent) -> Result<Value, String> {
+        let _ = intent;
         unserved("starts are previewed")
     }
 
@@ -347,10 +347,9 @@ impl Start {
             Some(_) => return Err(Failure::Refused("intent: a start's intent is a JSON object".into())),
             None => flotilla_protocol::ConvoyStartIntent::builder().project_ref(project.to_owned()).build(),
         };
-        // The subject and the call decide where, by whom and under which key it starts.
+        // The subject and the call decide where and under which key it starts.
         intent.project_ref = project.to_owned();
         intent.namespace = None;
-        intent.started_by = None;
         intent.invocation = Some(invocation.to_owned());
         intent.auto_attach = flotilla_protocol::ConvoyAutoAttach::Never;
         if !self.brief.trim().is_empty() {
@@ -478,7 +477,7 @@ impl NativeVerb for PreviewConvoy {
         };
         let mut intent = start.intent(subject.address.name(), call.invocation)?;
         intent.invocation = None;
-        self.commands.preview(call.caller, intent).await.map(Some).map_err(Failure::Refused)
+        self.commands.preview(intent).await.map(Some).map_err(Failure::Refused)
     }
 }
 
@@ -560,10 +559,11 @@ impl NativeVerb for RenameConvoy {
 
     async fn run(&self, call: Call<'_>, params: &Rename) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
-        let (caller, title) = (call.caller.clone(), params.title.clone());
-        operate(&*self.commands, move |crew| async move {
-            crew.rename(namespace.as_deref(), &name, &title, Some(&caller)).await.map(|()| CommandValue::Ok)
-        })
+        let title = params.title.clone();
+        operate(
+            &*self.commands,
+            move |crew| async move { crew.rename(namespace.as_deref(), &name, &title).await.map(|()| CommandValue::Ok) },
+        )
         .await
         .map(|_| None)
     }

@@ -12,13 +12,13 @@ use axum::{
 use flotilla_protocol::{
     call::{CallEvent, CommandCall, UNREADABLE_COMMAND},
     versions::{Interface, HEADER},
-    CommandAction, CommandCaller, CommandValue,
+    CommandAction, CommandValue,
 };
 use rigging_http_wire::{Body, Encoding};
 use tracing::Instrument;
 
 use super::{auth::command_caller, commands::error_status, CallerAuth, HttpRouter};
-use crate::server::verbs::Arrival;
+use crate::server::{caller::on_behalf_caller, verbs::Arrival};
 
 const CALL_LIMIT: usize = 1024 * 1024;
 
@@ -56,23 +56,13 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         Err(refused) => return errors.error_code(refused.status(), UNREADABLE_COMMAND, refused.message()),
     };
     let caller = match (&authenticated, call.on_behalf_of) {
-        (CallerAuth::Host(host), Some(on_behalf_of)) => CommandCaller {
-            principal_ref: on_behalf_of.principal_ref,
-            process: None,
-            crew: on_behalf_of.crew,
-            host: Some(host.clone()),
-            via: on_behalf_of.via,
-            session: on_behalf_of.session,
-        },
+        (CallerAuth::Host(host), Some(on_behalf_of)) => on_behalf_caller(daemon, host.clone(), on_behalf_of),
         (_, Some(_)) => return refuse(StatusCode::FORBIDDEN, "only another host's flotillad names whom a call acts for"),
-        (_, None) => {
-            let namespace = daemon.provisioning_namespace().await;
-            match command_caller(daemon, &namespace, &authenticated).await {
-                Ok(resolved) if resolved.transport_bound => return refuse(StatusCode::FORBIDDEN, super::commands::CREW_COMMAND_REFUSAL),
-                Ok(resolved) => resolved.caller,
-                Err((status, message)) => return refuse(status, &message),
-            }
-        }
+        (_, None) => match command_caller(daemon, &authenticated).await {
+            Ok(resolved) if resolved.transport_bound => return refuse(StatusCode::FORBIDDEN, super::commands::CREW_COMMAND_REFUSAL),
+            Ok(resolved) => resolved.caller,
+            Err((status, message)) => return refuse(status, &message),
+        },
     };
     let carried = ["traceparent", "tracestate"]
         .into_iter()

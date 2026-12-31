@@ -15,7 +15,7 @@ use flotilla_resources::{
     Message as OldMessage, MessageExpectation, MessagePhase, MessageReference as OldReference, MessageRelation, MessageSpec as OldSpec,
     MessageStatus, ObjectMeta, ResolvedMessageReceiver, ResourceObject,
 };
-use flotilla_schema::CreatedAt;
+use flotilla_schema::{By, CreatedAt};
 use flotilla_state_machines::{
     machines::{
         consumer::Receiver,
@@ -35,7 +35,7 @@ pub trait ViewLookups {
     fn session(&self, receiver: &Receiver) -> Option<(String, String)>;
     /// The old reference to a record-backed address (a commit, ref, artifact or convoy).
     fn record(&self, address: &Address, revision: &str) -> Option<OldReference>;
-    /// The principal `project`'s charter declares holds `role`, if one does.
+    /// The person `project`'s charter declares holds, as `person:<name>`, `role`, if one does.
     fn principal_of(&self, _project: &str, _role: &str) -> Option<String> {
         None
     }
@@ -97,7 +97,7 @@ pub fn record_name(message: &str) -> Option<String> {
 }
 
 /// The old spelling of an inbox or sender address. A person's role is spelled
-/// as the principal its charter declares, else as `principal:<role>`, which
+/// as the person its charter declares holds it, else as `person:<role>`, which
 /// the conversion reads back to the same role in the same context.
 pub fn old_address(address: &Address, roles: &FleetRoles, lookups: &dyn ViewLookups) -> Result<String, String> {
     if let Some(role) = roles.role_of(address) {
@@ -115,7 +115,7 @@ pub fn old_address(address: &Address, roles: &FleetRoles, lookups: &dyn ViewLook
             return Ok(principal);
         }
         if let Some(role) = roles.person_role_of(address) {
-            return Ok(format!("principal:{role}"));
+            return Ok(format!("person:{role}"));
         }
     }
     let project = address.get(Kind::Project).ok_or_else(|| format!("`{address}` has no project"))?;
@@ -219,12 +219,22 @@ pub fn old_view(
 
 /// What an engine message's turn says of it (#3108): its parties in today's spelling through
 /// [`old_address`] and its subject through [`old_reference`]; nothing else of it is spelled.
-pub fn turn_header(resource: &Resource<Message>, roles: &FleetRoles, lookups: &dyn ViewLookups) -> Result<TurnHeader, String> {
+///
+/// What is sent from a person's role names who sent it, `made_by`, where its record says: the role is
+/// any person's to send from.
+pub fn turn_header(
+    resource: &Resource<Message>,
+    made_by: &By,
+    roles: &FleetRoles,
+    lookups: &dyn ViewLookups,
+) -> Result<TurnHeader, String> {
     let spec = resource.spec();
+    let role = old_address(&spec.sender, roles, lookups)?;
+    let sent_by = made_by.text().filter(|_| flotilla_resources::person_name(&role).is_some());
     // The old shape's subject is the last reference marked as one.
     let subject = spec.references.iter().rev().find(|reference| reference.subject);
     Ok(TurnHeader {
-        sender: old_address(&spec.sender, roles, lookups)?,
+        sender: sent_by.map_or(role, str::to_owned),
         receiver: old_address(&spec.inbox, roles, lookups)?,
         relation: old_relation(spec.relation),
         subject: subject.map(|subject| old_reference(subject, lookups)).transpose()?.as_ref().map(subject_text),
@@ -461,24 +471,25 @@ mod tests {
             None
         }
         fn principal_of(&self, project: &str, role: &str) -> Option<String> {
-            (project == "flotilla" && role == "owner").then(|| "principal:bob".into())
+            (project == "flotilla" && role == "owner").then(|| "person:bob".into())
         }
     }
 
-    // Behaviour (#3938, #4720): a person role is spelled as the principal its
-    // charter declares, else as `principal:<role>`, which converts back to the
+    // Behaviour (#3938, #4720): a person role is spelled as the person its
+    // charter declares, else as `person:<role>`, which converts back to the
     // role that person holds in the context, else their own fleet person role.
     #[test]
-    fn person_roles_spell_as_principals_that_convert_back() {
+    fn person_roles_spell_as_people_that_convert_back() {
         let roles = FleetRoles::declared("fleet").expect("roles");
         let spell = |address: &str| old_address(&address.parse().expect("address"), &roles, &Charter).expect("spelled");
-        assert_eq!(spell("project:flotilla/role:owner"), "principal:bob");
-        assert_eq!(spell("project:flotilla/role:operator"), "principal:operator");
-        assert_eq!(spell("fleet:fleet/role:operator"), "principal:operator");
+        assert_eq!(spell("project:flotilla/role:owner"), "person:bob");
+        assert_eq!(spell("project:flotilla/role:operator"), "person:operator");
+        assert_eq!(spell("fleet:fleet/role:operator"), "person:operator");
         assert_eq!(spell("project:flotilla/role:gui-approver"), "flotilla/gui-approver");
         // A person role nobody holds in the project converts back to the person's own fleet
         // inbox (#4720).
-        let operator = roles.principal_role(&spell("project:flotilla/role:operator"), Some("flotilla"), Vec::new());
+        let spelled = spell("project:flotilla/role:operator");
+        let operator = roles.person_role(flotilla_resources::person_name(&spelled), Some("flotilla"), Vec::new());
         assert_eq!(operator.expect("operator").as_str(), "fleet:fleet/role:operator");
     }
 }

@@ -104,7 +104,7 @@ async fn messages_still_waiting_as_the_next_daemon_starts_are_each_typed_once() 
         tokio::time::sleep(SEEN_TYPED).await;
         crew.send("second", "Waiting message 2.").await;
         crew.kill_daemon().await;
-        crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+        crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Untyped.").await;
         tokio::time::sleep(down).await;
         crew.start_daemon().await;
         tokio::time::sleep(SEEN_TYPED).await;
@@ -149,14 +149,14 @@ async fn messages_typed_together_that_wait_between_two_turns_are_typed_once() {
     crew.play_through("PreToolUse").await;
     crew.send("alone", "Alone.").await;
     for name in ["one", "other"] {
-        crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+        crew.crew.send(name, "person:operator", MessageRelation::Supervisor, name).await;
     }
     tokio::time::sleep(SEEN_TYPED).await;
     let typed = crew.typed().await;
     assert!(typed.len() == 2 && typed[1].contains("one") && typed[1].contains("other"), "{typed:?}");
     crew.kill_daemon().await;
     crew.play_through("turn_aborted").await;
-    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+    crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Untyped.").await;
     crew.start_daemon().await;
     tokio::time::sleep(HOLD / 2).await;
     let typed = crew.typed().await;
@@ -172,7 +172,7 @@ async fn a_message_not_typed_yet_is_not_received_by_an_equal_ones_prompt() {
     crew.play_through("PreToolUse").await;
     crew.send("typed", "Waiting message 1.").await;
     crew.kill_daemon().await;
-    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Waiting message 1.").await;
+    crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Waiting message 1.").await;
     crew.start_daemon().await;
     tokio::time::sleep(SEEN_TYPED).await;
     assert_eq!(crew.typed().await.len(), 2, "the pool knows the first alone");
@@ -208,7 +208,7 @@ async fn a_turn_an_earlier_launch_never_ended_holds_nothing_back() {
     crew.relaunch();
     crew.settle().await;
     crew.kill_daemon().await;
-    crew.crew.send("untyped", "principal:operator", MessageRelation::Supervisor, "Untyped.").await;
+    crew.crew.send("untyped", "person:operator", MessageRelation::Supervisor, "Untyped.").await;
     crew.start_daemon().await;
     tokio::time::sleep(SEEN_TYPED).await;
     assert_eq!(crew.typed().await.len(), 1);

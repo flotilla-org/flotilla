@@ -405,7 +405,6 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         accounts: flotilla_discovery::FactoryRegistry::default_all().account_variables(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
-        occupancy: Default::default(),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
@@ -1203,7 +1202,7 @@ fn rewrite(
 async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
     let view = convoy_reads::held(daemon.lifecycle_reads().as_ref(), convoy).expect("convoy");
     let engine = daemon.convoy_engine_path();
-    engine.abandon(&view.launch, "operator", "ended").await.expect("convoy ended");
+    engine.abandon(&view.launch, "ended").await.expect("convoy ended");
 }
 
 /// The requester's current binding, as the account port reads it.
@@ -1277,7 +1276,7 @@ async fn a_recaptured_place_has_its_delivered_account_bound_again() {
     let dir = TempDir::new().expect("purser directory");
     let (_running, endpoints) = start_purser(dir.path(), "purser").await;
     fixed.lock().expect("fixed endpoints").insert("fleet".into(), endpoints);
-    purser.capture(ENVIRONMENT, "fleet", None, async |_| Ok(())).await.expect("captured again");
+    purser.capture(ENVIRONMENT, "fleet", &[], None, async |_| Ok(())).await.expect("captured again");
     reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
     let before = purser.held("fleet").await;
 

@@ -182,7 +182,7 @@ async fn a_launch_beside_an_ended_ones_unread_transcript_is_not_typed_what_that_
     container.agent.restart();
     tokio::time::sleep(INTERVAL).await;
     assert_eq!(crew.received_by("taken-up").await, Some(container.launch.clone()));
-    crew.crew.send("later", "principal:operator", MessageRelation::Supervisor, "Another message.").await;
+    crew.crew.send("later", "person:operator", MessageRelation::Supervisor, "Another message.").await;
     crew.settle().await;
     let typed = crew.typed().await;
     assert_eq!(typed.len(), 2, "{typed:?}");

@@ -1525,8 +1525,8 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
 }
 
 /// Applies Project `project` over the catalog repository, whose charter declares `held` roles
-/// held by `principal:operator`, and creates convoy `name` in it, whose ladder ends at
-/// `principal:operator`: its record name.
+/// held by `person:operator`, and creates convoy `name` in it, whose ladder ends at
+/// `person:operator`: its record name.
 pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], name: &str) -> String {
     use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec, RoleDefinition, SupervisionTarget};
 
@@ -1546,7 +1546,7 @@ pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: 
         }])
         .role_definitions(
             held.iter()
-                .map(|role| ((*role).to_owned(), RoleDefinition { principal: Some("principal:operator".into()), ..Default::default() }))
+                .map(|role| ((*role).to_owned(), RoleDefinition { principal: Some("person:operator".into()), ..Default::default() }))
                 .collect(),
         )
         .build();
@@ -1554,7 +1554,7 @@ pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: 
     let mut workflow = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
     workflow.supervision = Some(vec![
         SupervisionTarget::ProjectCrew { convoy_role: "governor".into(), vessel: String::new(), role: "governor".into() },
-        SupervisionTarget::Address { address: "principal:operator".into() },
+        SupervisionTarget::Address { address: "person:operator".into() },
     ]);
     fleet.apply::<WorkflowTemplate>(name, workflow).await;
     let mut start = catalog::dispatch(name, name, DUMMY_FULFILMENT_KIND);

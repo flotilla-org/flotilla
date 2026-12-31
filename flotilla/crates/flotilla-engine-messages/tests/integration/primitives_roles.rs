@@ -600,10 +600,7 @@ async fn a_role_senders_awaiting_is_recorded_as_theirs() {
         (flotilla_resources::message_record_name("fleet/governor", sender, "ask"), ask)
     };
     for sender in ["system:stall-judge", "project:fleet/role:operator"] {
-        let (name, mut recorded) = ask(sender);
-        if sender.starts_with("project:") {
-            recorded.principal = Some("alice".into());
-        }
+        let (name, recorded) = ask(sender);
         assert!(
             primitives.await_reply(NAMESPACE, &name, &recorded, "home-a", "reply", None).await.expect("the sender's record"),
             "{sender}"

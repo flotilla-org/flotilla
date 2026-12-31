@@ -131,14 +131,21 @@ each start of flotillad, publishes them again, and everyone's open terminals and
 reconnect.
 
 On the main socket a home is a host caller, and a person's instance is that person. Their
-commands run with the full control of the fleet every listed person has, and a convoy they
-start records them as its starter. The connection's spans and each command's record show
+commands run with the full control of the fleet every listed person has, and each change they
+ask for records them: tables show `person:james` as `made_by` on what they made, and as `by` in
+a record's `.log` table. The connection's spans and each command's record show
 `james via <instance>`, the instance as the Trusted Group names it. Any other Tender caller is
-refused, naming its fingerprint. Messages to `principal:operator` wait in the fleet's person
+refused, naming its fingerprint. Messages to the fleet's `role:operator` wait in its person
 inbox: any connected person lists them with `flotilla message inbox`, and the first to
 acknowledge one takes it.
 
-An instance is listed once, as one home or one person's, and a person once; each instance is 64
+A home's own instance may be listed as a person's too. A local call at that home, from the account
+flotilla runs under, is then that person's. A local call at a home listed for nobody, or from any
+other account, is recorded as `not known`, and is refused nothing for it. An agent that runs the
+`flotilla` command, where its harness names its session (Claude Code, Codex), is recorded as that
+session, which works for the person whose account it calls from.
+
+An instance is listed once as a home and once as a person's, and a person once; each instance is 64
 lowercase hex digits. `flotilla manifest apply` refuses a designation that breaks either rule, and
 one that names no fleet or no homes, as a charter's is refused.
 
@@ -653,8 +660,24 @@ publication = { name = "drydock/api" }   # as its own [publication] says
 
 [drydock.provider.feta-docker]
 lab_reach = { hostname = "feta", port = 2222 }
-capture = { purser = "lab" }
+capture = { purser = "lab", private = ["cache.lab.example:9092"] }   # `private` is optional
 ```
+
+With `capture`, everything the instance's vessels send goes through the purser that
+Tender publishes under the scope `purser`. Any public HTTPS host is reachable. A host
+on a private address is refused, except:
+
+- **The host of a credential bound to the vessel**, such as the lab's Forgejo, on that
+  credential's port. It needs no entry.
+- **A host in `private`**, such as a build cache that takes no flotilla credential. An
+  entry is one `host:port`, as the vessel's tools reach the host: its full name, domain
+  included, or its address where they use that. A name does not cover its address, nor
+  an address its name. The port may be any, not only 443. Patterns, address ranges, a
+  name's trailing dot and an IPv6 address not in its shortest form are refused.
+
+Neither lets a vessel reach the addresses purser never does, such as cloud metadata
+and the purser host's own loopback (`rigging/crates/purser/README.md`). `daemon.toml`
+is read when flotillad starts, and a running vessel gets a changed list then.
 
 The publication is the one drydockd makes itself, to the audience its own
 `[publication]` table names (`drydock/README.md`, "Callers"). Without `scope`, in
@@ -1266,6 +1289,7 @@ stops them at the next read. Removing the grant returns the project to the host
 login. `flotillad` closes, merges and edits change requests only as the host login,
 so those commands are refused for a granted project; its crews do them with their
 own tokens. The host needs the `gh` command, but not a login, for a granted project.
+`flotilla fleet check` names `gh` where it is not installed.
 
 ## Where links open
 

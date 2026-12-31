@@ -5,6 +5,11 @@
 #ifndef UISHELL_WORKSPACE_STORE_H
 #define UISHELL_WORKSPACE_STORE_H
 
+// A View's setting, by its key.
+internal String8 uishell_store_setting(CFG_Node *node, String8 key);
+internal void uishell_store_set_setting(CFG_Node *node, String8 key, String8 value);
+internal void uishell_store_drop_setting(CFG_Node *node, String8 key);
+
 // `window` as this device saves it in the Dashboard's presentation file: each
 // workspace whose arrangement the core keeps loses its panel tree and keeps
 // only what is this device's (uishell_workspace_store.c, "Device-local"),
@@ -100,6 +105,8 @@ internal String8 uishell_slot_badge(Arena *arena, CFG_Node *view);
 // Builds a one-line banner for `view`'s first notice at the top of `rect`,
 // and returns what is left of `rect` for the View.
 internal Rng2F32 uishell_slot_banner(CFG_Node *view, Rng2F32 rect);
+// The height that banner takes; 0 without one.
+internal F32 uishell_slot_banner_height(CFG_Node *view);
 
 // A workspace's Workspace Layouts (uishell_workspace_store.c, "Workspace
 // Layouts"), in its template's order: none when its subject's kind has no

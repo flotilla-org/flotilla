@@ -116,7 +116,7 @@ mod tests {
         async fn claim_resolution(&self, _: &str, _: &str, _: &DocumentKey, _: &str) -> Result<bool, String> {
             unreachable!("a home is read, not claimed")
         }
-        async fn request_resolution(&self, _: &str, _: &str, _: &DocumentKey, _: ResolutionAction, _: &str) -> Result<String, String> {
+        async fn request_resolution(&self, _: &str, _: &str, _: &DocumentKey, _: ResolutionAction) -> Result<String, String> {
             unreachable!("a home is read, not resolved")
         }
         async fn set_suspended(&self, _: &str, _: &str, _: &DocumentKey, _: bool) -> Result<(), String> {

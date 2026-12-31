@@ -164,7 +164,7 @@ pub async fn launch(path: &EngineConvoyPath, mut convoy: ConvoyRecord) -> String
 pub async fn keep_all(path: &EngineConvoyPath, convoy: &ConvoyRecord) {
     for vessel in &convoy.workflow().vessels {
         let scope = VerdictScope { vessel: vessel.name.clone(), role: None };
-        path.keep_by_verdict(convoy, &scope, "operator", "kept").await.expect("keep the work");
+        path.keep_by_verdict(convoy, &scope, "kept").await.expect("keep the work");
     }
 }
 

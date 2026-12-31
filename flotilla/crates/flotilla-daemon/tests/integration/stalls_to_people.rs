@@ -21,7 +21,7 @@ use crate::dummy_fleet::convoy_named;
 pub(crate) const LADDERED: &str = "laddered";
 
 /// A fleet whose turns take a minute, so a crew that carries on works long enough to be seen at it,
-/// and the task workflow with a ladder from an absent governor to `principal:operator`.
+/// and the task workflow with a ladder from an absent governor to `person:operator`.
 pub(crate) async fn fleet() -> TestDaemon {
     fleet_whose_vcs("").await
 }

@@ -10,7 +10,6 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{SqliteState, Store};
 use flotilla_state_machines::{
     machines::{
-        agent_session::StartedBy,
         convoy::{ConvoySpec, Promise, Seat, SeatName, Submission},
         lifecycle::{Ending, LifecycleState},
         message::MessageSpec,
@@ -202,8 +201,6 @@ fn convoys(read: &impl EngineRead, held: &[(String, Resource<Convoy>)]) -> Resul
         assert_eq!(record.get(ConvoySpec::LAUNCH)?, spec.launch);
         assert_eq!(record.get(ConvoySpec::STATE)?, value.label());
         assert_eq!(record.get(ConvoySpec::TITLE)?, spec.title.as_deref());
-        let session = record.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?;
-        assert_eq!(session.map(|session| session.as_str().to_owned()), spec.started_by.as_ref().map(|by| by.session.to_string()));
         let mut seats = spec.seats.iter();
         for seat in record.rows(ConvoySpec::SEATS)? {
             let held = &seats.next().expect("a seat").record;

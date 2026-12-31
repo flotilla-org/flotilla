@@ -31,14 +31,13 @@ async fn crew_fail_requires_operator_force() {
     let (daemon, _resources, _temp, watch, engine) = stall_test_daemon().await;
     let error = daemon
         .crew
-        .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), false, None)
+        .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), false, false)
         .await
         .expect_err("crew failure must be refused");
     assert!(error.contains("crew stall"), "{error}");
-    let principal = flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla");
     let error = daemon
         .crew
-        .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), true, Some(&principal))
+        .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), true, true)
         .await
         .expect_err("crew identity cannot force failure");
     assert!(error.contains("crew stall"), "{error}");
@@ -64,7 +63,7 @@ async fn crew_fail_requires_operator_force() {
             },
             "supervisor ruling".into(),
             true,
-            Some(&principal),
+            true,
         )
         .await
         .expect("operator force failure");

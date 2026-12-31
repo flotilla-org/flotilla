@@ -63,7 +63,7 @@ uishell_automation_screen(Arena *arena, UIShell_TerminalCellCache *cache)
     {
       U64 index = (U64)row*cache->cols + col;
       if(index >= cache->cell_count) { break; }
-      cleat_cell *cell = &cache->cells[index];
+      UIShell_TerminalCell *cell = &cache->cells[index];
       if(cell->width == CLEAT_CELL_WIDTH_SPACER_TAIL || cell->width == CLEAT_CELL_WIDTH_SPACER_HEAD) { continue; }
       // A blank cell: none written, or a space.
       if(cell->grapheme_count == 0 || (cell->grapheme_count == 1 && cell->graphemes[0] == ' '))

@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
-use flotilla_protocol::PrincipalRef;
+use flotilla_schema::By;
 
 use super::{ConvoyEnd, ConvoyNotes, ConvoyRecord, CrewNotes, Ending, SeatRecord, WorkFacts};
 use crate::{
     convoy::{
-        admission::AdmissionDocument,
+        admission::{AdmissionDocument, EarlierDispatcher},
         promises::{Promise, PromiseKind, PromiseSource, PromiseState, Submission, SubmissionVerdict},
         view::VesselReading,
         ConvoyAttention, ConvoyPhase, CrewWorkPhase, WorkPhase, WorkflowSnapshot,
@@ -55,7 +55,7 @@ fn promise(role: &str, state: PromiseState) -> Promise {
 
 fn record(coder: PromiseState) -> ConvoyRecord {
     ConvoyRecord {
-        started_by: None,
+        made_by: By::Nobody,
         title: None,
         name: "fix-it#7".into(),
         home: "home-a".into(),
@@ -72,7 +72,7 @@ fn record(coder: PromiseState) -> ConvoyRecord {
             role: "fixer".into(),
             standing: None,
             naming: None,
-            dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
+            dispatching_principal_ref: Some(EarlierDispatcher { namespace: "flotilla".into(), name: "robert".into() }),
             continuation: None,
             inputs: BTreeMap::new(),
             repositories: Vec::new(),

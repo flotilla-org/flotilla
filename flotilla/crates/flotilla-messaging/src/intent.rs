@@ -29,10 +29,6 @@ pub struct Intent {
     /// Checked again before the message is put to its receiver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_condition: Option<Condition>,
-    /// The person who sent it as `sender`'s role, when one did: admission traces them (#3938),
-    /// and the message names only the role.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub principal: Option<String>,
     /// A typed request for the service at `inbox`, in place of prose: its body is then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<IntentRequest>,
@@ -62,7 +58,6 @@ impl Intent {
             expectation: IntentExpectation::Nothing,
             deadline: None,
             delivery_condition: None,
-            principal: None,
             request: None,
         }
     }

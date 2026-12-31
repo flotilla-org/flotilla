@@ -52,5 +52,5 @@ SHIM
   chmod +x "$work/bin/ssh"
   export PATH="$work/bin:$PATH"
 fi
-WH_SHARED_HOST="$host" WH_SHARED_CLEAT="$cleat" WH_SHARED_ROOT="$root" WH_SHARED_SESSIONS=crew-one,crew-two,crew-three \
+CLEAT_RUNTIME_DIR="$root" WH_SHARED_HOST="$host" WH_SHARED_CLEAT="$cleat" WH_SHARED_ROOT="$root" WH_SHARED_SESSIONS=crew-one,crew-two,crew-three \
   ${@+"$@"} "$wheelhouse" --user:"$work/user" --project:"$work/project" --shared_terminal_diagnostics

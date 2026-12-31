@@ -540,7 +540,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use flotilla_engine_convoys_testkit::{convoy, land, open_role, single_agent, EngineHome};
-    use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost, PrincipalRef};
+    use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost};
     use flotilla_resources::{vessel_records::VesselStep, ConvoyPhase, ConvoySpec, HostSpec, InputMeta, StandingAdmission};
     use tokio::sync::mpsc;
 
@@ -608,14 +608,12 @@ mod tests {
 
     fn convoy_spec() -> ConvoySpec {
         ConvoySpec {
-            started_by: None,
             title: None,
             continuation: None,
             subjects: Vec::new(),
             role: String::new(),
             generation: 1,
             workflow_ref: "single-agent".to_string(),
-            dispatching_principal_ref: PrincipalRef::default(),
             inputs: BTreeMap::new(),
             placement_policy: None,
             repositories: vec![],

@@ -18,6 +18,9 @@ pub const SCREEN_CAUSE: &str = "screen";
 /// hook that opened it, whichever hooks follow (#6005).
 pub const PERMISSION_REQUEST: &str = "PermissionRequest";
 
+/// The cause an activity read from the agent's transcript records, for a turn no hook tells of.
+pub const TRANSCRIPT_CAUSE: &str = "transcript";
+
 /// How long a screen read of an idle agent stands before it counts as quiet: a redraw can show
 /// idle for a moment mid-turn.
 pub const SCREEN_DEBOUNCE: chrono::Duration = chrono::Duration::seconds(5);
@@ -250,6 +253,8 @@ struct Held {
     typed: Vec<std::sync::Weak<TypedText>>,
     /// Whether its prompts come with their text.
     prompts_tell: bool,
+    /// The last prompt of the turn that ended last, by its harness's id.
+    ended: Option<String>,
 }
 
 impl ProgressFacts {
@@ -339,6 +344,17 @@ impl ProgressFacts {
         self.turn_evidence(session);
     }
 
+    /// The turn whose last prompt is `prompt`, by its harness's id, ended.
+    pub fn turn_ended(&self, session: &str, prompt: &str) {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        sessions.entry(session.to_owned()).or_insert_with(|| self.empty()).ended = Some(prompt.to_owned());
+    }
+
+    /// The last prompt of the turn heard to end last, by its harness's id; none before one is heard.
+    pub fn last_ended(&self, session: &str) -> Option<String> {
+        self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(session)?.ended.clone()
+    }
+
     /// The harness's hook reported at `at`.
     pub fn hook(&self, session: &str, at: DateTime<Utc>) {
         if self.record(session, "hook", at, |progress| &mut progress.hook_at) {
@@ -388,6 +404,7 @@ impl ProgressFacts {
             output_digest: None,
             typed: Vec::new(),
             prompts_tell: false,
+            ended: None,
         }
     }
 
@@ -536,7 +553,7 @@ impl AgentActivityView {
 
     /// Whether the agent's hooks reported the recorded activity.
     fn reported(&self) -> bool {
-        self.reading.activity.is_some() && !self.from_screen()
+        self.reading.activity.is_some() && !self.from_screen() && self.reading.activity_cause.as_deref() != Some(TRANSCRIPT_CAUSE)
     }
 
     /// Whether the recorded activity was read from the agent's screen rather than reported by it.

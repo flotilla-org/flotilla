@@ -15,9 +15,8 @@ use flotilla_resources::convoy::promises::{PromiseOperation, Promises};
 use flotilla_resources::convoy_records::{ConvoyMemory, ConvoyRecord};
 use flotilla_resources::{
     CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
-    CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, InputMeta, PrincipalRef,
-    Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, Selector, VesselRequirement, WorkflowTemplate,
-    WorkflowTemplateSpec,
+    CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, InputMeta, Project,
+    ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, Selector, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
 };
 
 use crate::convoy_admission::{handler_contract_fixture_with, register_host_direct_kind_with, HandlerContractFixture};
@@ -76,17 +75,11 @@ impl EngineConvoys for Interleaved {
     async fn reassign(&self, convoy: &ConvoyRecord, from: (&str, &str), to: (&str, &str), promises: &[String]) -> Result<(), String> {
         self.inner.reassign(convoy, from, to, promises).await
     }
-    async fn keep_by_verdict(
-        &self,
-        convoy: &ConvoyRecord,
-        scope: &VerdictScope,
-        principal: &str,
-        reason: &str,
-    ) -> Result<Vec<String>, String> {
-        self.inner.keep_by_verdict(convoy, scope, principal, reason).await
+    async fn keep_by_verdict(&self, convoy: &ConvoyRecord, scope: &VerdictScope, reason: &str) -> Result<Vec<String>, String> {
+        self.inner.keep_by_verdict(convoy, scope, reason).await
     }
-    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String> {
-        self.inner.verdict(convoy, label, keep, principal, reason).await
+    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, reason: &str) -> Result<(), String> {
+        self.inner.verdict(convoy, label, keep, reason).await
     }
     fn position(&self) -> Result<BTreeMap<String, u64>, String> {
         self.inner.position()
@@ -97,35 +90,34 @@ impl EngineConvoys for Interleaved {
     fn delivered(&self, convoy: &ConvoyRecord) -> Option<String> {
         self.inner.delivered(convoy)
     }
-    async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
-        self.inner.abandon(convoy, principal, reason).await
+    async fn abandon(&self, convoy: &ConvoyRecord, reason: &str) -> Result<(), String> {
+        self.inner.abandon(convoy, reason).await
     }
     async fn end_delivered(&self, convoy: &ConvoyRecord, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
         self.inner.end_delivered(convoy, ender, reason).await
     }
-    async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String> {
-        self.inner.delete(convoy, principal).await
+    async fn delete(&self, convoy: &ConvoyRecord) -> Result<BTreeSet<String>, String> {
+        self.inner.delete(convoy).await
     }
-    async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
-        self.inner.fail(convoy, principal, reason).await
+    async fn fail(&self, convoy: &ConvoyRecord, reason: &str) -> Result<(), String> {
+        self.inner.fail(convoy, reason).await
     }
-    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String> {
-        self.inner.fail_seat(convoy, vessel, role, principal, reason).await
+    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, reason: &str) -> Result<(), String> {
+        self.inner.fail_seat(convoy, vessel, role, reason).await
     }
     async fn link(
         &self,
         convoy: &ConvoyRecord,
         subject: &flotilla_protocol::Subject,
         source: flotilla_resources::convoy::SubjectDiscoverySource,
-        principal: &str,
     ) -> Result<(), String> {
-        self.inner.link(convoy, subject, source, principal).await
+        self.inner.link(convoy, subject, source).await
     }
-    async fn unlink(&self, convoy: &ConvoyRecord, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String> {
-        self.inner.unlink(convoy, subject, principal).await
+    async fn unlink(&self, convoy: &ConvoyRecord, subject: &flotilla_protocol::Subject) -> Result<(), String> {
+        self.inner.unlink(convoy, subject).await
     }
-    async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String> {
-        self.inner.rename(convoy, title, principal).await
+    async fn rename(&self, convoy: &ConvoyRecord, title: &str) -> Result<(), String> {
+        self.inner.rename(convoy, title).await
     }
     fn recorded_promises(&self, convoy: &ConvoyRecord) -> Result<Option<Promises>, String> {
         self.inner.recorded_promises(convoy)
@@ -239,8 +231,7 @@ async fn a_pinned_account_is_bound_whenever_the_binding_pass_runs() {
             .branch("pinned".into())
             .account_pins(vec![("coder".into(), (*pinned).to_owned())])
             .build();
-        let principal = PrincipalRef::implicit_for_namespace("flotilla");
-        let start = fixture.owner.admit_convoy_start("flotilla", &intent, &principal);
+        let start = fixture.owner.admit_convoy_start("flotilla", &intent);
         let pass = async {
             let launch = launches.recv().await.expect("a launch written");
             let changes = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("the binding pass");
@@ -273,8 +264,7 @@ async fn a_refused_start_leaves_no_prepared_snapshot() {
     };
     let before = held().await;
     let intent = ConvoyStartIntent::builder().project_ref("project".into()).name("refused".into()).branch("refused".into()).build();
-    let principal = PrincipalRef::implicit_for_namespace("flotilla");
-    let refused = fixture.owner.admit_convoy_start("flotilla", &intent, &principal).await.expect_err("the engine refuses it");
+    let refused = fixture.owner.admit_convoy_start("flotilla", &intent).await.expect_err("the engine refuses it");
     assert!(refused.contains("the store is full"), "{refused}");
     assert_eq!(held().await, before);
 }

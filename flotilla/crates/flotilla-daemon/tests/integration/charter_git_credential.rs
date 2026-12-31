@@ -148,7 +148,7 @@ impl CommandRunner for HostCommands {
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         if cmd == "gh" {
-            return Err(std::io::Error::from_raw_os_error(libc::ENOENT).to_string());
+            return Err(flotilla_provider_runtime::program_missing("gh"));
         }
         let command = self.command(cmd, args);
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();

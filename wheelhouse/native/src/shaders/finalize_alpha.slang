@@ -1,7 +1,9 @@
 // A popup's finalize: copies the stage to the window's back buffer with its
-// premultiplied coverage, so the window is see-through where nothing draws.
-// Otherwise the same as finalize.slang. (OpenGL doesn't use this: X11 popups
-// have their own present, which encodes for XRender.)
+// coverage, so the window is see-through where nothing draws. The compositor
+// blends encoded pixels, so what it needs is encoded color times coverage; the
+// stage has linear color times coverage, which comes out too bright on anything
+// light. (OpenGL doesn't use this: X11 popups have their own present, which
+// does the same for XRender.)
 import common;
 
 Texture2D t_stage;
@@ -26,5 +28,8 @@ V2P vs_main(uint vid : SV_VertexID)
 [shader("fragment")]
 float4 fs_main(V2P in) : SV_Target
 {
-  return t_stage.Sample(s_stage, in.texcoord);
+  float4 pixel = t_stage.Sample(s_stage, in.texcoord);
+  float3 encoded = srgb_from_linear(saturate(pixel.rgb/max(pixel.a, 1e-6)))*pixel.a;
+  // The target encodes what is written, so this undoes that first.
+  return linear_from_srgb(float4(encoded, pixel.a));
 }

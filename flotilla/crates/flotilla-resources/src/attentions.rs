@@ -108,7 +108,7 @@ pub enum Fact {
     /// Turns to a crew session's convoy role are held until a person rules.
     DeliveryHeld { session: String, convoy: String, role: String },
     /// A stall reached a person: about a convoy role, or the convoy for one about no seat. `person`
-    /// is the principal its supervision ladder names; without one its dispatching principal hears it.
+    /// is the person its supervision ladder names; without one whoever started it hears it.
     Stalled { convoy: String, role: Option<String>, person: Option<String> },
     /// A convoy role's account reached its usage limit and the crew stopped, under the fleet's
     /// `at_limit: ask` (#5046), or under `move` with no other account usable.
@@ -162,8 +162,8 @@ impl Fact {
         }
     }
 
-    /// The convoy whose dispatching principal hears it, unless a stall names another person. A
-    /// host's fact has none: the principal admission would have stamped hears it.
+    /// The convoy whose starter hears it, unless a stall names another person. A host's fact has none:
+    /// the operator hears it.
     pub fn convoy(&self) -> Option<&str> {
         match self {
             Fact::Hold { convoy, .. }

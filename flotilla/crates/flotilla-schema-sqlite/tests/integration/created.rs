@@ -2,27 +2,16 @@
 //! old creation time an import's create carries, held on its identity and read by `Read::created`.
 
 use flotilla_schema::{ChangeItem, CreatedAt, Edge, EdgeEvent, Identity, Kind, NewChange, State, Timestamp};
-use flotilla_schema_sqlite::{stream, ResourceId, Store};
+use flotilla_schema_sqlite::{ResourceId, Store};
 
 use crate::fixtures::{
-    registry, store,
+    store, store_at, sync,
     synthetic::{DossierEdge, DossierState},
     Dossier, Payload, LOCAL,
 };
 
 /// An import's old creation time: nanoseconds a change's microsecond time cannot hold.
 const IMPORTED: CreatedAt = CreatedAt(100_123_456_789);
-
-/// A store homed at `home`.
-fn store_at(home: &str) -> Store {
-    Store::in_memory(home, registry()).expect("store")
-}
-
-/// Streams `source`'s home to `target`: a snapshot when `after` is none, else the entries after it.
-fn sync(source: &mut Store, target: &mut Store, after: Option<u64>) {
-    let home = source.home().to_owned();
-    stream::Follower::new(target).receive(&home, |sink| stream::serve(source, after, Timestamp(9_999), sink).map(|_| ())).expect("sync");
-}
 
 fn created_at(store: &mut Store, name: &str, home: &str) -> Option<CreatedAt> {
     let id = store.read().expect("read").resolve(Dossier::CODE, name, home).expect("resolve").expect("held");

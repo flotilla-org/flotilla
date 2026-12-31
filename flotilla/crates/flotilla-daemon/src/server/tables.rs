@@ -55,6 +55,9 @@ const PROGRESS: Duration = Duration::from_secs(15);
 const KEY: &str = "metadata.name";
 /// The derived field holding a subject row's address (#4199).
 pub(crate) const ADDRESS: &str = "address";
+/// Who asked for a record of the engine's store: null where flotilla made it itself, or its change is
+/// of a build that did not say.
+pub(crate) const MADE_BY: &str = "made_by";
 
 /// The subject tables the kinds' owning crates register (#4355): which table serves each subject
 /// kind, and how its rows find their address. The daemon names no kind.
@@ -1060,6 +1063,11 @@ impl TableSource {
                     }
                     owner.extend(table.key);
                     table.key = owner;
+                    if name == &set.tables[0].name && name != decided::UNREADABLE {
+                        let mut made_by = flotilla_schema::ColumnDef::new(MADE_BY, ColumnType::Text, false);
+                        made_by.properties.insert("title".into(), json!("Made by"));
+                        table.columns.push(made_by);
+                    }
                 }
                 // The rows wire names enum values; codes stay in storage (ADR 0047: wire only).
                 table = table.with_natural_references().with_read_fields().readable();

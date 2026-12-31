@@ -148,6 +148,9 @@ uishell_preview_diagnostics(RD_WindowState *ws)
   {
     F32 dim = rd_setting_f32_from_name(str8_lit("inactive_panel_dim"));
     PreviewCheck(dim > 0.001f, "fixture requires inactive-panel dimming enabled");
+    ui_begin_build(ws->os, &(UI_EventList){0}, &ws->ui->icon_info, ws->theme, &(UI_AnimationInfo){0}, 1.f/60, 1.f/60);
+    dim = uishell_look_fade_alpha(ui_color_from_name(str8_lit("background")), ui_color_from_name(str8_lit("text")), dim);
+    ui_end_build();
     for(U32 frame = 0; frame < 12; frame++)
     {
       B32 overview = frame >= 4 && frame < 8;

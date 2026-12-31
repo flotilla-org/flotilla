@@ -1752,7 +1752,7 @@ impl Aggregator {
             .name(name)
             .generation(launch.launch)
             .workflow_ref(launch.workflow_ref.as_deref().unwrap_or_default())
-            .maybe_dispatching_principal_ref(launch.dispatching_principal().cloned())
+            .maybe_made_by(launch.made_by.shown().map(str::to_owned))
             .phase(convoy_phase(phase))
             .maybe_placement_decision(launch.placement().cloned())
             .maybe_message(
@@ -2132,7 +2132,7 @@ mod tests {
     use async_trait::async_trait;
     use chrono::Utc;
     use flotilla_engine_convoys_testkit::EngineHome;
-    use flotilla_protocol::{result_set::Rows, LifecycleReading, PrincipalRef, Subject};
+    use flotilla_protocol::{result_set::Rows, By, LifecycleReading, Subject};
     use flotilla_provisioning_testkit::TerminalsFixture;
     use flotilla_resources::checkout_records::{CheckoutLaunch, CheckoutRecord, CheckoutsFound};
     use flotilla_resources::{
@@ -3067,19 +3067,18 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn convoy_projection_carries_dispatching_principal_ref() {
-        let principal = PrincipalRef::implicit_for_namespace("people");
+    async fn convoy_projection_carries_who_made_it() {
         let state = AggregatorProjectionState::new();
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission_mut().expect("started").dispatching_principal_ref = Some(principal.clone());
+        convoy.launch.made_by = By::person("ada");
 
         hold_convoy(&mut aggregator, convoy).await;
 
         let result_set = state.result_set().await;
         let row = result_set.rows.as_convoys().expect("convoy rows").first().expect("convoy row");
-        assert_eq!(row.dispatching_principal_ref, Some(principal));
+        assert_eq!(row.made_by.as_deref(), Some("person:ada"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3332,15 +3331,14 @@ mod tests {
         let summarized = aggregator.summarized_convoys.load(Ordering::Relaxed);
         for index in 0..20 {
             first.launch.title = Some(format!("progress-{index:02}"));
-            first.launch.admission_mut().expect("started").dispatching_principal_ref =
-                Some(PrincipalRef::implicit_for_namespace(format!("principal-{index:02}")));
+            first.launch.made_by = By::person(&format!("person-{index:02}"));
             hold_convoy(&mut aggregator, first.clone()).await;
         }
         let result = state.result_set().await;
         let rows = result.rows.as_convoys().unwrap();
         assert_eq!(rows.len(), 32);
         let row = rows.iter().find(|row| row.resource.name == "remote-0").expect("the changed row");
-        assert_eq!(row.dispatching_principal_ref, Some(PrincipalRef::implicit_for_namespace("principal-19")));
+        assert_eq!(row.made_by.as_deref(), Some("person:person-19"));
         assert_eq!(aggregator.whole_projections.load(Ordering::Relaxed), whole);
         assert_eq!(aggregator.summarized_convoys.load(Ordering::Relaxed) - summarized, 20, "summarize only the changed convoy");
     }
@@ -3938,7 +3936,7 @@ mod tests {
                 assert!(removed.is_empty());
 
                 let gone = home.convoys.convoy("convoy-a#1").launch;
-                home.convoys.path().delete(&gone, "operator").await.expect("reap");
+                home.convoys.path().delete(&gone).await.expect("reap");
                 let removed = recv_query_event(&mut event_rx, QueryId::Convoys { scope: None }, "convoy removal delta").await;
                 let DaemonEvent::ResultDelta(removed) = removed else { panic!("expected removal delta") };
                 let QueryChanges::Convoys { changed, removed, .. } = &removed.changes else { panic!("expected convoy changes") };

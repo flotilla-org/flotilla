@@ -276,7 +276,7 @@ impl Record {
         Record {
             id: i as i64,
             name: format!("{} {}", NAMES[(h % 8) as usize], h % 97),
-            weight: (!i.is_multiple_of(7)).then(|| (h % 10_000) as f64 / 10.0),
+            weight: (!i.is_multiple_of(7)).then_some((h % 10_000) as f64 / 10.0),
             crew: (h % 13) as i64,
             port: (!i.is_multiple_of(11)).then(|| PORTS[((h >> 4) % 9) as usize]),
             shipped: (!i.is_multiple_of(13)).then(|| {
