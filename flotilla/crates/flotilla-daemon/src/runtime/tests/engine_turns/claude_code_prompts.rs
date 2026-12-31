@@ -475,6 +475,30 @@ async fn a_message_queued_until_the_turn_ends_is_received_as_it_gets_a_turn() {
     assert_eq!(crew.typed().await.len(), 1);
 }
 
+// The daemon was down as the turn ended and the message got one of its own: it hears no end of that
+// turn, so as it reads the message taken up it has the crew at work, until a hook or the screen says otherwise.
+#[tokio::test(start_paused = true)]
+async fn a_message_given_a_turn_while_no_daemon_ran_has_the_crew_at_work() {
+    let mut crew = Playback::of("taken_up_at_turn_end").await;
+    crew.play_through("UserPromptSubmit").await;
+    crew.send("waiting", "Waiting message 3.").await;
+    crew.play_through("enqueue").await;
+    crew.play_through("Stop").await;
+    crew.kill_daemon().await;
+    crew.play_through("queued").await;
+    crew.start_daemon().await;
+    crew.settle().await;
+    assert!(crew.crew.delivered("waiting").await);
+    let session = crew.crew.primitives.sessions().get(&crew.crew.launch).expect("a read").expect("the crew's session");
+    let seen = session.state().observation().expect("its activity");
+    assert_eq!(seen.activity, flotilla_state_machines::machines::agent_session::Activity::Working);
+    crew.unheard = false;
+    crew.play_through("Stop").await;
+    let session = crew.crew.primitives.sessions().get(&crew.crew.launch).expect("a read").expect("the crew's session");
+    let seen = session.state().observation().expect("its activity");
+    assert_eq!(seen.activity, flotilla_state_machines::machines::agent_session::Activity::Idle);
+}
+
 // The launch ends with the message queued: killed with its daemon running, or in a roll that first
 // stops the daemon.
 #[tokio::test(start_paused = true)]

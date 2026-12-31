@@ -211,7 +211,8 @@ impl SessionLog for Transcripts {
         }
         let sent = line["sentAtMs"].as_i64().and_then(DateTime::from_timestamp_millis);
         let at = sent.or_else(|| line["timestamp"].as_str()?.parse().ok());
-        Some(PromptRecord { fate, text, at })
+        let id = line["promptId"].as_str().filter(|_| line["type"] == "user").map(str::to_owned);
+        Some(PromptRecord { fate, text, at, id })
     }
 
     /// Auto memory is a project's (`projects/<project>/memory/`: `MEMORY.md`, loaded at a session's

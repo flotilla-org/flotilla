@@ -214,6 +214,10 @@ impl CrewLaunch {
         Ok(Self { name: launch.name().to_owned(), environment: launch.environment().to_owned(), vessel, agent_session, home, log })
     }
 
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(super) fn log(&self) -> &'static dyn SessionLog {
         self.log
     }
