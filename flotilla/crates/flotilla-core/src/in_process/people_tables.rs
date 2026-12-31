@@ -1,6 +1,6 @@
 //! The `fleet_people` and `fleet_devices` tables: who is in the fleet and the devices they use, as
 //! this home's copy of its Muster roster has them (#5370). Rows are read from that copy as they are
-//! asked for. A fleet whose charter still lists its people has none.
+//! asked for. A fleet whose charter still lists its people has none. Also how messages name them.
 
 use std::sync::Arc;
 
@@ -41,6 +41,21 @@ pub(super) struct PeopleTable(pub(super) Arc<People>);
 
 /// The devices each of them has.
 pub(super) struct DevicesTable(pub(super) Arc<People>);
+
+/// How messages name the fleet's people.
+pub(super) struct Names(pub(super) Arc<People>);
+
+impl flotilla_engine_messages::ports::PersonNames for Names {
+    fn typed(&self, name: &str) -> Result<String, String> {
+        self.0.typed(name)
+    }
+    fn recorded(&self, name: &str) -> String {
+        self.0.recorded(name)
+    }
+    fn shown(&self, name: &str) -> String {
+        self.0.shown(name)
+    }
+}
 
 impl MemoryTable for PeopleTable {
     fn description(&self) -> TableSet {

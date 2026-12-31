@@ -2975,6 +2975,7 @@ impl InProcessDaemon {
         let (change_request, issue) = self.crew.message_observation_staleness();
         primitives.install_observation_staleness(change_request, issue)?;
         let views = self.views().clone();
+        primitives.install_person_names(Arc::new(people_tables::Names(Arc::clone(&self.fleet_people))))?;
         primitives.install_host_names(Arc::new(move |home| {
             use flotilla_provisioning::stored::host::{Connection, HostRecord};
             use flotilla_schema::read::EngineRead;
@@ -6142,7 +6143,8 @@ impl InProcessDaemon {
             let next = waiting.next_attempt.map(|at| format!("; tried again at {}", at.to_rfc3339())).unwrap_or_default();
             explanation.message = Some(format!("{}: {}{next}", ConvoyRecord::NOT_STARTED, waiting.reason));
         }
-        explanation.made_for = self.message_primitives().acts_for(&convoy.launch.made_by)?.map(|person| person.to_string());
+        explanation.made_for = self.message_primitives().acts_for(&convoy.launch.made_by)?.map(|person| self.fleet_people.shown_address(person.as_str()));
+        explanation.made_by = explanation.made_by.map(|by| self.fleet_people.shown_address(&by));
         let mut failures = self.discovery.observation_credentials.failures();
         if !failures.is_empty() {
             let repositories = self

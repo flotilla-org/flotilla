@@ -59,6 +59,11 @@ pub const DRYDOCKD_CONDITION_PREFIX: &str = "Drydockd/";
 /// It blocks nothing, since callers on the machine are served, and is kept, saying what is not.
 pub const FLEET_HOMES_CONDITION_TYPE: &str = "FleetHomes";
 
+/// The condition type of names in the fleet's charters, or in this host's configuration, that nobody
+/// in the fleet's roster has, or two people do (#5370). Nobody is guessed, so what they are named for
+/// goes to nobody of that name. It blocks nothing, and is kept, saying which names and where.
+pub const FLEET_PEOPLE_CONDITION_TYPE: &str = "FleetPeople";
+
 /// The condition type of whether this host reaches remote Git host `remote`.
 pub fn remote_condition_type(remote: &str) -> String {
     format!("{REMOTE_CONDITION_PREFIX}{remote}")

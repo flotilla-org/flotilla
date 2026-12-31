@@ -1801,7 +1801,7 @@ impl MessageDelivery {
             self.primitives.close_unconfirmed(&self.namespace, &crew, &here).await?;
             return Ok(Some(!here.is_empty()));
         }
-        let mut records = flotilla_engine_messages::FramingRecords::empty(&self.namespace);
+        let mut records = self.primitives.framing_records(&self.namespace);
         let roles = self.primitives.roles(&self.namespace).await?;
         let carriable = self.primitives.carriable_as_it_ends(launch, &waiting, self.started_at, |message| self.held.is_held(message))?;
         let carried = self.spelled(carriable, &roles, &mut records).await?;
@@ -2107,7 +2107,7 @@ impl MessageDelivery {
         };
         self.state.credential_events.deliver_owed(environment).await?;
         // Framing reads the records the turns' headers name: only once a turn is due.
-        let mut records = flotilla_engine_messages::FramingRecords::empty(&self.namespace);
+        let mut records = self.primitives.framing_records(&self.namespace);
         let (roles, mut turns, headers) = async {
             let roles = self.primitives.roles(&self.namespace).await?;
             if let HeldLaunch::Terminal { launch, .. } = &holder.launch {

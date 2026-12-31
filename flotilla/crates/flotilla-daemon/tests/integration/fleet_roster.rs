@@ -17,7 +17,7 @@ use flotilla_daemon_testkit::{
 use flotilla_dummy_fleet::catalog::{self, CrewMix};
 use flotilla_people::machine::{offered, FleetLink, Machine, Packet, Places};
 use flotilla_protocol::{result_set::front_door, Command, CommandAction, CommandValue};
-use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FleetPerson, FLEET_DESIGNATION_NAME};
+use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FleetPerson, Host, Project, ResourceObject, FLEET_DESIGNATION_NAME};
 use rigging_stream::local::LocalEndpoint;
 use tender_types::{api::Instance, BindingState, Scope};
 
@@ -121,10 +121,15 @@ async fn pair(home: &TestDaemon, device: &Device) {
     device.tender.trust(&home.account_tender().identity().await, home.host_name().as_str()).await;
 }
 
-/// Who `home` says wrote the record called `name`.
-async fn writer(home: &TestDaemon, name: &str) -> String {
+/// Who `home` says wrote the record called `name`: as the record says them, and as people do.
+async fn writer(home: &TestDaemon, name: &str) -> (String, String) {
     let row = home.wait_row("the record", "workflow_template", &format!("resource.name == \"{name}\""), |_| true).await;
-    row["made_by"].as_str().expect("a writer").to_owned()
+    let said = |column: &str| row[column].as_str().expect("a writer").to_owned();
+    (said("made_by"), said("made_by_name"))
+}
+
+fn person(id: &impl std::fmt::Display, name: &str) -> (String, String) {
+    (format!("person:{id}"), format!("person:{name}"))
 }
 
 // A fleet of two homes whose charter lists ada moves to a roster, and everyone in it gets in at both.
@@ -145,7 +150,7 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
         home.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, listing(&[&one, &two], &[("ada", &kiwi)])).await;
     }
     kiwi.write(&one, "before-the-move").await;
-    assert_eq!(writer(&first, "before-the-move").await, "person:ada");
+    assert_eq!(writer(&first, "before-the-move").await, person(&"ada", "ada"));
 
     // ada becomes a person and starts the roster, while the charter still decides.
     let ada = kiwi.machine.begin("kiwi").await.expect("a new person");
@@ -179,7 +184,7 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
 
     // She is herself at both homes, and the second trusts her device though nobody paired them.
     kiwi.tender.trust_key(&two, "second").await;
-    let as_ada = format!("person:{}", ada.person);
+    let as_ada = person(&ada.person, "ada");
     for (home, instance, name) in [(&first, &one, "at-first"), (&second, &two, "at-second")] {
         kiwi.write(instance, name).await;
         assert_eq!(writer(home, name).await, as_ada);
@@ -203,11 +208,11 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
         device.tender.trust(&one, "first").await;
         device.tender.trust_key(&two, "second").await;
     }
-    for (device, whose, name) in [(&plum, &sam.person, "sams"), (&mango, &ada.person, "adas")] {
+    for (device, whose, called, name) in [(&plum, &sam.person, "sam", "sams"), (&mango, &ada.person, "ada", "adas")] {
         for (home, instance) in [(&first, &one), (&second, &two)] {
             let name = format!("{name}-at-{}", home.host_name());
             device.write(instance, &name).await;
-            assert_eq!(writer(home, &name).await, format!("person:{whose}"));
+            assert_eq!(writer(home, &name).await, person(whose, called));
         }
     }
 
@@ -222,6 +227,14 @@ async fn a_moved_fleet_admits_at_every_home_whoever_its_roster_has() {
         }
     }
     kiwi.write(&two, "still-ada").await;
+
+    // Renamed, she is one person in every record, those from before the move among them.
+    let link = kiwi.meet(&one).await;
+    kiwi.machine.rename(&link, "ada", "adele").await.expect("ada is renamed");
+    kiwi.give(&link).await;
+    second.wait_row("the new name", "fleet_people", "name == \"adele\"", |_| true).await;
+    assert_eq!(writer(&second, "still-ada").await, person(&ada.person, "adele"));
+    assert_eq!(writer(&first, "before-the-move").await, person(&"ada", "adele"));
 }
 
 // A home that has lost its people's file, with no other home to ask, knows nobody. It still lets in
@@ -256,5 +269,36 @@ async fn a_home_that_lost_its_people_has_them_back_from_a_persons_machine() {
     assert_eq!(kiwi.give(&link).await, 2);
     home.wait_row("ada in the roster again", "fleet_people", "name == \"ada\"", |_| true).await;
     kiwi.write(&one, "ada-again").await;
-    assert_eq!(writer(&home, "ada-again").await, format!("person:{}", ada.person));
+    assert_eq!(writer(&home, "ada-again").await, person(&ada.person, "ada"));
+}
+
+// After the move a charter goes on naming people as it did: what is sent to whoever holds a role
+// reaches them, and a name nobody has is reported on the host, and taken for nobody.
+#[tokio::test(start_paused = true)]
+async fn a_moved_fleets_charters_name_people_and_a_name_nobody_has_is_reported() {
+    let home = TestDaemon::builder().tender(true).start().await;
+    let one = home.account_tender().identity().await;
+    let dir = tempfile::tempdir_in("/tmp").expect("the devices' directory");
+    let kiwi = Device::start(dir.path(), "kiwi").await;
+    pair(&home, &kiwi).await;
+    home.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, listing(&[&one], &[("ada", &kiwi)])).await;
+    kiwi.machine.begin("kiwi").await.expect("a new person");
+    let link = kiwi.meet(&one).await;
+    let roster = kiwi.machine.start(&link, "ada").await.expect("the fleet's first roster").to_string();
+    kiwi.give(&link).await;
+
+    let mut project = home.get::<Project>(catalog::FLEET_PROJECT).await.expect("the fleet's project").spec;
+    let held_by = |name: &str| flotilla_resources::RoleDefinition { principal: Some(format!("person:{name}").into()), ..Default::default() };
+    project.role_definitions.insert("owner".into(), held_by("ada"));
+    project.role_definitions.insert("gardener".into(), held_by("carol"));
+    home.apply::<Project>(catalog::FLEET_PROJECT, project).await;
+    home.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, FleetDesignationSpec { roster: Some(roster), ..designation(&[&one]) }).await;
+
+    fn reported(host: &ResourceObject<Host>) -> Option<&str> {
+        let conditions = &host.status.as_ref()?.conditions;
+        conditions.iter().find(|condition| condition.condition_type == "FleetPeople").map(|condition| condition.message.as_str())
+    }
+    let host = home.wait("the name reported", |host: &ResourceObject<Host>| reported(host).is_some()).await;
+    let said = reported(&host).expect("reported");
+    assert!(said.contains("`gardener`") && said.contains("nobody in this fleet is called `carol`") && !said.contains("ada"), "{said}");
 }

@@ -39,6 +39,10 @@ pub trait ViewLookups {
     fn principal_of(&self, _project: &str, _role: &str) -> Option<String> {
         None
     }
+    /// What to call the person a record says as `person`.
+    fn person_shown(&self, person: &str) -> String {
+        person.to_owned()
+    }
     /// Whether the view keeps what it cannot spell without a lookup in annotations, as the
     /// generic view does ([`Stored`]), rather than failing.
     fn stored(&self) -> bool {
@@ -234,7 +238,10 @@ pub fn turn_header(
     // The old shape's subject is the last reference marked as one.
     let subject = spec.references.iter().rev().find(|reference| reference.subject);
     Ok(TurnHeader {
-        sender: sent_by.map_or(role, str::to_owned),
+        sender: sent_by.map_or(role, |by| match flotilla_resources::person_name(by) {
+            Some(person) => format!("person:{}", lookups.person_shown(person)),
+            None => by.to_owned(),
+        }),
         receiver: old_address(&spec.inbox, roles, lookups)?,
         relation: old_relation(spec.relation),
         subject: subject.map(|subject| old_reference(subject, lookups)).transpose()?.as_ref().map(subject_text),

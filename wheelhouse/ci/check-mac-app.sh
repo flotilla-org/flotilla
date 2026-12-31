@@ -35,7 +35,7 @@ cd "$work"
 bare "$programs/flotilla" --version || fail "flotilla doesn't run"
 bare "$programs/cleat" --version || fail "cleat doesn't run"
 bare "$programs/flotilla" tui --version || fail "flotilla doesn't find flotilla-tui"
-for sibling in table mcp; do
+for sibling in table mcp people; do
   bare "$programs/flotilla" "$sibling" --help >/dev/null || fail "flotilla doesn't find flotilla-$sibling"
 done
 

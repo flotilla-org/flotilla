@@ -149,6 +149,9 @@ pub struct Aggregator {
     #[builder(skip)]
     engine_checkout_home: Option<String>,
     bootstrapping: bool,
+    /// How an address is said to a person.
+    #[builder(skip = Arc::new(str::to_owned))]
+    shown: crate::Shown,
     /// The namespace the engine's records are named in.
     engine_namespace: String,
     #[builder(skip)]
@@ -206,6 +209,7 @@ impl Aggregator {
         lifecycle_reads: Arc<dyn crate::ports::LifecycleReads>,
     ) -> Self {
         Self {
+            shown: Arc::new(str::to_owned),
             #[cfg(test)]
             whole_projections: Default::default(),
             #[cfg(test)]
@@ -245,6 +249,12 @@ impl Aggregator {
             clock: Arc::new(flotilla_resources::SystemClock),
             event_sink,
         }
+    }
+
+    /// Says who made what through `shown`.
+    pub fn with_shown(mut self, shown: crate::Shown) -> Self {
+        self.shown = shown;
+        self
     }
 
     /// Judges times against `clock`, the daemon's, rather than the system's.
@@ -1752,7 +1762,7 @@ impl Aggregator {
             .name(name)
             .generation(launch.launch)
             .workflow_ref(launch.workflow_ref.as_deref().unwrap_or_default())
-            .maybe_made_by(launch.made_by.shown().map(str::to_owned))
+            .maybe_made_by(launch.made_by.shown().map(|by| (self.shown)(by)))
             .phase(convoy_phase(phase))
             .maybe_placement_decision(launch.placement().cloned())
             .maybe_message(

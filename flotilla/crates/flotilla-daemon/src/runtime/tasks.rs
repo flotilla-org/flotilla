@@ -1651,6 +1651,10 @@ pub(super) fn spawn_aggregator_task(
                         issues: daemon.clone(),
                         lifecycles: daemon.lifecycle_reads(),
                         agent_sessions: daemon.clone(),
+                        shown: {
+                            let people = Arc::clone(daemon.fleet_people());
+                            Arc::new(move |address| people.shown_address(address))
+                        },
                         clock: daemon.clock_for_scenarios(),
                     },
                     &namespace,
