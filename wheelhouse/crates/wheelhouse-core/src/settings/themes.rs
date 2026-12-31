@@ -1,6 +1,6 @@
 //! The themes there are, and the one whose shape the settings take their
 //! defaults from. rigging-theme reads them; docs/design/settings.md, "Themes".
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::BuildHasher;
 
 use foldhash::fast::FixedState;
 use rigging_theme::{Name, Problem, Resolved, Shape, Themes};
@@ -84,9 +84,7 @@ impl ThemeSet {
     /// The theme's side called `name`, with a person's own colors over it.
     /// None where there is none.
     pub fn finished(&mut self, name: &str, colors: &[(&str, u32)]) -> Option<&Finished> {
-        let mut hasher = FixedState::default().build_hasher();
-        (self.themes.generation(), name, colors).hash(&mut hasher);
-        let key = hasher.finish();
+        let key = FixedState::default().hash_one((self.themes.generation(), name, colors));
         match self.finished.iter().position(|kept| kept.key == key) {
             Some(at) => self.finished[at..].rotate_left(1),
             None => {
