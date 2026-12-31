@@ -146,6 +146,7 @@ fn attach(endpoint: &Endpoint, holding: u32) -> Result<Attached, Error> {
         id: video,
         required: true,
         write: false,
+        form: None,
     };
     let connected = offered.select(&[selected], Mode::Cooperative).map_err(source_error)?;
     // SAFETY: this process made the connection and is its only user; the
@@ -171,6 +172,7 @@ fn input_connector(endpoint: Endpoint) -> Connector {
             id,
             required: true,
             write: true,
+            form: None,
         };
         let connected = offered.select_relaying_input(&[selected]).map_err(io::Error::other)?;
         connected.input_channel.ok_or_else(|| io::Error::other("input was not admitted"))

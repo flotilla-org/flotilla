@@ -449,6 +449,7 @@ mod tests {
                 id,
                 required: true,
                 write: false,
+                form: None,
             });
         let connection = offer.select(&tracks, Mode::Cooperative).unwrap();
         let hints = connection.affordances.unwrap();

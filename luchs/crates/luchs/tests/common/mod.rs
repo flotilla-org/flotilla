@@ -368,6 +368,7 @@ pub fn connect_tracks(stream: Stream, input: Want, mode: Mode, affordances: Want
         id: VIDEO,
         required: true,
         write: false,
+        form: None,
     }];
     for (id, want, write) in [(INPUT, input, true), (AFFORDANCES, affordances, false)] {
         if want != Want::No {
@@ -375,6 +376,7 @@ pub fn connect_tracks(stream: Stream, input: Want, mode: Mode, affordances: Want
                 id,
                 required: want == Want::Required,
                 write,
+                form: None,
             });
         }
     }

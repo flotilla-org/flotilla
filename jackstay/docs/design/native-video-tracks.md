@@ -1,6 +1,7 @@
 # Native video tracks in v3
 
-Status: proposed (31 December 2026). Nothing here is built yet.
+Status: proposed (31 December 2026). Step 1 of [Order](#order), forms in the
+handshake with only `cpu` served, is built (ABI 0.22); the rest is not.
 
 The [v3 track handshake](track-handshake.md) carries video only through the
 [CPU arena](acquisition-cpu-setup.md). Yet Jackstay already shares GPU frames on

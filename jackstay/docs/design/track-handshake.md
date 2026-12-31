@@ -21,9 +21,11 @@ any byte string, such as a descriptor, at most 4 KiB.
 2. **selection** (consumer): `tracks`, each an offered `id`, `required` and
    `write`. `write` asks to write a track that flows toward the source;
    selecting input always asks for it. A selection is no longer than the offer
-   and names each id at most once.
+   and names each id at most once. A video entry may name one offered `form`
+   (see [Video forms](#video-forms)); no form means `cpu`.
 3. **admitted** (host): one entry per selected track, in selection order, with
-   a `refusal` of null (admitted), `unknown`, `unavailable` or `not-writable`.
+   a `refusal` of null (admitted), `unknown`, `unavailable` or `not-writable`,
+   and for admitted video the `form` it serves.
 
 A required refusal closes setup on both sides. Optional refusals are reported
 and setup continues. After **admitted**, the host passes one channel per
@@ -59,10 +61,29 @@ it cannot reach the source after its admission ends. Each writer's first
 block is a discontinuity, and the source's `RecordingReader` switches to the
 new writer's ring at its latency target. With no writer it reads silence.
 
+## Video forms
+
+A video track's descriptor lists the forms its frames can reach a consumer
+in, in the producer's order of preference: a CBOR map whose `forms` array
+holds maps with `form` (`cpu`, `d3d11`, `iosurface` or `dmabuf`), optional
+`formats` (`bgra8`, `rgba8`), and the facts a form needs: `adapter`, the
+8-byte LUID, for `d3d11`; `render_node`, a `dev_t`, for `dmabuf`. An empty
+descriptor offers `cpu` only, as every video track did before forms. A host
+offers one to eight forms, each once, flowing from the source; consumers skip
+forms, formats and keys they do not know. See
+[native video tracks](native-video-tracks.md) for the design.
+
+A selected form the track does not offer is refused `unavailable`; a form on
+any other kind fails the selection. The host echoes the admitted form, and the
+media stream continues into that form's setup. Only CPU setup continues on
+the stream so far. A host that predates forms ignores the selection's form,
+echoes none and serves `cpu`, so `Connected::video_form` says `cpu` then.
+Late selections carry no form.
+
 A host offers at most one video, one input and one affordances track.
 Admitting an app-kind track only records the agreement: Jackstay opens no
 channel for it, so its transport is the host's and consumer's own. Consumers
-skip kinds they do not know. Today's core kinds have empty descriptors.
+skip kinds they do not know. Input and affordances have empty descriptors.
 
 One incarnation carries the selected tracks. An admitted video track continues
 on the same connection as [CPU setup](acquisition-cpu-setup.md), which keeps
@@ -101,9 +122,11 @@ Hosts call `handshake::accept(stream, &offer, target)` on a worker. `Accepted`
 holds the media stream, the admissions, and the input `Server` and affordances
 `Producer` for admitted tracks, and the `Notices` handle: `add`, `update` and
 `remove` send notices, and `serve` answers one late selection (a zero timeout
-polls). Serve CPU setup on the media stream when a video track was admitted.
+polls). When a video track was admitted, serve the setup of
+`Accepted::video_form` on the media stream: CPU setup for `Form::Cpu`.
 
-Consumers call `handshake::connect(stream)`, inspect `Offered::offer()`, then
+Consumers call `handshake::connect(stream)`, inspect `Offered::offer()`
+(`handshake::video::Descriptor::decode` reads a video track's forms), then
 `select(&selection, mode)`. `Connected` holds the media stream, the admissions,
 an input `Client` or an optional input's clean admission rejection, and the
 affordances `Host`, and `Tracks`: `next` returns notices and `select` makes a
@@ -120,7 +143,9 @@ Hosts pass each playback track's `ft_playback` to accept and get
 `ft_track_notices` (add, update, remove, serve); consumers get the admitted
 rings by selection position, the doorbell and `ft_tracks` (next, select).
 Playback descriptors cross as `ft_audio_descriptor` in `ft_track_offer.audio`,
-never as bytes. `jackstay_audio.h` covers writers, readers and the doorbell,
+and video ones as `ft_video_descriptor` in `ft_track_offer.video` (since ABI
+0.22, with `ft_track_selection.form` and `ft_track_admission.form`), never as
+bytes. `jackstay_audio.h` covers writers, readers and the doorbell,
 and states the threading rules: block writes are safe on a real-time thread.
 
 Media and channel lifetimes stay independent. If CPU attach later fails and the

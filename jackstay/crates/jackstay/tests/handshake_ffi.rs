@@ -37,7 +37,19 @@ fn offer(id: u64, kind: &'static CStr, direction: u32, descriptor: &'static [u8]
 }
 
 fn admission(id: u64, result: u32) -> FtTrackAdmission {
-    FtTrackAdmission { id, result, reserved: 0 }
+    FtTrackAdmission {
+        id,
+        result,
+        form: FT_VIDEO_FORM_NONE,
+    }
+}
+
+fn video_admission(id: u64, form: u32) -> FtTrackAdmission {
+    FtTrackAdmission {
+        id,
+        result: FT_TRACK_ADMITTED,
+        form,
+    }
 }
 
 /// Offer video 1, input 2 and an app track 7 on a host worker; it returns the
@@ -117,6 +129,8 @@ fn consume(connection: *mut FtLocalConnection, selection: &[FtTrackSelection]) -
             ]
         );
         assert_eq!(slice::from_raw_parts(tracks[2].descriptor, tracks[2].descriptor_len), DESCRIPTOR);
+        // A video track offered with no forms offers CPU frames.
+        assert_eq!((tracks[0].video.form_count, tracks[0].video.forms[0].form), (1, FT_VIDEO_FORM_CPU));
         let mut admissions = vec![FtTrackAdmission::default(); selection.len()];
         let mut selected = Selected {
             status: FT_STATUS_ERROR,
@@ -155,8 +169,12 @@ fn layouts_match_the_sizes_the_c_header_pins() {
         (size_of::<FtCpuGrantDescriptor>(), size_of::<FtCpuConfigurationDescriptor>()),
         (120, 88)
     );
-    assert_eq!((size_of::<FtTrackSelection>(), size_of::<FtTrackAdmission>()), (16, 16));
-    assert_eq!(size_of::<FtTrackOffer>(), 32 + 3 * size_of::<*const u8>() + size_of::<usize>());
+    assert_eq!((size_of::<FtVideoForm>(), size_of::<FtVideoDescriptor>()), (24, 8 + 8 * 24));
+    assert_eq!((size_of::<FtTrackSelection>(), size_of::<FtTrackAdmission>()), (24, 16));
+    assert_eq!(
+        size_of::<FtTrackOffer>(),
+        32 + 3 * size_of::<*const u8>() + size_of::<usize>() + size_of::<FtVideoDescriptor>()
+    );
 }
 
 #[test]
@@ -175,22 +193,25 @@ fn c_offer_selection_and_admission_deliver_required_input() {
                 id: 1,
                 required: 1,
                 write: 0,
+                ..Default::default()
             },
             FtTrackSelection {
                 id: 2,
                 required: 1,
                 write: 1,
+                ..Default::default()
             },
             FtTrackSelection {
                 id: 7,
                 required: 0,
                 write: 0,
+                ..Default::default()
             },
         ];
         let mut selected = consume(peer, &selection);
         assert_eq!(selected.status, FT_STATUS_OK);
         let expected = vec![
-            admission(1, FT_TRACK_ADMITTED),
+            video_admission(1, FT_VIDEO_FORM_CPU),
             admission(2, FT_TRACK_ADMITTED),
             admission(7, FT_TRACK_ADMITTED),
         ];
@@ -255,21 +276,24 @@ fn c_optional_refusals_are_reported_and_required_refusals_consume_setup() {
             id: 1,
             required: 1,
             write: 0,
+            ..Default::default()
         },
         FtTrackSelection {
             id: 2,
             required: 0,
             write: 1,
+            ..Default::default()
         },
         FtTrackSelection {
             id: 9,
             required: 0,
             write: 0,
+            ..Default::default()
         },
     ];
     let mut selected = consume(peer, &selection);
     let expected = vec![
-        admission(1, FT_TRACK_ADMITTED),
+        video_admission(1, FT_VIDEO_FORM_CPU),
         admission(2, FT_TRACK_REFUSED_UNAVAILABLE),
         admission(9, FT_TRACK_REFUSED_UNKNOWN),
     ];
@@ -289,6 +313,7 @@ fn c_optional_refusals_are_reported_and_required_refusals_consume_setup() {
             id: 2,
             required: 1,
             write: 1,
+            ..Default::default()
         }],
     );
     assert_eq!(selected.status, FT_STATUS_UNSUPPORTED);
@@ -296,4 +321,173 @@ fn c_optional_refusals_are_reported_and_required_refusals_consume_setup() {
     let (status, admissions, server) = worker.join().unwrap();
     assert_eq!((status, admissions.len()), (FT_STATUS_UNSUPPORTED, 0));
     assert!(server.0.is_null());
+}
+
+const LUID: [u8; 8] = [0xe5, 0x9f, 0, 0, 0, 0, 0, 0];
+
+/// D3D11 on adapter LUID, then CPU.
+fn d3d11_then_cpu() -> FtVideoDescriptor {
+    let mut video = FtVideoDescriptor {
+        form_count: 2,
+        ..Default::default()
+    };
+    video.forms[0] = FtVideoForm {
+        form: FT_VIDEO_FORM_D3D11,
+        formats: FT_VIDEO_FORMAT_BGRA8,
+        adapter: LUID,
+        render_node: 0,
+    };
+    video.forms[1].form = FT_VIDEO_FORM_CPU;
+    video
+}
+
+/// Offer video 1 with `video`'s forms; the host returns its status and
+/// admissions.
+fn video_host(connection: *mut FtLocalConnection, video: FtVideoDescriptor) -> thread::JoinHandle<(FtStatus, Vec<FtTrackAdmission>)> {
+    let connection = Owned(connection);
+    thread::spawn(move || {
+        let mut connection = connection;
+        let tracks = [FtTrackOffer {
+            video,
+            ..offer(1, c"video", FT_TRACK_FROM_SOURCE, b"")
+        }];
+        let mut admissions = [FtTrackAdmission::default(); 1];
+        let (mut count, mut server, mut affordances) = (0, ptr::null_mut(), ptr::null_mut());
+        // SAFETY: exclusively owned connection; arrays and outputs are disjoint.
+        let status = unsafe {
+            ft_handshake_accept_local(
+                &mut connection.0,
+                c"C source".as_ptr(),
+                FT_CLOCK_DOMAIN_HOST_TIME,
+                tracks.as_ptr(),
+                tracks.len(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                admissions.as_mut_ptr(),
+                &mut count,
+                &mut server,
+                &mut affordances,
+                ptr::null_mut(),
+            )
+        };
+        // SAFETY: null, or the returned live connection handle.
+        unsafe { ft_local_connection_destroy(&mut connection.0) };
+        (status, admissions[..count].to_vec())
+    })
+}
+
+/// Connect, return the offered video descriptor, and select video 1 in `form`.
+fn select_video(connection: *mut FtLocalConnection, form: u32) -> (FtVideoDescriptor, FtStatus, Vec<FtTrackAdmission>) {
+    let (mut connection, mut handle) = (connection, ptr::null_mut());
+    // SAFETY: as in consume.
+    unsafe {
+        assert_eq!(ft_handshake_connect_local(&mut connection, &mut handle), FT_STATUS_OK);
+        let (mut source, mut clock, mut tracks, mut count): (*const c_char, u32, *const FtTrackOffer, usize) =
+            (ptr::null(), 0, ptr::null(), 0);
+        assert_eq!(
+            ft_handshake_offer_describe(handle, &mut source, &mut clock, &mut tracks, &mut count),
+            FT_STATUS_OK
+        );
+        let track = slice::from_raw_parts(tracks, count)[0];
+        assert_eq!(track.descriptor_len, 0, "video descriptors cross typed");
+        let selection = [FtTrackSelection {
+            id: 1,
+            required: 1,
+            form,
+            ..Default::default()
+        }];
+        let mut admissions = [FtTrackAdmission::default(); 1];
+        let (mut media, mut input, mut input_status, mut affordances) =
+            (ptr::null_mut(), ptr::null_mut(), FT_STATUS_ERROR, ptr::null_mut());
+        let status = ft_handshake_select(
+            &mut handle,
+            selection.as_ptr(),
+            1,
+            0,
+            admissions.as_mut_ptr(),
+            &mut media,
+            &mut input,
+            &mut input_status,
+            &mut affordances,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        ft_handshake_offer_destroy(&mut handle);
+        ft_local_connection_destroy(&mut media);
+        let admitted = if status == FT_STATUS_OK { admissions.to_vec() } else { Vec::new() };
+        (track.video, status, admitted)
+    }
+}
+
+#[test]
+fn c_video_forms_are_offered_typed_and_the_selected_one_admitted() {
+    let (host_end, peer) = local_pair();
+    let worker = video_host(host_end, d3d11_then_cpu());
+    let (offered, status, admissions) = select_video(peer, FT_VIDEO_FORM_D3D11);
+    assert_eq!(offered, d3d11_then_cpu());
+    assert_eq!(
+        (status, &admissions),
+        (FT_STATUS_OK, &vec![video_admission(1, FT_VIDEO_FORM_D3D11)])
+    );
+    assert_eq!(worker.join().unwrap(), (FT_STATUS_OK, admissions));
+
+    // NONE asks for CPU frames.
+    let (host_end, peer) = local_pair();
+    let worker = video_host(host_end, d3d11_then_cpu());
+    let (_, status, admissions) = select_video(peer, FT_VIDEO_FORM_NONE);
+    assert_eq!((status, &admissions), (FT_STATUS_OK, &vec![video_admission(1, FT_VIDEO_FORM_CPU)]));
+    assert_eq!(worker.join().unwrap().0, FT_STATUS_OK);
+}
+
+#[test]
+fn c_a_form_the_track_does_not_offer_is_refused() {
+    let (host_end, peer) = local_pair();
+    let worker = video_host(host_end, d3d11_then_cpu());
+    let (_, status, _) = select_video(peer, FT_VIDEO_FORM_DMABUF);
+    assert_eq!(status, FT_STATUS_UNSUPPORTED, "a required refusal");
+    assert_eq!(worker.join().unwrap().0, FT_STATUS_UNSUPPORTED);
+}
+
+#[test]
+fn c_invalid_forms_are_argument_errors() {
+    // An unknown form code in a selection is refused before anything is sent.
+    let (host_end, peer) = local_pair();
+    let worker = video_host(host_end, d3d11_then_cpu());
+    let (_, status, _) = select_video(peer, 99);
+    assert_eq!(status, FT_STATUS_INVALID_ARGUMENT);
+    // The consumer abandoned the offer, so the host sees the connection close.
+    assert_ne!(worker.join().unwrap().0, FT_STATUS_OK);
+
+    // A host cannot offer D3D11 without its adapter, a fact on a form that
+    // has none, a form twice, or more than FT_VIDEO_MAX_FORMS.
+    for video in [
+        {
+            let mut video = d3d11_then_cpu();
+            video.forms[0].adapter = [0; 8];
+            video
+        },
+        {
+            let mut video = d3d11_then_cpu();
+            video.forms[1].render_node = 1;
+            video
+        },
+        {
+            let mut video = d3d11_then_cpu();
+            video.forms[0].form = FT_VIDEO_FORM_CPU;
+            video
+        },
+        FtVideoDescriptor {
+            form_count: FT_VIDEO_MAX_FORMS as u32 + 1,
+            ..Default::default()
+        },
+    ] {
+        let (host_end, peer) = local_pair();
+        let worker = video_host(host_end, video);
+        assert_eq!(worker.join().unwrap().0, FT_STATUS_INVALID_ARGUMENT);
+        let mut peer = peer;
+        // SAFETY: the live peer handle, destroyed once.
+        unsafe { ft_local_connection_destroy(&mut peer) };
+    }
 }

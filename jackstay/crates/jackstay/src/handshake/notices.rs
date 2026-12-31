@@ -134,7 +134,8 @@ impl Notices {
             return Ok(false);
         };
         let selection: Selection = flotilla_cbor::decode_message(&body, &LIMITS)?;
-        let [Selected { id, write, .. }] = selection.tracks[..] else {
+        // Late tracks are audio and app kinds, which have no forms.
+        let [Selected { id, write, form: None, .. }] = selection.tracks[..] else {
             return Err(Error::Protocol("invalid selection"));
         };
         let refusal = match self.tracks.iter().find(|t| t.id == id) {
@@ -150,7 +151,7 @@ impl Notices {
         self.positions += 1;
         let mut handshake = Handshake::new(&mut self.stream, TIMEOUT)?;
         handshake.write(&Admitted {
-            tracks: vec![Admission { id, refusal }],
+            tracks: vec![Admission { id, refusal, form: None }],
         })?;
         if refusal.is_some() {
             return Ok(true);
@@ -216,6 +217,9 @@ impl Tracks {
     /// audio track's ring is mapped now. The host must be serving.
     /// Notices that arrive first stay queued for [`Tracks::next`].
     pub fn select(&mut self, selected: Selected) -> Result<Late, Error> {
+        if selected.form.is_some() {
+            return Err(Error::Protocol("late tracks have no forms"));
+        }
         Handshake::new(&mut self.stream, TIMEOUT)?.write(&Selection { tracks: vec![selected] })?;
         let position = self.positions;
         self.positions += 1;
@@ -229,7 +233,7 @@ impl Tracks {
         let [admission] = admitted.tracks[..] else {
             return Err(Error::Protocol("admission does not answer the selection"));
         };
-        if admission.id != selected.id {
+        if admission.id != selected.id || admission.form.is_some() {
             return Err(Error::Protocol("admission does not answer the selection"));
         }
         let track = self.tracks.iter().filter(|t| t.id == selected.id && t.kind.audio());

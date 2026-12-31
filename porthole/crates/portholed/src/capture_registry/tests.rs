@@ -86,6 +86,7 @@ fn connect(stream: UnixStream) -> CpuSetupClient {
         id: 1,
         required: true,
         write: false,
+        form: None,
     }];
     let media = offered.select(&selection, Mode::Cooperative).unwrap().media;
     // SAFETY: this connection selects our conforming in-process registry's

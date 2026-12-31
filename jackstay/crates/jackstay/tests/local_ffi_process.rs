@@ -568,11 +568,13 @@ unsafe fn select_tracks(connection: &mut *mut FtLocalConnection) -> *mut FtInput
             id: 1,
             required: 1,
             write: 0,
+            ..Default::default()
         },
         FtTrackSelection {
             id: 2,
             required: 1,
             write: 1,
+            ..Default::default()
         },
     ];
     let mut admissions = [FtTrackAdmission::default(); 2];

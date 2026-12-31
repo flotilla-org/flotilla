@@ -52,6 +52,7 @@ fn connect(source: &RecordingReader, write: bool) -> (Accepted, Connected) {
         id: 1,
         required: false,
         write,
+        form: None,
     };
     let connected = handshake::connect(peer).unwrap().select(&[selected], Mode::Cooperative).unwrap();
     (worker.join().unwrap().unwrap(), connected)
@@ -108,6 +109,7 @@ fn a_second_writer_and_a_reader_are_refused_without_the_ring() {
         id: 1,
         required: true,
         write: true,
+        form: None,
     };
     let result = handshake::connect(peer).unwrap().select(&[required], Mode::Cooperative);
     let refused = handshake::Error::Refused {
@@ -145,6 +147,7 @@ fn a_writer_change_cuts_off_the_previous_writer_and_starts_with_a_discontinuity(
         id: 1,
         required: false,
         write: true,
+        form: None,
     });
     let _notices = server.join().unwrap();
     let late = late.unwrap();

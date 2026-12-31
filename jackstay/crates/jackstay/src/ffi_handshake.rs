@@ -14,7 +14,10 @@ use crate::{
     ffi_audio::{FtAudioDescriptor, FtPlayback, FtPlaybackDoorbell, FtPlaybackRing, destroy, emit},
     ffi_input::{self, FtInputClient, FtInputServer, FtInputTarget},
     ffi_local::{FtLocalConnection, restore_connection, take_connection},
-    handshake::{self, Admission, Bytes, Direction, Kind, Notice, Notices, Offer, Offered, Refusal, Selected, Track, Tracks},
+    handshake::{
+        self, Admission, Bytes, Direction, Form, Kind, Notice, Notices, Offer, Offered, Refusal, Selected, Track, Tracks,
+        video::{self, Format},
+    },
     input::Mode,
     local::PeerIdentity,
     model::ClockDomain,
@@ -29,9 +32,121 @@ pub const FT_TRACK_REFUSED_UNKNOWN: u32 = 1;
 pub const FT_TRACK_REFUSED_UNAVAILABLE: u32 = 2;
 pub const FT_TRACK_REFUSED_NOT_WRITABLE: u32 = 3;
 
+/// No form: on a selection, CPU frames; on an admission, not admitted video.
+pub const FT_VIDEO_FORM_NONE: u32 = 0;
+pub const FT_VIDEO_FORM_CPU: u32 = 1;
+pub const FT_VIDEO_FORM_D3D11: u32 = 2;
+pub const FT_VIDEO_FORM_IOSURFACE: u32 = 3;
+pub const FT_VIDEO_FORM_DMABUF: u32 = 4;
+
+pub const FT_VIDEO_FORMAT_BGRA8: u32 = 1 << 0;
+pub const FT_VIDEO_FORMAT_RGBA8: u32 = 1 << 1;
+
+pub const FT_VIDEO_MAX_FORMS: usize = video::MAX_FORMS;
+
 pub const FT_TRACK_NOTICE_ADDED: u32 = 1;
 pub const FT_TRACK_NOTICE_REMOVED: u32 = 2;
 pub const FT_TRACK_NOTICE_UPDATED: u32 = 3;
+
+fn form_code(form: Form) -> u32 {
+    match form {
+        Form::Cpu => FT_VIDEO_FORM_CPU,
+        Form::D3d11 => FT_VIDEO_FORM_D3D11,
+        Form::Iosurface => FT_VIDEO_FORM_IOSURFACE,
+        Form::Dmabuf => FT_VIDEO_FORM_DMABUF,
+    }
+}
+
+/// None for a code that names no form, including FT_VIDEO_FORM_NONE.
+fn form(code: u32) -> Option<Form> {
+    Some(match code {
+        FT_VIDEO_FORM_CPU => Form::Cpu,
+        FT_VIDEO_FORM_D3D11 => Form::D3d11,
+        FT_VIDEO_FORM_IOSURFACE => Form::Iosurface,
+        FT_VIDEO_FORM_DMABUF => Form::Dmabuf,
+        _ => return None,
+    })
+}
+
+const FORMATS: [(Format, u32); 2] = [(Format::Bgra8, FT_VIDEO_FORMAT_BGRA8), (Format::Rgba8, FT_VIDEO_FORMAT_RGBA8)];
+
+/// One form a video track offers.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FtVideoForm {
+    /// One FT_VIDEO_FORM_* value other than NONE.
+    pub form: u32,
+    /// FT_VIDEO_FORMAT_* bits; zero when the form's setup settles the format.
+    pub formats: u32,
+    /// FT_VIDEO_FORM_D3D11 only: the adapter's LUID, as Jackstay prints it.
+    pub adapter: [u8; 8],
+    /// FT_VIDEO_FORM_DMABUF only: the DRM render node's dev_t.
+    pub render_node: u64,
+}
+
+/// A video track's forms, in the producer's order of preference. Zero
+/// forms offers CPU frames only, as video did before forms.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FtVideoDescriptor {
+    pub form_count: u32,
+    pub reserved: u32,
+    pub forms: [FtVideoForm; FT_VIDEO_MAX_FORMS],
+}
+
+impl TryFrom<&FtVideoDescriptor> for video::Descriptor {
+    type Error = ();
+
+    fn try_from(c: &FtVideoDescriptor) -> Result<Self, ()> {
+        let count = usize::try_from(c.form_count).map_err(drop)?;
+        let entries = c.forms.get(..count).ok_or(())?;
+        let forms = entries
+            .iter()
+            .map(|entry| {
+                let form = form(entry.form).ok_or(())?;
+                let known_formats = FORMATS.iter().fold(0, |bits, (_, bit)| bits | bit);
+                // C has no absent value: a zero LUID or dev_t is none, and
+                // facts belong only to their own form.
+                let (adapter, render_node) = (entry.adapter != [0; 8], entry.render_node != 0);
+                if entry.formats & !known_formats != 0 || adapter != (form == Form::D3d11) || render_node != (form == Form::Dmabuf) {
+                    return Err(());
+                }
+                Ok(video::Offered {
+                    form,
+                    formats: FORMATS
+                        .iter()
+                        .filter(|(_, bit)| entry.formats & bit != 0)
+                        .map(|(f, _)| *f)
+                        .collect(),
+                    adapter: (form == Form::D3d11).then_some(entry.adapter),
+                    render_node: (form == Form::Dmabuf).then_some(entry.render_node),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { forms })
+    }
+}
+
+impl From<&video::Descriptor> for FtVideoDescriptor {
+    /// Forms past FT_VIDEO_MAX_FORMS are left out; hosts offer no more.
+    fn from(descriptor: &video::Descriptor) -> Self {
+        let mut c = Self::default();
+        for (slot, offered) in c.forms.iter_mut().zip(&descriptor.forms) {
+            *slot = FtVideoForm {
+                form: form_code(offered.form),
+                formats: offered
+                    .formats
+                    .iter()
+                    .map(|f| FORMATS.iter().find(|(known, _)| known == f).map_or(0, |(_, bit)| *bit))
+                    .fold(0, |bits, bit| bits | bit),
+                adapter: offered.adapter.unwrap_or_default(),
+                render_node: offered.render_node.unwrap_or_default(),
+            };
+            c.form_count += 1;
+        }
+        c
+    }
+}
 
 /// One offered track. Strings are NUL-terminated UTF-8.
 #[repr(C)]
@@ -48,6 +163,8 @@ pub struct FtTrackOffer {
     pub reserved: u32,
     /// Playback only; zero otherwise.
     pub audio: FtAudioDescriptor,
+    /// Video only; zero otherwise.
+    pub video: FtVideoDescriptor,
 }
 
 impl Default for FtTrackOffer {
@@ -61,6 +178,7 @@ impl Default for FtTrackOffer {
             direction: FT_TRACK_FROM_SOURCE,
             reserved: 0,
             audio: FtAudioDescriptor::default(),
+            video: FtVideoDescriptor::default(),
         }
     }
 }
@@ -80,6 +198,9 @@ pub struct FtTrackSelection {
     pub id: u64,
     pub required: u32,
     pub write: u32,
+    /// Video only: one FT_VIDEO_FORM_* value, or NONE for CPU frames.
+    pub form: u32,
+    pub reserved: u32,
 }
 
 #[repr(C)]
@@ -88,16 +209,23 @@ pub struct FtTrackAdmission {
     pub id: u64,
     /// FT_TRACK_ADMITTED or one FT_TRACK_REFUSED_* value.
     pub result: u32,
-    pub reserved: u32,
+    /// An admitted video track's FT_VIDEO_FORM_* value; NONE otherwise.
+    pub form: u32,
 }
 
-impl From<&FtTrackSelection> for Selected {
-    fn from(s: &FtTrackSelection) -> Self {
-        Self {
+impl TryFrom<&FtTrackSelection> for Selected {
+    type Error = ();
+
+    fn try_from(s: &FtTrackSelection) -> Result<Self, ()> {
+        Ok(Self {
             id: s.id,
             required: s.required != 0,
             write: s.write != 0,
-        }
+            form: match s.form {
+                FT_VIDEO_FORM_NONE => None,
+                code => Some(form(code).ok_or(())?),
+            },
+        })
     }
 }
 
@@ -111,7 +239,7 @@ impl From<Admission> for FtTrackAdmission {
                 Some(Refusal::Unavailable) => FT_TRACK_REFUSED_UNAVAILABLE,
                 Some(Refusal::NotWritable) => FT_TRACK_REFUSED_NOT_WRITABLE,
             },
-            reserved: 0,
+            form: admission.form.map_or(FT_VIDEO_FORM_NONE, form_code),
         }
     }
 }
@@ -152,7 +280,8 @@ unsafe fn text(text: *const c_char) -> Option<String> {
     (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_str().ok().map(str::to_owned))?
 }
 
-/// A playback track's descriptor comes from `audio`, encoded here.
+/// A playback track's descriptor comes from `audio`, and a video track's
+/// from `video`, encoded here.
 ///
 /// # Safety
 /// `track` fields reference live strings and `descriptor_len` readable bytes.
@@ -161,8 +290,15 @@ unsafe fn track(track: &FtTrackOffer) -> Option<Track> {
     let kind = Kind::from(unsafe { text(track.kind) }?);
     let descriptor = match track.descriptor_len {
         0 if kind == Kind::Playback => flotilla_cbor::to_vec(&Descriptor::try_from(track.audio).ok()?, &handshake::LIMITS).ok()?,
+        0 if kind == Kind::Video && track.video.form_count == 0 => Vec::new(),
+        0 if kind == Kind::Video => {
+            let bytes = video::Descriptor::try_from(&track.video).ok()?.encode();
+            video::Descriptor::offerable(&bytes).then_some(bytes.0)?
+        }
         0 => Vec::new(),
-        len if track.descriptor.is_null() || len > handshake::LIMITS.max_byte_string || kind == Kind::Playback => return None,
+        len if track.descriptor.is_null() || len > handshake::LIMITS.max_byte_string || matches!(kind, Kind::Playback | Kind::Video) => {
+            return None;
+        }
         // SAFETY: caller guarantees the readable byte range.
         len => unsafe { slice::from_raw_parts(track.descriptor, len) }.to_vec(),
     };
@@ -182,16 +318,22 @@ unsafe fn track(track: &FtTrackOffer) -> Option<Track> {
 }
 
 /// A C view of `track` whose strings `strings` keeps alive. A playback
-/// descriptor is decoded into `audio`; its bytes stay hidden.
+/// descriptor is decoded into `audio` and a video one into `video`, listing
+/// only the forms this build knows; their bytes stay hidden.
 fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<FtTrackOffer> {
     let (kind, label) = (CString::new(track.kind.as_str()).ok()?, CString::new(track.label.as_str()).ok()?);
     let playback = track.kind == Kind::Playback;
+    let is_video = track.kind == Kind::Video;
     let view = FtTrackOffer {
         id: track.id,
         kind: kind.as_ptr(),
         label: label.as_ptr(),
-        descriptor: if playback { ptr::null() } else { track.descriptor.0.as_ptr() },
-        descriptor_len: if playback { 0 } else { track.descriptor.0.len() },
+        descriptor: if playback || is_video {
+            ptr::null()
+        } else {
+            track.descriptor.0.as_ptr()
+        },
+        descriptor_len: if playback || is_video { 0 } else { track.descriptor.0.len() },
         direction: match track.direction {
             Direction::FromSource => FT_TRACK_FROM_SOURCE,
             Direction::ToSource => FT_TRACK_TO_SOURCE,
@@ -200,6 +342,11 @@ fn c_track(track: &Track, strings: &mut Vec<CString>) -> Option<FtTrackOffer> {
         reserved: 0,
         audio: if playback {
             Descriptor::decode(&track.descriptor).ok()?.into()
+        } else {
+            Default::default()
+        },
+        video: if is_video {
+            (&video::Descriptor::decode(&track.descriptor).ok()?).into()
         } else {
             Default::default()
         },
@@ -439,7 +586,13 @@ pub unsafe extern "C" fn ft_handshake_select(
     // SAFETY: checked non-null; the caller owns this live offer exclusively.
     let tracks = &unsafe { &**slot }.offered.offer().tracks;
     // SAFETY: caller guarantees `count` entries.
-    let selection: Vec<Selected> = unsafe { items(selections, count) }.iter().map(Selected::from).collect();
+    let Ok(selection) = unsafe { items(selections, count) }
+        .iter()
+        .map(Selected::try_from)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return FT_STATUS_INVALID_ARGUMENT;
+    };
     let input_selected = selection
         .iter()
         .any(|s| tracks.iter().any(|t| t.id == s.id && t.kind == Kind::Input));
@@ -647,10 +800,13 @@ pub unsafe extern "C" fn ft_tracks_select(
     ) else {
         return FT_STATUS_INVALID_ARGUMENT;
     };
+    let Ok(selection) = Selected::try_from(selection) else {
+        return FT_STATUS_INVALID_ARGUMENT;
+    };
     if !ring.is_null() || !doorbell.is_null() {
         return FT_STATUS_INVALID_ARGUMENT;
     }
-    match tracks.0.select(selection.into()) {
+    match tracks.0.select(selection) {
         Ok(late) => {
             *admission = late.admission.into();
             *position = late.position as u32;

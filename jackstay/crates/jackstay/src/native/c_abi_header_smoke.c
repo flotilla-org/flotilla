@@ -6,8 +6,9 @@
 /* Layouts pinned to the same sizes as the Rust definitions (handshake_ffi.rs). */
 _Static_assert(sizeof(ft_cpu_grant_descriptor) == 120 && sizeof(ft_cpu_configuration_descriptor) == 88,
                "CPU descriptor layout");
-_Static_assert(sizeof(ft_track_selection) == 16 && sizeof(ft_track_admission) == 16 &&
-               sizeof(ft_track_offer) == 32 + 3 * sizeof(void *) + sizeof(size_t) &&
+_Static_assert(sizeof(ft_video_form) == 24 && sizeof(ft_video_descriptor) == 8 + 8 * 24, "video layout");
+_Static_assert(sizeof(ft_track_selection) == 24 && sizeof(ft_track_admission) == 16 &&
+               sizeof(ft_track_offer) == 32 + 3 * sizeof(void *) + sizeof(size_t) + sizeof(ft_video_descriptor) &&
                sizeof(ft_track_notice) == 8 + sizeof(ft_track_offer), "track layout");
 _Static_assert(sizeof(ft_audio_format) == 8 && sizeof(ft_audio_descriptor) == 16 &&
                sizeof(ft_audio_block) == 48 + sizeof(void *) + sizeof(size_t), "audio layout");

@@ -94,6 +94,7 @@ fn view(endpoint: &local::Endpoint) -> (CpuSetupClient, ArenaConsumer) {
                 id: video,
                 required: true,
                 write: false,
+                form: None,
             }],
             Mode::Cooperative,
         )
@@ -251,6 +252,7 @@ fn type_into(published: &local::Endpoint, texts: &[&str]) -> Vec<Outcome> {
         id: input,
         required: true,
         write: true,
+        form: None,
     };
     let connected = offered.select(&[selected], Mode::Cooperative).unwrap();
     let client: Client = connected.input.expect("input admitted");
