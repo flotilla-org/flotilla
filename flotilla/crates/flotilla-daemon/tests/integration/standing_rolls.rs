@@ -6,20 +6,22 @@ use crate::text;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
-use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
+use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
-    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec,
-    WorkflowTemplate, CONVOY_LABEL,
+    ConvoyPhase, DeclaredRole, FulfilmentKind, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec,
+    StandingConfiguration, WorkflowTemplate, CONVOY_LABEL,
 };
 use flotilla_store::PreparedSnapshots;
 
 use crate::{
     host_direct_kind,
     inbox_view::{invoke, offered, verbs},
+    standing_roles::{self, holds, role_row},
 };
 
-const ENSURE: &str = "standing-coder";
+/// The role, as an operator addresses its convoy.
+const ROLE: &str = "governor@fleet";
 pub(crate) const TERMINAL: &str = "coding=dummy";
 pub(crate) const FEEDER: &str = "coding=dummy:feeder";
 
@@ -55,50 +57,31 @@ impl Standing {
         Self { fleet, kind, forge, repository }
     }
 
-    /// Declares the role on `repositories`, its coder chosen as `choice`, as project operations
-    /// materialise it.
+    /// Declares the role on `repositories`, its coder chosen as `choice`, as its git
+    /// does.
     pub(crate) async fn declare(&self, repositories: Vec<RepositoryKey>, choice: &str) {
         self.declare_as(repositories, choice, None).await;
     }
 
-    /// [`Self::declare`], presented as `presents_as`: a change to it drifts from what was admitted.
-    async fn declare_as(&self, repositories: Vec<RepositoryKey>, choice: &str, presents_as: Option<&str>) {
+    /// [`Self::declare`], placed for `reason`: a change to it drifts from what was started.
+    async fn declare_as(&self, repositories: Vec<RepositoryKey>, choice: &str, reason: Option<&str>) {
         let mut project = self.fleet.get::<Project>("fleet").await.expect("project").spec;
         project.repositories = repositories.iter().map(|key| ProjectRepositorySpec::builder().repo(key.clone()).build()).collect();
         self.fleet.apply::<Project>("fleet", project).await;
-        let ensure = ConvoyEnsureSpec::builder()
-            .project_ref("fleet".into())
-            .role("governor".into())
+        let configuration = StandingConfiguration::builder()
             .workflow_ref("standing-workflow".into())
             .placement_policy(self.kind.clone())
             .repositories(repositories)
             .agent_overrides(vec![choice.parse().expect("the dummy harness declares it")])
-            .maybe_presents_as(presents_as.map(str::to_owned))
+            .maybe_escalation_reason(reason.map(str::to_owned))
             .build();
-        let source = self.repository.key().to_string();
-        let annotations: serde_json::Map<_, _> = [
-            (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, "fleet"),
-            (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-            (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
-        ]
-        .iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).into()))
-        .collect();
-        let paths = <ConvoyEnsure as flotilla_resources::Resource>::API_PATHS;
-        let document = serde_json::json!({
-            "apiVersion": format!("{}/{}", paths.group, paths.version),
-            "kind": paths.kind,
-            "metadata": { "name": ENSURE, "namespace": NAMESPACE, "annotations": annotations },
-            "spec": ensure,
-        });
-        let applied = self.fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-        assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply the ensure: {applied:?}");
+        standing_roles::declare_roles(&self.fleet, "fleet", vec![DeclaredRole { role: "governor".into(), title: None, configuration }])
+            .await;
     }
 
     /// The role's convoys.
     async fn convoys(&self) -> Vec<ConvoyRead> {
-        let ensured = |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some(ENSURE);
-        self.fleet.every_convoy().await.into_iter().filter(ensured).collect()
+        self.fleet.every_convoy().await.into_iter().filter(|convoy| holds(convoy, "fleet", "governor")).collect()
     }
 
     /// The role's one convoy, once Active.
@@ -106,7 +89,7 @@ impl Standing {
         let active = self
             .fleet
             .wait_convoy("the role's convoy Active", |convoy: &ConvoyRead| {
-                convoy.launch.ensured_from() == Some(ENSURE) && convoy.phase == ConvoyPhase::Active
+                holds(convoy, "fleet", "governor") && convoy.phase == ConvoyPhase::Active
             })
             .await;
         active.launch.name
@@ -159,13 +142,11 @@ impl Standing {
 
     /// The command that rolls the role.
     pub(crate) fn rolling(&self) -> CommandAction {
-        CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ENSURE.into() }
+        CommandAction::ConvoyRoll { namespace: Some(NAMESPACE.into()), name: ROLE.into() }
     }
 
     pub(crate) async fn roll(&self) -> String {
-        let rolled = self.fleet.execute(self.rolling()).await;
-        let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
-        message
+        standing_roles::rolled(&self.fleet, ROLE).await
     }
 
     /// The crew's session in `convoy`, once it is identified with a thread.
@@ -192,13 +173,11 @@ impl Standing {
         std::fs::rename(root.with_extension("aside"), &root).expect("put the directory back");
     }
 
-    /// The role's row, once `done`.
-    async fn role(&self, done: impl Fn(&StandingRoleRow) -> bool) -> StandingRoleRow {
-        let found = |set: &flotilla_protocol::ResultSet| {
-            set.rows.as_standing_roles().into_iter().flatten().find(|row| row.resource.name == ENSURE && done(row)).cloned()
-        };
-        let set = self.fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, |set| found(set).is_some()).await;
-        found(&set).expect("the role's row")
+    /// The role's row, held for a person, who is told.
+    async fn held(&self) -> Row {
+        let told = |row: &Row| text(row, "body").contains("3 consecutive launches failed");
+        self.fleet.wait_row("the hold waits for a person", "inbox", "", told).await;
+        role_row(&self.fleet, "governor", |row| row["standing.held"] == true).await
     }
 
     /// The crew launches started in `convoy`, one entry for each start.
@@ -223,15 +202,15 @@ impl Standing {
         self.block_checkout_root();
         self.declare_as(Vec::new(), choice, Some("project")).await;
         self.roll().await;
-        let stopped = self.role(|row| row.hold == Some(StandingRoleHold::RestartLimit)).await;
-        assert_eq!((stopped.strikes, stopped.convoy_ref.as_deref()), (3, Some(convoy)));
+        let stopped = self.held().await;
+        assert_eq!((stopped["standing.failures"].as_u64(), text(&stopped, "metadata.name")), (Some(3), convoy));
         self.restore_checkout_root();
     }
 
     /// Asserts the role runs in `convoy` with no failed launch counted and nothing waiting.
     async fn started_again(&self, convoy: &str) {
-        let running = self.role(|row| row.hold.is_none() && row.strikes == 0).await;
-        assert_eq!((running.last_failure, running.next_attempt), (None, None));
+        let running = role_row(&self.fleet, "governor", |row| row["standing.failures"] == 0).await;
+        assert!(running["standing.next_start"].is_null() && running["standing.held"] == false, "{running:?}");
         assert_eq!(self.told().await, None, "the hold no longer waits for a person");
         self.one_open_convoy(convoy).await;
     }
@@ -268,7 +247,7 @@ async fn a_roll_onto_an_added_repository_keeps_the_convoy_and_resumes_the_crews_
 
     let added = standing.declare_with_a_second_repository(FEEDER).await;
     let rolled = standing.roll().await;
-    assert!(rolled.starts_with(&format!("ConvoyEnsure/{ENSURE} relaunched convoy {convoy} in place as launch ")), "{rolled}");
+    assert!(rolled.starts_with(&format!("{ROLE} relaunched convoy {convoy} in place as launch ")), "{rolled}");
     assert!(rolled.contains(&format!("repository added: {added}")), "the roll says what changed: {rolled}");
 
     let (relaunched, continued) = standing.identified_launch(&[first]).await;
@@ -363,8 +342,8 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
         if choice == TERMINAL {
             assert!(!["", "/"].contains(&text(&session, "cwd")), "{kind}: the crew started in a directory of its own");
         }
-        let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
-        assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
+        let role = role_row(&standing.fleet, "governor", |row| text(row, "metadata.name") == convoy).await;
+        assert_eq!(role["standing.failures"], 0, "{kind} {choice}: it started at the first launch");
     }
 }
 
@@ -402,8 +381,8 @@ async fn a_vessel_that_stops_answering_as_its_crew_launches_is_waited_for() {
         standing.fleet.wait_row("the launch started", table, "", |row| text(row, "state") == "Realised").await;
         assert_eq!(standing.fleet.counts().environments_provisioned, if killed { 2 } else { 1 }, "{case}");
         let convoy = standing.active_convoy().await;
-        let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
-        assert_eq!((role.strikes, role.last_failure), (0, None), "{case}");
+        let role = role_row(&standing.fleet, "governor", |row| text(row, "metadata.name") == convoy).await;
+        assert_eq!(role["standing.failures"], 0, "{case}");
     }
 }
 
@@ -455,7 +434,7 @@ async fn a_crew_whose_checkout_is_gone_does_not_start_in_an_empty_one() {
 
     standing.declare_as(vec![standing.repository.key()], FEEDER, Some("project")).await;
     standing.roll().await;
-    standing.role(|row| row.hold == Some(StandingRoleHold::RestartLimit)).await;
+    standing.held().await;
     let told = standing.told().await.expect("the hold waits for a person");
     assert!(told.contains(&checkout.display().to_string()), "{told}");
     assert!(!checkout.exists(), "nothing stands in for the checkout");
@@ -474,7 +453,7 @@ async fn a_roll_starts_a_role_stopped_by_failed_launches_again_on_its_thread() {
     let (first, thread) = standing.identified_launch(&[]).await;
     standing.stopped_by_failed_launches(&convoy, FEEDER).await;
 
-    let command = format!("flotilla ensure roll {ENSURE}");
+    let command = format!("flotilla convoy roll {ROLE}");
     let told = standing.told().await.expect("the hold waits for a person");
     let root = standing.checkout_root().display().to_string();
     assert!(told.contains(&root) && told.contains(&command), "{told}");
@@ -516,7 +495,7 @@ async fn a_roll_onto_a_change_starts_a_role_stopped_by_failed_launches_again() {
 
     standing.declare_as(Vec::new(), TERMINAL, Some("role")).await;
     let rolled = standing.roll().await;
-    assert!(rolled.contains("presentation: ") && rolled.contains("coder#5"), "{rolled}");
+    assert!(rolled.contains("reason for its placement: ") && rolled.contains("coder#5"), "{rolled}");
     standing.fleet.wait_row("the crew started again", "vessels", "", crate::ready_vessel_of(&convoy)).await;
     standing.started_again(&convoy).await;
 }
@@ -533,7 +512,7 @@ async fn a_roll_onto_another_harness_keeps_the_convoy_and_starts_a_new_thread() 
 
     standing.declare(vec![standing.repository.key()], FEEDER).await;
     let rolled = standing.roll().await;
-    assert!(rolled.starts_with(&format!("ConvoyEnsure/{ENSURE} relaunched convoy {convoy} in place as launch ")), "{rolled}");
+    assert!(rolled.starts_with(&format!("{ROLE} relaunched convoy {convoy} in place as launch ")), "{rolled}");
     assert!(rolled.contains("agent for coding: was dummy, now dummy with shape feeder"), "the roll says what changed: {rolled}");
 
     let (relaunched, thread) = standing.identified_launch(&[]).await;
@@ -548,10 +527,10 @@ async fn a_roll_onto_another_harness_keeps_the_convoy_and_starts_a_new_thread() 
 }
 
 // Behaviour (#4957): a standing crew member its supervisor fails, while its vessel still runs, is
-// relaunched in the role's one convoy at the cost of a strike, as a failed vessel is: the convoy
-// reads the failed seat as a failed work, and so does the role.
+// relaunched in the role's one convoy at the cost of a counted failure, as a failed vessel
+// is: the convoy reads the failed seat as a failed work, and so does the role.
 #[tokio::test(start_paused = true)]
-async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_strike() {
+async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_and_is_counted() {
     use flotilla_protocol::CrewSupervisionAction;
 
     // The crew stalls proposing its failure, which only its supervisor can decide.
@@ -594,11 +573,12 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
     standing.one_open_convoy(&convoy).await;
-    // Its relaunched crew may stall again; the first failure is struck either way.
-    let struck = |set: &flotilla_protocol::ResultSet| {
-        set.rows.as_standing_roles().into_iter().flatten().any(|row| row.resource.name == ENSURE && row.strikes >= 1)
-    };
-    standing.fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, struck).await;
+    // Its relaunched crew may stall again; the first failure is counted either way.
+    let counted = |row: &Row| row["standing.failures"].as_u64() >= Some(1);
+    role_row(&standing.fleet, "governor", counted).await;
+    // While that crew runs, the role waits for no start.
+    let running = role_row(&standing.fleet, "governor", |row| counted(row) && row["status.phase"] == "Active").await;
+    assert!(running["standing.next_start"].is_null(), "{running:?}");
 }
 
 /// What waits on the person.
@@ -624,9 +604,9 @@ async fn a_person_relaunches_a_role_with_old_settings_from_its_message() {
         "The fleet governor is running with old settings\n\n\
          What changed since it started:\n\n\
          - Agent for coding: was dummy with shape feeder, now dummy\n\
-         - Presentation: was not set, now project\n\n\
+         - Reason for its placement: was not set, now project\n\n\
          Relaunch it to use the new settings, or acknowledge this to leave it as it is. \
-         `flotilla ensure roll standing-coder` relaunches it from a terminal."
+         `flotilla convoy roll governor@fleet` relaunches it from a terminal."
     );
     assert_eq!(offered(fleet, &drifted).await, ["message.acknowledge", "message.relaunch"]);
     let verb = verbs(fleet).await.into_iter().find(|verb| text(verb, "name") == "message.relaunch").expect("the verb");

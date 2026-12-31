@@ -32,26 +32,6 @@ fn k8s_object_projection_roundtrips_to_typed_resource_object() {
 }
 
 #[test]
-fn convoy_ensure_crd_parses_with_expected_shape() {
-    let ensure: serde_json::Value = serde_yml::from_str(include_str!("../../../flotilla-resources/src/crds/convoy_ensure.crd.yaml"))
-        .expect("ConvoyEnsure CRD should parse");
-
-    assert_eq!(ensure["metadata"]["name"], "convoyensures.flotilla.work");
-    assert_eq!(ensure["spec"]["names"]["kind"], "ConvoyEnsure");
-    let required = ensure["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["required"]
-        .as_array()
-        .expect("required ensure fields");
-    assert!(required.iter().any(|field| field == "project_ref"));
-    assert!(required.iter().any(|field| field == "workflow_ref"));
-    assert!(required.iter().any(|field| field == "repositories"));
-    assert_eq!(
-        ensure["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["status"]["properties"]["conditions"]["items"]
-            ["properties"]["value"]["enum"],
-        serde_json::json!(["true", "false", "unknown"])
-    );
-}
-
-#[test]
 fn k8s_object_projection_rejects_wrong_resource_identity() {
     let mut projected = host().to_k8s_object();
     projected.kind = "WorkflowTemplate".to_string();

@@ -14,7 +14,7 @@ use flotilla_agent_connector::{valid_model, valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
 use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObservationSource};
 use flotilla_change_request::ChangeRequestTracker;
-use flotilla_charter::ops_entry::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION};
+use flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION;
 use flotilla_config::ConfigStore;
 use flotilla_discovery::{
     environments::Environments,
@@ -40,7 +40,7 @@ use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::address::{record_name, remote_change_request_address};
 use flotilla_resources::checkout_path::checkout_path;
 use flotilla_resources::clone_records;
-use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
+use flotilla_resources::convoy::engine::{split_launch, EngineConvoyPath};
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
 use flotilla_resources::default_branch_lookups::DefaultBranchLookups;
@@ -48,12 +48,12 @@ use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::unreadable;
 use flotilla_resources::{
     capped_github_app_permissions, is_prepared_snapshot, normalize_issue_source, promises::PromiseKind, read_only_github_app_permissions,
-    AllocationDecision, BoundChangeRequest, CapabilityNeed, ChangeRequest as ResourceChangeRequest, Clock, ConvoyEnsure, ConvoyIssue,
+    AllocationDecision, BoundChangeRequest, CapabilityNeed, ChangeRequest as ResourceChangeRequest, Clock, ConvoyIssue,
     ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialGrant, CredentialSpec, CrewSource, CrewSpec, Forge, FulfilmentGrant,
     FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, InputValue, IssueSnapshot, IssueSourceResolution,
     IssueSourceUnavailable, ObservedChangeRequestState, Platform, Project, ProjectSpec, Repository, RepositoryKey, RepositoryTrust,
-    ResourceError, ResourceObject, RoleHandoff, SupervisionTarget, TerminalCrewContext, VesselRequirement, WorkflowTemplate,
-    WorkflowTemplateSpec, CODEX_CENTRAL_LOGIN_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
+    ResourceError, ResourceObject, RoleHandoff, StandingAdmission, SupervisionTarget, TerminalCrewContext, VesselRequirement,
+    WorkflowTemplate, WorkflowTemplateSpec, CODEX_CENTRAL_LOGIN_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
 };
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -1031,8 +1031,7 @@ impl ConvoyAdmission {
                 image_builds: &admission.image_builds,
                 adopted_checkout: None,
                 naming: admission.naming.clone(),
-                ensure: None,
-                provenance: BTreeMap::new(),
+                standing: None,
             },
             &bindings.pending,
         )
@@ -1118,9 +1117,9 @@ impl ConvoyAdmission {
     }
 
     /// Writes what admission froze for launch `name` (its briefs, workflow and placement
-    /// snapshots, image builds) and commits it as `commit` says: admitted as a reserved launch, or
-    /// a standing convoy's crew relaunched in place under its configuration (#4957), which returns
-    /// the crew launches it started. Either way the account `bindings` admission chose commit in
+    /// snapshots, image builds) and commits it as `commit` says: admitted as a reserved launch, an
+    /// open standing convoy's crew started (#5633), or its crew relaunched in place under its
+    /// configuration (#4957), which returns the crew launches it started. Either way the account `bindings` admission chose commit in
     /// that same write (#5052): the home's binding pass, woken by the launch, never finds its
     /// requesters unbound and draws over them. The snapshots of a launch never admitted are
     /// released, as are those a relaunch replaces, or a refused one wrote: its convoy's teardown
@@ -1142,8 +1141,7 @@ impl ConvoyAdmission {
             image_builds,
             adopted_checkout,
             naming,
-            ensure,
-            provenance,
+            standing,
             evidence,
         } = bundle;
         let (_, generation) = split_launch(name).ok_or_else(|| format!("`{name}` names no reserved launch"))?;
@@ -1154,9 +1152,9 @@ impl ConvoyAdmission {
         let document = AdmissionDocument {
             placement_decision,
             naming,
-            ensure_admission: ensure.cloned(),
+            standing: standing.cloned(),
             adopted_checkout: adopted_checkout.cloned(),
-            provenance,
+            provenance: standing.map(ensured_from).unwrap_or_default(),
             ..AdmissionDocument::of(name, spec, workflow_snapshot)
         };
         let mut convoy =
@@ -1164,7 +1162,7 @@ impl ConvoyAdmission {
         let brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
         let written = self.snapshots_of(name, workflow, placement, vessel_placements)?;
         let replaced = match commit {
-            LaunchCommit::Admit => PreparedSnapshots::default(),
+            LaunchCommit::Admit | LaunchCommit::Start { .. } => PreparedSnapshots::default(),
             LaunchCommit::Relaunch { .. } => self.held_snapshots(name)?,
         };
         let result = async {
@@ -1187,6 +1185,7 @@ impl ConvoyAdmission {
             let created = crate::image_build::demand_planned_builds(Arc::clone(&self.lifecycle_reads), image_builds).await?;
             let result = match commit {
                 LaunchCommit::Admit => self.convoys.admit_reserved(&convoy, bindings).await.map(|()| Vec::new()),
+                LaunchCommit::Start { convoy: open } => self.convoys.start(open, &convoy, bindings).await.map(|()| Vec::new()),
                 LaunchCommit::Relaunch { reason } => {
                     let works: Vec<String> = workflow.vessels.iter().map(|vessel| vessel.name.clone()).collect();
                     let cause = flotilla_resources::convoy::engine::RelaunchCause::Roll;
@@ -1261,7 +1260,6 @@ impl ConvoyAdmission {
         snapshot.copy_unreadable(&*self.kinds.repositories).await?;
         snapshot.copy_unreadable(&*self.kinds.projects).await?;
         snapshot.copy_unreadable(&*self.kinds.crew_defaults).await?;
-        snapshot.copy_unreadable(&*self.kinds.convoy_ensures).await?;
         snapshot.copy_unreadable(&*self.kinds.designations).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
@@ -1464,73 +1462,41 @@ impl ConvoyAdmission {
 }
 
 impl ConvoyAdmission {
-    pub async fn admit_ensured_convoy(
+    /// Starts the crew of standing convoy `convoy`, which has none, as `admission` was prepared for
+    /// `standing` (#5633).
+    pub async fn start_standing_convoy(
         &self,
         namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-        mut admission: PreparedConvoyAdmission,
-        annotations: BTreeMap<String, String>,
-    ) -> Result<String, String> {
-        let open = convoy_reads::live_of_role(self.kinds.crews.as_ref(), &ensure.spec.project_ref, &ensure.spec.role)?.convoys;
-        if let Some(existing) = open
-            .into_iter()
-            .filter(|convoy| convoy.here && convoy.launch.ensured_from() == Some(ensure.metadata.name.as_str()))
-            .max_by_key(|convoy| convoy.launch.launch)
-        {
-            return Ok(existing.launch.name);
-        }
-        let launch_of = standing_name(&ensure.spec.project_ref, &ensure.spec.role)?;
-        admission.name = self.reserve_launch(&launch_of).await?;
-        let bindings = self
-            .choose_account_bindings(
-                namespace,
-                &admission.name,
-                &admission.spec,
-                &admission.workflow,
-                AdmittedPlacements {
-                    vessels: &admission.vessel_placements,
-                    convoy: admission.placement_kind.as_ref().zip(admission.placement_decision.as_ref()),
-                },
-                &[],
-            )
-            .await?;
-        self.create_convoy_with_workflow_snapshot(
-            namespace,
-            &admission.name,
-            ConvoySnapshotBundle {
-                evidence: &admission.evidence,
-                spec: &admission.spec,
-                workflow: &admission.workflow,
-                placement: admission.placement_kind.as_ref(),
-                placement_decision: admission.placement_decision.clone(),
-                vessel_placements: Some(&admission.vessel_placements),
-                image_builds: &admission.image_builds,
-                adopted_checkout: None,
-                naming: admission.naming.clone(),
-                ensure: Some(&ensure.spec),
-                provenance: annotations,
-            },
-            &bindings.pending,
-        )
-        .await?;
-        // A standing convoy's re-admission is a launch of its own, with its own document.
-        self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
-        Ok(admission.name)
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
+        admission: PreparedConvoyAdmission,
+    ) -> Result<(), String> {
+        self.write_standing(namespace, convoy, standing, admission, LaunchCommit::Start { convoy }).await.map(drop)
     }
 
-    /// Rolls standing convoy `convoy` onto `admission`, prepared from its ensure's configuration
-    /// now (#4957): what admission freezes is written under the convoy's own name, and its crew is
-    /// relaunched in place under it, for the `changes` listed. Returns the crew launches started.
-    pub async fn roll_ensured_convoy(
+    /// Rolls standing convoy `convoy` onto `admission`, prepared for `standing` (#4957): what
+    /// admission freezes is written under the convoy's own name, and its crew is relaunched in place
+    /// under it, for the `changes` listed. Returns the crew launches started.
+    pub async fn roll_standing_convoy(
         &self,
         namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-        convoy: &str,
-        mut admission: PreparedConvoyAdmission,
-        annotations: BTreeMap<String, String>,
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
+        admission: PreparedConvoyAdmission,
         changes: &str,
     ) -> Result<Vec<String>, String> {
-        admission.name = convoy.to_owned();
+        self.write_standing(namespace, convoy, standing, admission, LaunchCommit::Relaunch { reason: changes }).await
+    }
+
+    async fn write_standing(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
+        mut admission: PreparedConvoyAdmission,
+        commit: LaunchCommit<'_>,
+    ) -> Result<Vec<String>, String> {
+        admission.name.clone_from(&convoy.name);
         let bindings = self
             .choose_account_bindings(
                 namespace,
@@ -1558,18 +1524,26 @@ impl ConvoyAdmission {
                     image_builds: &admission.image_builds,
                     adopted_checkout: None,
                     naming: admission.naming.clone(),
-                    ensure: Some(&ensure.spec),
-                    provenance: annotations,
+                    standing: Some(standing),
                 },
-                LaunchCommit::Relaunch { reason: changes },
+                commit,
                 &bindings.pending,
             )
             .await?;
-        // A roll relaunches the crew in place under the convoy's own name: its document replaces
-        // the launch's, as its draws now choose the crew that runs.
+        // The convoy keeps one launch name through every start and roll: its document is the one
+        // for the crew that runs now.
         self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
         Ok(launches)
     }
+}
+
+/// The provenance an earlier build tells a standing convoy by: the name of the declaration it kept
+/// for `standing`'s role.
+///
+/// Shim `standing-ensured-from`: written for hosts still on that build, and read by nothing here.
+fn ensured_from(standing: &StandingAdmission) -> BTreeMap<String, String> {
+    let digest = Sha256::digest(format!("{}\0{}", standing.project_ref, standing.role).as_bytes());
+    BTreeMap::from([("flotilla.work/ensured-from".into(), format!("ensure-{digest:x}"))])
 }
 
 impl ConvoyAdmission {
@@ -1661,8 +1635,7 @@ impl ConvoyAdmission {
                     adopted_checkout: adopted_checkout.as_ref(),
                     // `convoy NAME create` always names its convoy.
                     naming: Some(ConvoyNaming::Explicit),
-                    ensure: None,
-                    provenance: BTreeMap::new(),
+                    standing: None,
                 },
                 &bindings.pending,
             )
@@ -2438,7 +2411,6 @@ impl AdmissionReadContext<'_> {
         // What reads found absent below is told apart from what is held and does not read (#5339).
         snapshot.copy_unreadable(&*kinds.projects).await?;
         snapshot.copy_unreadable(&*kinds.crew_defaults).await?;
-        snapshot.copy_unreadable(&*kinds.convoy_ensures).await?;
         snapshot.copy_unreadable(&*kinds.forges).await?;
         snapshot.copy_unreadable(&*kinds.workflow_templates).await?;
         snapshot.copy_unreadable(&*kinds.image_layers).await?;
@@ -2825,7 +2797,7 @@ impl AdmissionReadContext<'_> {
             None if intent.change_request.is_some() => "single-agent-shepherd".to_string(),
             None => inherited.value.clone(),
         };
-        let override_layer = if intent.standing_role.is_some() { "convoy:ensure" } else { "dispatch" };
+        let override_layer = if intent.standing_role.is_some() { "convoy:standing" } else { "dispatch" };
         cascade.set(
             "workflow",
             &workflow_ref,
@@ -4489,6 +4461,8 @@ pub async fn allocation_credential_grants(
 enum LaunchCommit<'a> {
     /// Admitted as its reserved launch.
     Admit,
+    /// The crew of `convoy`, open without one, started (#5633).
+    Start { convoy: &'a ConvoyRecord },
     /// A standing convoy's roll: its crew relaunched in place under it, for what changed.
     Relaunch { reason: &'a str },
 }
@@ -4506,10 +4480,8 @@ struct ConvoySnapshotBundle<'a> {
     pub adopted_checkout: Option<&'a flotilla_resources::ObservedCheckoutSpec>,
     /// How the convoy's name was chosen.
     pub naming: Option<ConvoyNaming>,
-    /// The ensure configuration admitting a standing convoy.
-    pub ensure: Option<&'a flotilla_resources::ConvoyEnsureSpec>,
-    /// Provenance recorded with the launch as annotations: a standing convoy's ensure and charter entry.
-    pub provenance: BTreeMap<String, String>,
+    /// The standing role the convoy holds, and the configuration its crew is started with.
+    pub standing: Option<&'a StandingAdmission>,
     /// The definitions admission read, which its briefs are written from.
     evidence: &'a AdmissionKinds,
 }
@@ -7447,40 +7419,39 @@ mod naming_tests {
 }
 
 impl ConvoyAdmission {
-    pub async fn prepare_ensured_convoy(
+    /// What starting `standing`'s crew now would use. Each of its repositories is taken onto its
+    /// forge identity first, and the configuration returned names them by it.
+    pub async fn prepare_standing_convoy(
         &self,
         repository_port: &dyn crate::project_ops::ProjectOperations,
         namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-    ) -> Result<(ResourceObject<ConvoyEnsure>, PreparedConvoyAdmission), String> {
-        for key in &ensure.spec.repositories {
-            match self.kinds.repositories.get_read(namespace, &key.to_string()).await {
-                Ok(repository) => {
-                    repository_port
-                        .resolve_forge_identity_in(namespace, repository.object.spec)
-                        .await
-                        .map_err(|error| format!("repository {key}: {error}"))?;
-                }
-                Err(ResourceError::NotFound { .. }) => {}
+        standing: &StandingAdmission,
+    ) -> Result<(StandingAdmission, PreparedConvoyAdmission), String> {
+        let mut repositories = Vec::with_capacity(standing.configuration.repositories.len());
+        for key in &standing.configuration.repositories {
+            repositories.push(match self.kinds.repositories.get_read(namespace, &key.to_string()).await {
+                Ok(repository) => repository_port
+                    .resolve_forge_identity_in(namespace, repository.object.spec)
+                    .await
+                    .map_err(|error| format!("repository {key}: {error}"))?
+                    .key(),
+                Err(ResourceError::NotFound { .. }) => key.clone(),
                 Err(error) => return Err(error.to_string()),
-            }
+            });
         }
-        // The forge sweep may rewrite both Project membership and this ensure.
-        let ensure = match self.kinds.convoy_ensures.get_read(namespace, &ensure.metadata.name).await {
-            Ok(updated) => updated.object,
-            Err(ResourceError::NotFound { .. }) => ensure.clone(),
-            Err(error) => return Err(error.to_string()),
-        };
+        let mut standing = standing.clone();
+        standing.configuration.repositories = flotilla_resources::distinct_repositories(repositories);
+        let configuration = &standing.configuration;
         let intent = flotilla_protocol::ConvoyStartIntent::builder()
             .namespace(namespace.to_string())
-            .project_ref(ensure.spec.project_ref.clone())
-            .name(ensure.spec.role.clone())
-            .branch(flotilla_resources::standing_branch(&ensure.spec.project_ref, &ensure.spec.role))
-            .standing_role(ensure.spec.role.clone())
-            .maybe_workflow_ref((!ensure.spec.workflow_ref.is_empty()).then(|| ensure.spec.workflow_ref.clone()))
-            .maybe_placement_policy(ensure.spec.placement_policy.clone())
-            .maybe_escalation_reason(ensure.spec.escalation_reason.clone())
-            .agent_overrides(ensure.spec.agent_overrides.clone())
+            .project_ref(standing.project_ref.clone())
+            .name(standing.role.clone())
+            .branch(flotilla_resources::standing_branch(&standing.project_ref, &standing.role))
+            .standing_role(standing.role.clone())
+            .maybe_workflow_ref((!configuration.workflow_ref.is_empty()).then(|| configuration.workflow_ref.clone()))
+            .maybe_placement_policy(configuration.placement_policy.clone())
+            .maybe_escalation_reason(configuration.escalation_reason.clone())
+            .agent_overrides(configuration.agent_overrides.clone())
             .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
             .build();
         let mut admission = self
@@ -7488,26 +7459,23 @@ impl ConvoyAdmission {
                 namespace,
                 &intent,
                 &PrincipalRef::implicit_for_namespace(namespace),
-                Some(&ensure.spec.repositories),
+                Some(&configuration.repositories),
             )
             .await?;
         match admission.workflow.exit {
             Some(flotilla_resources::ExitDeclaration::Table(_)) => {
                 return Err(format!(
                     "workflow template {} declares an exit table; standing convoys require no exit declaration",
-                    ensure.spec.workflow_ref
+                    configuration.workflow_ref
                 ));
             }
-            // A claim exit lands a convoy once its promises are kept; its ensure keeps a standing
+            // A claim exit lands a convoy once its promises are kept; its role keeps a standing
             // convoy whatever they are, so it freezes none, as a conversation promoted to standing
             // does (#4958).
             Some(flotilla_resources::ExitDeclaration::Claim(_)) => admission.workflow.exit = None,
             None => {}
         }
-        if !ensure.metadata.annotations.contains_key(SOURCE_COMMIT_ANNOTATION) {
-            return Err("materialized ensure has no source commit provenance".into());
-        }
-        Ok((ensure, admission))
+        Ok((standing, admission))
     }
 }
 

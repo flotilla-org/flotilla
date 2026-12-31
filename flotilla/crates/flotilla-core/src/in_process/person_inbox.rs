@@ -143,14 +143,13 @@ impl InProcessDaemon {
     }
 
     /// `message.relaunch`: relaunches the standing role `message`, in a person's inbox, says runs
-    /// with old settings, as `flotilla ensure roll` does. What was done.
+    /// with old settings, as `flotilla convoy roll` does. What was done.
     pub async fn message_relaunch(&self, caller: &CommandCaller, message: &Address) -> Result<String, String> {
         let namespace = self.message_namespace(caller).await;
         let address = self.message_primitives().drifted_convoy(&namespace, message).await?;
         let convoy = ConvoyName::of(&address).lookup(self.lifecycle_reads().as_ref())?;
-        let ensure = convoy.as_ref().and_then(|convoy| convoy.launch.ensured_from()).map(str::to_owned);
-        let ensure = ensure.ok_or_else(|| format!("no standing convoy `{address}` is held here"))?;
-        self.convoy_ensures.roll_convoy_ensure(self, &namespace, &ensure).await
+        let convoy = convoy.ok_or_else(|| format!("no standing convoy `{address}` is held here"))?;
+        self.standing().roll(self, &namespace, convoy.name()).await
     }
 
     async fn answer_in(&self, namespace: &str, message: &Address, taker: &Taker, text: &str) -> Result<Address, String> {

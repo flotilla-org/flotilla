@@ -428,7 +428,7 @@ async fn another_homes_reading_is_judged_when_it_goes_stale_and_when_its_home_is
     let case = project_supervision_case(&[]).await;
     // The governor is another daemon's, its log heard here.
     let remote = EngineHome::open("flotilla", "remote");
-    super::stalls_supervision::governor_at(&remote, "governor", Some("wheelhouse-governor"), 1).await;
+    super::stalls_supervision::governor_at(&remote, "governor", true, 1).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     let governor = remote.fixture().terminals.record("governor-1-governor").name;
     let (wake, clock) = paused_wake(&case.home, case.home.message_path(), case.delivery.clone()).await;

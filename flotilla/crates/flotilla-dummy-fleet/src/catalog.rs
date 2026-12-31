@@ -4,13 +4,12 @@
 
 use std::path::{Path, PathBuf};
 
-use flotilla_protocol::{CommandAction, ConvoyAutoAttach, ConvoyStartIntent};
+use flotilla_protocol::{CommandAction, ConvoyAutoAttach, ConvoyStartIntent, StandingRoleDeclaration};
 use flotilla_resources::{
-    definition_provenance::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION},
-    CapabilityNeed, ConvoyEnsure, ConvoyEnsureSpec, CrewSource, CrewSpec, ExitDeclaration, FleetDesignation, FleetDesignationSpec, Forge,
-    ForgeKind, ForgeSpec, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, PlacementImageSource, Platform,
-    Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, Resource, Selector, WorkflowTemplate, WorkflowTemplateSpec,
-    FLEET_DESIGNATION_NAME,
+    CapabilityNeed, CrewSource, CrewSpec, DeclaredRole, ExitDeclaration, FleetDesignation, FleetDesignationSpec, Forge, ForgeKind,
+    ForgeSpec, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, PlacementImageSource, Platform, Project,
+    ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, Resource, Selector, StandingConfiguration, WorkflowTemplate,
+    WorkflowTemplateSpec, FLEET_DESIGNATION_NAME,
 };
 
 use crate::{
@@ -34,7 +33,7 @@ pub const DUMMY_FULFILMENT_KIND: &str = "dummy-crews";
 pub const DUMMY_FEEDER_FULFILMENT_KIND: &str = "dummy-feeders";
 /// FulfilmentKind name selecting dummy cloud sandboxes.
 pub const DUMMY_CLOUD_FULFILMENT_KIND: &str = "dummy-cloud-crews";
-/// The Fleet project's standing governor: its convoy role, crew role and ConvoyEnsure name.
+/// The Fleet project's standing governor: its convoy's role and its crew's.
 pub const GOVERNOR_ROLE: &str = "governor";
 /// The standing governor's WorkflowTemplate.
 pub const GOVERNOR_WORKFLOW: &str = "dummy-governor";
@@ -283,36 +282,29 @@ pub fn governor_workflow_running(script: CrewScript) -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder().roles(vec![crew(GOVERNOR_ROLE, script)]).build()
 }
 
-/// The Fleet project's standing governor, as an operator declares one: the workflow and the
-/// ConvoyEnsure that keeps a generation of it running on dummy environments. A convoy's default
-/// supervision reaches the project's live `governor` convoy, so every stalled dummy crew's
-/// supervision turn goes to it.
-pub fn standing_governor_documents(forge_service_url: &str) -> Result<Vec<CatalogDocument>, String> {
-    standing_governor_running(forge_service_url, CrewScript::Supervisor)
-}
-
-/// [`standing_governor_documents`], the governor's crew running `script`.
-pub fn standing_governor_running(forge_service_url: &str, script: CrewScript) -> Result<Vec<CatalogDocument>, String> {
-    let repository = repository(&forge(forge_service_url))?;
-    let ensure = ConvoyEnsureSpec::builder()
-        .project_ref(FLEET_PROJECT.into())
-        .role(GOVERNOR_ROLE.into())
+/// The Fleet project's standing governor, its crew running `script` on dummy environments: its
+/// workflow, and the role as the project's git would declare it. A convoy's default supervision
+/// reaches the project's open `governor` convoy, so every stalled dummy crew's supervision turn
+/// goes to it.
+pub fn standing_governor(forge_service_url: &str, script: CrewScript) -> Result<(CatalogDocument, StandingRoleDeclaration), String> {
+    let configuration = StandingConfiguration::builder()
         .workflow_ref(GOVERNOR_WORKFLOW.into())
         .placement_policy(DUMMY_FULFILMENT_KIND.into())
-        .repositories(vec![repository.key()])
+        .repositories(vec![repository(&forge(forge_service_url))?.key()])
         .build();
-    // The stamps project operations give an ensure they materialise from the project's charter;
-    // the reconciler admits only a materialised ensure's generations.
-    let source = repository.key().to_string();
-    let stamps = [
-        (MATERIALIZED_PROJECT_ANNOTATION, FLEET_PROJECT),
-        (SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-        (SOURCE_COMMIT_ANNOTATION, "dummy-catalog"),
-    ];
-    let mut ensure = CatalogDocument::of::<ConvoyEnsure>(GOVERNOR_ROLE, &ensure)?;
-    ensure.document["metadata"]["annotations"] =
-        stamps.into_iter().map(|(key, value)| (key.to_string(), serde_json::Value::from(value))).collect();
-    Ok(vec![CatalogDocument::of::<WorkflowTemplate>(GOVERNOR_WORKFLOW, &governor_workflow_running(script))?, ensure])
+    let role = DeclaredRole { role: GOVERNOR_ROLE.into(), title: None, configuration };
+    Ok((CatalogDocument::of::<WorkflowTemplate>(GOVERNOR_WORKFLOW, &governor_workflow_running(script))?, role.into()))
+}
+
+/// Sends `roles`, every standing role `project`'s git declares, to the project's home, as a host
+/// that read them does.
+pub fn declare_roles(project: &str, roles: Vec<StandingRoleDeclaration>) -> CommandAction {
+    CommandAction::StandingRolesDeclare {
+        namespace: CATALOG_NAMESPACE.into(),
+        project: project.into(),
+        host: "dummy-catalog".into(),
+        roles,
+    }
 }
 
 /// Write one JSON file per document under `dir`, named so they sort in apply

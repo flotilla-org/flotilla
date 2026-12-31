@@ -198,7 +198,7 @@ async fn a_roll_with_no_drift_waits_for_no_default_branch() {
     let rolled = standing.fleet.execute(standing.rolling()).await;
     assert!(asked_at.elapsed() < Duration::from_secs(1), "answered at once: {:?}", asked_at.elapsed());
     let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
-    assert!(message.contains("no configuration drift"), "{message}");
+    assert!(message.contains("already runs its declared settings"), "{message}");
 }
 
 // Behaviour: a roll onto an added repository whose default branch is still being looked up
@@ -226,6 +226,40 @@ async fn a_roll_waits_for_an_added_repositorys_default_branch() {
     let rolled = standing.fleet.convoy(&convoy).expect("the rolled convoy");
     let branches: Vec<_> = rolled.launch.repositories().iter().map(|repository| repository.target_ref.as_str()).collect();
     assert!(branches.contains(&"trunk"), "{branches:?}");
+}
+
+// Behaviour (#5633): a roll waits for an added repository's default branch as well where it opens
+// an ended role again, the repository added before it ended, and where it starts the convoy a change
+// to an ended role's entry opened.
+#[tokio::test(start_paused = true)]
+async fn a_roll_of_an_ended_role_waits_for_an_added_repositorys_default_branch() {
+    for added_first in [true, false] {
+        let (fleet, github) = fleet(None).await;
+        let standing = Standing::over(fleet, DUMMY_FULFILMENT_KIND.to_owned()).await;
+        standing.declare(vec![standing.repository.key()], TERMINAL).await;
+        let convoy = standing.active_convoy().await;
+        let add = async || {
+            standing.fleet.apply::<Repository>(&added().key().to_string(), added()).await;
+            standing.declare(vec![standing.repository.key(), added().key()], TERMINAL).await;
+        };
+        if added_first {
+            add().await;
+        }
+        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "rest".into() };
+        let abandoned = standing.fleet.execute(abandon).await;
+        assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
+        standing.fleet.wait_convoy_named(&convoy, "the role's ended convoy", |ended| ended.is_over()).await;
+        if !added_first {
+            add().await;
+        }
+
+        let rolled = once_read(&github, standing.fleet.execute(standing.rolling())).await;
+        assert!(matches!(rolled, CommandValue::ResourceReconciled { .. }), "{rolled:?}");
+        let started = standing.active_convoy().await;
+        assert_ne!(started, convoy);
+        let started = standing.fleet.convoy(&started).expect("the role's convoy");
+        assert!(started.launch.repositories().iter().any(|repository| repository.target_ref == "trunk"), "{started:?}");
+    }
 }
 
 // Behaviour: a roll onto an added repository whose lookup failed is refused at once with

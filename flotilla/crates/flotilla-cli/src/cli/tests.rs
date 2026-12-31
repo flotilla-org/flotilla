@@ -188,6 +188,8 @@ fn fulfilment_list_distinguishes_image_and_host_model_support() {
 #[test]
 fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     let explanation = ConvoyExplanation {
+        wanted: None,
+        changes: Vec::new(),
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: Vec::new(),
@@ -481,6 +483,8 @@ fn convoy_explanation_says_when_and_why_a_vessel_stopped_and_was_relaunched() {
 #[test]
 fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
+        wanted: None,
+        changes: Vec::new(),
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: vec!["issue flotilla#3397: skipped label `needs:multi-host`: invalid namespaced capability `multi-host`".into()],
@@ -1110,12 +1114,32 @@ fn a_finished_command_says_where_it_ran() {
         converged: true,
         changes: vec!["repository rigging".into()],
         operational_entries: Vec::new(),
+        roles_unapplied: None,
     };
     let there = finished(refreshed, Some(flotilla_protocol::RanAt { host: "kiwi".into(), home_of: Some("Project wheelhouse".into()) }));
     assert_eq!(
         format_event_human(&there),
         "project refreshed: wheelhouse (4 members, changed: repository rigging)\nran at kiwi, the home of Project wheelhouse"
     );
+}
+
+// Behaviour (#5633): a refresh calls a project current only when its standing roles are known to be.
+#[test]
+fn a_refresh_that_did_not_apply_the_standing_roles_does_not_say_current() {
+    let reason = "standing roles not sent by feta, which reads them: no route reaches it";
+    let refreshed = |entries: &[&str], roles_unapplied: Option<&str>| {
+        format_command_result(&CommandValue::ProjectRefreshed {
+            name: "app".into(),
+            members: 2,
+            converged: false,
+            changes: Vec::new(),
+            operational_entries: entries.iter().map(ToString::to_string).collect(),
+            roles_unapplied: roles_unapplied.map(Into::into),
+        })
+    };
+    assert_eq!(refreshed(&[], None), "project refreshed: app (2 members, already current)");
+    let said = format!("project refreshed: app (2 members, standing roles not applied)\n{reason}");
+    assert_eq!((refreshed(&[reason], Some(reason)), refreshed(&[], Some(reason))), (said.clone(), said));
 }
 
 // A command refused because its record's home is unreachable ran nowhere: it says so, and names

@@ -157,7 +157,7 @@ fn project_crew<'a>(
                 && excluding != Some(candidate.name())
                 && !candidate.is_over()
         })
-        .max_by_key(|candidate| (candidate.launch.ensured_from().is_some(), candidate.launch.launch, candidate.name()));
+        .max_by_key(|candidate| (candidate.launch.standing(), candidate.launch.launch, candidate.name()));
     let seat = candidate.and_then(|candidate| {
         let seated = candidate.crew.iter().find(|(name, crew)| (vessel.is_empty() || *name == vessel) && crew.contains_key(role));
         seated.map(|(name, _)| StallSupervisor { convoy: candidate.name().to_owned(), vessel: name.clone(), role: role.to_string() })

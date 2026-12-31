@@ -532,6 +532,14 @@ pub struct ConvoyExplanation {
     /// explanation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vessel_losses: Vec<ExplainedVesselLoss>,
+    /// What a standing convoy's role is declared with where its crew does not run it: before the
+    /// crew has started, or once git's entry changed (#5633). Additive: absent from an older
+    /// build's explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wanted: Option<StandingRoleDeclaration>,
+    /// How that differs from what a started crew runs, one line each. Additive, as `wanted` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environment_observations: std::collections::BTreeMap<String, crate::environment::EnvironmentRuntimeObservation>,
     pub namespace: String,
@@ -968,6 +976,26 @@ pub struct ConvoyStartIntent {
     pub started_by: Option<crate::StartedBy>,
 }
 
+/// One standing role as a project's git declares it (#5633).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingRoleDeclaration {
+    pub role: String,
+    /// What its convoy is called when it opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Empty runs the workflow the role's parent chain gives.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workflow_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_reason: Option<String>,
+    /// The keys of the repositories it works on.
+    pub repositories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_overrides: Vec<AgentOverride>,
+}
+
 /// One dispatch-time agent choice for the named capability, for this convoy only: a harness, a
 /// model, or both, with a shape its connector declares. What it leaves out is drawn from the
 /// dispatch weights among what it allows.
@@ -1251,6 +1279,13 @@ pub enum CommandAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
+    /// Rolls a standing convoy (#5633): its crew starts now with what its role declares, or, once
+    /// the convoy has ended, its role is opened again in a new one.
+    ConvoyRoll {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        namespace: Option<String>,
+        name: String,
+    },
     ConvoyResume {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
@@ -1364,6 +1399,11 @@ pub enum CommandAction {
     },
     ProjectRefresh {
         name: String,
+    },
+    /// Read `project`'s git again here and send the standing roles it declares to the project's
+    /// home, which asks this of the host that reads it (#5633).
+    ProjectRolesRead {
+        project: String,
     },
     /// Resolve a branch's composed image and demand its image build
     /// (`flotilla image check`).
@@ -1531,9 +1571,15 @@ pub enum CommandAction {
         #[serde(default)]
         requested_by: String,
     },
-    ConvoyEnsureRoll {
+    /// Every standing role git declares for `project` now, sent by the host that reads its charter
+    /// to the project's home, which opens, changes and closes their convoys to match (#5633).
+    /// Sending the same set again changes nothing.
+    StandingRolesDeclare {
         namespace: String,
-        name: String,
+        project: String,
+        /// The host that read them, which the project's charter must be bound to when it is bound.
+        host: String,
+        roles: Vec<StandingRoleDeclaration>,
     },
     ResourceReconcileNow {
         namespace: String,
@@ -1676,6 +1722,7 @@ impl Command {
             CommandAction::ConvoyRename { .. } => "Renaming convoy...",
             CommandAction::ConvoyAbandon { .. } => "Abandoning convoy...",
             CommandAction::ConvoyEnd { .. } => "Ending convoy...",
+            CommandAction::ConvoyRoll { .. } => "Rolling convoy...",
             CommandAction::ConvoyRebind { .. } => "Rebinding crew account...",
             CommandAction::ConvoyResume { .. } => "Resuming convoy crew...",
             CommandAction::ConvoyWithdrawPendingBrief { .. } => "Withdrawing pending convoy brief...",
@@ -1694,6 +1741,7 @@ impl Command {
             CommandAction::ProjectApply { .. } => "Applying project...",
             CommandAction::ProjectRegister { .. } => "Registering project declaration...",
             CommandAction::ProjectRefresh { .. } => "Refreshing project declaration...",
+            CommandAction::ProjectRolesRead { .. } => "read a project's standing roles again",
 
             CommandAction::TrackRepoPath { .. } => "Tracking repository...",
             CommandAction::UntrackRepo { .. } => "Untracking repository...",
@@ -1738,7 +1786,7 @@ impl Command {
                 ManifestResolution::Sync => "sync manifest resource",
                 ManifestResolution::Adopt => "adopt manifest resource",
             },
-            CommandAction::ConvoyEnsureRoll { .. } => "roll changed ensure configuration",
+            CommandAction::StandingRolesDeclare { .. } => "declare a project's standing roles",
             CommandAction::ResourceReconcileNow { .. } => "reconcile resource now",
             CommandAction::InvokeVerb { .. } => "invoke verb",
             CommandAction::PersonInbox { .. } => "list the person's inbox",
@@ -1902,6 +1950,13 @@ pub enum CommandValue {
     ConvoyAbandoned {
         name: String,
     },
+    /// What a project's declared standing roles changed at its home, one line each (#5633).
+    StandingRolesDeclared {
+        changes: Vec<String>,
+        /// The roles whose open convoy lives at another home, which this one cannot change, one line each.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unapplied: Vec<String>,
+    },
     AccountRebound {
         convoy: String,
         role: String,
@@ -1951,6 +2006,10 @@ pub enum CommandValue {
         changes: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         operational_entries: Vec<String>,
+        /// Why the standing roles git declares now were not applied by this refresh: the project is
+        /// not known to be current. Absent when they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roles_unapplied: Option<String>,
     },
     /// The agent adapters `host` is expected to have from now on, and those no longer expected.
     HostAdaptersAccepted {
@@ -1964,6 +2023,25 @@ pub enum CommandValue {
         host: String,
         reason: String,
     },
+}
+
+/// What a [`CommandValue::ProjectRefreshed`] says a refresh did, in words, and the lines under it:
+/// `current` only when the project's standing roles are known to be as git declares them.
+pub fn project_refresh_words<'a>(
+    converged: bool,
+    changes: &[String],
+    operational_entries: &'a [String],
+    roles_unapplied: Option<&'a str>,
+) -> (String, Vec<&'a str>) {
+    let outcome = match (converged, roles_unapplied) {
+        (true, _) => format!("changed: {}", changes.join(", ")),
+        (false, Some(_)) => "standing roles not applied".to_owned(),
+        (false, None) => "already current".to_owned(),
+    };
+    let mut lines = operational_entries.iter().map(String::as_str).collect::<Vec<_>>();
+    let unapplied = roles_unapplied.into_iter().flat_map(str::lines);
+    lines.extend(unapplied.filter(|reason| !operational_entries.iter().any(|line| line.contains(reason))));
+    (outcome, lines)
 }
 
 /// A command about a record, run at the record's home: `<verb> <kind> <name>`.
@@ -2087,7 +2165,26 @@ mod tests {
 
     #[test]
     fn command_roundtrip_covers_all_variants() {
+        let declared = |role: &str, title: Option<&str>| StandingRoleDeclaration {
+            role: role.into(),
+            title: title.map(Into::into),
+            workflow_ref: "govern".into(),
+            placement_policy: title.map(|_| "feta".into()),
+            escalation_reason: None,
+            repositories: vec!["repo-app".into()],
+            agent_overrides: Vec::new(),
+        };
         let cases = vec![
+            Command::builder().action(CommandAction::ConvoyRoll { namespace: None, name: "governor@app".into() }).build(),
+            Command::builder().action(CommandAction::ProjectRolesRead { project: "app".into() }).build(),
+            Command::builder()
+                .action(CommandAction::StandingRolesDeclare {
+                    namespace: "flotilla".into(),
+                    project: "app".into(),
+                    host: "feta".into(),
+                    roles: vec![declared("governor", Some("App governor")), declared("porter", None)],
+                })
+                .build(),
             Command::builder()
                 .action(CommandAction::Refresh { repo: Some(RepoSelector::Query("flotilla".into())) })
                 .node_id(NodeId::new("feta"))
@@ -2517,6 +2614,10 @@ mod tests {
             CommandValue::IssuesByIds { items: vec![] },
             CommandValue::ConvoyCreated { name: "my-convoy".into() },
             CommandValue::ConvoyAbandoned { name: "my-convoy".into() },
+            CommandValue::StandingRolesDeclared {
+                changes: vec!["governor@app opened".into()],
+                unapplied: vec!["scout@app lives on kiwi".into()],
+            },
             CommandValue::AccountRebound {
                 convoy: "my-convoy".into(),
                 role: "coder".into(),

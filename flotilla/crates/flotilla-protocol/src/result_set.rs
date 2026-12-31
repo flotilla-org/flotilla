@@ -61,9 +61,6 @@ pub enum QueryId {
         #[serde(default)]
         limit: AwarenessLimit,
     },
-    /// Standing project roles declared by `ConvoyEnsure`, fleet-wide
-    /// (`None`) or in one Project. Rows are [`StandingRoleRow`].
-    StandingRoles { scope: Option<QueryScope> },
     /// Authoritative Project repository definitions, including known-empty projects.
     ProjectRepositories { scope: Option<QueryScope> },
 }
@@ -90,7 +87,6 @@ impl QueryId {
         QueryId::Convoys { scope: None },
         QueryId::Independents { scope: None },
         QueryId::Checkouts { scope: None },
-        QueryId::StandingRoles { scope: None },
         QueryId::ProjectRepositories { scope: None },
     ];
 
@@ -157,7 +153,6 @@ impl QueryId {
                     }],
                 )],
             ),
-            Self::StandingRoles { .. } => (StandingRoleRow::table_set(), &[]),
             Self::ProjectRepositories { .. } => (
                 ProjectRepositoriesRow::table_set(),
                 &[
@@ -190,7 +185,6 @@ impl QueryId {
             Self::Issues { .. } => "issues",
             Self::Checkouts { .. } => "checkouts",
             Self::Awareness { .. } => "awareness",
-            Self::StandingRoles { .. } => "standing_roles",
             Self::ProjectRepositories { .. } => "project_repositories",
         }
     }
@@ -282,12 +276,6 @@ pub enum QueryChanges {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         removed: Vec<String>,
     },
-    StandingRoles {
-        scope: Option<QueryScope>,
-        changed: Vec<StandingRoleRow>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        removed: Vec<ResourceRef>,
-    },
     ProjectRepositories {
         scope: Option<QueryScope>,
         changed: Vec<ProjectRepositoriesRow>,
@@ -308,7 +296,6 @@ impl QueryChanges {
             Self::Awareness { scope, grouping, limit, .. } => {
                 QueryId::Awareness { scope: scope.clone(), grouping: *grouping, limit: *limit }
             }
-            Self::StandingRoles { scope, .. } => QueryId::StandingRoles { scope: scope.clone() },
             Self::ProjectRepositories { scope, .. } => QueryId::ProjectRepositories { scope: scope.clone() },
         }
     }
@@ -320,7 +307,6 @@ impl QueryChanges {
             Self::Issues { changed, .. } => changed.len(),
             Self::Checkouts { changed, .. } => changed.len(),
             Self::Awareness { changed, .. } => changed.len(),
-            Self::StandingRoles { changed, .. } => changed.len(),
             Self::ProjectRepositories { changed, .. } => changed.len(),
         }
     }
@@ -330,7 +316,6 @@ impl QueryChanges {
             Self::Convoys { removed, .. }
             | Self::Independents { removed, .. }
             | Self::Checkouts { removed, .. }
-            | Self::StandingRoles { removed, .. }
             | Self::ProjectRepositories { removed, .. } => removed.len(),
             Self::Issues { removed, .. } => removed.len(),
             Self::Awareness { removed, .. } => removed.len(),
@@ -376,13 +361,6 @@ impl QueryChanges {
         }
     }
 
-    pub fn as_standing_roles(&self) -> Option<&[StandingRoleRow]> {
-        match self {
-            Self::StandingRoles { changed, .. } => Some(changed),
-            _ => None,
-        }
-    }
-
     pub fn as_project_repositories(&self) -> Option<&[ProjectRepositoriesRow]> {
         match self {
             Self::ProjectRepositories { changed, .. } => Some(changed),
@@ -395,7 +373,6 @@ impl QueryChanges {
             Self::Convoys { removed, .. }
             | Self::Independents { removed, .. }
             | Self::Checkouts { removed, .. }
-            | Self::StandingRoles { removed, .. }
             | Self::ProjectRepositories { removed, .. } => Some(removed),
             Self::Issues { .. } | Self::Awareness { .. } => None,
         }
@@ -408,7 +385,6 @@ impl QueryChanges {
             | Self::Independents { .. }
             | Self::Checkouts { .. }
             | Self::Awareness { .. }
-            | Self::StandingRoles { .. }
             | Self::ProjectRepositories { .. } => None,
         }
     }
@@ -489,10 +465,6 @@ pub enum Rows {
         limit: AwarenessLimit,
         rows: Vec<AwarenessNode>,
     },
-    StandingRoles {
-        scope: Option<QueryScope>,
-        rows: Vec<StandingRoleRow>,
-    },
     ProjectRepositories {
         scope: Option<QueryScope>,
         rows: Vec<ProjectRepositoriesRow>,
@@ -509,7 +481,6 @@ impl Rows {
             Self::Issues { rows, .. } => RowWriter::rows(root, rows),
             Self::Checkouts { rows, .. } => RowWriter::rows(root, rows),
             Self::Awareness { rows, .. } => RowWriter::rows(root, rows),
-            Self::StandingRoles { rows, .. } => RowWriter::rows(root, rows),
             Self::ProjectRepositories { rows, .. } => RowWriter::rows(root, rows),
         }
     }
@@ -530,7 +501,6 @@ impl Rows {
             Self::Awareness { scope, grouping, limit, .. } => {
                 QueryId::Awareness { scope: scope.clone(), grouping: *grouping, limit: *limit }
             }
-            Self::StandingRoles { scope, .. } => QueryId::StandingRoles { scope: scope.clone() },
             Self::ProjectRepositories { scope, .. } => QueryId::ProjectRepositories { scope: scope.clone() },
         }
     }
@@ -542,7 +512,6 @@ impl Rows {
             Self::Issues { rows, .. } => rows.len(),
             Self::Checkouts { rows, .. } => rows.len(),
             Self::Awareness { rows, .. } => rows.len(),
-            Self::StandingRoles { rows, .. } => rows.len(),
             Self::ProjectRepositories { rows, .. } => rows.len(),
         }
     }
@@ -582,13 +551,6 @@ impl Rows {
     pub fn as_awareness(&self) -> Option<&[AwarenessNode]> {
         match self {
             Self::Awareness { rows, .. } => Some(rows),
-            _ => None,
-        }
-    }
-
-    pub fn as_standing_roles(&self) -> Option<&[StandingRoleRow]> {
-        match self {
-            Self::StandingRoles { rows, .. } => Some(rows),
             _ => None,
         }
     }
@@ -1025,57 +987,6 @@ pub struct ProjectRepositoryMembership {
     pub subpaths: Vec<String>,
 }
 
-/// One row of the [`QueryId::StandingRoles`] result set: a standing
-/// project role as declared by its `ConvoyEnsure`. Attempts are related by
-/// [`ConvoyRow::ensured_from`] naming `resource.name`, never by display names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[builder(on(String, into))]
-#[derive(flotilla_schema::Describe)]
-pub struct StandingRoleRow {
-    /// The `ConvoyEnsure`; row identity and merge key across hosts.
-    #[shape(key)]
-    pub resource: ResourceRef,
-    pub project_ref: String,
-    pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub presents_as: Option<String>,
-    /// Why the role's state could not be read, when it could not: its hold, strikes, next attempt
-    /// and failure are then unknown, never "not held".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state_unknown: Option<String>,
-    /// Its current generation: the newest live one, or the ended one it is held on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub convoy_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold: Option<StandingRoleHold>,
-    /// Consecutive failed generations in the current retry episode.
-    #[builder(default)]
-    #[serde(default)]
-    pub strikes: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_attempt: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_failure: Option<String>,
-}
-
-/// Why automatic admission of a standing role is suspended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[derive(flotilla_schema::Describe)]
-pub enum StandingRoleHold {
-    BackingUnverified,
-    RestartLimit,
-}
-
-impl StandingRoleHold {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::BackingUnverified => "backing_unverified",
-            Self::RestartLimit => "restart_limit",
-        }
-    }
-}
-
 /// Convoy lifecycle phase as reported on query rows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1289,10 +1200,6 @@ pub struct ConvoyRow {
     pub observed_workflow_ref: Option<String>,
     /// The Project this convoy belongs to, from `ConvoySpec.project_ref`.
     pub project_ref: String,
-    /// Name of the `ConvoyEnsure` that admitted this attempt. `None` for task
-    /// convoys, even when they carry a role address.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ensured_from: Option<String>,
     /// Issues represented by this convoy, captured at admission time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[builder(default)]
@@ -1915,7 +1822,6 @@ mod description_tests {
             CheckoutRow::table_set(),
             IndependentRow::table_set(),
             ProjectRepositoriesRow::table_set(),
-            StandingRoleRow::table_set(),
             AwarenessNode::table_set(),
             ConvoyRow::table_set(),
         ];
@@ -1965,7 +1871,6 @@ mod serde_category_tests {
         categories!(Salience, None, None => Salience::None, Info => Salience::Info, Attention => Salience::Attention, Urgent => Salience::Urgent);
         categories!(AwarenessPhase, Some("kind"), Convoy => AwarenessPhase::Convoy(ConvoyPhase::Pending), Work => AwarenessPhase::Work(WorkPhase::Pending), Session => AwarenessPhase::Session(SessionPhase::Starting), Issue => AwarenessPhase::Issue(IssueState::Open));
         categories!(SessionPhase, None, Starting => SessionPhase::Starting, Running => SessionPhase::Running, Stopped => SessionPhase::Stopped, Failed => SessionPhase::Failed);
-        categories!(StandingRoleHold, None, BackingUnverified => StandingRoleHold::BackingUnverified, RestartLimit => StandingRoleHold::RestartLimit);
         categories!(ConvoyPhase, None, Pending => ConvoyPhase::Pending, Active => ConvoyPhase::Active, Interrupted => ConvoyPhase::Interrupted, Landing => ConvoyPhase::Landing, Landed => ConvoyPhase::Landed, Failed => ConvoyPhase::Failed, Abandoned => ConvoyPhase::Abandoned, Ended => ConvoyPhase::Ended);
         categories!(WorkPhase, None, Pending => WorkPhase::Pending, Ready => WorkPhase::Ready, Launching => WorkPhase::Launching, Running => WorkPhase::Running, Stalled => WorkPhase::Stalled, Interrupted => WorkPhase::Interrupted, Complete => WorkPhase::Complete, Failed => WorkPhase::Failed, Cancelled => WorkPhase::Cancelled, Abandoned => WorkPhase::Abandoned);
         categories!(SurfaceState, Some("state"), Working => SurfaceState::Working, Available => SurfaceState::Available, StalledHandled => SurfaceState::StalledHandled { rung: HandledRung::Nudge }, NeedsYou => SurfaceState::NeedsYou);

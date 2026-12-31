@@ -27,7 +27,8 @@ pub enum Called {
     /// The call was sent, and its connection broke before any answer: the home was not reached behind
     /// its door, or it ran the command and ended.
     Unheard(String),
-    /// The two hosts speak no common version of the call: nothing was sent.
+    /// The two hosts speak no common version of the call, or the home runs an older build that does
+    /// not take the command: it did not run there.
     Incompatible(String),
     /// The home refused the call, for this reason: the command did not run there.
     Refused(String),

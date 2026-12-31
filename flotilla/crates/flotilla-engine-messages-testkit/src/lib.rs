@@ -154,13 +154,7 @@ impl EngineMessagesHome {
 
 /// The kinds a Message path reads, as `reads` serves them.
 pub fn message_kinds(reads: &ResourceReads) -> MessageKinds {
-    MessageKinds {
-        projects: reads.keyed(),
-        project_declarations: reads.listed(),
-        designations: reads.keyed(),
-        ensures: reads.keyed(),
-        ensure_declarations: reads.listed(),
-    }
+    MessageKinds { projects: reads.keyed(), project_declarations: reads.listed(), designations: reads.keyed() }
 }
 
 /// The engine's record ports over `service`, as the decided store's composition opens them.

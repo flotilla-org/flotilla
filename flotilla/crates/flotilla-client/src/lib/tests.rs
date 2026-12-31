@@ -78,7 +78,7 @@ async fn socket_gap_recovery_requests_one_query_and_keeps_sibling_deltas() {
     let daemon = SocketDaemon::from_session(client).expect("socket client");
     let mut events = daemon.subscribe();
     let convoy = QueryId::Convoys { scope: None };
-    let sibling = QueryId::StandingRoles { scope: None };
+    let sibling = QueryId::Checkouts { scope: None };
     let cursors = vec![QueryCursor { query: convoy.clone(), since: None }, QueryCursor { query: sibling, since: None }];
     let (ready_tx, ready_rx) = oneshot::channel();
     let (done_tx, done_rx) = oneshot::channel();
@@ -93,7 +93,7 @@ async fn socket_gap_recovery_requests_one_query_and_keeps_sibling_deltas() {
                 id,
                 Response::SubscribeQueries(vec![
                     set(3, Rows::Convoys { scope: None, rows: vec![] }),
-                    set(5, Rows::StandingRoles { scope: None, rows: vec![] }),
+                    set(5, Rows::Checkouts { scope: None, rows: vec![] }),
                 ]),
             ))
             .await
@@ -122,7 +122,7 @@ async fn socket_gap_recovery_requests_one_query_and_keeps_sibling_deltas() {
             .write(Message::Event {
                 event: Box::new(DaemonEvent::ResultDelta(Box::new(ResultDelta {
                     seq: 6,
-                    changes: QueryChanges::StandingRoles { scope: None, changed: vec![], removed: vec![] },
+                    changes: QueryChanges::Checkouts { scope: None, changed: vec![], removed: vec![] },
                     state: None,
                 }))),
             })

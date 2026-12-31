@@ -198,15 +198,13 @@ impl EngineHome {
         self.home.admit(name, spec, workflow).await
     }
 
-    /// Admits convoy `name` as [`Self::admit`] does, as a generation of the standing role ensured
-    /// from `ensure`; returns the launch.
-    pub async fn admit_ensured(&self, name: &str, ensure: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
+    /// Admits convoy `name` as [`Self::admit`] does, holding its `spec`'s role of its project as a
+    /// standing role; returns the launch.
+    pub async fn admit_standing(&self, name: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
+        let role = spec.role.clone();
+        let standing = flotilla_resources::StandingAdmission::builder().project_ref(spec.project_ref.clone()).role(role).build();
         let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-        convoy
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_owned(), ensure.to_owned());
+        convoy.admission_mut().expect("started").standing = Some(standing);
         self.home.convoys.launch(convoy).await
     }
 

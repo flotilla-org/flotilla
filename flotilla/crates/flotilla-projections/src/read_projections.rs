@@ -45,8 +45,8 @@ use flotilla_resources::{
     crew_sessions::{self, CrewSession, CrewState},
     evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
     lifecycle_reads::LifecycleReads,
-    repository_display_labels, vessel_placement_decision, vessel_reads, ChangeRequestStatus, Clock, ConditionValue, CrewWorkPhase, Forge,
-    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus,
+    repository_display_labels, vessel_placement_decision, vessel_reads, ChangeRequestStatus, Clock, ConditionValue, CrewWorkPhase,
+    DeclaredRole, Forge, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus,
     IssueSourceResolution, IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey,
     ResourceObject, ResourceProvenance, SettlementMode, WorkPhase as ResourceWorkPhase, WorkflowTemplate, HEARTBEAT_READY_TTL_SECS,
 };
@@ -1379,10 +1379,10 @@ impl ReadProjections<'_> {
         // name names its role in the one project holding it, a retired launch's included (run 3 F6).
         let typed = flotilla_store::ConvoyName::parse(name);
         let found = typed.lookup(self.lifecycles)?.ok_or_else(|| format!("no convoy matches `{typed}`"))?;
-        // The live generations of the standing role the convoy was ensured from, so the receiver
+        // The live generations of the standing role the convoy holds, so the receiver
         // evidence can tell whether it is that role's current generation.
         let mut convoys = vec![found.clone()];
-        if found.launch.ensured_from().is_some() {
+        if found.launch.standing() {
             let live = convoy_reads::live_of_role(self.lifecycles, &found.launch.project, found.role())?.convoys;
             convoys.extend(live.into_iter().filter(|live| (live.name(), &live.launch.home) != (found.name(), &found.launch.home)));
         }
@@ -1823,7 +1823,12 @@ impl ReadProjections<'_> {
         // A launch with no account binding and no agent draw keeps no document: nothing was drawn.
         let decisions = Some(explained_decisions(&*self.decisions, convoy.name()).await);
         let current_slots = self.current_slots(namespace, &convoy).await?;
+        let wanted = convoy.launch.wanted.as_deref().map(|configuration| {
+            DeclaredRole { role: convoy.role().to_owned(), title: convoy.launch.title.clone(), configuration: configuration.clone() }.into()
+        });
         let explanation = ConvoyExplanation {
+            wanted,
+            changes: convoy.launch.changes(),
             warnings,
             degraded_checkouts: selected_vessels
                 .values()
@@ -2057,10 +2062,10 @@ pub async fn convoy_receiver_evidence(
     let sessions = crew_sessions::of_convoy(lifecycles, convoy.name())?;
     // The standing role this convoy is the current generation of: its project's role address is
     // an alias. `convoys` holds the role's live generations.
-    let current = convoy
-        .launch
-        .ensured_from()
-        .and_then(|ensure| flotilla_store::open_standing_convoys(convoys).remove(ensure).filter(|current| current.name() == convoy.name()));
+    let current = convoy.launch.standing_role().and_then(|(project, role)| {
+        let mut open = flotilla_store::open_standing_convoys(convoys);
+        open.remove(&(project.to_owned(), role.to_owned())).filter(|current| current.name() == convoy.name())
+    });
     let aliases = current.into_iter().map(|generation| format!("{project_name}/{}", generation.role())).collect::<BTreeSet<_>>();
     let project = definition(projects, namespace, project_name).await?;
     // The messages this convoy's view reads: those to its crew seats and aliases, and the turns
@@ -2365,7 +2370,7 @@ fn standing_launches(
     engine: &flotilla_resources::convoy::engine::EngineConvoyPath,
     convoy: &ConvoyRead,
 ) -> Result<Vec<flotilla_protocol::ExplainedLaunch>, String> {
-    if !flotilla_resources::convoy::reconcile::is_ensured(convoy) {
+    if !convoy.launch.standing() || !convoy.launch.started() {
         return Ok(Vec::new());
     }
     let admitted = flotilla_protocol::ExplainedLaunch {

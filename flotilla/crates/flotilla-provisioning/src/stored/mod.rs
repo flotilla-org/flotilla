@@ -45,13 +45,12 @@ pub mod process;
 pub mod process_facts;
 pub mod project;
 pub mod repository;
-pub mod standing_role;
 pub mod terminal_facts;
 pub mod terminal_session;
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{IndexQuery, Kind, KindRegistry, RegistryError, Stored, Text};
+use flotilla_schema::{IndexQuery, Kind, KindCode, KindRegistry, RegistryError, Stored, Text};
 use flotilla_state_machines::{
     machines::{lifecycle::LifecycleKind, vessel::Vessel},
     Diagram, Machine, Resource,
@@ -114,7 +113,6 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     account::register(registry)?;
     manifest_root::register(registry)?;
     definition::register(registry)?;
-    standing_role::register(registry)?;
     repository::register(registry)?;
     project::register(registry)?;
     artifact::register(registry)?;
@@ -123,6 +121,10 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     host::register(registry)?;
     registry.register::<flotilla_resources::AccessDeliverySpec>()?;
     registry.describe_kind::<flotilla_resources::AccessDeliverySpec>(flotilla_resources::AccessDeliverySpec::DESCRIBED);
+    // ConvoyEnsure and StandingRole (#5633): a standing role is the convoy that holds it.
+    for retired in ["ce", "sr"] {
+        registry.retire_kind(KindCode::new(retired))?;
+    }
     Ok(())
 }
 

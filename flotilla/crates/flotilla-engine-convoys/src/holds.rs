@@ -13,16 +13,16 @@
 //! | an AccessDelivery to its crew, where a vessel of its work runs | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
 //! | the news of its end, not yet sent to the session flotilla did not start that started it (#5459) | the message in that session's inbox | Message `by_inbox` |
-//! | its standing role, until a newer run of the role replaces it or no home declares the role | the role, from its admission | Convoy `by_launch` and `open_by_role`; the ConvoyEnsure by name |
+//! | its standing role, until a newer run of the role replaces it or its project no longer declares the role | the role, from its admission or, with no crew yet, its record | Convoy `by_launch` and `open_by_role` |
 //!
 //! A crew's terminal sessions run in its vessel's environment, which is not released while a
 //! session lives in it, so they hold the convoy through that environment.
 //!
 //! A standing role's open run is its current one, so it replaces every ended run; of the ended runs,
-//! the one admitted last is kept until another is admitted. Only runs are compared, so a run
-//! retires whichever home admitted the one that replaced it. The role's passes count an end
-//! before they admit its replacement. A role no home declares will have no newer run, so it keeps
-//! none of its ended ones.
+//! the one that ended last is kept until another replaces it. Only runs are compared, so a run
+//! retires whichever home admitted the one that replaced it. A role its project no longer declares
+//! will have no newer run: its open one ends for that cause, which holds nothing, and its ended one
+//! is withdrawn by the refresh that finds the role gone ([`super::convoys::Convoys::withdraw`]).
 //!
 //! A change request linked with no pr promise holds nothing, and the change request's own record
 //! is never read: the forge observer collects it once nothing demands it. The holds name each
@@ -37,7 +37,6 @@ use flotilla_engine_messages::session_inbox::owes_its_end;
 use flotilla_provisioning::stored::{
     account::{BindingLabel, BindingSpec},
     checkout::CheckoutRequest,
-    definition::ConvoyEnsureDefinition,
     environment::EnvironmentRequest,
     Holder,
 };
@@ -45,7 +44,7 @@ use flotilla_resources::{
     access_delivery::access_key,
     account_access::requester_address,
     convoy::{
-        admission::StandingRun,
+        admission::AdmissionDocument,
         engine::{launch_address, seat_address, split_launch, standing_name},
         launch_of,
     },
@@ -54,14 +53,17 @@ use flotilla_resources::{
 };
 use flotilla_schema::{
     read::{thaw, EngineRead, HeldRecord, Record, Recorded, RefIn},
-    CreatedAt, IndexQuery, ReadError,
+    CreatedAt, IndexQuery, ReadError, Timestamp,
 };
 use flotilla_state_machines::machines::{
     awaiting_reply::AwaitingReplySpec,
-    convoy::{AdmissionBytes, ConvoyLabel, ConvoySpec, Progress, Promise, Seat, Submission},
+    convoy::{AbandonCause, AdmissionBytes, ConvoyLabel, ConvoySpec, ConvoyState, Progress, Promise, Seat, Submission},
     message::{MessageLabel, MessageSpec},
     vessel::VesselSpec,
 };
+
+/// What a standing role's hold on its convoy is named by, with the role.
+pub(crate) const STANDING_ROLE: &str = "standing-role:";
 
 /// Why a convoy's holds were not read.
 #[derive(Debug, thiserror::Error)]
@@ -142,11 +144,12 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
         }
     }
 
-    if let Some(StandingRun { ensure, role: Some((project_ref, role)) }) = &standing_run(read, convoy)? {
-        if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open
-            || (declared(read, ensure, project_ref, role)? && !replaced(read, convoy, &project, role)?)
-        {
-            holds.insert(format!("standing-role:{ensure}"));
+    // A standing role's convoy is kept until another replaces it, so what it last ran is known, or
+    // its project no longer declares the role (#5633).
+    if let Some(role) = standing_role(read, convoy)? {
+        let withdrawn = || Ok::<_, ReadError>(convoy.datum(ConvoySpec::STATE, ConvoyState::CAUSE)? == Some(AbandonCause::NotDeclared));
+        if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open || (!withdrawn()? && !replaced(read, convoy, &project, &role)?) {
+            holds.insert(format!("{STANDING_ROLE}{role}"));
         }
     }
 
@@ -165,44 +168,27 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
     Ok(holds)
 }
 
-/// The standing role `convoy` is a run of, which no field of its record says: its admission does, once
-/// its crew has started.
-fn standing_run(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<StandingRun>, HoldsError> {
+/// The standing role `convoy` is a run of, as its admission or, before its crew starts, its record says.
+fn standing_role(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<String>, HoldsError> {
     let refused = |reason: String| HoldsError::Convoy { convoy: convoy.name().to_owned(), reason };
     // Every run is stored with its role, but one admitted before roles were stored has none.
-    if convoy.get(ConvoySpec::ROLE)? == Some("") {
+    let role = convoy.get(ConvoySpec::ROLE)?;
+    if role == Some("") {
         return Ok(None);
     }
-    let Some(admission) = convoy.get(ConvoySpec::ADMISSION)? else { return Ok(None) };
+    let Some(admission) = convoy.get(ConvoySpec::ADMISSION)? else { return Ok(role.map(str::to_owned)) };
     let stored = read.document(admission)?;
     let stored = stored.ok_or_else(|| refused("its admission document is not held".into()))?;
-    if !StandingRun::may_be_in(&stored) {
+    if !AdmissionDocument::may_name_standing_role(&stored) {
         return Ok(None);
     }
     let document: AdmissionBytes = thaw(&stored)?;
-    StandingRun::of(convoy.name(), document.bytes()).map_err(|error| refused(error.to_string()))
-}
-
-/// Whether ConvoyEnsure `ensure` declares standing role `role` of `project` at any home. One that does
-/// not read may still declare it.
-fn declared(read: &impl EngineRead, ensure: &str, project: &str, role: &str) -> Result<bool, ReadError> {
-    for copy in read.named::<ConvoyEnsureDefinition>(ensure)? {
-        let copy = copy?;
-        let declares = |copy: &Record<ConvoyEnsureDefinition, _>| {
-            Ok(copy.get(ConvoyEnsureDefinition::PROJECT)? == project && copy.get(ConvoyEnsureDefinition::ROLE)? == role)
-        };
-        match declares(&copy) {
-            Ok(false) => {}
-            Ok(true) | Err(ReadError::Unreadable { .. }) => return Ok(true),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(false)
+    AdmissionDocument::standing_role_in(convoy.name(), document.bytes()).map_err(|error| refused(error.to_string()))
 }
 
 /// Whether another run of standing role `role` of `project` has replaced ended run `convoy`: one that
-/// is open, or one admitted after it. The role's runs are the launches of its standing name; one it
-/// adopted keeps its own name, and counts while it is open. A launch that does not read is no evidence
+/// is open, or one that ended after it: of two homes' runs the one kept is the earlier, and ends the
+/// later. The role's runs are the launches of its standing name; one it adopted keeps its own name, and counts while it is open. A launch that does not read is no evidence
 /// of a replacement.
 fn replaced(
     read: &impl EngineRead,
@@ -212,30 +198,35 @@ fn replaced(
 ) -> Result<bool, HoldsError> {
     let standing = standing_name(project.get(AddressKind::Project).unwrap_or_default(), role)
         .map_err(|error| HoldsError::Convoy { convoy: convoy.name().to_owned(), reason: format!("its standing role: {error}") })?;
-    let this = run(convoy)?;
+    let this = ended(convoy)?;
     for later in read.walk(ConvoySpec::by_launch(project, standing.as_str()))? {
         let later = later?;
-        if run(&later).map_or_else(passed_over, |later| Ok(later > this))? {
+        let replaces = || match later.get(ConvoySpec::STATE)? {
+            ConvoyLabel::Open => Ok(true),
+            ConvoyLabel::Retired => Ok(false),
+            ConvoyLabel::Delivered | ConvoyLabel::Abandoned => Ok(ended(&later)? > this),
+        };
+        if replaces().or_else(passed_over)? {
             return Ok(true);
         }
     }
-    // The open run may be the earlier, or adopted. An ad hoc convoy may hold the same role: only an
-    // ensured one is the standing role's.
+    // The open run may be adopted. An ad hoc convoy may hold the same role: only a standing one is
+    // the role's.
     for open in read.walk(ConvoySpec::open_by_role(project, role))? {
         let open = open?;
         // One whose crew has not started is a standing role's: no other opens without one.
         let started = open.get(ConvoySpec::ADMISSION).map(|admission| admission.is_some());
-        if started.is_ok_and(|started| !started || standing_run(read, &open).is_ok_and(|run| run.is_some())) {
+        if started.is_ok_and(|started| !started || standing_role(read, &open).is_ok_and(|role| role.is_some())) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Where `convoy` is among the runs of its role. Each home numbers its own launches, so the number
-/// only orders launches admitted at one instant.
-fn run<H: HeldRecord>(convoy: &Record<ConvoySpec, H>) -> Result<(Option<CreatedAt>, u64, &str), ReadError> {
-    Ok((convoy.created()?, convoy.get(ConvoySpec::LAUNCH)?, convoy.home()))
+/// Where ended `convoy` is among the runs of its role. Each home numbers its own launches, so the
+/// number only orders launches of one instant.
+fn ended<H: HeldRecord>(convoy: &Record<ConvoySpec, H>) -> Result<(Timestamp, Option<CreatedAt>, u64, &str), ReadError> {
+    Ok((convoy.since(ConvoySpec::STATE)?, convoy.created()?, convoy.get(ConvoySpec::LAUNCH)?, convoy.home()))
 }
 
 /// A record that does not read is evidence of nothing; any other failure is the read's.

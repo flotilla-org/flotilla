@@ -341,7 +341,7 @@ impl ConvoyReconciler {
     /// changes nothing. A seat a supervisor failed was a ruling, and a standing role's own hold says
     /// when its launches keep failing.
     async fn tell_vessel_failed(&self, convoy: &ConvoyRead, reason: &str) {
-        let Some(attentions) = self.attentions.as_ref().filter(|_| !is_standing(convoy)) else {
+        let Some(attentions) = self.attentions.as_ref().filter(|_| !convoy.launch.standing()) else {
             return;
         };
         // The convoy ends all the same, whatever cannot be read or told: its slot is not held for a message.

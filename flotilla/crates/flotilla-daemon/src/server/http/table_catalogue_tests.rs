@@ -16,9 +16,6 @@ use crate::{
     server::tests::empty_daemon,
 };
 
-/// The kinds #5720 removes, which say nothing of themselves until then.
-const RETIRING: &[&str] = &["convoy_ensure", "standing_role", "standing_role_row"];
-
 /// The router over a daemon that holds nothing and serves every table a running one does.
 async fn every_table() -> (tempfile::TempDir, Router) {
     let (directory, daemon) = empty_daemon().await;
@@ -127,10 +124,8 @@ async fn every_main_table_declares_a_title_and_a_description() {
             && !name.contains("_row_")
             && !decided_registry().unwrap().iter().any(|set| set.tables[1..].iter().any(|table| table.name == name))
     };
-    let silent: Vec<_> = (described.iter())
-        .filter(|(name, schema)| main(name) && schema.get("description").is_none() && !RETIRING.contains(&name.as_str()))
-        .map(|(name, _)| name)
-        .collect();
+    let silent: Vec<_> =
+        (described.iter()).filter(|(name, schema)| main(name) && schema.get("description").is_none()).map(|(name, _)| name).collect();
     assert_eq!(silent, Vec::<&String>::new());
     let mut titles = BTreeSet::new();
     for (name, schema) in &described {

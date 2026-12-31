@@ -575,7 +575,7 @@ async fn placement_refuses_unknown_host_without_blocking_tool_workflow() {
 async fn placement_error_lists_each_refusal_and_failed_host_condition_reason() {
     let (daemon, _dir) = placement_daemon("placement-resolver").await;
     for (policy_name, host_name, condition_reason, condition_message) in [
-        ("host-direct-feta", "feta", "StoredObjectDecodeFailed", "ConvoyEnsure/quarantined-record failed typed decode"),
+        ("host-direct-feta", "feta", "StoredObjectDecodeFailed", "CrewDefaults/quarantined-record failed typed decode"),
         ("host-direct-udder", "udder", "RestartBudgetExhausted", "resource controller stopped after repeated failures"),
     ] {
         create_host_direct_placement(&daemon, policy_name, host_name, BTreeSet::from(["codex".to_string()])).await;
@@ -609,7 +609,7 @@ async fn placement_error_lists_each_refusal_and_failed_host_condition_reason() {
     assert!(error.starts_with("no fulfilment kind covers"), "{error}");
     for refusal in [
         "host-direct-feta: placement `host-direct-feta` host `feta` generation `feta-generation` is not ready: \
-StoredObjectDecodeFailed: ConvoyEnsure/quarantined-record failed typed decode",
+StoredObjectDecodeFailed: CrewDefaults/quarantined-record failed typed decode",
         "host-direct-udder: placement `host-direct-udder` host `udder` generation `udder-generation` is not ready: \
 RestartBudgetExhausted: resource controller stopped after repeated failures",
     ] {
