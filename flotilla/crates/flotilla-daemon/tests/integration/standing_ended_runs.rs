@@ -210,6 +210,8 @@ async fn an_ended_run_still_releasing_leaves_once_its_role_is_no_longer_declared
         standing_workflow(&fleet, WORKFLOW).await;
         declare(&fleet, WORKFLOW).await;
         let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
+        // It is Active before its checkout is made, and one abandoned by then has nothing to remove.
+        fleet.wait_row("its checkout realised", "checkout", "", |row| row["state"] == "Realised").await;
         let ended = abandon(&fleet, &run.0).await;
         assert!(!matches!(ended, CommandValue::Error { .. }), "{ended:?}");
         declare_roles(&fleet, "fleet", Vec::new()).await;
