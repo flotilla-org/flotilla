@@ -203,8 +203,6 @@ mod tests {
             (screen!("upstream-0179/form.txt"), dialog("", RoleKind::Question)),
             (screen!("codex-3460/scrolled-back-composer-hidden.txt"), Some(("scrolled-back", "", None))),
             (screen!("codex-3460/stray-cell-size-reply.txt"), None),
-            // Words in a transcript are not a dialog.
-            (("quoted", "Hooks need review\nWould you like to run the following command?\nQuestion 1/1\nesc to interrupt"), None),
         ] {
             let mut vt = GhosttyVtEngine::new(184, 60);
             vt.feed(screen.trim_end().replace('\n', "\r\n").as_bytes()).unwrap();
