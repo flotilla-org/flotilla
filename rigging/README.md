@@ -47,6 +47,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-text` | Paragraph layout over parley and fontique (bundled and system fonts, bidi, tabs, inline boxes, ellipsis), and caret, hit-test and selection queries over its flat arrays; native only |
 | `rigging-text-field` | An editable text field over `rigging-text`: text, selection, half-typed (marked) text and undo, and the questions an operating system's text input asks of it, in UTF-16 or bytes; native only |
 | `rigging-question` | Something a person answers, a setting or an option of a start: name, help, kind, value, choices, where the value comes from and what undo returns to; no dependencies, builds for wasm32 |
+| `rigging-window` | Windows from the operating system for programs with their own renderer: windows, popups, pointers and fingers, keys, text input, menus, the clipboard and one wait a thread can wake. macOS and iPadOS/iOS; other platforms answer Unsupported |
 | `rigging-theme` | Themes: how an interface looks, read from KDL files and worked out into finished colors and measures; draws nothing, builds for wasm32 |
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
 | `rigging-part` | Parts of a program loaded from files while it runs. It checks what a file was built for, and carries calls, byte streams and cancels to copies of it; here as native libraries, over a table of C functions. Here with one user, Drydock's providers, on purpose: Wheelhouse's views and Jackstay's frames are expected next |

@@ -108,6 +108,7 @@ path = "lib.rs"
 "rand" = {version = "=0.9.5", features = ["small_rng"]}
 "rand_core-0_6" = {version = "=0.6.4", package = "rand_core", features = ["getrandom", "std"]}
 "ratatui" = {version = "=0.30.2", features = ["crossterm"]}
+"raw-window-handle" = {version = "=0.6.2"}
 "rcgen" = {version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"]}
 "read-fonts" = {version = "=0.41.0"}
 "regex" = {version = "=1.13.2", features = ["perf", "std", "unicode", "unicode-case", "unicode-perl"]}
@@ -186,6 +187,16 @@ path = "lib.rs"
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 "zeroize" = {version = "=1.9.2", features = ["derive"]}
 
+[target."cfg(any(target_os = \"macos\", target_os = \"ios\"))".dependencies]
+"block2" = {version = "=0.6.2"}
+"dispatch2" = {version = "=0.3.1", default-features = false, features = ["alloc", "objc2", "std"]}
+"objc2" = {version = "=0.6.5"}
+"objc2-core-foundation" = {version = "=0.3.2", default-features = false, features = ["CFAttributedString", "CFBase", "CFCGTypes", "CFDate", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL", "std"]}
+"objc2-core-graphics" = {version = "=0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGEvent", "CGEventTypes", "CGImage", "std"]}
+"objc2-core-text" = {version = "=0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "CTLine", "CTStringAttributes", "objc2-core-graphics", "std"]}
+"objc2-foundation" = {version = "=0.3.2", default-features = false, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNotification", "NSObjCRuntime", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSThread", "NSTimer", "NSURL", "NSValue", "block2", "objc2-core-foundation", "std"]}
+"objc2-quartz-core" = {version = "=0.3.2", default-features = false, features = ["CABase", "CADisplayLink", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics", "std"]}
+
 [target."cfg(any(unix, windows))".dependencies]
 "image-webp" = {version = "=0.2.5"}
 
@@ -235,6 +246,9 @@ path = "lib.rs"
 [target."cfg(target_family = \"wasm\")".dependencies]
 "wit-bindgen" = {version = "=0.64.1", features = ["async-spawn"]}
 
+[target."cfg(target_os = \"ios\")".dependencies]
+"objc2-ui-kit" = {version = "=0.3.2", default-features = false, features = ["NSText", "UIAccessibility", "UIApplication", "UICommand", "UIEvent", "UIGeometry", "UIGestureRecognizer", "UIHoverGestureRecognizer", "UIKey", "UIKeyConstants", "UIOpenURLContext", "UIPanGestureRecognizer", "UIPasteboard", "UIPress", "UIPressesEvent", "UIResponder", "UIScene", "UISceneConfiguration", "UISceneDefinitions", "UISceneOptions", "UISceneSession", "UIScreen", "UITextInput", "UITextInputTraits", "UITouch", "UITraitCollection", "UIView", "UIViewController", "UIWindow", "UIWindowScene", "UIWindowSceneGeometry", "block2", "objc2-core-foundation", "objc2-quartz-core", "std"]}
+
 [target."cfg(target_os = \"linux\")".dependencies]
 "accesskit_unix" = {version = "=0.24.2"}
 "linux-raw-sys" = {version = "=0.12.1", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"]}
@@ -246,16 +260,19 @@ path = "lib.rs"
 
 [target."cfg(target_os = \"macos\")".dependencies]
 "accesskit_macos" = {version = "=0.27.3"}
-"block2" = {version = "=0.5.1"}
+"block2-0_5" = {version = "=0.5.1", package = "block2"}
 "core-foundation" = {version = "=0.10.1"}
 "core-graphics" = {version = "=0.24.0", features = ["elcapitan", "highsierra"]}
 "errno" = {version = "=0.3.15"}
 "objc2" = {version = "=0.6.5"}
 "objc2-0_5" = {version = "=0.5.3", package = "objc2"}
-"objc2-app-kit" = {version = "=0.2.2", features = ["NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "block2", "libc"]}
-"objc2-core-foundation" = {version = "=0.3.2", default-features = false, features = ["CFBase", "CFCGTypes", "CFString", "CFURL", "std"]}
-"objc2-core-text" = {version = "=0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "std"]}
-"objc2-foundation" = {version = "=0.2.2"}
+"objc2-app-kit" = {version = "=0.3.2", default-features = false, features = ["NSAccessibility", "NSAccessibilityProtocols", "NSAppearance", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDragging", "NSEvent", "NSGestureRecognizer", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSScroller", "NSText", "NSTextInputClient", "NSTextInputContext", "NSTouch", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "std"]}
+"objc2-app-kit-0_2" = {version = "=0.2.2", package = "objc2-app-kit", features = ["NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "block2", "libc"]}
+"objc2-core-foundation" = {version = "=0.3.2", default-features = false, features = ["CFAttributedString", "CFBase", "CFCGTypes", "CFDate", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL", "std"]}
+"objc2-core-graphics" = {version = "=0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGEvent", "CGEventTypes", "CGImage", "std"]}
+"objc2-core-text" = {version = "=0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "CTLine", "CTStringAttributes", "objc2-core-graphics", "std"]}
+"objc2-foundation" = {version = "=0.3.2", default-features = false, features = ["NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSAttributedString", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSNotification", "NSObjCRuntime", "NSOperation", "NSProcessInfo", "NSRange", "NSRunLoop", "NSSet", "NSString", "NSThread", "NSTimer", "NSURL", "NSValue", "block2", "objc2-core-foundation", "std"]}
+"objc2-foundation-0_2" = {version = "=0.2.2", package = "objc2-foundation"}
 "objc2-io-surface" = {version = "=0.3.2"}
 "objc2-metal" = {version = "=0.3.2", default-features = false, features = ["MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLEvent", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface", "std"]}
 "xa11y-macos" = {version = "=0.17.2", default-features = false}
