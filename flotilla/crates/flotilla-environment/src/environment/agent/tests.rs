@@ -111,3 +111,24 @@ fn a_push_brings_any_vessel_to_its_version(tc: hegel::TestCase) {
         }
     });
 }
+
+// #5956: a handle's connection keeps its number while it lasts, however often its agent is asked or
+// found healthy. One made anew has another, by the same handle or by the next one to the same agent.
+#[tokio::test]
+async fn a_connection_made_anew_has_another_number() {
+    let agent = memory::MemoryAgent::new();
+    let handle = || Arc::new(AgentRunner::without_attach_forwards(agent.clone()));
+    let first = handle();
+    first.ready().await.unwrap();
+    let connected = first.connection();
+    first.healthy().await.unwrap();
+    first.ready().await.unwrap();
+    assert_eq!(first.connection(), connected);
+
+    first.disconnect().await;
+    first.ready().await.unwrap();
+    let again = first.connection();
+    let next = handle();
+    next.ready().await.unwrap();
+    assert_eq!(std::collections::BTreeSet::from([connected, again, next.connection()]).len(), 3);
+}

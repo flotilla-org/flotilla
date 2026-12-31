@@ -105,6 +105,35 @@ async fn an_environment_still_being_provisioned_is_not_reclaimed() {
     assert_eq!(realised(&daemon).await, name);
 }
 
+// #5956: a vessel killed for memory while it is still set up drops its connections before its
+// drydock says it stopped, and the drydock then takes it up no more. It is Lost for that reason, and
+// its convoy goes on in the next one, as after a kill once it runs.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_killed_for_memory_as_it_is_set_up_is_lost_and_replaced() {
+    let provisioning = format!("realise_delay_ms = {}", 60 * 1000);
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
+    let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
+    let name = text(&row, "resource.name").to_owned();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(daemon.vendor().kill_for_memory(&name));
+
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let read = daemon.every_convoy().await.into_iter().find(|read| read.launch.name == convoy).expect("the convoy");
+    assert_eq!(read.phase, ConvoyPhase::Active, "{:?}", read.message());
+    let rows = daemon.rows("environment", "").await;
+    assert!(rows.iter().any(|row| text(row, "resource.name") == name && text(row, "ending") == "Lost"), "{rows:?}");
+    let counts = daemon.counts();
+    assert_eq!((counts.environments_provisioned, counts.sessions_launched), (2, 1), "{counts:?}");
+    let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.clone() };
+    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("no explanation of {convoy}") };
+    let [loss] = explanation.vessel_losses.as_slice() else { panic!("one loss: {:?}", explanation.vessel_losses) };
+    let reason = loss.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains(&name) && reason.contains("memory") && reason.contains("exit code 137"), "{reason}");
+    assert!(loss.relaunched_at.is_some_and(|at| at > loss.lost_at), "{loss:?}");
+}
+
 async fn landed(daemon: &TestDaemon, convoy: &str) {
     let in_phase = |found: &ConvoyRead| found.phase == ConvoyPhase::Landed;
     daemon.wait_convoy_named(convoy, "Landed", in_phase).await;
