@@ -1766,7 +1766,9 @@ fn notes() -> DescribedSource {
             verb("convoy.end", "e", "End convoy", "End {metadata.name}?"),
             verb("convoy.sink", "k", "Sink", "Sink {name}? {metadata.name} is lost."),
             verb("convoy.sell", "l", "Sell", "Sell {name}, now {phase}?"),
+            verb("convoy.scrap", "c", "Scrap", ""),
             verb("note.burn", "b", "Burn", "Burn {name}, now {phase}?"),
+            verb("note.tear", "t", "Tear", ""),
         ]}),
         json!({"type": "synced"}),
     ]) {
@@ -1824,7 +1826,7 @@ fn asked(before: &[KeyCode], verb: char, form: bool) -> Vec<String> {
     let keys = lines.iter().position(|l| l.contains("y confirm")).unwrap();
     let from = (lines[..keys].iter())
         .rposition(|l| {
-            ["End convoy", "Sink", "Sell", "Burn"]
+            ["End convoy", "Sink", "Sell", "Scrap", "Burn", "Tear"]
                 .iter()
                 .any(|v| l.starts_with(v))
         })
@@ -1855,6 +1857,12 @@ fn a_verb_of_what_a_row_is_about_asks_by_that_subjects_name() {
         ["Burn Burn first, now unread?"],
         "the row's own verb reads its own cells"
     );
+}
+
+#[test]
+fn a_destructive_verb_with_no_question_of_its_own_still_asks() {
+    assert_eq!(asked(&[], 'c', false), ["Scrap Scrap sea star?"]);
+    assert_eq!(asked(&[], 't', false), ["Tear Tear?"]);
 }
 
 #[test]

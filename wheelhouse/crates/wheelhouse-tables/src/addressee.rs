@@ -6,7 +6,7 @@ use binnacle_described::{DescribedSource, Event, HostRequest, Scope, Unserved, V
 use binnacle_format::Value;
 use rigging_verbs::for_person;
 
-use crate::acts::{act, acting, buttons, confirm, idle, Acting, Acts};
+use crate::acts::{act, acting, buttons, idle, Acting, Acts};
 use crate::described::row_at;
 use crate::feed::invocation_of;
 use crate::{Kind, Random, Table};
@@ -122,7 +122,7 @@ impl Addressee {
         let (target, fields) = (self.source.verb_target(row, &name)?, self.source.row_fields(row)?);
         verbs.catalogue(|catalogue| {
             let verb = catalogue.verb(&name).filter(|verb| for_person(verb, &fields))?;
-            let act = act(catalogue, verb, &Availability::Available, confirm(verb, &target, &fields), |param| {
+            let act = act(catalogue, verb, &Availability::Available, target.question(verb, &fields).unwrap_or_default(), |param| {
                 target.fills.iter().any(|(name, _)| *name == param.name)
             });
             if !act.unavailable.is_empty() {

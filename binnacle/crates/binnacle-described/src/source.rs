@@ -32,6 +32,7 @@ use crate::facet::{self, ADDRESS, Endpoint, Facet, Relation};
 use crate::keys::StableKeys;
 use crate::listing::Listing;
 use crate::message::{Category, Field, FieldType, ForeignKey, Message, Row, RowsMessage, Schema};
+use crate::question;
 use crate::scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 use crate::verbs::Verbs;
 use crate::wire::{Wire, deterministic_cbor};
@@ -2322,7 +2323,8 @@ impl PumpSource for DescribedSource {
                 (self.schema.iter().flat_map(|schema| &schema.about))
                     .flat_map(|about| catalogue.verbs_for(&about.kind))
                     .filter_map(|verb| {
-                        let question = self.target(catalogue, verb, row)?.question(verb)?;
+                        let target = self.target(catalogue, verb, row)?;
+                        let question = target.about.then(|| target.about_question(verb))??;
                         Some((verb.name.clone(), question))
                     })
                     .collect()
@@ -2361,7 +2363,7 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
     if let Some(help) = &verb.help {
         action = action.help(help);
     }
-    if let Some(confirm) = &verb.confirm {
+    if let Some(confirm) = question::template(verb) {
         action = action.confirm(confirm);
     }
     if let Some(broken) = &verb.broken {

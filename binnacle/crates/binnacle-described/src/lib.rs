@@ -24,6 +24,7 @@ mod listing;
 mod message;
 mod pace;
 mod percent;
+mod question;
 mod scope;
 mod source;
 mod verbs;
@@ -43,6 +44,7 @@ pub use message::{
 };
 pub use pace::{Backoff, Follow, VERB_RETRIES, jitter};
 pub use percent::{decoded, encoded};
+pub use question::question;
 pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{
     Column, DescribedSource, Opening, PresentationRoutes, Received, ReceivedAll, Reference,
