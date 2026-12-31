@@ -53,7 +53,10 @@ fn print_warning(warning: &str) {
 
 /// Open a packet connection to a layout's daemon, for a command-line client that has heard from it
 /// already: one that no longer answers may be connected later.
-pub(crate) fn connect_packet_stream(layout: &RuntimeLayout, selectors: &[String]) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
+pub(crate) fn connect_packet_stream(
+    layout: &RuntimeLayout,
+    selectors: &[String],
+) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
     let _limit = deadline::begin(format!("connecting to daemon {}", layout.daemon_name()), deadline::limit());
     let daemon = RuntimeDaemon(layout.clone());
     let subscribe = PacketSubscribeRequest { selectors: selectors.to_vec(), ..Default::default() };

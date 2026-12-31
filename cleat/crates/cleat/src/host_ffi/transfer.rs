@@ -137,7 +137,8 @@ fn adopt_session(_: &mut CleatSession) -> Result<(), String> {
 
 #[cfg(unix)]
 fn stream(layout: &RuntimeLayout) -> Result<UnixStream, String> {
-    let stream = crate::platform::ipc::try_connect_session_stream(&layout.socket_path()).map_err(|err| format!("daemon unreachable: {err}"))?;
+    let stream =
+        crate::platform::ipc::try_connect_session_stream(&layout.socket_path()).map_err(|err| format!("daemon unreachable: {err}"))?;
     stream.set_read_timeout(Some(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(|err| err.to_string())?;
     stream.set_write_timeout(Some(crate::transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(|err| err.to_string())?;
     Ok(stream)

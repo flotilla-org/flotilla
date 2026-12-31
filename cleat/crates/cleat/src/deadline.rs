@@ -309,8 +309,10 @@ mod tests {
     #[test]
     fn bytes_that_trickle_in_do_not_extend_it() {
         let (mut reader, mut writer) = UnixStream::pair().unwrap();
-        let worker = std::thread::spawn(move || while writer.write_all(b"x").is_ok() {
-            std::thread::sleep(Duration::from_millis(10));
+        let worker = std::thread::spawn(move || {
+            while writer.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         });
         let started = Instant::now();
         let mut bytes = Vec::new();

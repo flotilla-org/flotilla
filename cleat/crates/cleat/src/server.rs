@@ -291,6 +291,8 @@ impl SessionService {
             serde_json::from_slice(&response.body).map_err(|err| format!("read the update's outcome: {err}"))
         };
         let report = update(drop_incompatible)?;
+        // Sessions have moved: without the report, that is not known.
+        deadline::unsettled(true);
         let after = self.ask_build_status()?;
         let name = self.layout.daemon_name();
         Ok(HandoverReport {
@@ -1256,9 +1258,7 @@ impl SessionService {
                     let message = format!("missing session {id}: no process serves daemon {}", self.layout.daemon_name());
                     return Err(RequestError::Unreached(message));
                 }
-                connected => {
-                    connected.map(Bounded).map_err(|err| RequestError::connecting(self.layout.socket_path().display(), &err))?
-                }
+                connected => connected.map(Bounded).map_err(|err| RequestError::connecting(self.layout.socket_path().display(), &err))?,
             };
             if changes {
                 deadline::unsettled(true);

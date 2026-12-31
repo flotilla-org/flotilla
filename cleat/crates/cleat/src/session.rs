@@ -705,7 +705,8 @@ fn relay_packet_stdio(
                         if last_reconnect.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { quick_reconnects + 1 } else { 0 };
                     last_reconnect = Some(Instant::now());
                     let role = if controller_out.load(Ordering::SeqCst) { ChannelRole::Controller } else { ChannelRole::Watcher };
-                    let options = PacketAttachOptions { identity: identity.clone(), role, strict: false, take: false, connect_only, verb, limit };
+                    let options =
+                        PacketAttachOptions { identity: identity.clone(), role, strict: false, take: false, connect_only, verb, limit };
                     let reopened = if quick_reconnects < 5 {
                         open_foreground(&connect, &session_name, &options)
                     } else {
