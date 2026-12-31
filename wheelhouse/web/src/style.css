@@ -205,7 +205,7 @@ body {
   overflow-wrap: anywhere;
 }
 /* With nothing to say it takes no room from a conversation. */
-.table > header:not(:has(> :not(:empty))) {
+.table > header:not(:has(> :not(:empty, [hidden]))) {
   display: none;
 }
 .table > :is(.grid, .conversation) {
@@ -217,6 +217,9 @@ body {
 }
 .standing {
   color: var(--attention);
+}
+.retry {
+  flex: none;
 }
 .says,
 .message .line,
@@ -580,13 +583,13 @@ body {
     left: 0;
     width: 100%;
     height: var(--seen, 100dvh);
-    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+    grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
   }
   .live {
     font-size: 15px;
   }
   .live :is(.side, .table, .inbox) {
-    grid-row: 2;
+    grid-row: 3;
   }
   .ways {
     display: flex;
@@ -603,13 +606,20 @@ body {
     font-weight: 600;
   }
   .live:not([data-shows="fleet"]) .side,
-  .live:not([data-shows="inbox"]) .inbox,
-  .live:not([data-shows="open"]) .table {
+  .live:not([data-shows="inbox"]) .inbox {
     display: none;
   }
   .table {
     border-inline: 0;
     container-type: size;
+  }
+  /* Its header alone, which says when the fleet isn't followed. */
+  .live:not([data-shows="open"]) .table {
+    grid-row: 2;
+    container-type: normal;
+  }
+  .live:not([data-shows="open"]) .table > :not(header) {
+    display: none;
   }
   .live .sidebar {
     max-width: none;
@@ -626,6 +636,7 @@ body {
   .answer summary,
   .crew button,
   .again,
+  .retry,
   .send,
   .act button,
   .side select {

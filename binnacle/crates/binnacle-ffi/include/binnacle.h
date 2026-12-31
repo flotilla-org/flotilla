@@ -33,7 +33,7 @@ extern "C" {
  * a struct's fields or layout, a constant's value, a function's signature,
  * or a declaration added or removed. binnacle-ffi's tests/abi.rs fails until
  * the version is bumped and the new header pinned. */
-#define BINNACLE_ABI_VERSION 31u
+#define BINNACLE_ABI_VERSION 32u
 
 /* The BINNACLE_ABI_VERSION of the header the library was built with. */
 uint32_t binnacle_abi_version(void);
@@ -2577,6 +2577,11 @@ int binnacle_described_source_receive(BinnacleDescribedSource *src, BinnacleGrid
 
 /* The stream ended. */
 int binnacle_described_source_ended(BinnacleDescribedSource *src, BinnacleGrid *grid);
+
+/* The server refused the watch with HTTP status, 0 where there is none. 1
+ * where the source asks for another in its place, without what it read from an
+ * earlier description; 0 where the server refuses the table itself. */
+int binnacle_described_source_refused(BinnacleDescribedSource *src, uint32_t status);
 
 /* Takes the source's next request for its host into out: 1 if there was
  * one, 0 when none is queued. The first opens the watch; a later one opens

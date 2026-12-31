@@ -28,10 +28,10 @@
 // Live (with --andamento_socket, or in Wheelhouse.app), each subscription's Content Provider
 // reads its flotillad's described tables (wheelhouse-tables' provider.rs):
 // Flotilla's own on this machine, or another host's through the Tender
-// Binding of its publication. While the Binding isn't following, the
-// provider's status says how it stands, and a table flotillad refused says
-// so too: that is a notice (uishell_notices.c), and the first takes over. Retry Subscriptions opens refused
-// tables again. A subscription saved with a daemon endpoint (ssh://...),
+// Binding of its publication. While the Binding isn't following, a table is
+// refused or the listing can't be read, the provider isn't connected and its
+// status says why: that takes over (uishell_notices.c). Retry Subscriptions,
+// or Try again there, opens refused tables again. A subscription saved with a daemon endpoint (ssh://...),
 // as older Dashboards have, starts nothing: its status says to subscribe to
 // the host's publication instead, and it is stale, with no entities.
 // Its facts are stamped with the subscription as their provider; the local
@@ -312,6 +312,7 @@ uishell_subscription_from_text(String8 text)
 internal void
 uishell_subscriptions_retry(void)
 {
+  uishell_subscriptions.retries += 1;
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { wheelhouse_tables_provider_retry(s->tables); }
 }
 
