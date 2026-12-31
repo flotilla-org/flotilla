@@ -293,9 +293,7 @@ pub struct FulfilmentFacts {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub capabilities: BTreeMap<String, CapabilityFinding>,
     pub gui_session_logged_in: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub free_vessel_slots: Option<u32>,
-    /// Whether the kind's crew terminal pool is missing here, which keeps the kind full; absent
+    /// Whether the kind's crew terminal pool is missing here, so its crews cannot start; absent
     /// when no probe has said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crew_pool_missing: Option<bool>,
@@ -519,22 +517,12 @@ impl HostCondition {
 impl FulfilmentFacts {
     /// Whether two observations report the same facts, whenever they were made.
     pub fn same_observation(&self, other: &Self) -> bool {
-        let Self {
-            harnesses,
-            toolchains,
-            capabilities,
-            gui_session_logged_in,
-            free_vessel_slots,
-            crew_pool_missing,
-            image,
-            image_present,
-            observed_at: _,
-        } = self;
+        let Self { harnesses, toolchains, capabilities, gui_session_logged_in, crew_pool_missing, image, image_present, observed_at: _ } =
+            self;
         *harnesses == other.harnesses
             && *toolchains == other.toolchains
             && *capabilities == other.capabilities
             && *gui_session_logged_in == other.gui_session_logged_in
-            && *free_vessel_slots == other.free_vessel_slots
             && *crew_pool_missing == other.crew_pool_missing
             && *image == other.image
             && *image_present == other.image_present
@@ -725,8 +713,6 @@ pub enum HostStatusPatch {
         /// The facts the owning daemon's probe last wrote, which restore them once a pass the host
         /// did not answer cleared them; `None` for such a pass.
         probed_facts: Option<BTreeMap<String, FulfilmentFacts>>,
-        /// The vessel slots free under the host's cap, when it has one.
-        vessel_slots: Option<SshVesselSlots>,
         heartbeat_at: Option<DateTime<Utc>>,
         ready: bool,
         free_space: FreeSpace,
@@ -758,14 +744,6 @@ impl FreeSpace {
         status.admission_free_space_floor_bytes = self.floor_bytes;
         status.below_free_space_floor = None;
     }
-}
-
-/// The vessel slots free on an SSH host under its cap: each fulfilment kind has `free`, but a kind
-/// whose terminal pool a probe found missing, which stays full.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SshVesselSlots {
-    pub free: u32,
-    pub pool_missing: BTreeSet<String>,
 }
 
 impl StatusPatch<HostStatus> for HostStatusPatch {
@@ -872,7 +850,7 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                     Err(error) => tracing::warn!(%error, "image inventory does not encode; left as it was"),
                 }
             }
-            Self::SshHost { capabilities, probed_facts, vessel_slots, heartbeat_at, ready, free_space, conditions } => {
+            Self::SshHost { capabilities, probed_facts, heartbeat_at, ready, free_space, conditions } => {
                 // The probe writes the facts; the ones held are its latest. A pass the host did not
                 // answer clears them, and the probe's last restores them.
                 let mut fulfilment_facts = match probed_facts {
@@ -883,11 +861,6 @@ impl StatusPatch<HostStatus> for HostStatusPatch {
                 for facts in fulfilment_facts.values_mut() {
                     for harness in facts.harnesses.values_mut() {
                         harness.models.clear();
-                    }
-                }
-                if let Some(slots) = vessel_slots {
-                    for (kind, facts) in &mut fulfilment_facts {
-                        facts.free_vessel_slots = Some(if slots.pool_missing.contains(kind) { 0 } else { slots.free });
                     }
                 }
                 *status = HostStatus {
@@ -1026,7 +999,6 @@ mod tests {
         let observation = |probed_facts| HostStatusPatch::SshHost {
             capabilities: BTreeMap::new(),
             probed_facts,
-            vessel_slots: Some(SshVesselSlots { free: 2, pool_missing: BTreeSet::new() }),
             heartbeat_at: Some(at(0)),
             ready: true,
             free_space: FreeSpace::default(),
@@ -1035,7 +1007,6 @@ mod tests {
         let mut status = HostStatus { fulfilment_facts: facts(20), ..HostStatus::default() };
         observation(Some(facts(10))).apply(&mut status);
         assert_eq!(status.fulfilment_facts["kind"].observed_at, at(20), "the probe's later facts stand");
-        assert_eq!(status.fulfilment_facts["kind"].free_vessel_slots, Some(2));
         observation(None).apply(&mut status);
         assert!(status.fulfilment_facts.is_empty(), "an unanswered pass clears them");
         observation(Some(facts(30))).apply(&mut status);

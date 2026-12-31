@@ -395,7 +395,13 @@ pub struct FulfilmentRow {
     #[serde(default)]
     pub toolchains: BTreeMap<String, String>,
     pub gui_session_logged_in: Option<bool>,
+    /// Its host's cap less what the host holds, counted for this answer; none where no cap bounds
+    /// the kind.
     pub free_vessel_slots: Option<u32>,
+    /// Whether its crew terminal pool is missing on its host, so its crews cannot start; absent
+    /// when no probe has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_pool_missing: Option<bool>,
     /// Its host's declared vessel cap, where that cap bounds this kind (#3793, #5159).
     #[serde(default)]
     pub max_vessels: Option<u32>,

@@ -1291,11 +1291,11 @@ mod tests {
         check(&docker_spec(), Some(&unchecked)).0.expect("image presence unknown");
         let mut set = [needing_claude()];
         set[0].candidates.values_mut().for_each(|candidate| candidate.binaries = BTreeSet::from(["jq".to_string()]));
-        // Capacity-only facts, as discovery publishes for a composed Docker kind, and for a
-        // host-direct kind whose probe failed.
-        let capacity_only = FulfilmentFacts { free_vessel_slots: Some(3), ..Default::default() };
-        check(&composed_docker_spec(), Some(&capacity_only)).0.expect("composed kind");
-        check(&direct_spec(), Some(&capacity_only)).0.expect("failed probe");
+        // Facts of the terminal pool alone, as discovery publishes for a composed Docker kind, and
+        // for a host-direct kind whose probe failed.
+        let pool_only = FulfilmentFacts { crew_pool_missing: Some(false), ..Default::default() };
+        check(&composed_docker_spec(), Some(&pool_only)).0.expect("composed kind");
+        check(&direct_spec(), Some(&pool_only)).0.expect("failed probe");
         let observed = facts(&["codex"], Some(true));
         let site = BinarySite::new(&docker_spec(), "b5", "docker-crew", Some(&observed));
         check_placement(&mut set, "b5", None, &site).expect("unprobed binary");

@@ -405,7 +405,6 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         accounts: flotilla_discovery::FactoryRegistry::default_all().account_variables(),
         single_tenant: false,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
-        occupancy: Default::default(),
         vessel_agent: Err("the test's vessel agents run on the host runner".into()),
     };
     register_ssh_host_resources(
