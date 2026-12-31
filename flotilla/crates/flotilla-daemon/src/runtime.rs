@@ -17,6 +17,7 @@ mod crew_launch;
 mod daemon_http;
 mod decisions;
 mod delivered;
+mod device_probes;
 mod discovery;
 mod docker;
 mod drydock_publication;

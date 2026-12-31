@@ -51,6 +51,8 @@ fn request(prepared: Prepared) -> ProvisionRequest {
         egress: EgressRequest::default(),
         ssh_public_key: None,
         mounts: vec![],
+        devices: vec![],
+        overcommit: None,
     }
 }
 fn supervisor(path: &std::path::Path) -> Supervisor {
