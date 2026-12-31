@@ -59,6 +59,11 @@ pub(super) async fn look_at_environments(state: &Arc<ControllerRuntimeState>, na
     let result = reconcile_environments(state, namespace, only, &again).await;
     let mut again = std::mem::take(&mut *again.lock());
     match only {
+        // A look its release overtook found an agent silent that is gone.
+        Some(only) if state.daemon.lifecycle_reads().environments().is_ok_and(|held| held.ended(only.as_str()) == Ok(true)) => {
+            state.forget_agent(only);
+            again.clear();
+        }
         Some(only) => again.extend(is_unanswered(state, only).then(|| only.to_string())),
         None => {
             let held = state.provisioned_environments.lock().await.values().map(|active| active.handle.id().clone()).collect::<Vec<_>>();

@@ -428,6 +428,14 @@ async fn environment_readoption_marks_missing_container_lost() {
         }]
     );
     assert!(daemon.environment_registry_for_environment(&env_id).is_none());
+
+    // A look that its end overtook finds its agent silent after it was forgotten. The next look
+    // forgets it again, and asks for no more.
+    engine_environments(&daemon).lose(env_id.as_str(), "its container is gone");
+    state.agent_silent(&env_id, "its vessel is gone");
+    let looked = super::super::environments::look_at_environments(&state, NAMESPACE, Some(&env_id)).await;
+    assert_eq!(looked.again, BTreeSet::new());
+    assert_eq!(state.agent_links.silent(env_id.as_str()), None);
 }
 
 #[tokio::test(start_paused = true)]

@@ -183,7 +183,7 @@ pub struct AgentRunner {
     forwards: Mutex<BTreeMap<PathBuf, ForwardListener>>,
     host_directory: PathBuf,
     bases: WritableBases,
-    closed: std::sync::atomic::AtomicBool,
+    closed: watch::Sender<bool>,
     /// See [`VesselAgent::connection`].
     connection: std::sync::atomic::AtomicU64,
     user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
@@ -244,7 +244,7 @@ impl AgentRunner {
             forwards: Mutex::default(),
             host_directory,
             bases: WritableBases::Contained,
-            closed: std::sync::atomic::AtomicBool::new(false),
+            closed: watch::Sender::new(false),
             connection: Default::default(),
             user: Default::default(),
             owner: None,
@@ -300,8 +300,17 @@ impl AgentRunner {
         if let Some(client) = &state.client {
             return Ok(client.clone());
         }
-        let client = self.connector.connect().await?;
-        state.push(client.as_ref()).await?;
+        let mut closed = self.closed.subscribe();
+        // A connection being made holds the state, which closing the handle waits for.
+        let client = tokio::select! {
+            biased;
+            _ = closed.wait_for(|closed| *closed) => return Err("vessel agent handle is closed".into()),
+            client = async {
+                let client = self.connector.connect().await?;
+                state.push(client.as_ref()).await?;
+                Ok::<_, VesselError>(client)
+            } => client?,
+        };
         state.client = Some(client.clone());
         self.abandon_as_it_ends(&client);
         // Numbered across runners: one made anew for the same agent is on another connection.
@@ -454,15 +463,15 @@ impl AgentRunner {
     /// Drop this handle's connection and its attach listeners for good.
     /// Teardown calls this before stopping the agent: a closed handle never
     /// connects again, so a caller still holding it cannot restart a retired
-    /// vessel's agent.
+    /// vessel's agent. A connection being made is given up.
     pub async fn close(&self) {
-        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.closed.send_replace(true);
         self.forwards.lock().await.clear();
         self.state.lock().await.abandon();
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+        *self.closed.borrow()
     }
 
     async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), VesselError> {
