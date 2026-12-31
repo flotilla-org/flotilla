@@ -11,7 +11,6 @@ struct Lens {
     motion: vec4f,
 }
 fn extent() -> vec2u { return vec2u(round(1. / lens.motion.zw)); }
-override raw: bool = false;
 struct Disc {
     centre: vec4f, // centre.xyz, tangent-plane radius
     facing: vec4f, // normal.xyz, positive inverse sphere radius
@@ -213,7 +212,6 @@ fn reconstruct(@builtin(global_invocation_id) pos: vec3u) {
     let point = lens.eye.xyz + ray_at(vec2f(p) + .5) * d;
     let n = normalize(disc.facing.xyz + disc.facing.w * (point - disc.centre.xyz));
     let clip = lens.clip * vec4f(point, 1.);
-    var tint = disc.tint.rgb;
-    if !raw { tint = estimate(p, d, n, disc); }
+    let tint = estimate(p, d, n, disc);
     hits[slot] = Hit(vec4f(tint, clamp(clip.z / clip.w, 0., 1.)), vec4f(n, select(1., 24., disc.tint.w == 24.)));
 }

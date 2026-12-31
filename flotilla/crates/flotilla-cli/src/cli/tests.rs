@@ -188,6 +188,8 @@ fn fulfilment_list_distinguishes_image_and_host_model_support() {
 #[test]
 fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     let explanation = ConvoyExplanation {
+        wanted: None,
+        changes: Vec::new(),
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: Vec::new(),
@@ -313,7 +315,8 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         epochs: vec!["1".into(), "2".into()],
         provisions: vec![flotilla_protocol::ExplainedAccountProvision {
             place: "env-b1".into(),
-            environment_kind: "ssh-host".into(),
+            // As a daemon that still names it sends it for a drydock's Docker vessel.
+            environment_kind: "cloud-sandbox".into(),
             implementation: "claude-direct".into(),
             effective_access: "account".into(),
             mechanism: "oauth-token-file:CLAUDE_CONFIG_DIR".into(),
@@ -329,7 +332,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         "  Reason: binding revoked: no authorizing grant; directly delivered until 2026-10-26T12:00:00+00:00",
         "  Grants: claude-box-accounts; epochs: 1 -> 2",
         "  Excluded claude-max: host `b1` does not hold it",
-        "  Provisioned at env-b1 (ssh-host): claude-direct oauth-token-file:CLAUDE_CONFIG_DIR into /state/agent-homes/requesters/c1/coder/claude, update push, delivered epoch 2",
+        "  Provisioned at env-b1: claude-direct oauth-token-file:CLAUDE_CONFIG_DIR into /state/agent-homes/requesters/c1/coder/claude, update push, delivered epoch 2",
     ] {
         assert!(rendered.contains(expected), "{expected}\n{rendered}");
     }
@@ -481,6 +484,8 @@ fn convoy_explanation_says_when_and_why_a_vessel_stopped_and_was_relaunched() {
 #[test]
 fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
+        wanted: None,
+        changes: Vec::new(),
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: vec!["issue flotilla#3397: skipped label `needs:multi-host`: invalid namespaced capability `multi-host`".into()],
@@ -893,6 +898,41 @@ fn crew_stalls_format_preserves_full_evidence() {
     assert!(full.contains("artifact/evidence"));
 }
 
+// #5961: where a stall's home did not answer, the row says so and names the host, and says nothing of
+// the convoy that this host does not know.
+#[test]
+fn a_stall_whose_home_did_not_answer_says_the_rest_is_not_known_here() {
+    let row = flotilla_protocol::CrewStallRow::builder()
+        .namespace("flotilla".into())
+        .project("project".into())
+        .convoy("convoy-id".into())
+        .convoy_display_name("implement #2".into())
+        .role("coder".into())
+        .rung(flotilla_protocol::StallRung::Operator)
+        .raised_at(chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap())
+        .evidence("needs a ruling".into())
+        .cause_group("ruling".into())
+        .shared_cause_count(1)
+        .artifacts(Vec::new())
+        .not_known_here("kiwi did not answer: nothing came within 3 seconds".into())
+        .build();
+    let listed = |row| {
+        let stalls = flotilla_protocol::CrewStallsResponse { rows: vec![row], ..Default::default() };
+        format_command_result(&CommandValue::CrewStalls(Box::new(stalls)))
+    };
+    let unanswered = listed(row.clone());
+    assert!(unanswered.contains("not known here / coder | operator | not known here | not known here | not known here |"), "{unanswered}");
+    assert!(unanswered.contains("needs a ruling"), "{unanswered}");
+    assert!(
+        unanswered.contains("the rest of this row is not known here: kiwi did not answer: nothing came within 3 seconds"),
+        "{unanswered}"
+    );
+    assert!(unanswered.contains("operator attention raised: 2023-11-14T22:13:20"), "{unanswered}");
+    assert!(!unanswered.contains("no supervisor recorded"), "{unanswered}");
+    let whole = listed(flotilla_protocol::CrewStallRow { not_known_here: None, ..row });
+    assert!(whole.contains("none: no supervisor recorded") && !whole.contains("not known here"), "{whole}");
+}
+
 // Glue: the crew query's live charter must be visible in text as well as JSON (#1986).
 #[test]
 fn crew_list_renders_live_repository_roles() {
@@ -1110,12 +1150,32 @@ fn a_finished_command_says_where_it_ran() {
         converged: true,
         changes: vec!["repository rigging".into()],
         operational_entries: Vec::new(),
+        roles_unapplied: None,
     };
     let there = finished(refreshed, Some(flotilla_protocol::RanAt { host: "kiwi".into(), home_of: Some("Project wheelhouse".into()) }));
     assert_eq!(
         format_event_human(&there),
         "project refreshed: wheelhouse (4 members, changed: repository rigging)\nran at kiwi, the home of Project wheelhouse"
     );
+}
+
+// Behaviour (#5633): a refresh calls a project current only when its standing roles are known to be.
+#[test]
+fn a_refresh_that_did_not_apply_the_standing_roles_does_not_say_current() {
+    let reason = "standing roles not sent by feta, which reads them: no route reaches it";
+    let refreshed = |entries: &[&str], roles_unapplied: Option<&str>| {
+        format_command_result(&CommandValue::ProjectRefreshed {
+            name: "app".into(),
+            members: 2,
+            converged: false,
+            changes: Vec::new(),
+            operational_entries: entries.iter().map(ToString::to_string).collect(),
+            roles_unapplied: roles_unapplied.map(Into::into),
+        })
+    };
+    assert_eq!(refreshed(&[], None), "project refreshed: app (2 members, already current)");
+    let said = format!("project refreshed: app (2 members, standing roles not applied)\n{reason}");
+    assert_eq!((refreshed(&[reason], Some(reason)), refreshed(&[], Some(reason))), (said.clone(), said));
 }
 
 // A command refused because its record's home is unreachable ran nowhere: it says so, and names

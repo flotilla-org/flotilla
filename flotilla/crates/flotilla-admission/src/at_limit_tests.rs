@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use flotilla_agent::account_access::{AccountProvisioner, ClaudeDirect, EnvironmentKind};
+use flotilla_agent::account_access::{AccountProvisioner, ClaudeDirect};
 use flotilla_protocol::ConvoyStartIntent;
 use flotilla_provisioning_testkit::TerminalsFixture;
 use flotilla_resources::account_access::{AccessName, AccountProvisionSpec, BindingRecord, BindingState, Delivered};
@@ -78,8 +78,7 @@ async fn run_harness(fixture: &HandlerContractFixture, launch: &str) -> String {
     let provision = AccountProvisionSpec {
         binding: Ref::new(bound.name.clone(), bound.home.clone()),
         place: request.environment.clone(),
-        environment_kind: "docker".into(),
-        plan: ClaudeDirect.plan(EnvironmentKind::Docker).expect("a plan"),
+        plan: ClaudeDirect.plan(),
         home: "/home/coder".into(),
         delivered: Some(delivered),
     };

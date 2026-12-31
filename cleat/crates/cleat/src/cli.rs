@@ -12,7 +12,7 @@ use cleat_protocol::{
 };
 
 use crate::{
-    http_uds,
+    deadline, http_uds,
     keys::encode_send_keys,
     protocol::{WaitCondition, WaitStatus},
     runtime::{validate_runtime_name, RuntimeLayout, TerminalSize, AMBIENT_DAEMON_ENV},
@@ -51,8 +51,88 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "EPOCH", value_parser = clap::value_parser!(u64).range(1..))]
     pub hosting_epoch: Option<u64>,
 
+    /// Give up when the daemon has not answered within this time (default 60s)
+    #[arg(
+        long,
+        global = true,
+        env = deadline::ENV,
+        value_name = "DURATION",
+        value_parser = deadline::parse,
+        long_help = "Give up when the daemon has not answered within this time, e.g. 30s or 5m (default 60s).\n\
+                     It covers the whole command, on top of any time the command itself asks for, such as\n\
+                     `wait --timeout`. A command that streams (attach, watch, list --watch, packets, proxy)\n\
+                     has it only until it is connected. A command that runs out of time exits 124, but\n\
+                     attach and watch 75. If it was changing something, whether it did is then unknown."
+    )]
+    pub deadline: Option<Duration>,
+
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Command {
+    fn session(&self) -> Option<&str> {
+        match self {
+            Command::Attach { id, .. } => id.as_deref(),
+            Command::Watch { id, .. }
+            | Command::Packets { id, .. }
+            | Command::Tag { id, .. }
+            | Command::Recognizer { command: RecognizerCommand::Set { id, .. } }
+            | Command::Capture { id }
+            | Command::Transcript { id, .. }
+            | Command::Detach { id }
+            | Command::Kill { id, .. }
+            | Command::SendKeys { id, .. }
+            | Command::Inspect { id, .. }
+            | Command::Signal { id, .. }
+            | Command::Record { id }
+            | Command::Mark { id, .. }
+            | Command::Send { id, .. }
+            | Command::ClearComposer { id, .. }
+            | Command::Escape { id }
+            | Command::Interrupt { id }
+            | Command::Wait { id, .. }
+            | Command::Transfer { id, .. }
+            | Command::Expect { id, .. } => Some(id.as_str()),
+            Command::Replay { session, .. } => session.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// As typed, for a message.
+    fn verb(&self) -> &'static str {
+        match self {
+            Command::Attach { .. } => "attach",
+            Command::Watch { .. } => "watch",
+            Command::Packets { .. } => "packets",
+            Command::Proxy { .. } => "proxy",
+            Command::Launch { .. } => "launch",
+            Command::List { .. } => "list",
+            Command::Server { .. } => "server handover",
+            Command::Version { .. } => "version",
+            Command::Daemons { .. } => "daemons",
+            Command::Tag { .. } => "tag",
+            Command::Capture { .. } => "capture",
+            Command::Transcript { .. } => "transcript",
+            Command::Replay { .. } => "replay",
+            Command::Recognizer { .. } => "recognizer set",
+            Command::Detach { .. } => "detach",
+            Command::Kill { .. } => "kill",
+            Command::SendKeys { .. } => "send-keys",
+            Command::Inspect { .. } => "inspect",
+            Command::Signal { .. } => "signal",
+            Command::Record { .. } => "record",
+            Command::Mark { .. } => "mark",
+            Command::Send { .. } => "send",
+            Command::ClearComposer { .. } => "clear-composer",
+            Command::Interrupt { .. } => "interrupt",
+            Command::Escape { .. } => "escape",
+            Command::Wait { .. } => "wait",
+            Command::Expect { .. } => "expect",
+            Command::Transfer { .. } => "transfer",
+            Command::Serve { .. } => "serve",
+        }
+    }
 }
 
 impl Cli {
@@ -236,7 +316,7 @@ pub enum Command {
                            \n\
                            Exit status: 0 for detach or a clean session end; 75 (EX_TEMPFAIL) when\n\
                            the session may still be live and a fresh connect could recover it, as when\n\
-                           nothing answers at --socket;\n\
+                           its daemon goes away or stays silent, or nothing answers at --socket;\n\
                            1 for refusals, unknown sessions, a daemon that isn't running here,\n\
                            or other errors.")]
     Attach {
@@ -267,7 +347,7 @@ pub enum Command {
                            controllers; watcher typing is discarded and its size does not affect the PTY.\n\
                            Exit status: 0 for detach or a clean session end; 75 (EX_TEMPFAIL) when\n\
                            the session may still be live and a fresh connect could recover it, as when\n\
-                           nothing answers at --socket;\n\
+                           its daemon goes away or stays silent, or nothing answers at --socket;\n\
                            1 for refusals, unknown sessions, a daemon that isn't running here,\n\
                            or other errors.")]
     Watch {
@@ -645,6 +725,7 @@ resolved through the live daemon socket. \n\
                            \x20 0  Condition met (ready)\n\
                            \x20 1  Timeout reached\n\
                            \x20 2  Error or session exited\n\
+                           \x20 124  The daemon did not answer (see --deadline)\n\
                            \n\
                            JSON output (--json): {\"status\": \"ready|timeout|session_gone\", \"elapsed_ms\": N}")]
     Wait {
@@ -686,6 +767,7 @@ resolved through the live daemon socket. \n\
                            \x20 0  Text found\n\
                            \x20 1  Timeout reached\n\
                            \x20 2  Error or session exited\n\
+                           \x20 124  The daemon did not answer (see --deadline)\n\
                            \n\
                            JSON output (--json): {\"status\": \"ready|timeout|session_gone\", \"elapsed_ms\": N}")]
     Expect {
@@ -857,8 +939,9 @@ fn relay_socket(
     (|| {
         crate::socket_client::ensure_supported()?;
         let handlers = crate::platform::terminal::AttachSignalHandlers::install()?;
-        crate::socket_client::attach(socket, id, attachment.clone().resolve(), role, strict, take)?
-            .relay_stdio_with_program_status(handlers, program_status)
+        let attached = crate::socket_client::attach(socket, id, attachment.clone().resolve(), role, strict, take)?;
+        deadline::lift();
+        attached.relay_stdio_with_program_status(handlers, program_status)
     })()
     .map_or_else(attach_error_result, |_| ExecResult::Ok(None))
 }
@@ -927,7 +1010,31 @@ pub fn execute(cli: Cli, service: &SessionService) -> ExecResult {
     execute_with_service(cli, || Ok(service.clone()))
 }
 
+/// `timeout(1)`'s status for a command that ran out of time.
+const TIMED_OUT: i32 = 124;
+
 fn execute_with_service(cli: Cli, service: impl FnOnce() -> Result<SessionService, String>) -> ExecResult {
+    // The daemon itself runs until it is told to stop.
+    if matches!(cli.command, Command::Serve { .. }) {
+        return execute_unlimited(cli, service);
+    }
+    let session = match &cli.command {
+        Command::Launch { id, .. } => id.as_deref(),
+        command => command.session(),
+    };
+    let name = format!("cleat {} {}", cli.command.verb(), session.unwrap_or_default());
+    // The session may be live behind a daemon that says nothing.
+    let status = if matches!(cli.command, Command::Attach { .. } | Command::Watch { .. }) { 75 } else { TIMED_OUT };
+    let _limit = deadline::begin(name.trim_end(), cli.deadline.unwrap_or_else(deadline::limit));
+    match execute_unlimited(cli, service) {
+        ExecResult::Err(message) | ExecResult::Exit { message: Some(message), .. } if deadline::has_expired() => {
+            ExecResult::Exit { code: status, message: Some(message), output: None }
+        }
+        result => result,
+    }
+}
+
+fn execute_unlimited(cli: Cli, service: impl FnOnce() -> Result<SessionService, String>) -> ExecResult {
     if let Some(result) = execute_socket(&cli) {
         return result;
     }
@@ -956,32 +1063,9 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
         Ok(service) => service,
         Err(err) => return ExecResult::Err(err),
     };
-    let session_id = match &cli.command {
-        Command::Attach { id, .. } => id.as_deref(),
-        Command::Watch { id, .. }
-        | Command::Packets { id, .. }
-        | Command::Tag { id, .. }
-        | Command::Recognizer { command: RecognizerCommand::Set { id, .. } }
-        | Command::Capture { id }
-        | Command::Transcript { id, .. }
-        | Command::Detach { id }
-        | Command::Kill { id, .. }
-        | Command::SendKeys { id, .. }
-        | Command::Inspect { id, .. }
-        | Command::Signal { id, .. }
-        | Command::Record { id }
-        | Command::Mark { id, .. }
-        | Command::Send { id, .. }
-        | Command::ClearComposer { id, .. }
-        | Command::Escape { id }
-        | Command::Interrupt { id }
-        | Command::Wait { id, .. }
-        | Command::Transfer { id, .. }
-        | Command::Expect { id, .. } => Some(id.as_str()),
-        Command::Replay { session, .. } => session.as_deref(),
-        _ => None,
-    };
-    let service = match session_id
+    let service = match cli
+        .command
+        .session()
         .map(|id| {
             if matches!(&cli.command, Command::Attach { connection: ConnectionOptions { no_create: false, .. }, .. }) {
                 service.for_attach(id)
@@ -1045,8 +1129,9 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
                 AttachOptions { record: record.enabled(), identity: attachment.resolve(), strict, take },
             ) {
                 Ok(v) => v,
-                Err(e) => return ExecResult::Err(e),
+                Err(e) => return attach_error_result(e),
             };
+            deadline::lift();
             match guard.relay_stdio_with_program_status(signal_handlers, program_status) {
                 Ok(()) => ExecResult::Ok(None),
                 Err(e) => attach_error_result(e),
@@ -1059,8 +1144,9 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
             };
             let guard = match service.watch(&id, attachment.resolve()) {
                 Ok(v) => v,
-                Err(e) => return ExecResult::Err(e),
+                Err(e) => return attach_error_result(e),
             };
+            deadline::lift();
             match guard.relay_stdio_with_program_status(signal_handlers, program_status) {
                 Ok(()) => ExecResult::Ok(None),
                 Err(e) => attach_error_result(e),
@@ -1167,7 +1253,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
         Command::Version { daemon, json } => {
             let client = crate::build_info::current();
             let daemon_status = if daemon {
-                match service.daemon_build_status() {
+                match service.ask_build_status() {
                     Ok(status) => Some(status),
                     Err(err) => return ExecResult::Err(err),
                 }
@@ -1193,6 +1279,10 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
         }
         Command::Daemons { json } => {
             let daemons = service.discover_daemons();
+            // One that was not asked is not known to be dead.
+            if let Err(err) = deadline::remaining() {
+                return ExecResult::Err(err.to_string());
+            }
             if json {
                 match serde_json::to_string(&daemons) {
                     Ok(output) => ExecResult::Ok(Some(output)),
@@ -1787,6 +1877,7 @@ fn run_list_watch_command(service: &SessionService, selectors: &[String], json: 
     use std::io::Write;
 
     let (mut client, snapshot) = service.connect_directory(selectors)?;
+    deadline::lift();
     let mut stdout = std::io::stdout().lock();
     if json {
         writeln!(
@@ -1861,7 +1952,7 @@ fn run_packets_command(service: &SessionService, id: &str, count: usize) -> Resu
 }
 
 fn render_packet_summaries(
-    mut client: cleat_protocol::packet::PacketClient<crate::platform::ipc::SessionStream>,
+    client: cleat_protocol::packet::PacketClient<crate::platform::ipc::SessionStream>,
     directory: cleat_protocol::packet::DirectorySnapshot,
     id: &str,
     count: usize,
@@ -1869,6 +1960,7 @@ fn render_packet_summaries(
     if !directory.sessions.iter().any(|entry| entry.session_id == id) {
         return Err(format!("session {id} was not present in packet directory"));
     }
+    let mut client = client.map_stream(deadline::Bounded);
     const DEBUG_CHANNEL: u32 = 1;
     // read-only probe: never steals input/resize authority from a real client
     client
@@ -1879,6 +1971,8 @@ fn render_packet_summaries(
     let mut previous_modes = None;
     for _ in 0..count {
         let packet = client.read_render(DEBUG_CHANNEL).map_err(|err| format!("read packet render: {err}"))?;
+        // The first says that it is connected; the next come when the screen changes.
+        deadline::lift();
         let update = packet.update;
         lines.push(format_packet_summary(&update, previous_modes));
         previous_modes = Some(update.terminal_modes);

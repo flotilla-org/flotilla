@@ -25,6 +25,8 @@ pub(crate) struct TestProjectOperations {
     pub tasks: std::sync::Mutex<Vec<ConvoyStartTask>>,
     /// The clones Projects follow, as a host's `project-bootstraps.toml` holds them.
     pub followed: std::sync::Mutex<Vec<flotilla_config::FollowedBootstrap>>,
+    /// The standing roles last sent for each project.
+    pub declared: std::sync::Mutex<std::collections::BTreeMap<String, Vec<flotilla_resources::DeclaredRole>>>,
 }
 #[async_trait]
 impl crate::project_ops::ProjectOperations for TestProjectOperations {
@@ -36,6 +38,24 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
     }
     async fn image_build_retry(&self, _: &str) -> Result<String, String> {
         panic!("no image build retries")
+    }
+    async fn declare_standing_roles(
+        &self,
+        _: &str,
+        project: &str,
+        roles: Vec<flotilla_resources::DeclaredRole>,
+    ) -> Result<crate::project_ops::RolesTaken, crate::project_ops::StandingRolesNotDeclared> {
+        self.declared.lock().unwrap().insert(project.to_owned(), roles);
+        Ok(Default::default())
+    }
+    async fn home_named(&self, home: &str) -> String {
+        home.to_owned()
+    }
+    fn standing_roles_taken(&self, _: &str, project: &str, roles: &[flotilla_resources::DeclaredRole]) -> bool {
+        self.declared.lock().unwrap().get(project).is_some_and(|declared| declared == roles)
+    }
+    async fn read_roles_elsewhere(&self, _: &str, _: &str) -> Result<Vec<crate::project_ops::RolesReadAt>, String> {
+        Ok(Vec::new())
     }
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
         RepositorySpec::remote(remote)
@@ -92,19 +112,6 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
     }
 }
 
-/// Teardown for project operations that reap no standing convoy.
-pub(crate) struct UnexpectedTeardown;
-
-#[async_trait]
-impl crate::ports::ConvoyTeardown for UnexpectedTeardown {
-    async fn abandon(&self, _: &str, _: &str, _: &str, _: Option<&flotilla_protocol::PrincipalRef>) -> Result<(), String> {
-        Err("unexpected convoy abandon".into())
-    }
-    async fn reap(&self, _: &str, _: &str) -> Result<(), String> {
-        Err("unexpected reap_ensured_convoy".into())
-    }
-}
-
 impl TestProjectOperations {
     pub fn with_inspector(inspector: Arc<dyn RepositoryInspector>) -> Self {
         Self { inspector: Some(inspector), ..Self::default() }
@@ -128,7 +135,6 @@ pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> c
         hosts: reads.listed(),
         fulfilment_kinds: reads.listed(),
         workflow_templates: reads.listed(),
-        convoy_ensures: reads.listed(),
         crew_defaults: reads.listed(),
         designations: reads.listed(),
         credential_grants: reads.listed(),

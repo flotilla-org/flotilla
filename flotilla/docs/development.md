@@ -493,30 +493,36 @@ latency and daemon-unavailable behavior during host-direct acceptance testing.
 ## Declaration convergence and standing-convoy rolls
 
 `flotilla project list` reports a refused ops declaration and flags refusals
-older than 24 hours as stale. Project and ConvoyEnsure status retain the entry
+older than 24 hours as stale. Project status retains the entry
 path, parser error and first-refused timestamp. Successful refresh clears the
 condition and its attention demand.
 
-A running ConvoyEnsure keeps the configuration captured at admission. Changes
-to repositories, workflow, placement, agent overrides or presentation raise
-configuration-drift attention while its crew continues working. At a suitable
-boundary, use `flotilla ensure roll <ensure-name>` to admit the current
-configuration, or **Relaunch** on the message in your inbox. `flotilla ensure roll --drifted` rolls all ensures currently
-reported as drifted in the namespace; `--namespace` selects another namespace.
-Admission is validated before the previous generation is abandoned. Its record
-remains as history, and ordinary lifecycle reconciliation reclaims its backing.
-A repeated roll without drift does nothing while the crew runs. After three
-consecutive failed launches a role stops and asks for a person: once the cause
-is fixed, `flotilla ensure roll <ensure-name>` starts its crew again in the same
-convoy, drifted or not, with a fresh count of attempts. Generations admitted before config
-tracking report an unknown admission baseline and require an explicit roll to
-establish it. The first roll of this daemon generation deliberately raises
-attention for every pre-existing standing convoy: schedule a safe boundary and
-run `flotilla ensure roll --drifted` to establish their baselines. Retirement and
-admission are separate durable writes; a failure or restart after retirement can
-leave a gap. The ordinary ensure reconciliation loop recovers admission, using
-its backing verification and retry backoff. Driver moves recover on the new
-driver rather than immediately on the retiring host.
+A standing role is the one open convoy of its role in its project. The host that
+holds a project's git sends every standing role it declares, as one set, to the
+project's home: when it starts, when the branch it reads moves, when the project or
+its repositories change, and when the home links again. No timer sends it. The home
+takes a set only from the host the project is bound to, compares it with the
+convoys it has, and:
+
+- opens a convoy for a role that has none, and starts its crew once everything the
+  role asks for is there. Until then the convoy is `not started`: `flotilla convoy
+  explain <role>@<project>` gives the reason and when it is tried next;
+- shows a changed entry on the role's convoy (`standing.changes` in the `convoys`
+  table) and applies nothing: its crew keeps the settings it started with;
+- closes the convoy of a role the set no longer names, as `no longer declared`.
+
+A set is refused whole if any of its sources cannot be read, so an unreadable entry
+closes nothing.
+
+At a suitable boundary, `flotilla convoy roll <role>@<project>` relaunches the crew
+in the same convoy with what git declares now, as **Relaunch** on the message in
+your inbox does. `flotilla convoy roll --drifted` rolls every standing convoy whose
+settings changed. A roll that would change nothing does nothing while the crew runs.
+
+After three launches fail in a row the role is held and asks for a person. A roll
+starts it again in the same convoy with a fresh count, and so does a change to its
+entry. A standing convoy that a person ends stays ended, though git still declares
+it, until a person rolls it or its entry changes; either opens a new convoy.
 
 Before a fleet roll, run the candidate's `flotillad validate --from-daemon` on
 each host. It decodes the live store and parses the registered projects' committed

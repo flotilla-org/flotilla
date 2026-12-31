@@ -37,6 +37,7 @@ pub mod stopped_store;
 pub mod store_inspection;
 pub mod supervisor;
 mod token_file;
+mod web_links;
 
 pub(crate) const DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH: &str = "run/socket-path";
 

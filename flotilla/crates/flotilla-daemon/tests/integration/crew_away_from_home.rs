@@ -16,12 +16,11 @@ use flotilla_daemon_testkit::{
 };
 use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
-    SCRIPT_LINE_PREFIX,
+    CrewScript, SCRIPT_LINE_PREFIX,
 };
 use flotilla_protocol::{
     table::Row,
     verbs::{Invocation, Invoked, Status},
-    CommandAction, CommandValue,
 };
 use flotilla_resources::{ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Project, ResourceObject, SupervisionTarget};
 use serde_json::{json, Value};
@@ -263,19 +262,14 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
 async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     let away = away().await;
     let forge = away.there.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("the dummy forge");
-    for catalog::CatalogDocument { kind, name, mut document } in
-        catalog::standing_governor_documents(&forge.spec.https_url).expect("governor documents")
-    {
-        if kind == "ConvoyEnsure" {
-            document["spec"]["placement_policy"] = json!(ON_HERE);
-        }
-        let applied = away.there.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-        assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
-    }
+    let (workflow, mut governor) =
+        catalog::standing_governor(&forge.spec.https_url, CrewScript::Supervisor).expect("the standing governor");
+    governor.placement_policy = Some(ON_HERE.into());
+    crate::dummy_fleet::declare_governor(&away.there, workflow, governor).await;
     let governor = away
         .there
         .wait_convoy("the standing governor's generation", |convoy: &ConvoyRead| {
-            convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE)
+            crate::standing_roles::holds(convoy, catalog::FLEET_PROJECT, catalog::GOVERNOR_ROLE)
         })
         .await
         .launch

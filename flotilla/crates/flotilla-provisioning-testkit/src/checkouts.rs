@@ -72,7 +72,7 @@ fn empty_admission() -> Vec<u8> {
         placement_decision: None,
         placement_policy: None,
         role: String::new(),
-        ensure_admission: None,
+        standing: None,
         naming: None,
         dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() }),
         continuation: None,

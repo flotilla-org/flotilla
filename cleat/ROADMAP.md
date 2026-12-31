@@ -112,8 +112,7 @@ pass-through, decided in [ADR 0006](docs/adr/0006-bundled-conpty-on-windows.md))
 Existing-only attach responsiveness is [#224](https://github.com/flotilla-org/cleat/issues/224);
 remote/socket-only operation remains [#122](https://github.com/flotilla-org/cleat/issues/122),
 [#125](https://github.com/flotilla-org/cleat/issues/125),
-[#126](https://github.com/flotilla-org/cleat/issues/126),
-[#127](https://github.com/flotilla-org/cleat/issues/127) and
+[#126](https://github.com/flotilla-org/cleat/issues/126) and
 [#128](https://github.com/flotilla-org/cleat/issues/128).
 Agent and program status runs [#327](https://github.com/flotilla-org/cleat/issues/327) (Ghostty re-pin), then
 [#326](https://github.com/flotilla-org/cleat/issues/326) (record store and exposure), then

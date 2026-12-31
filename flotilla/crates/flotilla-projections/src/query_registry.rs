@@ -237,7 +237,6 @@ fn issue_demand_query(query: &QueryId) -> Option<QueryId> {
         QueryId::Convoys { .. }
         | QueryId::Independents { .. }
         | QueryId::Checkouts { .. }
-        | QueryId::StandingRoles { .. }
         | QueryId::ProjectRepositories { .. }
         | QueryId::Awareness { scope: None, .. } => None,
     }

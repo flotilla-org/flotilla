@@ -385,11 +385,9 @@ pub(super) async fn daemon_with_decided_store(
                 repository_observations,
                 credentials,
                 manifest_roots,
-                standing_roles,
                 hosts,
             } = open_ports(&store, &identity.host_id.to_string(), identity.clock)?;
             Ok(flotilla_core::in_process::ComposedEngine {
-                standing_roles,
                 hosts,
                 service: store,
                 records,
@@ -1637,7 +1635,7 @@ async fn handle_client_session_filters_query_events_until_subscribed() {
             request: Request::SubscribeQueries {
                 queries: vec![
                     QueryCursor { query: QueryId::Convoys { scope: None }, since: None },
-                    QueryCursor { query: QueryId::StandingRoles { scope: None }, since: None },
+                    QueryCursor { query: QueryId::Independents { scope: None }, since: None },
                 ],
             },
         })
@@ -1657,7 +1655,7 @@ async fn handle_client_session_filters_query_events_until_subscribed() {
         (3, QueryId::Convoys { scope: None }, None),
         (4, QueryId::Convoys { scope: None }, Some(0)),
         (5, QueryId::Convoys { scope: None }, Some(u64::MAX)),
-        (6, QueryId::Independents { scope: None }, None),
+        (6, QueryId::Checkouts { scope: None }, None),
     ] {
         let since = if id == 4 { recovered_seq } else { since };
         client_session
@@ -1685,11 +1683,11 @@ async fn handle_client_session_filters_query_events_until_subscribed() {
     // Recovery must not silently remove a sibling subscription.
     daemon.send_event(DaemonEvent::ResultDelta(Box::new(ResultDelta {
         seq: 2,
-        changes: QueryChanges::StandingRoles { scope: None, changed: vec![], removed: vec![] },
+        changes: QueryChanges::Independents { scope: None, changed: vec![], removed: vec![] },
         state: None,
     })));
     assert!(matches!(read_session_message(&client_session).await, Message::Event { event }
-        if matches!(&*event, DaemonEvent::ResultDelta(delta) if delta.query() == QueryId::StandingRoles { scope: None })));
+        if matches!(&*event, DaemonEvent::ResultDelta(delta) if delta.query() == QueryId::Independents { scope: None })));
 
     // After subscribing, query deltas reach the socket.
     daemon.send_event(result_delta(2));
@@ -2137,6 +2135,7 @@ fn codex_crew_facts() -> flotilla_resources::terminal_records::TerminalLaunchFac
 }
 
 mod ssh_host_forward;
+mod stalls;
 mod stopping;
 mod tender_callers;
 
@@ -2316,7 +2315,7 @@ async fn environment_client_lease_releases_idle_accounting() {
 }
 
 pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaemon>) {
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, Project, ProjectSpec};
+    use flotilla_resources::{Project, ProjectSpec, StandingAdmission};
     let (_tmp, daemon) = empty_daemon().await;
     let reads = daemon.resource_reads();
     reads
@@ -2332,8 +2331,7 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
         .await
         .unwrap();
     let host = daemon.local_host_id().expect("local host").to_string();
-    // The supervisor is the current generation of the standing role `holder` declares, so the
-    // engine names it by that role.
+    // The supervisor holds its project's standing role `lead`, so the engine names it by that role.
     let supervisor = flotilla_resources::convoy::engine::standing_name("project-a", "lead").expect("standing name");
     for (name, project) in [("supervisor", "project-a"), ("target", "project-a"), ("foreign", "project-b")] {
         let mut spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref(project.into()).build();
@@ -2344,7 +2342,8 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
         let name = if name == "supervisor" { supervisor.as_str() } else { name };
         let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, status);
         if name == supervisor {
-            convoy.admission_mut().expect("started").provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "holder".into());
+            let standing = StandingAdmission::builder().project_ref(project.into()).role("lead".into()).build();
+            convoy.admission_mut().expect("started").standing = Some(standing);
         }
         let launch = admit_convoy(&daemon, convoy).await;
         install_engine(&daemon).vessels.request(&launch, "work", &host);
@@ -2366,15 +2365,6 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
     };
     let launch = request_session(&daemon, &spec);
     install_engine(&daemon).terminals.ready(&launch, "supervisor-session", &codex_crew_facts());
-    reads
-        .keyed::<ConvoyEnsure>()
-        .create(
-            "flotilla",
-            &InputMeta::builder().name("holder".into()).build(),
-            ConvoyEnsureSpec::builder().project_ref("project-a".into()).role("lead".into()).repositories(Vec::new()).build(),
-        )
-        .await
-        .unwrap();
     (_tmp, daemon)
 }
 

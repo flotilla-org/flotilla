@@ -4,7 +4,9 @@
 //! and broadcasts events — all within the same process.
 
 use flotilla_admission::admission_actions::AdmissionActions;
-use flotilla_admission::project_ops::{ProjectOperations, ProjectService, RepositoryIndex};
+use flotilla_admission::project_ops::{
+    ProjectOperations, ProjectService, RepositoryIndex, RolesReadAt, RolesTaken, StandingRolesNotDeclared,
+};
 use flotilla_admission::repository_inspection::inspect_project_ops_entries as inspect_operational_entries;
 use flotilla_admission::support::{
     canonical_placement_host_ref, ensure_repository_and_default_project_workflow, placement_actuator_host_ref,
@@ -83,6 +85,7 @@ use flotilla_admission::convoy_admission::PreparedConvoyAdmission;
 use flotilla_admission::convoy_admission::{ConvoyAdmission, ConvoyStartTask, StaticFulfilmentDecider};
 mod merge_check;
 mod repository_discovery;
+mod standing_sets;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
@@ -93,14 +96,16 @@ use flotilla_protocol::{
     TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
+    convoy::engine::standing_name,
     convoy_notes::NotePatch,
     convoy_reads::{self, ConvoyRead},
     convoy_records::ConvoyRecord,
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
-    CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyEnsure, ConvoyRepositorySpec, CredentialConsumer, CredentialGrant, CredentialSource,
-    CredentialSpec, Forge, ForgeKind, Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable,
+    CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyRepositorySpec, CredentialConsumer, CredentialGrant, CredentialSource,
+    CredentialSpec, DeclaredRole, Forge, ForgeKind, Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable,
     LandingCredentialScope, ObservedChangeRequestState, Project, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec,
-    ResourceError, ResourceObject, ResourceProvenance, SystemClock, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
+    ResourceError, ResourceObject, ResourceProvenance, StandingAdmission, SystemClock, TurnDeliveryRung, WorkflowTemplate,
+    WorkflowTemplateSpec,
 };
 #[cfg(test)]
 use flotilla_resources::{terminal_session_name, ConditionValue};
@@ -126,10 +131,10 @@ use crate::proven::Proven;
 use crate::repo_state::RepoRootState;
 use crate::repo_state::RepoState;
 use crate::repository_inspection::GitRepositoryInspector;
-use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, StandingConvoyBackingInspector};
 use flotilla_admission::repository_inspection::RepositoryContinuity;
 use flotilla_admission::repository_inspection::RepositoryInspection;
 use flotilla_admission::repository_inspection::RepositoryInspector;
+use flotilla_admission::standing::{StandingConvoyAdmission, StandingConvoyBackingInspector};
 use flotilla_admission::surfaces::Surfaces;
 use flotilla_cloud_agent::RepoCriteria;
 use flotilla_config::ConfigStore;
@@ -872,7 +877,6 @@ pub struct DaemonState {
     repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
     credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
-    standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// The forge observers, which write only what they observe once the engine's observation records are installed.
     change_request_observer: flotilla_observation::change_request_observer::ChangeRequestRefresher,
     issue_observer: flotilla_observation::issue_observer::IssueRefresher,
@@ -931,9 +935,9 @@ pub struct DaemonState {
     self_weak: Weak<InProcessDaemon>,
     admission: ConvoyAdmission,
     /// The standing-convoy controller, composed over this daemon's ports.
-    convoy_ensures: flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler,
-    /// The crew teardown standing-convoy reaps go through.
-    convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
+    standing: flotilla_admission::reconcilers::standing::StandingReconciler,
+    /// The standing roles this host last read of each project's git, for its home (#5633).
+    standing_sets: standing_sets::StandingSets,
     crew: Arc<CrewService>,
     leaf_subscription_diagnostics: projection_ports::LeafSubscriptionDiagnostics,
     /// The engine's Message path over the decided store, opened at composition.
@@ -1034,7 +1038,6 @@ pub struct ComposedEngine {
     pub repository_observations: Arc<dyn flotilla_resources::repository_records::RepositoryObservations>,
     pub credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     pub manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
-    pub standing_roles: Arc<dyn flotilla_resources::standing_roles::StandingRoles>,
     /// Host, which the planners read through its port alone (#4413).
     pub hosts: Arc<flotilla_provisioning::engine::hosts::EngineHosts>,
 }
@@ -1065,36 +1068,28 @@ enum RepositoryRefreshFailurePolicy {
 }
 
 #[async_trait]
-impl ConvoyEnsureAdmission for InProcessDaemon {
-    fn local_host_id(&self) -> Option<CanonicalHostId> {
-        self.canonical_local_host_id()
+impl StandingConvoyAdmission for InProcessDaemon {
+    async fn prepare(&self, namespace: &str, standing: &StandingAdmission) -> Result<(StandingAdmission, PreparedConvoyAdmission), String> {
+        self.admission.prepare_standing_convoy(self, namespace, standing).await
     }
-    async fn prepare(
+    async fn start(
         &self,
         namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-    ) -> Result<(ResourceObject<ConvoyEnsure>, PreparedConvoyAdmission), String> {
-        self.prepare_ensured_convoy(namespace, ensure).await
-    }
-    async fn commit(
-        &self,
-        namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
         admission: PreparedConvoyAdmission,
-        annotations: BTreeMap<String, String>,
-    ) -> Result<String, String> {
-        self.admission.admit_ensured_convoy(namespace, ensure, admission, annotations).await
+    ) -> Result<(), String> {
+        self.admission.start_standing_convoy(namespace, convoy, standing, admission).await
     }
     async fn roll(
         &self,
         namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-        convoy: &str,
+        convoy: &ConvoyRecord,
+        standing: &StandingAdmission,
         admission: PreparedConvoyAdmission,
-        annotations: BTreeMap<String, String>,
         changes: &str,
     ) -> Result<Vec<String>, String> {
-        self.admission.roll_ensured_convoy(namespace, ensure, convoy, admission, annotations, changes).await
+        self.admission.roll_standing_convoy(namespace, convoy, standing, admission, changes).await
     }
     async fn relaunch(
         &self,
@@ -1139,9 +1134,7 @@ pub trait SshHostVesselAccess: Send + Sync {
 #[async_trait]
 impl StandingConvoyBackingInspector for InProcessDaemon {
     async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
-        flotilla_admission::convoy_ensure::ResourceStandingConvoyBackingInspector::new(self.lifecycle_reads())
-            .verify_backing_dead(convoy)
-            .await
+        flotilla_admission::standing::ResourceStandingConvoyBackingInspector::new(self.lifecycle_reads()).verify_backing_dead(convoy).await
     }
 }
 
@@ -1155,7 +1148,6 @@ struct ForgeMove {
     own_target: Option<ResourceObject<Repository>>,
     replacements: BTreeSet<RepositoryKey>,
     projects: Vec<(InputMeta, flotilla_resources::ProjectSpec)>,
-    ensures: Vec<(InputMeta, <ConvoyEnsure as flotilla_resources::Resource>::Spec)>,
     templates: Vec<(InputMeta, WorkflowTemplateSpec)>,
     grants: Vec<(InputMeta, <CredentialGrant as flotilla_resources::Resource>::Spec)>,
     /// This home's records of replaced keys that no other home's definition names.
@@ -1791,7 +1783,6 @@ impl InProcessDaemon {
         let repository_observations = Arc::clone(&engine.repository_observations);
         let credentials = Arc::clone(&engine.credentials);
         let manifest_roots = Arc::clone(&engine.manifest_roots);
-        let standing_roles = Arc::clone(&engine.standing_roles);
         let crew = Arc::new(
             CrewService::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
@@ -1843,15 +1834,14 @@ impl InProcessDaemon {
                 fleet_homes.subscribe(),
             )?);
         }
-        let convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown> = Arc::new(CrewTeardown(Arc::clone(&crew)));
-        let convoy_ensures = flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler::builder()
-            .teardown(Arc::clone(&convoy_teardown))
-            .reads(ensure_reads(&resource_reads, lifecycle_reads.clone()))
+        let standing = flotilla_admission::reconcilers::standing::StandingReconciler::builder()
+            .engine(Arc::clone(&convoy_engine_path))
+            .teardown(Arc::new(CrewTeardown(Arc::clone(&crew))))
+            .reads(standing_reads(&resource_reads, lifecycle_reads.clone()))
             .attentions(Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>)
             .home(local_node_id.clone())
             .clock(Arc::clone(&clock))
             .manifest_roots(Arc::clone(&manifest_roots))
-            .standing_roles(Arc::clone(&standing_roles))
             .build();
         // What this daemon's crews report of their accounts' usage (#5045), which the account draw
         // reads (#5046).
@@ -1921,8 +1911,8 @@ impl InProcessDaemon {
                     Arc::clone(&account_usage) as Arc<dyn flotilla_resources::account_usage::UsageReadings>
                 ))
                 .build(),
-            convoy_ensures,
-            convoy_teardown,
+            standing,
+            standing_sets: Default::default(),
 
             crew: Arc::clone(&crew),
             leaf_subscription_diagnostics: projection_ports::LeafSubscriptionDiagnostics(leaf_subscriptions),
@@ -1963,7 +1953,6 @@ impl InProcessDaemon {
             repository_observations,
             credentials,
             manifest_roots,
-            standing_roles,
             hosts,
             change_request_observer,
             issue_observer,
@@ -2411,18 +2400,6 @@ impl InProcessDaemon {
             &mut retained,
             |project, replacements| rewrite_project_repositories(project, replacements, &target_key),
         )?;
-        let ensures = definition_rewrites(
-            self.listed::<ConvoyEnsure>().resolved(namespace).await.map_err(|error| error.to_string())?,
-            &replacements,
-            &mut retained,
-            |ensure, replacements| {
-                let mut spec = ensure.spec.clone();
-                let mut meta = InputMeta::from(&ensure.metadata);
-                let mut changed = rewrite_repository_keys(&mut spec.repositories, replacements, &target_key);
-                changed |= rewrite_repository_annotations(&mut meta, replacements, &target_name);
-                Ok(changed.then_some((meta, spec)))
-            },
-        )?;
         let templates = definition_rewrites(
             self.listed::<WorkflowTemplate>().resolved(namespace).await.map_err(|error| error.to_string())?,
             &replacements,
@@ -2470,7 +2447,6 @@ impl InProcessDaemon {
             own_target,
             replacements,
             projects,
-            ensures,
             templates,
             grants,
             retired: old_local,
@@ -2480,7 +2456,7 @@ impl InProcessDaemon {
 
     /// Writes `planned` at this home: every record it writes is this home's own.
     async fn move_to_forge_identity(&self, namespace: &str, planned: ForgeMove) -> Result<(), String> {
-        let ForgeMove { target, merged, target_meta, own_target, replacements, projects, ensures, templates, grants, retired } = planned;
+        let ForgeMove { target, merged, target_meta, own_target, replacements, projects, templates, grants, retired } = planned;
         let repositories = self.listed::<Repository>();
         match own_target {
             Some(existing) if existing.spec != merged || InputMeta::from(&existing.metadata) != target_meta => {
@@ -2502,10 +2478,6 @@ impl InProcessDaemon {
         let project_records = self.listed::<Project>();
         for (meta, spec) in projects {
             project_records.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
-        }
-        let ensure_records = self.listed::<ConvoyEnsure>();
-        for (meta, spec) in ensures {
-            ensure_records.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
         let template_records = self.listed::<WorkflowTemplate>();
         for (meta, spec) in templates {
@@ -2973,11 +2945,6 @@ impl InProcessDaemon {
         self.manifest_roots.clone()
     }
 
-    /// Each standing role's running values: the engine's.
-    pub fn standing_roles(&self) -> Arc<dyn flotilla_resources::standing_roles::StandingRoles> {
-        Arc::clone(&self.standing_roles)
-    }
-
     /// Refuse engine-enabled startup until its lifecycle read port is installed.
     pub fn require_lifecycle_reads_installed(&self) -> Result<(), String> {
         self.lifecycle_reads.require_installed()
@@ -3116,13 +3083,18 @@ impl InProcessDaemon {
     }
 
     /// Wakes the Convoy controller for this home's launch `name`, writing nothing; a launch
-    /// this home does not hold is refused as not found.
-    async fn wake_convoy(&self, name: &str) -> Result<String, String> {
+    /// this home does not hold is refused as not found. One whose crew has not started is started
+    /// now, waiting out no refusal (#5633).
+    async fn wake_convoy(&self, namespace: &str, name: &str) -> Result<String, String> {
         let launch = match self.engine_convoys.launch(name)? {
             Some(launch) => Some(launch),
             None => self.engine_convoys.get(name)?,
         };
         let Some(launch) = launch else { return Err(format!("Convoy/{name} not found")) };
+        let unstarted = convoy_reads::here(self.lifecycle_reads().as_ref(), launch.name())?;
+        if let Some(convoy) = unstarted.filter(|convoy| !convoy.launch.started() && !convoy.is_over()) {
+            return self.standing.roll(self, namespace, convoy.name()).await;
+        }
         if self.convoy_wakes.send(launch.name().to_owned()).is_err() {
             return Err(format!("Convoy/{name}: the Convoy controller is not running on this daemon"));
         }
@@ -3268,6 +3240,14 @@ impl InProcessDaemon {
         action: &flotilla_protocol::CommandAction,
     ) -> Result<Option<ExistingConvoyTarget>, String> {
         let (namespace, name) = match action {
+            CommandAction::ConvoyRoll { namespace, name } => {
+                let convoy = flotilla_store::resolve_rolled_convoy(self.lifecycle_reads().as_ref(), name)?;
+                let node_id = self.convoy_home(&convoy);
+                let home = if convoy.here { self.host_name.clone() } else { HostName::new(self.home_named(node_id.as_str()).await) };
+                let last_seen_at = projection_ports::agent_sessions::heard_from(&self.decided_store()).remove(&node_id);
+                let namespace = namespace.clone().unwrap_or(self.provisioning_namespace().await);
+                return Ok(Some(ExistingConvoyTarget { home, node_id, namespace, record_name: convoy.launch.name, last_seen_at }));
+            }
             flotilla_protocol::CommandAction::ConvoyLink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyUnlink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyRename { namespace, name, .. }
@@ -3957,8 +3937,8 @@ fn local_repository_matches_checkout(
 
 impl InProcessDaemon {
     /// The standing-convoy controller; its passes take this daemon as their admission.
-    pub fn convoy_ensures(&self) -> &flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler {
-        &self.convoy_ensures
+    pub fn standing(&self) -> &flotilla_admission::reconcilers::standing::StandingReconciler {
+        &self.standing
     }
     /// The daemon's injected wall clock. Placement judges Host heartbeat
     /// freshness against it, so the heartbeat stamps `heartbeat_at` from it too.
@@ -3968,14 +3948,6 @@ impl InProcessDaemon {
     pub fn clock_for_scenarios(&self) -> Arc<dyn Clock> {
         self.clock.clone()
     }
-    pub async fn prepare_ensured_convoy(
-        &self,
-        namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-    ) -> Result<(ResourceObject<ConvoyEnsure>, PreparedConvoyAdmission), String> {
-        self.admission.prepare_ensured_convoy(self, namespace, ensure).await
-    }
-
     /// The fleet's dispatch weights, which the `fleet.*` verbs edit (#4783).
     pub fn dispatch_weights(&self) -> Arc<dyn flotilla_store::kind_ports::KindKeyed<flotilla_resources::DispatchWeights>> {
         self.admission.kinds().dispatch_weights.clone()
@@ -4114,21 +4086,21 @@ impl InProcessDaemon {
             CommandAction::ConvoyCreate { project_ref, .. } => {
                 AwaitedBranches { namespace: self.provisioning_namespace().await, project_ref: project_ref.clone(), selected: None }
             }
-            CommandAction::ConvoyEnsureRoll { namespace, name } => {
-                let ensure = self.admission.kinds().convoy_ensures.get(namespace, name).await.ok()?.spec;
-                AwaitedBranches { namespace: namespace.clone(), project_ref: ensure.project_ref, selected: Some(ensure.repositories) }
+            CommandAction::ConvoyRoll { namespace, name } => {
+                let namespace = match namespace {
+                    Some(namespace) => namespace.clone(),
+                    None => self.provisioning_namespace().await,
+                };
+                let convoy = flotilla_store::resolve_rolled_convoy(self.admission.kinds().crews.as_ref(), name).ok()?;
+                // A roll that is refused or has nothing to apply needs no branch.
+                let (project_ref, selected) = self.standing.roll_admits(self, &namespace, convoy.name()).await?;
+                AwaitedBranches { namespace, project_ref, selected: Some(selected) }
             }
             _ => return None,
         };
         let AwaitedBranches { namespace, project_ref, selected } = &awaited;
         if !self.admission.awaits_default_branches(namespace, project_ref, selected.as_deref()).await {
             return None;
-        }
-        // A roll that is refused or has nothing to apply needs no branch.
-        if let CommandAction::ConvoyEnsureRoll { namespace, name } = action {
-            if !self.convoy_ensures.roll_admits(self, namespace, name).await {
-                return None;
-            }
         }
         Some(awaited)
     }
@@ -4157,7 +4129,7 @@ impl InProcessDaemon {
     async fn run_admitting(&self, id: u64, command: &Command, principal: &Option<PrincipalRef>) -> Result<u64, String> {
         let admission = self.admission_actions();
         match &command.action {
-            CommandAction::ConvoyEnsureRoll { .. } => admission.execute_action_ensure_roll(id, command, &self.convoy_ensures, self).await,
+            CommandAction::ConvoyRoll { .. } => admission.execute_action_convoy_roll(id, command, &self.standing, self).await,
             _ => admission.execute_action_convoy_create(id, command, principal).await,
         }
     }
@@ -4261,7 +4233,6 @@ impl InProcessDaemon {
                 host: self.environment_manager.local_host_id().as_str(),
             },
             operations: self,
-            teardown: &*self.convoy_teardown,
         }
     }
 
@@ -5410,14 +5381,11 @@ impl InProcessDaemon {
     pub async fn resource_mutation_origin(&self, action: &flotilla_protocol::CommandAction) -> Result<Option<NodeId>, String> {
         use flotilla_protocol::CommandAction;
 
-        if let CommandAction::ConvoyEnsureRoll { namespace, name } = action {
-            let active = self.convoy_ensures.active_ensured_convoys(self, namespace, name).await?;
-            if active.len() > 1 {
-                return Err(format!("ConvoyEnsure/{name} has multiple running generations; resolve their ownership before rolling"));
-            }
-            if let Some(convoy) = active.into_iter().next() {
-                return Ok(Some(self.convoy_home(&convoy)));
-            }
+        if let CommandAction::StandingRolesDeclare { namespace, project, .. } = action {
+            return match self.project_home_target(namespace, project).await? {
+                crate::command_target::TargetHost::Node(home) => Ok(Some(home)),
+                _ => Ok(Some(self.node_id.clone())),
+            };
         }
         if let CommandAction::ResourceReconcileNow { kind, name, .. } = action {
             // The resource API holds no convoy, and its controller at its home is what is woken.
@@ -5433,7 +5401,6 @@ impl InProcessDaemon {
         }
         let provisioning = self.provisioning_namespace().await;
         let target = match action {
-            CommandAction::ConvoyEnsureRoll { namespace, name } => Some((namespace.as_str(), "ConvoyEnsure", name.as_str())),
             CommandAction::ProjectRefresh { name } => Some((provisioning.as_str(), "Project", name.as_str())),
             CommandAction::ResourceDelete { namespace, kind, name, replica_origin: None }
             | CommandAction::ResourceStatusPatch { namespace, kind, name, .. }
@@ -5558,7 +5525,7 @@ impl InProcessDaemon {
         if let Some((convoy, vessel)) = receiver_convoy {
             return off_frame(|| self.vessel_receiver_origin(namespace, inbox, convoy, vessel.as_deref())).await;
         }
-        if let Some(home) = off_frame(|| self.project_role_receiver_origin(namespace, project, role)).await? {
+        if let Some(home) = off_frame(|| self.project_role_receiver_origin(project, role)).await? {
             return Ok(Some(home));
         }
         Err(format!("inbox `{inbox}` has no declared home yet"))
@@ -5618,41 +5585,16 @@ impl InProcessDaemon {
         Ok(Some(self.convoy_home(&convoy)))
     }
 
-    /// The home of a project role receiver: its standing role's newest live generation's home, else
-    /// its definition's home, where messages wait for a generation. A role with neither has none.
-    async fn project_role_receiver_origin(&self, namespace: &str, project: &str, role: &str) -> Result<Option<NodeId>, String> {
-        match self.project_role_holder_origin(project, role).await? {
-            Some(home) => Ok(Some(home)),
-            None => self.project_role_definition_origin(namespace, project, role).await,
+    /// The home of a project role receiver: the home of the open convoy holding the role, else of the
+    /// newest that held it, where messages wait for the next one. A role no convoy held has none.
+    async fn project_role_receiver_origin(&self, project: &str, role: &str) -> Result<Option<NodeId>, String> {
+        if let Some(home) = self.project_role_holder_origin(project, role).await? {
+            return Ok(Some(home));
         }
-    }
-
-    /// The home of the role's definition record. Several homes may hold the definition; its home
-    /// is the one standing admission chooses.
-    async fn project_role_definition_origin(&self, namespace: &str, project: &str, role: &str) -> Result<Option<NodeId>, String> {
-        // Each home's copy with its home.
-        let definitions = self.listed::<ConvoyEnsure>().sources(namespace).await.map_err(|error| error.to_string())?;
-        let homes = definitions
-            .into_iter()
-            .filter(|source| source.object.metadata.deletion_timestamp.is_none())
-            .filter(|source| source.object.spec.project_ref == *project && source.object.spec.role == *role)
-            .map(|source| {
-                let home = match source.provenance {
-                    ResourceProvenance::Local => self.node_id.clone(),
-                    ResourceProvenance::Replica { origin_root, .. } => origin_root,
-                };
-                (source.object.metadata.name, source.object.metadata.creation_timestamp, home)
-            })
-            .collect::<Vec<_>>();
-        if homes.iter().any(|(name, ..)| *name != homes[0].0) {
-            return Err("project role has multiple holder declarations".into());
-        }
-        // Another home's declaration, or the only one, may be one that does not read (#5339).
-        let unread = self.listed::<ConvoyEnsure>().unreadable().await.map_err(|error| error.to_string())?;
-        unreadable::none(unread.into_iter().filter(|ensure| ensure.may_hold("project", project) && ensure.may_hold("role", role)))?;
-        // The earliest creation, then the lexically first home: the engine keeps no creation
-        // time, so there the first home holding it.
-        Ok(homes.into_iter().map(|(_, created, home)| (created, home)).min().map(|(_, home)| home))
+        let held = self.lifecycle_reads().convoys()?.launches_of(&standing_name(project, role)?, project)?;
+        // Another home's, or the only one, may be one that does not read (#5339).
+        unreadable::no_launch(&held.unreadable)?;
+        Ok(held.records.iter().max_by(|a, b| a.standing_order().cmp(&b.standing_order())).map(|convoy| NodeId::new(&convoy.home)))
     }
 
     /// The home of the role's newest live generation, its current holder.
@@ -6037,8 +5979,11 @@ impl InProcessDaemon {
             CommandAction::ResourceManifestResolve { .. } => {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
-            CommandAction::ConvoyEnsureRoll { .. } | CommandAction::ConvoyCreate { .. } => {
+            CommandAction::ConvoyRoll { .. } | CommandAction::ConvoyCreate { .. } => {
                 return boxed_action!(self.run_admitting(id, &command, &dispatching_principal_ref))
+            }
+            CommandAction::StandingRolesDeclare { .. } => {
+                return boxed_action!(admission.execute_action_standing_roles_declare(id, &command, &self.standing))
             }
             CommandAction::ResourceReconcileNow { .. } => {
                 return boxed_action!(executor.execute_action_resource_reconcile_now(id, &command))
@@ -6093,6 +6038,9 @@ impl InProcessDaemon {
             }
             CommandAction::ProjectRefresh { .. } => {
                 return boxed_action!(admission.execute_action_project_refresh(id, &command, &self.project_service()))
+            }
+            CommandAction::ProjectRolesRead { .. } => {
+                return boxed_action!(admission.execute_action_project_roles_read(id, &command, &self.project_service()))
             }
             CommandAction::ImageCheck { .. } => return boxed_action!(admission.execute_action_image_check(id, &command)),
             CommandAction::ImageBuildRetry { .. } => return boxed_action!(admission.execute_action_image_build_retry(id, &command)),
@@ -6198,6 +6146,11 @@ impl InProcessDaemon {
     pub async fn explain_convoy_internal(&self, requested_namespace: Option<&str>, name: &str) -> Result<ConvoyExplanation, String> {
         let namespace = requested_namespace.map(ToOwned::to_owned).unwrap_or(self.provisioning_namespace().await);
         let (mut explanation, convoy) = self.read_projections().explain_convoy_with_resource(&namespace, name).await?;
+        // The command runs at the convoy's home, which alone knows why it has not started (#5633).
+        if let Some(waiting) = self.standing.not_started(convoy.name()).filter(|_| convoy.here && !convoy.launch.started()) {
+            let next = waiting.next_attempt.map(|at| format!("; tried again at {}", at.to_rfc3339())).unwrap_or_default();
+            explanation.message = Some(format!("{}: {}{next}", ConvoyRecord::NOT_STARTED, waiting.reason));
+        }
         let mut failures = self.discovery.observation_credentials.failures();
         if !failures.is_empty() {
             let repositories = self
@@ -6462,7 +6415,7 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
         if matches!(kind.to_ascii_lowercase().as_str(), "convoy" | "convoys") {
-            return self.wake_convoy(name).await;
+            return self.wake_convoy(namespace, name).await;
         }
         let reconciler = self.operator_reconciler.read().await.clone();
         match reconciler {
@@ -6589,6 +6542,24 @@ impl ProjectOperations for InProcessDaemon {
             .await
             .map_err(|error| format!("retry {name}: {error}"))?
     }
+    async fn declare_standing_roles(
+        &self,
+        namespace: &str,
+        project: &str,
+        roles: Vec<DeclaredRole>,
+    ) -> Result<RolesTaken, StandingRolesNotDeclared> {
+        self.send_read_roles(namespace, project, roles).await
+    }
+    fn standing_roles_taken(&self, namespace: &str, project: &str, roles: &[DeclaredRole]) -> bool {
+        self.took_standing_roles(namespace, project, roles)
+    }
+    async fn read_roles_elsewhere(&self, namespace: &str, project: &str) -> Result<Vec<RolesReadAt>, String> {
+        self.ask_reader_of_roles(namespace, project).await
+    }
+    async fn home_named(&self, home: &str) -> String {
+        InProcessDaemon::home_named(self, home).await
+    }
+
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {
         let id = task.command_id;
         self.spawn_supervised_start(task, move |daemon, result| daemon.finish_context_free_command(id, empty_repo_identity(), result))
@@ -6681,8 +6652,8 @@ impl flotilla_admission::ports::ConvoyTeardown for CrewTeardown {
     async fn abandon(&self, _namespace: &str, name: &str, reason: &str, principal: Option<&PrincipalRef>) -> Result<(), String> {
         self.0.abandon(name, reason, principal).await.map(|_| ())
     }
-    async fn reap(&self, namespace: &str, name: &str) -> Result<(), String> {
-        self.0.reap(namespace, name).await
+    async fn withdraw(&self, namespace: &str, name: &str, reason: &str) -> Result<(), String> {
+        self.0.withdraw(namespace, name, reason).await
     }
 }
 
@@ -6703,8 +6674,6 @@ fn message_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_engin
         projects: reads.keyed(),
         project_declarations: reads.listed(),
         designations: reads.keyed(),
-        ensures: reads.keyed(),
-        ensure_declarations: reads.listed(),
     }
 }
 
@@ -6745,13 +6714,11 @@ fn card_records(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::
 }
 
 /// What standing-convoy reconciliation reads, from the read surface.
-pub fn ensure_reads(
+pub fn standing_reads(
     reads: &flotilla_read_surface::ResourceReads,
     convoys: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
-) -> flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
-    flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
-        ensures: reads.queried(),
-        declared: flotilla_store::Followed::new(reads.listed()),
+) -> flotilla_admission::reconcilers::standing::StandingReads {
+    flotilla_admission::reconcilers::standing::StandingReads {
         projects: reads.queried(),
         repositories: reads.keyed(),
         workflows: reads.keyed(),
@@ -6774,7 +6741,6 @@ fn admission_kinds(
         hosts: reads.listed(),
         fulfilment_kinds: reads.listed(),
         workflow_templates: reads.listed(),
-        convoy_ensures: reads.listed(),
         crew_defaults: reads.listed(),
         designations: reads.listed(),
         credential_grants: reads.listed(),

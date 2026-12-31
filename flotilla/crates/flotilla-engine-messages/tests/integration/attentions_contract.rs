@@ -13,37 +13,23 @@ use flotilla_engine_store::stream::Service;
 use flotilla_inbox::InboxBackend;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming, Sender, Subject},
-    ConvoyEnsure, ConvoySpec,
+    ConvoySpec,
 };
 use flotilla_state_machines::{
     machines::message::{Deliver, Message},
     Resource, Transport,
 };
-use flotilla_store::kind_ports::ApplyMeta;
 use futures::{stream::BoxStream, StreamExt};
 use hegel::{generators as gs, TestCase};
-use serde_json::json;
 
 const NAMESPACE: &str = "flotilla";
 
-fn spec<R: flotilla_resources::Resource>(spec: serde_json::Value) -> R::Spec {
-    serde_json::from_value(spec).expect("spec")
-}
-
-/// A home whose fleet is designated, with the standing role `gui` declared and, when `admit`, the
+/// A home whose fleet is designated, with, when `admit`, the
 /// launch of `demo` every fact is about admitted, its work launched here, where a credential
 /// refresh reads its vessel. Returns the home and that launch.
 async fn home(name: &str, admit: bool) -> (EngineHome, Option<String>) {
     let home = EngineHome::open_in(name, NAMESPACE);
     flotilla_engine_messages_testkit::designate_fleet(home.reads(), NAMESPACE).await;
-    home.keyed::<ConvoyEnsure>()
-        .apply(
-            NAMESPACE,
-            ApplyMeta::named("standing-gui"),
-            spec::<ConvoyEnsure>(json!({"project_ref": NAMESPACE, "role": "gui", "repositories": []})),
-        )
-        .await
-        .expect("ensure");
     if !admit {
         return (home, None);
     }
@@ -137,13 +123,9 @@ fn subject_suffix(subject: &Subject) -> String {
 fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> Attention {
     let convoy = || demo.to_owned();
     match fact {
-        0 => Attention::new(Fact::Hold { ensure: "standing-gui".into(), convoy: convoy() }, reason, began_at),
+        0 => Attention::new(Fact::Hold { convoy: convoy() }, reason, began_at),
         1 => Attention::new(Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Convoy }, reason, began_at),
-        2 => Attention::new(
-            Fact::Drift { ensure: "standing-gui".into(), project: NAMESPACE.into(), role: "gui".into(), convoy: convoy() },
-            reason,
-            began_at,
-        ),
+        2 => Attention::new(Fact::Drift { project: NAMESPACE.into(), role: "gui".into(), convoy: convoy() }, reason, began_at),
         // The second reason adds a credential, so the first drops one.
         3 => {
             let credentials: &[&str] = if reason == "still held" { &["github", "gitlab"] } else { &["github"] };

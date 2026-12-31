@@ -98,6 +98,23 @@ pub fn atlas(home: &Layout, fill: Option<Fill>, targets: &[(&Wax, f32)]) -> Layo
     }
     out
 }
+fn vacant(layout: &Layout, Id(x, y, w, h): Id) -> bool {
+    !layout
+        .keys()
+        .any(|&Id(a, b, c, d)| x < a + c && a < x + w && y < b + d && b < y + h)
+}
+
+// Returning controls have priority once supported. Keep other occupied
+// seats until they collide or lose support, avoiding transient replacements.
+pub fn restoring(wax: &Wax, current: &Layout, home: &Layout) -> Layout {
+    let mut ready = Layout::new();
+    for (&id, &part) in home.iter().chain(current) {
+        if vacant(&ready, id) && clearance(wax, 1., id) > 0.14 {
+            ready.insert(id, part);
+        }
+    }
+    ready
+}
 fn partition(wax: &Surface, out: &mut Layout, fill: Fill, id: Id) {
     let Id(x, y, w, h) = id;
     let half = vec2(w as f32, h as f32) * STEP * 0.5;
@@ -114,12 +131,7 @@ fn partition(wax: &Surface, out: &mut Layout, fill: Fill, id: Id) {
             Surface::Flight { reserved, targets } => {
                 // Large seats need room on at least one destination. Split
                 // contour crossings into smaller keys before the journey.
-                let vacant = !reserved.is_some_and(|layout| {
-                    layout
-                        .keys()
-                        .any(|&Id(a, b, c, d)| x < a + c && a < x + w && y < b + d && b < y + h)
-                });
-                vacant
+                reserved.is_none_or(|layout| vacant(layout, id))
                     && (w * h == 1
                         || targets
                             .iter()

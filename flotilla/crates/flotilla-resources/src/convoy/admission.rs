@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     BoundChangeRequest, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, DeclaredSubject, InputValue, VesselPlacementPin, WorkflowSnapshot,
 };
-use crate::{ConvoyEnsureSpec, ObservedCheckoutSpec, RepositoryKey};
+use crate::{ObservedCheckoutSpec, RepositoryKey, StandingAdmission};
 
 /// What admission froze about one convoy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,12 +29,12 @@ pub struct AdmissionDocument {
     /// The FulfilmentKind admission placed vessels by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_policy: Option<String>,
-    /// The role it was admitted for: a finite convoy's; a standing one's is its ensure's.
+    /// The role it was admitted for: a standing convoy's role is `standing`'s.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
-    /// The ensure configuration that admitted a standing convoy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ensure_admission: Option<ConvoyEnsureSpec>,
+    /// The standing role and configuration a standing convoy's crew was started with.
+    #[serde(default, rename = "ensure_admission", skip_serializing_if = "Option::is_none")]
+    pub standing: Option<StandingAdmission>,
     /// How the convoy's name was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub naming: Option<ConvoyNaming>,
@@ -74,8 +74,7 @@ pub struct AdmissionDocument {
     /// The checkout it adopts, as admission found it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted_checkout: Option<ObservedCheckoutSpec>,
-    /// The provenance admission recorded with it, as annotations: a standing convoy's ensure and
-    /// the charter entry that declared it.
+    /// The provenance admission recorded with it, as annotations.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provenance: BTreeMap<String, String>,
     // `admitted_from` (the old record a launch was admitted from) is retired: a launch is named
@@ -93,7 +92,7 @@ impl AdmissionDocument {
             placement_decision: None,
             placement_policy: spec.placement_policy.clone(),
             role: if spec.role.is_empty() { name.to_owned() } else { spec.role.clone() },
-            ensure_admission: None,
+            standing: None,
             naming: None,
             dispatching_principal_ref: Some(spec.dispatching_principal_ref.clone()),
             continuation: spec.continuation.clone(),
@@ -135,53 +134,42 @@ impl AdmissionDocument {
 /// What an admission document says of the standing role its convoy is a run of. The rest is passed
 /// over.
 #[derive(Deserialize)]
-struct Ensured {
+struct Standing {
     #[serde(default)]
-    ensure_admission: Option<EnsuredRole>,
-    #[serde(default)]
-    provenance: BTreeMap<String, String>,
+    ensure_admission: Option<StandingRole>,
 }
 
 #[derive(Deserialize)]
-struct EnsuredRole {
-    project_ref: String,
+struct StandingRole {
     role: String,
 }
 
-/// The role admission `document` says its convoy was admitted for: its ensure's, where one admitted
-/// or adopted it. `None` when it does not decode.
+/// The role admission `document` says its convoy was admitted for: the standing role it is a run of,
+/// where it is one's. `None` when it does not decode.
 pub fn admitted_role(document: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Admitted {
         role: String,
         #[serde(default)]
-        ensure_admission: Option<EnsuredRole>,
+        ensure_admission: Option<StandingRole>,
     }
     let read: Admitted = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS).ok()?;
-    Some(read.ensure_admission.map_or(read.role, |ensure| ensure.role))
+    Some(read.ensure_admission.map_or(read.role, |standing| standing.role))
 }
 
-/// The standing role a convoy is a run of, and the ConvoyEnsure that admitted or adopted it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StandingRun {
-    pub ensure: String,
-    /// The project and role it was admitted for; an ensure's own record always says them.
-    pub role: Option<(String, String)>,
-}
-
-impl StandingRun {
+impl AdmissionDocument {
     /// Whether `stored`, an admission document or bytes holding one, may be a standing run's: its key
     /// is written as its own bytes, so one without them is not, and need not be decoded.
-    pub fn may_be_in(stored: &[u8]) -> bool {
-        memchr::memmem::find(stored, super::ENSURED_FROM_ANNOTATION.as_bytes()).is_some()
+    pub fn may_name_standing_role(stored: &[u8]) -> bool {
+        memchr::memmem::find(stored, b"ensure_admission").is_some()
     }
 
-    /// Reads it from `convoy`'s admission `document`; `None` when no ensure admitted it.
-    pub fn of(convoy: &str, document: &[u8]) -> Result<Option<StandingRun>, AdmissionDocumentError> {
-        let mut read: Ensured = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS)
+    /// Reads the standing role from `convoy`'s admission `document`, and nothing else; `None` when it
+    /// is no standing role's.
+    pub fn standing_role_in(convoy: &str, document: &[u8]) -> Result<Option<String>, AdmissionDocumentError> {
+        let read: Standing = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS)
             .map_err(|error| AdmissionDocumentError::Decode { convoy: convoy.to_owned(), reason: error.to_string() })?;
-        let ensure = read.provenance.remove(super::ENSURED_FROM_ANNOTATION);
-        Ok(ensure.map(|ensure| StandingRun { ensure, role: read.ensure_admission.map(|admitted| (admitted.project_ref, admitted.role)) }))
+        Ok(read.ensure_admission.map(|standing| standing.role))
     }
 }
 
@@ -254,7 +242,7 @@ mod tests {
             placement_decision: None,
             placement_policy: Some("docker-on-kiwi".into()),
             role: String::new(),
-            ensure_admission: None,
+            standing: None,
             naming: None,
             dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
             continuation: Some(repo.clone()),

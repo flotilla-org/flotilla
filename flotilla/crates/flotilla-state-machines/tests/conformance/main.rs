@@ -31,6 +31,7 @@ mod awaiting_reply;
 mod convoy;
 mod lifecycle;
 mod message;
+mod promise;
 mod vessel;
 
 #[path = "../common/agent_session.rs"]

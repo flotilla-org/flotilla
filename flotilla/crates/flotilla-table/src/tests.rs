@@ -132,7 +132,7 @@ fn a_table_with_no_view_file_prints_binnacles_default_view() {
     let header: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
     assert_eq!(header[..4], ["metadata.name", "status.phase", "address", "metadata.namespace"], "{text}");
     assert_eq!(header.last(), Some(&"unreadable"), "{text}");
-    assert!(!header.contains(&"spec.issues") && !header.contains(&"ensure_admission"), "{text}");
+    assert!(!header.contains(&"spec.issues") && !header.contains(&"standing.changes"), "{text}");
     let mut served = NEWEST_FIRST;
     served.sort();
     assert_eq!(names(&text), served, "{text}");

@@ -35,7 +35,7 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::attentions::{self, Attentions, Sender};
+use flotilla_resources::attentions::{self, Attentions, OpenAttention, Sender};
 use flotilla_resources::resolve_project_issue_sources_from_inventory;
 use flotilla_resources::{
     address::{leaf_address, leaf_record_name, record_name},
@@ -45,8 +45,8 @@ use flotilla_resources::{
     crew_sessions::{self, CrewSession, CrewState},
     evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
     lifecycle_reads::LifecycleReads,
-    repository_display_labels, vessel_placement_decision, vessel_reads, ChangeRequestStatus, Clock, ConditionValue, CrewWorkPhase, Forge,
-    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus,
+    repository_display_labels, vessel_placement_decision, vessel_reads, ChangeRequestStatus, Clock, ConditionValue, CrewWorkPhase,
+    DeclaredRole, Forge, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus,
     IssueSourceResolution, IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey,
     ResourceObject, ResourceProvenance, SettlementMode, WorkPhase as ResourceWorkPhase, WorkflowTemplate, HEARTBEAT_READY_TTL_SECS,
 };
@@ -174,6 +174,81 @@ impl ProjectionReads {
             designations: Arc::clone(&self.fleet_designations) as Arc<dyn KindKeyed<_>>,
             crew_defaults: Arc::clone(&self.crew_defaults),
         }
+    }
+}
+
+/// The stalls one host reads, each with the home of its convoy. Only that home notes a stall whole,
+/// so the others are asked for their own ([`Self::other_homes`]) and each answer takes the place of
+/// what replicated here.
+#[derive(Debug, Clone)]
+pub struct StallListing {
+    observed_at: DateTime<Utc>,
+    full: bool,
+    listed: Vec<ListedStall>,
+    /// The convoys homed at each other home, stalled or not.
+    homed: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone)]
+struct ListedStall {
+    /// The home of its convoy, where that is not this one.
+    home: Option<String>,
+    row: flotilla_protocol::CrewStallRow,
+}
+
+impl StallListing {
+    /// Keeps only `project`'s stalls.
+    pub fn of_project(&mut self, project: &str) {
+        self.listed.retain(|stall| stall.row.project.as_deref() == Some(project));
+    }
+
+    /// Only the stalls of convoys homed here: what this home answers another with.
+    pub fn own(mut self) -> Self {
+        self.listed.retain(|stall| stall.home.is_none());
+        self
+    }
+
+    /// The other homes with a stall listed here.
+    pub fn other_homes(&self) -> BTreeSet<String> {
+        self.listed.iter().filter_map(|stall| stall.home.clone()).collect()
+    }
+
+    /// Lists `rows`, `home`'s answer, in place of what replicated here of its stalls. Only a row of
+    /// a convoy this host reads as homed there is taken: a home running an earlier build also
+    /// answers with what replicated to it of others' convoys.
+    pub fn answered(&mut self, home: &str, rows: Vec<flotilla_protocol::CrewStallRow>) {
+        self.listed.retain(|stall| stall.home.as_deref() != Some(home));
+        let Some(homed) = self.homed.get(home) else { return };
+        let theirs = rows.into_iter().filter(|row| homed.contains(&row.convoy));
+        self.listed.extend(theirs.map(|row| ListedStall { home: Some(home.to_owned()), row }));
+    }
+
+    /// Says on `home`'s stalls that the rest of each is not known here, because of `why`.
+    pub fn unanswered(&mut self, home: &str, why: &str) {
+        for stall in self.listed.iter_mut().filter(|stall| stall.home.as_deref() == Some(home)) {
+            stall.row.not_known_here = Some(why.to_owned());
+        }
+    }
+
+    pub fn response(self) -> flotilla_protocol::CrewStallsResponse {
+        let mut rows: Vec<_> = self.listed.into_iter().map(|stall| stall.row).collect();
+        let mut counts = BTreeMap::new();
+        for row in &rows {
+            *counts.entry(row.cause_group.clone()).or_insert(0) += 1;
+        }
+        for row in &mut rows {
+            row.shared_cause_count = counts[&row.cause_group];
+        }
+        rows.sort_by(|left, right| {
+            (&left.namespace, &left.project, &left.convoy, &left.vessel, &left.role).cmp(&(
+                &right.namespace,
+                &right.project,
+                &right.convoy,
+                &right.vessel,
+                &right.role,
+            ))
+        });
+        flotilla_protocol::CrewStallsResponse { observed_at: self.observed_at, full: self.full, rows }
     }
 }
 
@@ -392,7 +467,8 @@ impl ReadProjections<'_> {
         })
     }
 
-    /// Read local and replicated convoy conditions in `namespace`.
+    /// The stalls of the convoys in `namespace` as this host reads them: whole for a convoy homed
+    /// here, and what replicated for another home's, which that home is to be asked for.
     pub async fn crew_stalls(
         reads: &ProjectionReads,
         lifecycles: &dyn LifecycleReads,
@@ -400,18 +476,30 @@ impl ReadProjections<'_> {
         namespace: &str,
         full: bool,
         now: DateTime<Utc>,
-    ) -> Result<flotilla_protocol::CrewStallsResponse, String> {
-        let mut rows = Vec::new();
+    ) -> Result<StallListing, String> {
+        let mut listed = Vec::new();
         // A home's stall note stays at its home (#3108). Another host sees an operator-rung
-        // stall as the stall judge's open attention about the convoy's role, and a lower rung
-        // as the seat's open stall record, which the replicated convoy reads as a stalled crew.
-        let mut raised: BTreeMap<String, BTreeMap<String, DateTime<Utc>>> = BTreeMap::new();
+        // stall as the stall judge's open attention about the convoy's role, and one a crew was
+        // told of as the seat's open stall record, which the replicated convoy reads as a stalled
+        // crew. A stall told to nobody, such as one still nudged or waiting for capacity, and one
+        // whose message a person acknowledged, leaves neither.
+        let mut raised: BTreeMap<String, BTreeMap<String, OpenAttention>> = BTreeMap::new();
         for attention in attentions.open(namespace, Some(Sender::StallJudge), None).await? {
-            if let attentions::Subject::ConvoyRole { convoy, role } = attention.subject {
-                raised.entry(convoy).or_default().insert(role, attention.raised_at);
-            }
+            let (convoy, role) = match &attention.subject {
+                attentions::Subject::ConvoyRole { convoy, role } => (convoy.clone(), role.clone()),
+                // A stall about no seat, which has no role.
+                attentions::Subject::Convoy { convoy } => (convoy.clone(), String::new()),
+                _ => continue,
+            };
+            raised.entry(convoy).or_default().insert(role, attention);
         }
         let mut convoys = convoy_reads::live(lifecycles)?.convoys;
+        let mut homed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for convoy in &convoys {
+            if let Some(home) = convoy.origin() {
+                homed.entry(home.to_owned()).or_default().insert(convoy.name().to_owned());
+            }
+        }
         convoys.retain(|convoy| {
             convoy.stalled().is_some()
                 || convoy.crew.values().flat_map(BTreeMap::values).any(|state| state.phase == CrewWorkPhase::Stalled)
@@ -466,11 +554,11 @@ impl ReadProjections<'_> {
                 }
             }
             // An operator-rung attention names the convoy and role, not the vessel: it joins the
-            // role's stalled crews, or stands as its own row.
+            // role's stalled crews, or stands as its own row, in the one vessel with that role.
             let operator = if convoy.here { BTreeMap::new() } else { raised.remove(convoy.name()).unwrap_or_default() };
             for role in operator.keys() {
                 if !obligations.keys().any(|(_, held)| held == role) {
-                    obligations.insert((None, role.clone()), None);
+                    obligations.insert((convoy.sole_work_of(role).map(str::to_owned), role.clone()), None);
                 }
             }
             let project_display_name = projects
@@ -480,7 +568,11 @@ impl ReadProjections<'_> {
             for ((vessel, role), stall) in obligations {
                 // With no stall noted here, the seat's view holds what its stall record carries.
                 let crew = vessel.as_ref().and_then(|vessel| convoy.seat(vessel, &role));
-                let evidence = stall.map(|stall| stall.evidence.clone()).or_else(|| crew.and_then(|state| state.message.clone()));
+                let told = operator.get(&role);
+                let evidence = stall
+                    .map(|stall| stall.evidence.clone())
+                    .or_else(|| crew.and_then(|state| state.message.clone()))
+                    .or_else(|| told.map(|told| told.reason.clone()));
                 let reason = stall.map_or(crew.and_then(|state| state.stall_reason), |stall| stall.reason);
                 let proposed_disposition =
                     stall.map_or(crew.and_then(|state| state.stall_proposed_disposition), |stall| stall.proposed_disposition);
@@ -490,70 +582,52 @@ impl ReadProjections<'_> {
                     evidence.as_ref().map(|evidence| evidence.split_whitespace().collect::<Vec<_>>().join(" ")),
                 ))
                 .map_err(|error| error.to_string())?;
-                let rung = stall
-                    .map(|stall| stall.rung)
-                    .or_else(|| operator.contains_key(&role).then_some(flotilla_resources::StallRung::Operator));
-                let raised_at = operator.get(&role).copied();
+                let rung = stall.map(|stall| stall.rung).or_else(|| told.map(|_| flotilla_resources::StallRung::Operator));
                 let supervisor = stall
                     .and_then(|stall| stall.supervisor.as_ref())
                     .map(|supervisor| format!("{}/{}/{}", supervisor.convoy, supervisor.vessel, supervisor.role));
                 let absence = match (&supervisor, stall) {
                     (Some(_), _) => None,
                     (None, Some(_)) => evidence.clone(),
-                    (None, None) if rung.is_some() => None,
+                    // Who supervises it is its home's to say.
+                    (None, None) if !convoy.here => None,
                     (None, None) => Some("no current stall condition recorded for this obligation".into()),
                 };
-                rows.push(
-                    flotilla_protocol::CrewStallRow::builder()
-                        .namespace(namespace.to_owned())
-                        .project(convoy.launch.project.clone())
-                        .maybe_project_display_name(project_display_name.clone())
-                        .convoy(convoy.name().to_owned())
-                        .convoy_display_name(if convoy.role().is_empty() {
-                            convoy.name().to_owned()
-                        } else {
-                            format!("{} #{}", convoy.role(), convoy.launch.launch)
-                        })
-                        .maybe_vessel(vessel)
-                        .role(role)
-                        .maybe_rung(rung)
-                        .maybe_supervisor(supervisor)
-                        .maybe_supervisor_absence_reason(absence)
-                        .maybe_began_at(stall.map(|stall| stall.began_at))
-                        .maybe_age_seconds(stall.map(|stall| now.signed_duration_since(stall.began_at).num_seconds().max(0) as u64))
-                        .maybe_raised_at(raised_at)
-                        .maybe_proposed_disposition(proposed_disposition)
-                        .maybe_evidence(evidence)
-                        .cause_group(group)
-                        .shared_cause_count(1)
-                        .artifacts(
-                            artifacts
-                                .iter()
-                                .filter(|artifact| artifact.object.spec.convoy == convoy.name())
-                                .map(|artifact| format!("artifact/{namespace}/{}", artifact.object.metadata.name))
-                                .collect(),
-                        )
-                        .build(),
-                );
+                let row = flotilla_protocol::CrewStallRow::builder()
+                    .namespace(namespace.to_owned())
+                    .project(convoy.launch.project.clone())
+                    .maybe_project_display_name(project_display_name.clone())
+                    .convoy(convoy.name().to_owned())
+                    .convoy_display_name(if convoy.role().is_empty() {
+                        convoy.name().to_owned()
+                    } else {
+                        format!("{} #{}", convoy.role(), convoy.launch.launch)
+                    })
+                    .maybe_vessel(vessel)
+                    .role(role)
+                    .maybe_rung(rung)
+                    .maybe_supervisor(supervisor)
+                    .maybe_supervisor_absence_reason(absence)
+                    .maybe_began_at(stall.map(|stall| stall.began_at))
+                    .maybe_age_seconds(stall.map(|stall| now.signed_duration_since(stall.began_at).num_seconds().max(0) as u64))
+                    .maybe_raised_at(told.map(|told| told.raised_at))
+                    .maybe_proposed_disposition(proposed_disposition)
+                    .maybe_evidence(evidence)
+                    .cause_group(group)
+                    .shared_cause_count(1)
+                    .artifacts(
+                        artifacts
+                            .iter()
+                            .filter(|artifact| artifact.object.spec.convoy == convoy.name())
+                            .map(|artifact| format!("artifact/{namespace}/{}", artifact.object.metadata.name))
+                            .collect(),
+                    )
+                    .maybe_not_known_here((!convoy.here).then(|| "its home was not asked".to_owned()))
+                    .build();
+                listed.push(ListedStall { home: convoy.origin().map(str::to_owned), row });
             }
         }
-        let mut counts = BTreeMap::new();
-        for row in &rows {
-            *counts.entry(row.cause_group.clone()).or_insert(0) += 1;
-        }
-        for row in &mut rows {
-            row.shared_cause_count = counts[&row.cause_group];
-        }
-        rows.sort_by(|left, right| {
-            (&left.namespace, &left.project, &left.convoy, &left.vessel, &left.role).cmp(&(
-                &right.namespace,
-                &right.project,
-                &right.convoy,
-                &right.vessel,
-                &right.role,
-            ))
-        });
-        Ok(flotilla_protocol::CrewStallsResponse { observed_at: now, full, rows })
+        Ok(StallListing { observed_at: now, full, listed, homed })
     }
 
     pub async fn list_hosts(&self, counts: &HashMap<EnvironmentId, HostCounts>) -> Result<HostListResponse, String> {
@@ -1379,10 +1453,10 @@ impl ReadProjections<'_> {
         // name names its role in the one project holding it, a retired launch's included (run 3 F6).
         let typed = flotilla_store::ConvoyName::parse(name);
         let found = typed.lookup(self.lifecycles)?.ok_or_else(|| format!("no convoy matches `{typed}`"))?;
-        // The live generations of the standing role the convoy was ensured from, so the receiver
+        // The live generations of the standing role the convoy holds, so the receiver
         // evidence can tell whether it is that role's current generation.
         let mut convoys = vec![found.clone()];
-        if found.launch.ensured_from().is_some() {
+        if found.launch.standing() {
             let live = convoy_reads::live_of_role(self.lifecycles, &found.launch.project, found.role())?.convoys;
             convoys.extend(live.into_iter().filter(|live| (live.name(), &live.launch.home) != (found.name(), &found.launch.home)));
         }
@@ -1823,7 +1897,12 @@ impl ReadProjections<'_> {
         // A launch with no account binding and no agent draw keeps no document: nothing was drawn.
         let decisions = Some(explained_decisions(&*self.decisions, convoy.name()).await);
         let current_slots = self.current_slots(namespace, &convoy).await?;
+        let wanted = convoy.launch.wanted.as_deref().map(|configuration| {
+            DeclaredRole { role: convoy.role().to_owned(), title: convoy.launch.title.clone(), configuration: configuration.clone() }.into()
+        });
         let explanation = ConvoyExplanation {
+            wanted,
+            changes: convoy.launch.changes(),
             warnings,
             degraded_checkouts: selected_vessels
                 .values()
@@ -2057,10 +2136,10 @@ pub async fn convoy_receiver_evidence(
     let sessions = crew_sessions::of_convoy(lifecycles, convoy.name())?;
     // The standing role this convoy is the current generation of: its project's role address is
     // an alias. `convoys` holds the role's live generations.
-    let current = convoy
-        .launch
-        .ensured_from()
-        .and_then(|ensure| flotilla_store::open_standing_convoys(convoys).remove(ensure).filter(|current| current.name() == convoy.name()));
+    let current = convoy.launch.standing_role().and_then(|(project, role)| {
+        let mut open = flotilla_store::open_standing_convoys(convoys);
+        open.remove(&(project.to_owned(), role.to_owned())).filter(|current| current.name() == convoy.name())
+    });
     let aliases = current.into_iter().map(|generation| format!("{project_name}/{}", generation.role())).collect::<BTreeSet<_>>();
     let project = definition(projects, namespace, project_name).await?;
     // The messages this convoy's view reads: those to its crew seats and aliases, and the turns
@@ -2207,7 +2286,7 @@ pub async fn account_binding_evidence(
                 let provision = &provision.spec;
                 flotilla_protocol::ExplainedAccountProvision {
                     place: provision.place.clone(),
-                    environment_kind: provision.environment_kind.clone(),
+                    environment_kind: String::new(),
                     implementation: provision.plan.implementation.to_string(),
                     effective_access: provision.plan.effective_access.to_string(),
                     mechanism: provision.plan.mechanism.to_string(),
@@ -2365,7 +2444,7 @@ fn standing_launches(
     engine: &flotilla_resources::convoy::engine::EngineConvoyPath,
     convoy: &ConvoyRead,
 ) -> Result<Vec<flotilla_protocol::ExplainedLaunch>, String> {
-    if !flotilla_resources::convoy::reconcile::is_ensured(convoy) {
+    if !convoy.launch.standing() || !convoy.launch.started() {
         return Ok(Vec::new());
     }
     let admitted = flotilla_protocol::ExplainedLaunch {

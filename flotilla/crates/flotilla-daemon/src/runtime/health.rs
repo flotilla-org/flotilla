@@ -30,7 +30,7 @@ use tracing::{info, warn};
 use super::discovery::LocalProvisioningProfile;
 use super::local_host::LocalHostReads;
 use super::seed::{ensure_host_exists, ensure_host_matches};
-use super::tasks::{AGGREGATOR_CONTROLLER, CONVOY_ENSURE_CONDITION_TYPE, RETENTION_CONDITION_TYPE};
+use super::tasks::{AGGREGATOR_CONTROLLER, RETENTION_CONDITION_TYPE, STANDING_CONDITION_TYPE};
 use crate::{
     fleet_members::Unlisted, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
     supervisor::RestartBudgetExhausted,
@@ -245,21 +245,21 @@ impl RuntimeHealth {
         }
     }
 
-    pub(super) fn report_convoy_ensure_timeout(&self, timeout: Duration) {
+    pub(super) fn report_standing_timeout(&self, timeout: Duration) {
         let condition = HostCondition::builder()
-            .condition_type(CONVOY_ENSURE_CONDITION_TYPE)
+            .condition_type(STANDING_CONDITION_TYPE)
             .value(ConditionValue::False)
             .reason("ReconciliationPassTimedOut")
-            .message(format!("standing convoy ensure reconciliation exceeded its {timeout:?} pass timeout"))
+            .message(format!("standing convoy reconciliation exceeded its {timeout:?} pass timeout"))
             .observed_at(flotilla_resources::clock::now())
             // Admission scan backlog does not prevent existing forge reads.
             .blocks_forge_observation(false)
             .build();
-        self.failures.lock().expect("runtime health lock poisoned").insert(CONVOY_ENSURE_CONDITION_TYPE.to_string(), condition);
+        self.failures.lock().expect("runtime health lock poisoned").insert(STANDING_CONDITION_TYPE.to_string(), condition);
     }
 
-    pub(super) fn clear_convoy_ensure_timeout(&self) {
-        self.failures.lock().expect("runtime health lock poisoned").remove(CONVOY_ENSURE_CONDITION_TYPE);
+    pub(super) fn clear_standing_timeout(&self) {
+        self.failures.lock().expect("runtime health lock poisoned").remove(STANDING_CONDITION_TYPE);
     }
 
     pub(super) async fn conditions(&self) -> Vec<HostCondition> {

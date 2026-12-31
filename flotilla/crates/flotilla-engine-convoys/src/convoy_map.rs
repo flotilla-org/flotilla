@@ -212,7 +212,7 @@ pub fn project(convoy: &ConvoyRecord) -> Result<Address, String> {
 pub fn address(convoy: &ConvoyRecord) -> Result<Address, String> {
     // A convoy a role admitted is a launch of the role's standing name, an address; one the role
     // adopted (#4958) keeps the launch name and address it was admitted under.
-    if convoy.ensured_from().is_some() {
+    if convoy.standing() {
         if let Ok(address) = convoy.launch_of.parse::<Address>() {
             return Ok(address);
         }
@@ -508,21 +508,23 @@ pub fn old_promises(
     out
 }
 
-/// The enduring obligation for each agent seat, excluding tool seats, of a
-/// convoy held open until it is ended: a standing convoy, and an ad hoc convoy
+/// The enduring obligation for each agent seat, excluding tool seats unless a
+/// standing convoy has no agent, of a convoy held open until it is ended: a standing convoy, and an ad hoc convoy
 /// that owes no promise (`unpromised`), such as a conversation started with
 /// none (#4958). IDs are assigned once from the frozen admission snapshot.
 /// AddSeat does not rebuild this snapshot or renumber the already stored duties.
 fn holding_duties(convoy: &ConvoyRecord, crews: &Crews, unpromised: bool) -> Result<BTreeMap<DutyId, Duty>, String> {
-    if convoy.ensured_from().is_none() && !unpromised {
+    if !convoy.standing() && !unpromised {
         return Ok(BTreeMap::new());
     }
+    let vessels = &convoy.workflow().vessels;
     let agent = |crew: &&flotilla_resources::CrewSpec| matches!(crew.source, flotilla_resources::CrewSource::Agent { .. });
+    let tools = convoy.standing() && !vessels.iter().any(|vessel| vessel.crew.iter().any(|crew| agent(&crew)));
     let seats = |vessel: &flotilla_resources::VesselRequirement| {
-        vessel.crew.iter().filter(agent).map(|crew| crews.seat(&vessel.name, &crew.role)).collect::<Vec<_>>()
+        vessel.crew.iter().filter(|crew| tools || agent(crew)).map(|crew| crews.seat(&vessel.name, &crew.role)).collect::<Vec<_>>()
     };
-    let agents: BTreeSet<_> = convoy.workflow().vessels.iter().flat_map(seats).collect();
-    agents
+    let holders: BTreeSet<_> = vessels.iter().flat_map(seats).collect();
+    holders
         .into_iter()
         .enumerate()
         .map(|(i, owner)| {

@@ -15,10 +15,10 @@ mod fleet_prune;
 
 use cli::{
     query_installer_health, run_allocations_command, run_artifact_command, run_attach, run_complete, run_completions, run_control_command,
-    run_daemon, run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_ensure_command, run_fleet_health,
-    run_fleet_list, run_fleet_use, run_fleets, run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command,
-    run_mcp_command, run_memory_command, run_reconcile_command, run_resource_command, run_status, run_store_command, run_table_command,
-    run_tui, run_verb_command, run_wait, run_watch, run_web_command, while_input_is_open,
+    run_daemon, run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_fleet_health, run_fleet_list,
+    run_fleet_use, run_fleets, run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command,
+    run_memory_command, run_reconcile_command, run_resource_command, run_status, run_store_command, run_table_command, run_tui,
+    run_verb_command, run_wait, run_watch, run_web_command, while_input_is_open,
 };
 
 // Parsing and dispatch run in sequence rather than nested: clap's derived
@@ -162,7 +162,6 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Attach(args)) => run_attach(&cli, args, format).await,
         Some(SubCommand::Hook(HookArgs { harness, event_type })) => run_hook(&cli, &harness, &event_type).await,
         Some(SubCommand::Hooks { command }) => run_hooks_command(&command).await,
-        Some(SubCommand::Ensure { command }) => run_ensure_command(&cli, command, format).await,
         Some(SubCommand::Verb { command }) => run_verb_command(&cli, command, format).await,
         Some(SubCommand::Web { command }) => run_web_command(&cli, command).await,
         Some(SubCommand::Table(args)) => run_table_command(&cli, args).await,

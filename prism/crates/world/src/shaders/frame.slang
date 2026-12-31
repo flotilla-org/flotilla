@@ -16,7 +16,7 @@ struct Frame {
     float4 eye; // w = hardware sRGB
     float4 sun; // w = shadow texel
     float4 motion; // time, speed, inverse dimensions
-    float4 directLight; // LightColors, rgb each
+    float4 directLight; // RGB radiance, w enables receiver plane shadows
     float4 groundLight;
     float4 skyLight;
     float4 rimLight;
@@ -37,7 +37,7 @@ struct Frame {
     float4 detail[2]; // xy = pigment, detail[0].zw = filtered pool reflections, contour, detail[1].zw = output dither, no stock glow
     float4 grade;
     float4 equipmentFinish;
-    float4 waterPlane; // level, crest allowance, shallow shading, reserved
+    float4 waterPlane; // level, crest allowance, shallow shading, reflection reach
     float4 downwelling;
 #endif
 }

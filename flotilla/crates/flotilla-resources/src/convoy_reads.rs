@@ -153,7 +153,9 @@ impl ConvoyRead {
         };
         match ended {
             Ending::Held(ConvoyEnd::Delivered { .. }, _) => None,
-            Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason }, _) => Some(reason),
+            Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason } | ConvoyEnd::NotDeclared { reason }, _) => {
+                Some(reason)
+            }
             Ending::NotHeld => Some(ConvoyRecord::END_NOT_HELD),
         }
     }
@@ -218,6 +220,12 @@ impl ConvoyRead {
         let (work, role) = stall.seat().filter(|_| stall.source == StallEvidenceSource::Crew)?;
         let state = self.seat(work, role)?;
         state.message.as_deref().filter(|_| state.phase == CrewWorkPhase::Stalled)
+    }
+
+    /// The one work with a seat for `role`; none where several have one, or none does.
+    pub fn sole_work_of(&self, role: &str) -> Option<&str> {
+        let mut works = self.crew.iter().filter(|(_, roles)| roles.contains_key(role)).map(|(work, _)| work.as_str());
+        works.next().filter(|_| works.next().is_none())
     }
 
     /// The state of seat `(work, role)`.

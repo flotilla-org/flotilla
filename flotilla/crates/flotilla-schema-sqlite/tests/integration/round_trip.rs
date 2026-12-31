@@ -7,7 +7,7 @@ use hegel::{generators as gs, TestCase};
 
 use crate::fixtures::terminal::Terminal;
 use crate::fixtures::{
-    origin, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service,
+    origin, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Promise, Referral, Resource, Service,
     TerminalSession, Ticket, Vessel, LOCAL,
 };
 
@@ -154,6 +154,11 @@ fn every_variant_round_trips_and_switches_through_writes_service(tc: TestCase) {
 }
 
 #[hegel::test]
+fn every_variant_round_trips_and_switches_through_writes_promise(tc: TestCase) {
+    covering::<Resource<Promise>>(&tc);
+}
+
+#[hegel::test]
 fn every_variant_round_trips_and_switches_through_writes_awaiting_reply(tc: TestCase) {
     covering::<Resource<AwaitingReply>>(&tc);
 }
@@ -229,6 +234,11 @@ fn engine_fixtures_reach_every_declared_edge_agent_session(tc: TestCase) {
 #[hegel::test(test_cases = 5)]
 fn engine_fixtures_reach_every_declared_edge_awaiting_reply(tc: TestCase) {
     assert_eq!(edges_reached::<AwaitingReply>(&tc), all_edges::<AwaitingReply>());
+}
+
+#[hegel::test(test_cases = 5)]
+fn engine_fixtures_reach_every_declared_edge_promise(tc: TestCase) {
+    assert_eq!(edges_reached::<Promise>(&tc), all_edges::<Promise>());
 }
 
 #[hegel::test(test_cases = 5)]

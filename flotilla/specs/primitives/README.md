@@ -7,7 +7,7 @@ ADR 0064 and [the owner resolution](https://github.com/flotilla-org/flotilla/iss
 are fixed rules here. There are no design-option or mutant constants in the design.
 
 ```text
-machines/     Message, shared lifecycle, Convoy, AwaitingReply, and the consumer kinds AgentSession and Service
+machines/     Message, shared lifecycle, Convoy, Promise, AwaitingReply, and the consumer kinds AgentSession and Service
 world/        per-home ordered streams, host death, clock, adapter acceptance
 scenarios/    compositions and their safety / conditional liveness properties
 mutants/      single-definition overrides; each must violate a property
@@ -107,6 +107,20 @@ record; a non-empty set refuses (`Held`), and holds not read refuse too
 duties, and refuses every edge. A demo promise delivers a running
 demo plus a recipe to reactivate it.
 
+`machines/promises.qnt` is a promise as a record of its own (#5904), as the
+owner agreed it, with a person's decision as a second way to be kept: it needs a
+reason and no condition, and the record tells the two ways apart. It will replace
+the promises described above, which are the ones in use: this build follows,
+copies and archives the new record where another home's later build writes it,
+and writes none.
+Unlike the other machines it holds its world too, so what happens at the forge
+stays apart from what flotilla has seen of it. `promise_tries` tries the pull
+request promise three times (7,702,322 states) and `promise_closing` takes both
+promises to the convoy's end (979,863). The engine's Promise follows
+`conformance/promise.qnt`, every event from every promise of up to two tries.
+The convoy's half of the rules, that closing finds nothing owed and abandoning
+drops what is, is checked here alone until the convoy uses these records.
+
 AwaitingReply is the sender's half of a Reply or Outcome exchange (#3587
 awaiting-reply ruling), homed at the sender's home and written in the send's
 transaction: `Open → Answered | Expired | Withdrawn`. `Answer` reads the reply
@@ -133,7 +147,7 @@ holds only its request and host. The scenario keeps what each placement's
 priority rule read (available capacity and waiting requests), so the priority
 invariant checks the evidence the rule used. A standing role has no machine: its
 strike run, backoff and hold are derived from its convoy generations
-(ConvoyEnsure B, #3108). The shared lifecycle's Requested carries its
+(#3108, #5633). The shared lifecycle's Requested carries its
 own attempt history: `GiveUp` needs that history exhausted and its last
 failure to have the cause given up with. `FailedEarly` records a try made
 before its pending retry was due: it replaces that failure's cause without
@@ -221,7 +235,7 @@ counterexamples. Before TLC, the fast tier runs each scenario through
 step that omits any variable, even when that branch is initially unreachable;
 simulation and typechecking alone do not provide this guarantee. Logs are stored
 as `*.frames.log`. The tier then runs one aggregate TLC safety check per scenario
-and generates 128 ITF traces of up to 80 steps for each scenario but agent activity and the crew hand-over
+and generates 128 ITF traces of up to 80 steps for each scenario but agent activity, the crew hand-over and the two of promises
 with seed 3220 and `quint run --mbt` in a fresh directory.
 
 Full-graph conformance (#3109's resolution) comes next. Each machine has a small

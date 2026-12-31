@@ -7,21 +7,19 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     Extension,
 };
-use flotilla_core::in_process::DEFAULT_PROVISIONING_NAMESPACE;
 use flotilla_engine_messages::PERSON;
-use flotilla_resources::{FleetDesignation, ResourceError, FLEET_DESIGNATION_NAME};
 use serde::Serialize;
 
 use rigging_http_wire::{self as wire, Encoding};
 
 use super::{CallerAuth, HttpRouter, RouterState};
 use crate::server::tables::TableSource;
+use crate::web_links::{fleet, link_prefix};
 
 const ROOT_JSON: &str = "application/vnd.flotilla.root+json";
 const ROOT_CBOR: &str = "application/vnd.flotilla.root+cbor";
 /// In tie-break order: the vendor types, then the generic ones, then the browser's.
 const REPRESENTATIONS: [&str; 5] = [ROOT_JSON, ROOT_CBOR, "application/json", "application/cbor", "text/html"];
-const DEFAULT_LINK_PREFIX_HOST: &str = "https://flotilla.work";
 
 #[derive(Serialize)]
 struct Link {
@@ -49,32 +47,6 @@ struct Root {
     #[serde(skip_serializing_if = "Option::is_none")]
     link_prefix: Option<String>,
     links: Vec<Link>,
-}
-
-/// The fleet's name, from the replicated designation; unnamed until that record exists.
-async fn fleet(state: &HttpRouter) -> Option<String> {
-    match state.reads.keyed::<FleetDesignation>().get(DEFAULT_PROVISIONING_NAMESPACE, FLEET_DESIGNATION_NAME).await {
-        Ok(designation) => designation.spec.fleet.filter(|fleet| !fleet.trim().is_empty()),
-        Err(ResourceError::NotFound { .. }) => None,
-        Err(error) => {
-            tracing::warn!(%error, "reading the FleetDesignation for the root document failed; serving it unnamed");
-            None
-        }
-    }
-}
-
-/// The configured prefix, else the default under the fleet's name (percent-encoded as one path
-/// segment); none while the fleet is unnamed or the configured prefix is empty.
-fn link_prefix(configured: Option<&str>, fleet: Option<&str>) -> Option<String> {
-    let prefix = match configured.map(|prefix| prefix.trim_end_matches('/')).filter(|prefix| !prefix.is_empty()) {
-        Some(prefix) => prefix.to_owned(),
-        None => {
-            let mut url = url::Url::parse(DEFAULT_LINK_PREFIX_HOST).expect("the default host is a URL");
-            url.path_segments_mut().expect("an https URL has path segments").push(fleet?);
-            url.into()
-        }
-    };
-    Some(prefix.trim_end_matches('/').to_owned())
 }
 
 /// A table is linked only when this daemon serves it.
@@ -109,7 +81,7 @@ pub(super) async fn handle(
         Ok(index) => REPRESENTATIONS[index],
         Err(error) => return error.respond(&headers),
     };
-    let fleet = fleet(&state).await;
+    let fleet = fleet(&state.reads).await;
     let link_prefix = link_prefix(state.link_prefix.as_deref(), fleet.as_deref());
     if chosen == "text/html" {
         // flotillad does not render pages: send a browser where they are rendered, else the JSON.
@@ -131,20 +103,4 @@ pub(super) async fn handle(
         response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(chosen));
     }
     response
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn link_prefix_defaults_under_the_encoded_fleet_and_ignores_an_empty_configuration() {
-        assert_eq!(link_prefix(None, Some("flotilla")).as_deref(), Some("https://flotilla.work/flotilla"));
-        assert_eq!(link_prefix(None, Some("a b/c?d#e")).as_deref(), Some("https://flotilla.work/a%20b%2Fc%3Fd%23e"));
-        assert_eq!(link_prefix(None, None), None);
-        for empty in ["", "/", "//"] {
-            assert_eq!(link_prefix(Some(empty), Some("f")).as_deref(), Some("https://flotilla.work/f"));
-        }
-        assert_eq!(link_prefix(Some("https://x.example/p/"), None).as_deref(), Some("https://x.example/p"));
-    }
 }

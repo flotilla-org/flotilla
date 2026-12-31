@@ -166,7 +166,8 @@ mod tests {
                     now,
                 )
                 .await
-                .expect("stalls");
+                .expect("stalls")
+                .response();
                 let obligations_per_convoy = if unrecognized { 1 } else { roles };
                 assert_eq!(response.rows.len(), count * obligations_per_convoy);
                 assert_eq!(response.full, full);
@@ -267,7 +268,8 @@ mod tests {
             flotilla_resources::clock::now(),
         )
         .await
-        .expect("stalls");
+        .expect("stalls")
+        .response();
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         let row = response.rows.iter().find(|row| row.role == "coder").expect("the coder stays listed");
         assert_eq!(row.rung, None);
@@ -316,7 +318,8 @@ mod tests {
             flotilla_resources::clock::now(),
         )
         .await
-        .expect("stalls");
+        .expect("stalls")
+        .response();
         assert_eq!(response.rows.len(), 2, "{:?}", response.rows);
         for (role, report) in [("coder", "rate limit"), ("reviewer", "needs a review")] {
             let row = response.rows.iter().find(|row| row.role == role).expect("the seat is listed");
@@ -388,7 +391,8 @@ mod tests {
                 flotilla_resources::clock::now(),
             )
             .await
-            .expect("stalls at home-a"),
+            .expect("stalls at home-a")
+            .response(),
         );
         let there = row_at(
             ReadProjections::crew_stalls(
@@ -400,7 +404,8 @@ mod tests {
                 flotilla_resources::clock::now(),
             )
             .await
-            .expect("stalls at home-b"),
+            .expect("stalls at home-b")
+            .response(),
         );
         assert_eq!((there.convoy.as_str(), there.vessel.as_deref(), there.role.as_str()), (launch.as_str(), Some("work"), "coder"));
         assert_eq!(there.evidence.as_deref(), Some("needs scope"));
@@ -408,7 +413,8 @@ mod tests {
         assert_eq!(there.cause_group, here.cause_group, "the same stall groups alike at either home");
         // What the judge holds of its ladder stays at the launch's home.
         assert_eq!((there.rung, there.age_seconds), (None, None));
-        assert_eq!(there.supervisor_absence_reason.as_deref(), Some("no current stall condition recorded for this obligation"));
+        assert_eq!(there.supervisor_absence_reason, None, "whether it has a supervisor is its home's to say");
+        assert_eq!((here.not_known_here, there.not_known_here.as_deref()), (None, Some("its home was not asked")));
     }
 
     // Behaviour (#3587 ruling 6353447431): until the operator has an inbox at a home (#3457), a stall
@@ -454,7 +460,8 @@ mod tests {
             flotilla_resources::clock::now(),
         )
         .await
-        .expect("stalls");
+        .expect("stalls")
+        .response();
         assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
         assert_eq!((response.rows[0].vessel.as_deref(), response.rows[0].role.as_str()), (Some("work"), "coder"));
         assert_eq!(response.rows[0].rung, Some(flotilla_resources::StallRung::Operator));
@@ -1780,8 +1787,8 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             );
             // It is the current generation of the standing role.
-            target.admission_mut().expect("started").provenance =
-                BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
+            target.admission_mut().expect("started").standing =
+                Some(flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("guide".into()).build());
             let launch = fixture.home.convoys.launch(target).await;
             let primitives = fixture.home.messages.primitives();
             let admit = |name: String, receiver: String| {
@@ -1834,8 +1841,6 @@ mod tests {
                 explanation.messages.iter().map(|message| message.name.as_str()).collect::<Vec<_>>(),
                 vec!["alias".to_string(), format!("message-{n}")]
             );
-            // A standing role's current generation comes from the convoys alone (#3108).
-            assert!(!reads.contains_key("ConvoyEnsure"), "no declarations read: {reads:?}");
             reads
         }
         assert_eq!(explain(10).await, explain(200).await);

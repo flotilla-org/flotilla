@@ -124,9 +124,9 @@ async fn deliver_review_fix(case: &Case) {
 }
 
 /// Launches generation `generation` of wheelhouse's governor role at `home`, as `name`, its
-/// `govern` vessel crewed by a governor at work; returns the launch. With `ensure`, the launch is
-/// a generation of the standing role ensured from it.
-pub(super) async fn governor_at(home: &EngineHome, name: &str, ensure: Option<&str>, generation: u64) -> String {
+/// `govern` vessel crewed by a governor at work; returns the launch. With `standing`, the launch
+/// holds it as a standing role.
+pub(super) async fn governor_at(home: &EngineHome, name: &str, standing: bool, generation: u64) -> String {
     let spec = ConvoySpec::builder()
         .workflow_ref("workflow".into())
         .project_ref("wheelhouse".into())
@@ -135,9 +135,9 @@ pub(super) async fn governor_at(home: &EngineHome, name: &str, ensure: Option<&s
         .build();
     let mut status = single_agent("governor");
     status.vessels[0].name = "govern".into();
-    let launch = match ensure {
-        Some(ensure) => home.admit_ensured(name, ensure, spec, status).await,
-        None => home.admit(name, spec, status).await,
+    let launch = match standing {
+        true => home.admit_standing(name, spec, status).await,
+        false => home.admit(name, spec, status).await,
     };
     let vessel = home.vessel(&launch, "govern", "env");
     home.session(&vessel, "governor", &format!("{name}-{generation}-governor"), "env");
@@ -287,7 +287,7 @@ async fn subscribed_fleet_holder_receives_stall_through_empty_parent() {
     assert_eq!(case.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("root".into()).role("guide".into()).build();
     // The guide is the standing role's generation: the role's holder.
-    let guide = case.home.admit_ensured("fleet-guide", "root-guide", spec, single_agent("guide")).await;
+    let guide = case.home.admit_standing("fleet-guide", spec, single_agent("guide")).await;
     let vessel = case.home.vessel(&guide, "work", "env");
     case.home.seat(&guide, (&vessel, "work"), ("guide", "guide-terminal"), CrewWorkPhase::Working).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
@@ -829,9 +829,9 @@ async fn replicated_governor_receives_stall_in_one_pass() {
     // The governors are another daemon's, heard here as its log arrives; the older one is the
     // standing role's generation.
     let remote = EngineHome::open("flotilla", "remote");
-    let governor = governor_at(&remote, "governor", Some("wheelhouse-governor"), 1).await;
+    let governor = governor_at(&remote, "governor", true, 1).await;
     let other = EngineHome::open("flotilla", "other-remote");
-    governor_at(&other, "newer-unowned-governor", None, 2).await;
+    governor_at(&other, "newer-unowned-governor", false, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     flotilla_provisioning_testkit::replicate_home(other.service(), "other-remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
@@ -902,7 +902,7 @@ async fn stalled_work_prefers_governor_owned_by_ensure_over_higher_live_generati
     let case = project_supervision_case(&[("governor-three", 3, ConvoyPhase::Active)]).await;
     // The standing role's generation, another home's, is older than an unensured governor at work.
     let remote = EngineHome::open("flotilla", "remote");
-    let owned = governor_at(&remote, "governor-two", Some("wheelhouse-governor"), 2).await;
+    let owned = governor_at(&remote, "governor-two", true, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.stalled().expect("stalled");
@@ -926,11 +926,11 @@ async fn stalled_work_names_missing_governor_crew_at_operator_rung() {
 async fn stalled_work_ignores_terminal_ensure_attempt_and_uses_highest_live_generation() {
     let case = project_supervision_case(&[]).await;
     // The standing role's only generation has ended; two others are live, one at another home.
-    let ended = governor_at(&case.home, "governor-one", Some("wheelhouse-governor"), 1).await;
+    let ended = governor_at(&case.home, "governor-one", true, 1).await;
     case.home.end(&ended, ConvoyPhase::Abandoned).await;
-    let highest = governor_at(&case.home, "governor-three", None, 3).await;
+    let highest = governor_at(&case.home, "governor-three", false, 3).await;
     let remote = EngineHome::open("flotilla", "remote");
-    governor_at(&remote, "governor-two", None, 2).await;
+    governor_at(&remote, "governor-two", false, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.stalled().expect("stalled");

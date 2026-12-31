@@ -415,14 +415,15 @@ async fn own<T: Resource>(daemon: &TestDaemon) -> Vec<String> {
 }
 
 // Behaviour (#4809, review): standing-convoy admission moves a member onto its forge identity at
-// the ensure's home only. wheelhouse's standing ensure at kiwi names fearnought, shared with
-// flotilla at feta, whose convoy's workflow snapshot at feta names it too; the ensure's next
-// generation is admitted at kiwi, and neither flotilla nor any WorkflowTemplate feta holds is
+// the role's home only. wheelhouse's standing governor at kiwi names fearnought, shared with
+// flotilla at feta, whose convoy's workflow snapshot at feta names it too; the role's
+// convoy starts at kiwi, and neither flotilla nor any WorkflowTemplate feta holds is
 // written.
 #[tokio::test(start_paused = true)]
-async fn a_standing_ensure_is_admitted_at_its_home_without_writing_another_homes_records() {
-    use flotilla_charter::ops_entry::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION};
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, WorkflowTemplate};
+async fn a_standing_role_starts_at_its_home_without_writing_another_homes_records() {
+    use flotilla_resources::WorkflowTemplate;
+
+    use crate::standing_roles::{declare_roles, holds, role};
 
     let fleet = fleet().await;
     let mut standing = CrewMix::Coder.workflow(2);
@@ -433,28 +434,16 @@ async fn a_standing_ensure_is_admitted_at_its_home_without_writing_another_homes
     let feta_templates = own::<WorkflowTemplate>(&fleet.feta).await;
     assert!(feta_templates.iter().any(|template| template.starts_with("workflow-snapshot-")), "feta holds its convoy's snapshot");
 
-    let ensure = ConvoyEnsureSpec::builder()
-        .project_ref("wheelhouse".into())
-        .role("governor".into())
-        .workflow_ref("wheelhouse-standing".into())
-        .placement_policy(DUMMY_FULFILMENT_KIND.into())
-        .repositories(vec![remote_key(FEARNOUGHT)])
-        .build();
-    let stamps = BTreeMap::from([
-        (MATERIALIZED_PROJECT_ANNOTATION.to_owned(), "wheelhouse".to_owned()),
-        (SOURCE_REPOSITORY_ANNOTATION.to_owned(), remote_key(OPS).to_string()),
-        (SOURCE_COMMIT_ANNOTATION.to_owned(), "fixture".to_owned()),
-    ]);
-    apply_annotated::<ConvoyEnsure>(&fleet.kiwi, "wheelhouse-governor", stamps, &ensure).await;
-    fleet
+    declare_roles(&fleet.kiwi, "wheelhouse", vec![role("governor", "wheelhouse-standing", vec![remote_key(FEARNOUGHT)])]).await;
+    let governor = fleet
         .kiwi
         .wait_convoy("the standing governor admitted at kiwi", |convoy: &ConvoyRead| {
-            convoy.launch.ensured_from() == Some("wheelhouse-governor")
+            holds(convoy, "wheelhouse", "governor") && convoy.launch.started()
         })
         .await;
     settle(&fleet.feta, &fleet.kiwi).await;
-    let ensure = fleet.kiwi.get::<ConvoyEnsure>("wheelhouse-governor").await.expect("the ensure");
-    assert_eq!(ensure.spec.repositories, vec![forge_key(FEARNOUGHT)], "the ensure moves at its home");
+    let ran: Vec<_> = governor.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect();
+    assert_eq!(ran, [forge_key(FEARNOUGHT)], "the role's convoy moves at its home");
     assert_eq!(members(&fleet.kiwi, "wheelhouse").await["fearnought"], forge_key(FEARNOUGHT), "so does its Project");
     let unwritten = fleet.feta.get::<Project>("flotilla").await.expect("flotilla");
     assert_eq!(unwritten.metadata.resource_version, flotilla.metadata.resource_version, "flotilla is not written at kiwi");

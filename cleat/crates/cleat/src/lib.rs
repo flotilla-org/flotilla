@@ -10,6 +10,7 @@ pub mod cli;
 mod conpty_startup;
 pub mod da;
 mod daemon_connection;
+mod deadline;
 pub mod duration_parser;
 mod host;
 pub mod host_ffi;

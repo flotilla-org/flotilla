@@ -351,16 +351,16 @@ async fn an_overrunning_pass_is_reported_and_still_runs_to_completion() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn convoy_ensure_timeout_degrades_runtime_health_until_recovery() {
+async fn standing_timeout_degrades_runtime_health_until_recovery() {
     let runtime_health = RuntimeHealth::default();
-    runtime_health.report_convoy_ensure_timeout(Duration::from_secs(60));
+    runtime_health.report_standing_timeout(Duration::from_secs(60));
 
     let conditions = runtime_health.conditions().await;
     assert_eq!(conditions.len(), 1);
-    assert_eq!(conditions[0].condition_type, CONVOY_ENSURE_CONDITION_TYPE);
+    assert_eq!(conditions[0].condition_type, STANDING_CONDITION_TYPE);
     assert_eq!(conditions[0].reason, "ReconciliationPassTimedOut");
 
-    runtime_health.clear_convoy_ensure_timeout();
+    runtime_health.clear_standing_timeout();
     assert!(runtime_health.conditions().await.is_empty(), "a completed pass should restore fleet health");
 }
 

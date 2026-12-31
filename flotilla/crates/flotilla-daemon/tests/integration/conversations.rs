@@ -13,7 +13,9 @@ use flotilla_protocol::{
     CommandAction, CommandValue,
 };
 use flotilla_resources::convoy_reads::ConvoyRead;
-use flotilla_resources::{ClaimExit, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ExitDeclaration, CONVERSATION_WORKFLOW};
+use flotilla_resources::{ClaimExit, ConvoyPhase, ExitDeclaration, CONVERSATION_WORKFLOW};
+
+use crate::standing_roles::{declare_roles, holds, role, rolled};
 
 /// A project with no repositories, as `flotilla project apply` registers one.
 const CHATS: &str = "chats";
@@ -160,61 +162,29 @@ async fn a_conversation_runs_in_a_project_with_no_repositories() {
     assert_eq!(landed(&fleet, &name).await.as_deref(), Some("ended"));
 }
 
-// Behaviour (#4958, #4957's one convoy per ensure): an ensure declared at an open ad hoc
-// conversation's address, its project and role, adopts that convoy: the same convoy carries the
-// ensure from then on, and no second convoy is admitted for the role.
+// Behaviour (#4958, #4957's one convoy per role): a standing role declared at an open ad hoc
+// conversation's address, its project and role, adopts that convoy: the same convoy holds the
+// role from then on, and no second convoy is admitted for the role.
 #[tokio::test(start_paused = true)]
-async fn an_ensure_declared_for_an_ad_hoc_conversation_adopts_it() {
+async fn a_standing_role_declared_for_an_ad_hoc_conversation_adopts_it() {
     let fleet = TestDaemon::builder().start().await;
     chats(&fleet).await;
     let name = converse(&fleet, CHATS, "keeper", "supervisor", Vec::new()).await;
     fleet.wait_convoy_named(&name, "Active", phase(ConvoyPhase::Active)).await;
 
-    let ensure = ConvoyEnsureSpec::builder()
-        .project_ref(CHATS.into())
-        .role("keeper".into())
-        .workflow_ref(CONVERSATION_WORKFLOW.into())
-        .placement_policy(DUMMY_FULFILMENT_KIND.into())
-        .repositories(Vec::new())
-        .agent_overrides(vec![DUMMY_AGENT_ADAPTER.parse().expect("the dummy harness")])
-        .build();
-    // The ops entry is read from a repository of its own, which need not be one of the project's.
-    let forge = catalog::forge(&fleet.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url);
-    let source = catalog::repository(&forge).expect("repository").key().to_string();
-    let annotations: serde_json::Map<_, _> = [
-        (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, CHATS),
-        (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-        (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
-    ]
-    .iter()
-    .map(|(key, value)| ((*key).to_string(), (*value).into()))
-    .collect();
-    let paths = <ConvoyEnsure as flotilla_resources::Resource>::API_PATHS;
-    let document = serde_json::json!({
-        "apiVersion": format!("{}/{}", paths.group, paths.version),
-        "kind": paths.kind,
-        "metadata": { "name": "keeper", "namespace": NAMESPACE, "annotations": annotations },
-        "spec": ensure,
-    });
-    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-    assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply the ensure: {applied:?}");
+    let mut declared = role("keeper", CONVERSATION_WORKFLOW, Vec::new());
+    declared.configuration.agent_overrides = vec![DUMMY_AGENT_ADAPTER.parse().expect("the dummy harness")];
+    let adopting = declare_roles(&fleet, CHATS, vec![declared]).await;
+    assert_eq!(adopting, [format!("keeper@{CHATS}: adopting convoy {name}")]);
 
-    let adopted = fleet
-        .wait_convoy_named(&name, "the conversation adopted", |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some("keeper"))
-        .await;
+    let adopted = fleet.wait_convoy_named(&name, "the conversation adopted", |convoy: &ConvoyRead| holds(convoy, CHATS, "keeper")).await;
     let status = adopted;
-    assert_eq!(
-        status.launch.admission.as_ref().expect("started").ensure_admission.as_ref().map(|ensure| ensure.role.as_str()),
-        Some("keeper"),
-        "it carries the ensure"
-    );
-    // Its ensure keeps it now, so it freezes no claim exit: kept promises no longer land it.
+    // Its role keeps it now, so it freezes no claim exit: kept promises no longer land it.
     assert_eq!(status.workflow().exit, None);
     assert!(!status.phase.is_terminal(), "{:?}", status.phase);
     // The role finds the adopted convoy as its own: a roll finds nothing to change in it.
-    let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "keeper".into() }).await;
-    let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
-    assert!(message.contains("no configuration drift"), "{message}");
+    let message = rolled(&fleet, &name).await;
+    assert!(message.contains("already runs its declared settings"), "{message}");
     let keepers: Vec<_> =
         fleet.every_convoy().await.into_iter().filter(|convoy| convoy.role() == "keeper").map(|convoy| convoy.launch.name).collect();
     assert_eq!(keepers, [name], "the role keeps the adopted convoy, and no other is admitted");

@@ -27,6 +27,8 @@ enum Drag {
 }
 type Observer = (usize, Box<dyn std::ops::Fn() -> crate::Music>);
 struct App {
+    #[cfg(feature = "foley")]
+    output: Option<crate::foley::output::Output>,
     observer: Option<Observer>,
     response: crate::score::Response,
     observation: crate::Music,
@@ -41,6 +43,7 @@ struct App {
     replay: Option<usize>,
     replay_clock: f32,
     smoke: bool,
+    pace_replay: bool,
     pulse: bool,
     flight: Option<Flight>,
     bank: u32,
@@ -54,6 +57,10 @@ impl App {
     fn land(&mut self) {
         if let Some(f) = self.flight.take() {
             f.restore(&mut self.instrument);
+            #[cfg(feature = "foley")]
+            if let Some(o) = &mut self.output {
+                o.reset(&self.instrument);
+            }
             self.view.pose = Default::default();
             self.view.pulse = self.pulse;
         }
@@ -64,6 +71,10 @@ impl App {
         self.travel = 0.;
         self.hold = false;
         self.view.pulse = true;
+        #[cfg(feature = "foley")]
+        if let Some(o) = &mut self.output {
+            o.reset(&self.instrument);
+        }
         self.flight = Some(Flight::new(&self.instrument, self.bank));
     }
     fn set_pulse(&mut self, on: bool) {
@@ -71,6 +82,10 @@ impl App {
         self.elapsed = 0.;
         self.instrument.bands = glam::Vec3::ZERO;
         self.view.pulse = on || self.flight.is_some();
+        #[cfg(feature = "foley")]
+        if let Some(o) = &mut self.output {
+            o.reset(&self.instrument);
+        }
     }
     fn reset(&mut self, n: u8) {
         self.land();
@@ -132,8 +147,17 @@ impl App {
         };
         format!("MOTH   ·   {label:6}    B draw   E carve   P play   Z undo   |   S speed {:3.0}   T tilt {:3.0}   L light {:3.0}   |   R replay   M pulse   G flight",s.channel(0)*100.,s.channel(1)*100.,s.channel(2)*100.)
     }
-    fn down(&mut self) {
+    fn interrupt_replay(&mut self) {
         self.replay = None;
+        #[cfg(feature = "foley")]
+        if let Some(o) = &mut self.output {
+            if o.is_replaying() {
+                o.reset(&self.instrument);
+            }
+        }
+    }
+    fn down(&mut self) {
+        self.interrupt_replay();
         if let Some(cut) = self.brush {
             self.instrument.begin(self.position(0.), self.radius, cut);
             self.drag = Drag::Brush;
@@ -162,19 +186,42 @@ impl App {
             _ => {}
         }
     }
+    #[cfg(feature = "foley")]
+    fn play_sound(&mut self, dt: f64) {
+        if let Some(o) = &mut self.output {
+            if let Err(e) = o.step(&self.instrument, dt) {
+                eprintln!("Moth sound stopped: {e}");
+                self.output = None;
+            }
+        }
+    }
     fn frame(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.08);
         self.last = now;
         if self.replay.is_some() {
-            self.replay_clock += if self.smoke { 1. } else { dt * 24. };
+            self.replay_clock += if self.smoke && !self.pace_replay {
+                1.
+            } else {
+                dt * Instrument::REPLAY_FPS as f32
+            };
+            #[cfg(feature = "foley")]
+            if let Some(output) = &mut self.output {
+                match output.replay_due(self.replay.unwrap()) {
+                    Ok(due) => self.replay_clock = due as f32,
+                    Err(e) => {
+                        eprintln!("Moth replay sound stopped: {e}");
+                        self.output = None;
+                    }
+                }
+            }
             while self.replay_clock >= 1. {
                 let Some(f) = self.replay else { break };
                 self.instrument.demo(f);
-                self.replay = (f < 179).then_some(f + 1);
+                self.replay = (f + 1 < Instrument::REPLAY_TICKS).then_some(f + 1);
                 self.replay_clock -= 1.;
             }
-        } else {
+        } else if !self.pace_replay {
             let mut delta = if self.smoke { 1. / 24. } else { dt };
             if let Some((_, read)) = &self.observer {
                 self.observation = if self.pulse {
@@ -208,6 +255,10 @@ impl App {
                 }
             }
             self.instrument.tick(dt);
+            #[cfg(feature = "foley")]
+            if !self.pulse && self.flight.is_none() {
+                self.play_sound(dt as f64);
+            }
         }
         let p = self.position(0.);
         self.view.pen = [
@@ -222,7 +273,23 @@ impl App {
         if host.present(|d, q, t, size| studio.draw(d, q, t, size, &self.instrument, &self.view)) {
             self.frames += 1;
         }
-        if self.smoke && self.frames == if self.flight.is_some() { 288 } else { 180 } {
+        let complete = if self.pace_replay {
+            #[cfg(feature = "foley")]
+            if self.replay.is_none() {
+                if self.output.as_ref().is_some_and(|o| !o.drained()) {
+                    return;
+                }
+            }
+            self.replay.is_none()
+        } else {
+            self.frames
+                == if self.flight.is_some() {
+                    288
+                } else {
+                    Instrument::REPLAY_TICKS
+                }
+        };
+        if self.smoke && complete {
             self.land();
             assert_eq!(self.instrument.layout, Instrument::new(1).layout);
             eprintln!(
@@ -230,6 +297,7 @@ impl App {
                 self.frames,
                 self.instrument.layout.len()
             );
+            self.smoke = false;
             el.exit();
         }
     }
@@ -285,7 +353,7 @@ impl ApplicationHandler for App {
                 if event.state.is_pressed() && !event.repeat =>
             {
                 self.drag = Drag::Idle;
-                self.replay = None;
+                self.interrupt_replay();
                 if let PhysicalKey::Code(code) = event.physical_key {
                     if matches!(code, KeyB | KeyE | KeyZ) {
                         self.land();
@@ -381,7 +449,21 @@ pub(crate) fn start(
     source: Option<crate::pulse::Track>,
     observer: Option<Observer>,
 ) -> Result<()> {
+    let instrument = Instrument::new(1);
+    let sound = !flight
+        && !pulse
+        && observer.is_none()
+        && cfg!(feature = "foley")
+        && std::env::var_os("MOTH_FOLEY").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mut app = App {
+        #[cfg(feature = "foley")]
+        output: if sound {
+            crate::foley::output::Output::open(&instrument)
+                .map_err(|e| eprintln!("Moth sound unavailable: {e}"))
+                .ok()
+        } else {
+            None
+        },
         observer,
         response: Default::default(),
         observation: Default::default(),
@@ -390,7 +472,7 @@ pub(crate) fn start(
             pulse,
             ..Default::default()
         },
-        instrument: Instrument::new(1),
+        instrument,
         last: Instant::now(),
         cursor: Vec2::ZERO,
         drag: Drag::Idle,
@@ -406,6 +488,7 @@ pub(crate) fn start(
         elapsed: 0.,
         replay_clock: 0.,
         smoke,
+        pace_replay: smoke && !pulse && !flight && sound,
         frames: 0,
     };
     if flight {

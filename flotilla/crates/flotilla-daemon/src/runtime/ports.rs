@@ -49,9 +49,6 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
         let state = self.state.upgrade().ok_or("the daemon's runtime has stopped")?;
         let normalized = kind.to_ascii_lowercase().replace(['_', '-'], "");
         match normalized.as_str() {
-            "convoyensure" | "convoyensures" => {
-                state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*state.daemon, namespace, name, &*state).await
-            }
             "manifestroot" | "manifestroots" => {
                 let roots = state.daemon.manifest_roots();
                 let root = roots.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} not found"))?;
@@ -69,7 +66,8 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                         .with_vcs(if manifests.binding.is_some() { state.daemon.local_charter_vcs()? }
                             else { state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
                         .with_follow_cache(crate::resource_manifest::manifest_follow_cache(state.config.state_dir().as_path()))
-                        .with_fleet(self.fleet.clone());
+                        .with_fleet(self.fleet.clone())
+                        .with_project_operations(state.daemon.clone());
                 let report = reconciler.reconcile_once().await?;
                 Ok(format!(
                     "manifest root {name}: {} created, {} updated, {} unchanged, {} errors",
@@ -109,7 +107,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
             }
             // Convoy is woken by the daemon itself (`InProcessDaemon::wake_convoy`).
             _ => Err(format!(
-                "resource kind `{kind}` is not one `flotilla reconcile` acts on; expected Clone, Convoy, ConvoyEnsure, CredentialDelivery, ManifestRoot, or Repository"
+                "resource kind `{kind}` is not one `flotilla reconcile` acts on; expected Clone, Convoy, CredentialDelivery, ManifestRoot, or Repository"
             )),
         }
     }

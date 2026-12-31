@@ -34,8 +34,9 @@ use std::{
 
 use flotilla_engine_store::store::{CarriedEntry, Read, Snapshot, Store, TableHeader, MAX_PAGE};
 use flotilla_schema::{
-    engine::Entry, Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode,
-    KindRegistry, Named, Row, Rows, Step, TableSet, Value,
+    engine::{Entry, EntryLog},
+    Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode, KindRegistry, Named,
+    Row, Rows, Step, TableSet, Value,
 };
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -452,8 +453,14 @@ pub struct Replayed {
 ///
 /// An effect is rebuilt carrying every object its values name, so an entry applies whether or
 /// not its writer had sent the object before.
+///
+/// A feed of a kind this build retired is received the same way, and leaves nothing of it.
 pub fn replay(feed: &Json, registry: &KindRegistry) -> Result<Replayed, String> {
     let kind = text(feed, "kind")?;
+    let code = rebuild_identity(&feed["identity"])?.kind;
+    if registry.retired().contains(&code) {
+        return replay_retired(feed, code, registry);
+    }
     let set = registry.iter().find(|set| set.kind == kind).ok_or_else(|| format!("kind {kind} is not registered"))?;
     let typed = registry.typed(set.code).ok_or_else(|| format!("kind {kind} is not registered by its type"))?;
     let mut replayed = Replayed::default();
@@ -508,6 +515,57 @@ pub fn replay(feed: &Json, registry: &KindRegistry) -> Result<Replayed, String> 
         write.commit().map_err(|error| error.to_string())?;
         let last = events.last().expect("an entry");
         decode(&mut store, &last.identity())?;
+        replayed.applied = events.len();
+    }
+    Ok(replayed)
+}
+
+/// Receives a feed of retired kind `code`, its snapshot in one empty store and its entries in
+/// another: each store's next snapshot holds nothing of the kind, nor any document only it named.
+fn replay_retired(feed: &Json, code: KindCode, registry: &KindRegistry) -> Result<Replayed, String> {
+    let error = |error: &dyn std::fmt::Display| format!("retired {code}: {error}");
+    let nothing_left = |store: &mut Store| -> Result<(), String> {
+        store.snapshot_now().map_err(|e| error(&e))?;
+        let documents = store.log().unlinked_documents().map_err(|e| error(&e))?;
+        let logs = store.log().logs().map_err(|e| error(&e))?;
+        let mut kinds = Vec::new();
+        for log in logs.into_iter().map(|info| info.name) {
+            for info in store.log().snapshots(&log).map_err(|e| error(&e))? {
+                let held = store.log().load_snapshot(&log, info.position).map_err(|e| error(&e))?;
+                kinds.extend(held.parts.into_iter().map(|part| part.kind).filter(|kind| *kind == code.to_string()));
+            }
+        }
+        match kinds.is_empty() && documents.is_empty() {
+            true => Ok(()),
+            false => Err(format!("retired {code}: its parts {kinds:?} and documents {documents:?} are left")),
+        }
+    };
+    let open = || Store::in_memory(CORPUS_HOME, registry.clone()).map_err(|e| error(&e));
+    let mut replayed = Replayed::default();
+    if !feed["snapshot"].is_null() {
+        let snapshot = rebuild_snapshot(code, &feed["snapshot"])?;
+        let mut store = open()?;
+        let mut write = store.write().map_err(|e| error(&e))?;
+        write.reset_replica(&snapshot.home).map_err(|e| error(&e))?;
+        write.restore(&snapshot).map_err(|e| error(&e))?;
+        write.finish_snapshot(&snapshot.home, snapshot.version).map_err(|e| error(&e))?;
+        write.commit().map_err(|e| error(&e))?;
+        nothing_left(&mut store)?;
+        replayed.snapshot = true;
+    }
+    let events = list(feed, "events")?.iter().map(rebuild_event).collect::<Result<Vec<_>, _>>()?;
+    let changes = list(feed, "changes")?.iter().map(rebuild_change).collect::<Result<Vec<_>, _>>()?;
+    if events.first().is_some_and(|event| event.prev_seq == 0) {
+        let mut store = open()?;
+        let mut write = store.write().map_err(|e| error(&e))?;
+        for entry in alone(&events, &changes) {
+            match &entry {
+                Entry::Change(change) => write.record_change(change).map(drop).map_err(|e| error(&e))?,
+                Entry::Event(event) => write.apply(event).map(drop).map_err(|e| error(&e))?,
+            }
+        }
+        write.commit().map_err(|e| error(&e))?;
+        nothing_left(&mut store)?;
         replayed.applied = events.len();
     }
     Ok(replayed)

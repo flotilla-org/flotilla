@@ -14,14 +14,9 @@ use flotilla_resources::{
 
 use crate::ResourceError;
 
-/// Each standing role's current generations among `convoys`, by project and role: the newest live
-/// convoy of each ensure the role is ensured from. Derived from the generations alone (#3108).
-fn standing_generations<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -> BTreeMap<(String, String), Vec<String>> {
-    let mut standing = BTreeMap::<_, Vec<String>>::new();
-    for convoy in crate::open_standing_convoys(convoys).into_values() {
-        standing.entry((convoy.launch.project.clone(), convoy.role().to_owned())).or_default().push(convoy.name().to_owned());
-    }
-    standing
+/// Each standing role's open convoy among `convoys`, by project and role.
+fn standing_holders<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -> BTreeMap<(String, String), String> {
+    crate::open_standing_convoys(convoys).into_iter().map(|(role, convoy)| (role, convoy.name().to_owned())).collect()
 }
 
 /// Where a batch's sessions come from.
@@ -47,9 +42,8 @@ impl std::fmt::Debug for Sessions {
 pub struct MessageReceiverSnapshot {
     convoys: SharedConvoys,
     sessions: Sessions,
-    /// Each standing role's current generations in this batch, by project and role: the newest
-    /// live convoy of each ensure holding it. More than one is an ambiguous holder.
-    standing: BTreeMap<(String, String), Vec<String>>,
+    /// Each standing role's open convoy in this batch, by project and role.
+    standing: BTreeMap<(String, String), String>,
 }
 
 impl MessageReceiverSnapshot {
@@ -81,14 +75,12 @@ impl MessageReceiverSnapshot {
         }
         for (project, role) in &standing_roles {
             let live = convoy_reads::live_of_role(reads, project, role).map_err(ResourceError::other)?.convoys;
-            convoys.extend(live.into_iter().filter(|convoy| convoy.launch.ensured_from().is_some()));
+            convoys.extend(live.into_iter().filter(|convoy| convoy.launch.standing()));
         }
         let convoys = convoy_reads::one_of_each(convoys);
         // Only the requested roles' generations: a named convoy may itself be one, but a
         // four-part address needs no standing-role holders.
-        holders.extend(
-            standing_generations(&convoys).into_iter().filter(|(key, _)| standing_roles.contains(key)).flat_map(|(_, names)| names),
-        );
+        holders.extend(standing_holders(&convoys).into_iter().filter(|(key, _)| standing_roles.contains(key)).map(|(_, name)| name));
         let mut sessions = Vec::new();
         for convoy in holders {
             sessions.extend(crew_sessions::of_convoy(reads, &convoy).map_err(ResourceError::other)?);
@@ -131,7 +123,7 @@ impl MessageReceiverSnapshot {
     }
 
     fn of(convoys: SharedConvoys, sessions: Sessions) -> Self {
-        let standing = standing_generations(convoys.iter().map(Arc::as_ref));
+        let standing = standing_holders(convoys.iter().map(Arc::as_ref));
         Self { convoys, sessions, standing }
     }
 
@@ -141,10 +133,9 @@ impl MessageReceiverSnapshot {
         let parts = address.split('/').collect::<Vec<_>>();
         match parts.as_slice() {
             [p, c, _, _] => *p == project && flotilla_resources::convoy_of_segment(c) == convoy,
-            [p, role] if *p == project => self
-                .standing
-                .get(&(project.to_string(), (*role).to_string()))
-                .is_some_and(|generations| generations.iter().any(|name| name == convoy)),
+            [p, role] if *p == project => {
+                self.standing.get(&(project.to_string(), (*role).to_string())).is_some_and(|holder| holder == convoy)
+            }
             _ => false,
         }
     }
@@ -180,11 +171,8 @@ impl MessageReceiverSnapshot {
             _ => return Ok(None),
         };
         let declared_convoy = if convoy.is_none() {
-            // A role with no live generation has no holder.
-            let Some(generations) = self.standing.get(&(project.to_string(), role.to_string())) else { return Ok(None) };
-            let [name] = generations.as_slice() else {
-                return Err(ResourceError::invalid("project role has multiple holder declarations"));
-            };
+            // A role with no open convoy has no holder.
+            let Some(name) = self.standing.get(&(project.to_string(), role.to_string())) else { return Ok(None) };
             Some(name.clone())
         } else {
             None

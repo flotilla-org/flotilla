@@ -337,9 +337,8 @@ class Scenario:
                             continue
                         document["metadata"]["name"] = self.kind
                         Path(path).write_text(json.dumps(document))
-                    elif not seeding or kind == "ConvoyEnsure":
-                        # The standing governor is a long runner the lane does not want; the rest
-                        # is applied once, by the seed host.
+                    elif not seeding:
+                        # The rest is applied once, by the seed host.
                         continue
                     code, _, err = self.here.run("manifest", "apply", "--file", path)
                     if code:

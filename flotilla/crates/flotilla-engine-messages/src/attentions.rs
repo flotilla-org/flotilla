@@ -12,8 +12,8 @@ use flotilla_inbox::InboxBackend;
 use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
-    convoy::engine::{convoy_reference_address, split_launch, standing_name},
-    outside_session, ConvoyEnsure, Project, ResourceObject,
+    convoy::engine::{convoy_records, convoy_reference_address},
+    outside_session, Project, ResourceObject,
 };
 use flotilla_schema::{
     read::{EngineRead, RefIn},
@@ -90,6 +90,11 @@ fn child(parent: &Address, kind: Kind, name: &str) -> Result<Address, String> {
     parent.child(kind, name).map_err(|error| format!("{parent} {kind:?} `{name}`: {error}"))
 }
 
+/// The address of standing role `role` of `project`.
+fn standing_role(project: &str, role: &str) -> Result<Address, String> {
+    child(&Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?, Kind::Role, role)
+}
+
 impl MessagePrimitives {
     /// The attention messages in the person roles' inboxes, from an attention's sender, about
     /// one subject: those pending, read through each inbox's index, and with `answered_since`
@@ -105,7 +110,7 @@ impl MessagePrimitives {
                 messages.extend(self.settled_since(&inbox, Timestamp::from_datetime(&since))?);
             }
         }
-        self.attentions_among(namespace, &roles, messages.into_iter()).await
+        self.attentions_among(&roles, messages.into_iter()).await
     }
 }
 
@@ -175,11 +180,10 @@ impl MessagePrimitives {
 
     /// The attentions among `messages`: from an attention's sender, about one subject, in text.
     /// A launch is addressed by its one address (#3108 R4), whose segment is not a standing
-    /// launch's record name, so each convoy subject is named by [`convoy_record`]: one listing of
-    /// the ensure declarations when any subject is a launch.
+    /// launch's record name, so each convoy subject is named by the record held here
+    /// ([`Self::convoy_record`]).
     async fn attentions_among(
         &self,
-        namespace: &str,
         roles: &FleetRoles,
         messages: impl Iterator<Item = (String, Resource<Message>)>,
     ) -> Result<Vec<Held>, String> {
@@ -194,13 +198,10 @@ impl MessagePrimitives {
             })
             .collect();
         let convoys: BTreeSet<Address> = attentions.iter().filter_map(|(_, _, subject, _, _)| convoy_of(subject)).collect();
-        let standing = if convoys.iter().any(|convoy| split_launch(convoy.name()).is_some()) {
-            self.standing_roles(namespace).await?
-        } else {
-            BTreeSet::new()
-        };
-        let records =
-            convoys.into_iter().map(|convoy| Ok((convoy.clone(), convoy_record(&convoy, &standing)?))).collect::<Result<_, String>>()?;
+        let mut records = BTreeMap::new();
+        for convoy in convoys {
+            records.insert(convoy.clone(), self.convoy_record(&convoy).await?);
+        }
         Ok(attentions
             .into_iter()
             .filter_map(|(home, sender, subject_address, reason, message)| {
@@ -217,12 +218,15 @@ impl MessagePrimitives {
             .collect())
     }
 
-    /// The standing roles the ensures declare, by project and role. An attention may be about a
-    /// generation never launched, or retired, so a role is told standing by its declaration, not
-    /// by a launch.
-    async fn standing_roles(&self, namespace: &str) -> Result<BTreeSet<(String, String)>, String> {
-        let ensures = self.keyed_reads().kinds().ensure_declarations.definitions(namespace).await.map_err(|error| error.to_string())?;
-        Ok(ensures.into_iter().map(|ensure| (ensure.spec.project_ref, ensure.spec.role)).collect())
+    /// The convoy record address `convoy` names: of those it may name ([`convoy_records`]), a
+    /// standing role's launch first, the one held here, else the one its segment names.
+    async fn convoy_record(&self, convoy: &Address) -> Result<String, String> {
+        for name in convoy_records(convoy) {
+            if self.keyed_reads().convoy(&name).await?.is_some() {
+                return Ok(name);
+            }
+        }
+        Ok(convoy.name().to_owned())
     }
 }
 
@@ -230,18 +234,6 @@ impl MessagePrimitives {
 /// reply.
 pub fn replied_to(read: &impl EngineRead, id: &str, home: &str) -> Result<bool, ReadError> {
     Ok(read.walk(MessageSpec::by_reply(RefIn::new(id, home)))?.next().transpose()?.is_some())
-}
-
-/// The convoy record launch address `convoy` names: `project:P/convoy:R%23n` is launch `n` of
-/// standing role `R` when `standing` declares it in `P`, else the record its segment names.
-fn convoy_record(convoy: &Address, standing: &BTreeSet<(String, String)>) -> Result<String, String> {
-    let segment = convoy.name();
-    if let (Some((of, n)), Some(project)) = (split_launch(segment), convoy.get(Kind::Project)) {
-        if standing.contains(&(project.to_owned(), of.to_owned())) {
-            return Ok(format!("{}#{n}", standing_name(project, of)?));
-        }
-    }
-    Ok(segment.to_owned())
 }
 
 impl MessagePrimitives {
@@ -284,15 +276,9 @@ impl MessagePrimitives {
     async fn cause(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Cause, Address), String> {
         let fact = &attention.fact;
         let Some(name) = fact.convoy() else {
-            // No convoy was admitted, or the fact is of many: the principal admission would have
-            // stamped hears it.
+            // The fact is of many convoys: the principal admission would have stamped hears it.
             let principal = format!("principal:{}", flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace).name);
             return match fact {
-                // In the role's project, as the other standing attentions are addressed.
-                Fact::Refused { ensure, project, role } => {
-                    let inbox = self.person_inbox(namespace, roles, &principal, Some(project)).await?;
-                    Ok((Cause::Refused { role: self.standing_role(namespace, ensure, project, role).await? }, inbox))
-                }
                 // A host's crews are of any project: under the fleet. A host has no record every
                 // home versions alike, so it is read as of when this episode began.
                 Fact::ConversationsUnsaved { host } => {
@@ -323,10 +309,13 @@ impl MessagePrimitives {
                     }
                 },
             },
-            Fact::Drift { ensure, project, role, .. } => {
-                Cause::Drift { role: self.standing_role(namespace, ensure, project, role).await?, convoy: held }
+            Fact::Drift { project, role, .. } => {
+                Cause::Drift { role: Read { address: standing_role(project, role)?, revision: held.revision.clone() }, convoy: held }
             }
-            Fact::Refused { .. } | Fact::ConversationsUnsaved { .. } => unreachable!("it names no convoy"),
+            Fact::Refused { project, role, .. } => {
+                Cause::Refused { role: Read { address: standing_role(project, role)?, revision: held.revision } }
+            }
+            Fact::ConversationsUnsaved { .. } => unreachable!("it names no convoy"),
             Fact::CredentialRefresh { vessel, .. } | Fact::VesselFailed { vessel, .. } | Fact::AgentUnreachable { vessel, .. } => {
                 // A vessel's view is versioned by its launch, so its newest launch is its revision.
                 let launch = self
@@ -394,14 +383,6 @@ impl MessagePrimitives {
         }
         let _ = self.attention_changes.send(());
         Ok(())
-    }
-
-    /// The standing role `ensure` declares, read at its declaration's revision.
-    async fn standing_role(&self, namespace: &str, ensure: &str, project: &str, role: &str) -> Result<Read, String> {
-        let ensure: ResourceObject<ConvoyEnsure> =
-            self.keyed_reads().kinds().ensures.get(namespace, ensure).await.map_err(|error| error.to_string())?;
-        let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        Ok(Read { address: child(&project, Kind::Role, role)?, revision: ensure.metadata.resource_version })
     }
 
     /// Withdraws the open ones homed here, each on its subject's authority; the others stay, as does

@@ -261,7 +261,7 @@ impl RuntimeLayout {
             .write(true)
             .open(&path)
             .map_err(|err| format!("open {}: {err}", path.display()))?;
-        lock.lock().map_err(|err| format!("lock {}: {err}", path.display()))?;
+        crate::deadline::lock(&lock).map_err(|err| format!("lock {}: {err}", path.display()))?;
         Ok(lock)
     }
 

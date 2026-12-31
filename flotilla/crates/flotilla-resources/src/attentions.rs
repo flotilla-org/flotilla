@@ -52,7 +52,7 @@ pub enum Subject {
     Convoy {
         convoy: String,
     },
-    /// A project's standing role, as its ConvoyEnsure declares it.
+    /// A project's standing role.
     StandingRole {
         project: String,
         role: String,
@@ -94,12 +94,12 @@ impl Subject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fact {
     /// A standing role's convoy is held.
-    Hold { ensure: String, convoy: String },
-    /// A standing role's declaration differs from what its running convoy was admitted with.
-    Drift { ensure: String, project: String, role: String, convoy: String },
-    /// A standing role's admission was refused [`LOCAL_RETRY_LIMIT`](crate::LOCAL_RETRY_LIMIT)
+    Hold { convoy: String },
+    /// A standing role's declaration differs from what its running crew was started with.
+    Drift { project: String, role: String, convoy: String },
+    /// Starting a standing role's crew in its convoy was refused [`LOCAL_RETRY_LIMIT`](crate::LOCAL_RETRY_LIMIT)
     /// times in a row with the same declaration and dependencies; it waits for an event.
-    Refused { ensure: String, project: String, role: String },
+    Refused { project: String, role: String, convoy: String },
     /// Reclaiming one of a finished convoy's resources keeps failing: what could not be removed,
     /// as `what` names it, and why the reason says. Its release goes on trying.
     ReclaimRefused { convoy: String, what: Reclaiming },
@@ -163,12 +163,12 @@ impl Fact {
     }
 
     /// The convoy whose dispatching principal hears it, unless a stall names another person. A
-    /// refused admission has none, and neither has a host's fact: the principal admission would
-    /// have stamped hears it.
+    /// host's fact has none: the principal admission would have stamped hears it.
     pub fn convoy(&self) -> Option<&str> {
         match self {
             Fact::Hold { convoy, .. }
             | Fact::Drift { convoy, .. }
+            | Fact::Refused { convoy, .. }
             | Fact::ReclaimRefused { convoy, .. }
             | Fact::CredentialRefresh { convoy, .. }
             | Fact::DeliveryHeld { convoy, .. }
@@ -177,7 +177,7 @@ impl Fact {
             | Fact::ConversationEndLost { convoy, .. }
             | Fact::VesselFailed { convoy, .. }
             | Fact::AgentUnreachable { convoy, .. } => Some(convoy),
-            Fact::Refused { .. } | Fact::ConversationsUnsaved { .. } => None,
+            Fact::ConversationsUnsaved { .. } => None,
         }
     }
 }

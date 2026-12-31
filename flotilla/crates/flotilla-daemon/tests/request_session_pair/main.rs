@@ -1261,7 +1261,7 @@ type LaunchAction = fn(&str) -> CommandAction;
 #[tokio::test]
 async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
     let scenarios: [(&str, LaunchAction); 4] = [
-        ("ensure-roll", |_| CommandAction::ConvoyEnsureRoll { namespace: "flotilla".into(), name: "remote-ensure".into() }),
+        ("roll", |launch| CommandAction::ConvoyRoll { namespace: Some("flotilla".into()), name: launch.into() }),
         ("resume", |launch| CommandAction::ConvoyResume {
             invocation: None,
             reopen: false,
@@ -1294,33 +1294,12 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
         let leader = empty_daemon_named("desk").await;
         let follower = empty_daemon_named("placement").await;
         let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("connect scenario hosts");
-        // The role `remote-ensure` declares at its home, which the desk follows: its generations
-        // are read through the launch index by the role's project and launch name.
-        use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec};
-        topology
-            .follower
-            .resource_reads()
-            .keyed::<ConvoyEnsure>()
-            .create(
-                "flotilla",
-                &InputMeta::builder().name("remote-ensure".into()).build(),
-                ConvoyEnsureSpec::builder().project_ref("flotilla".into()).role("remote-work".into()).repositories(Vec::new()).build(),
-            )
-            .await
-            .expect("declared standing role");
-        eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk follows the declaration", || async {
-            topology.leader.resource_reads().keyed::<ConvoyEnsure>().get("flotilla", "remote-ensure").await.is_ok()
-        })
-        .await;
-        // The standing role's launch at its home, ensured from `remote-ensure`; the desk reads it
-        // from its replica of that home's engine.
+        // A standing role's convoy at its home; the desk reads it from its replica of that home's
+        // engine.
         let mut convoy =
             flotilla_engine_convoys_testkit::convoy("remote-work", convoy_spec("scratch", "remote-work"), single_agent("coder"));
-        convoy
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
+        let standing = flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("remote-work".into()).build();
+        convoy.admission_mut().expect("started").standing = Some(standing);
         let launch = admit_convoy(&topology.follower, convoy).await;
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk reads the remote launch", || async {
             convoy_seen(&topology.leader, &launch).is_some()
@@ -3180,12 +3159,9 @@ async fn seed_supervision_crew(daemon: &InProcessDaemon, name: &str, vessel: &st
     let standing = flotilla_resources::convoy::engine::standing_name("project", role).expect("standing name");
     let mut convoy = flotilla_engine_convoys_testkit::convoy(if role == "governor" { &standing } else { name }, spec, snapshot);
     if role == "governor" {
-        // The governor is the current generation of the standing role `seed_governor_subscription` declares.
-        convoy
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
+        // The governor holds its project's standing role.
+        let held = flotilla_resources::StandingAdmission::builder().project_ref("project".into()).role(role.into()).build();
+        convoy.admission_mut().expect("started").standing = Some(held);
     }
     let convoy = admit_convoy(daemon, convoy).await;
     // The crew's session is the daemon's engine launch, held for its vessel's launch.
@@ -3220,12 +3196,10 @@ async fn seed_supervision_crew(daemon: &InProcessDaemon, name: &str, vessel: &st
     launch
 }
 
-/// The project's governor role subscribes to supervision; its presence is held at `b` and
-/// replicated to `a`.
+/// The project's governor role, held by a convoy at `b`, subscribes to supervision.
 async fn seed_governor_subscription(a: &InProcessDaemon, b: &InProcessDaemon) {
     let a_backend = a.resource_reads();
-    let b_backend = b.resource_reads();
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, Project, ProjectSpec, RoleDefinition, RoleSubscription};
+    use flotilla_resources::{Project, ProjectSpec, RoleDefinition, RoleSubscription};
     a_backend
         .keyed::<Project>()
         .create(
@@ -3247,15 +3221,6 @@ async fn seed_governor_subscription(a: &InProcessDaemon, b: &InProcessDaemon) {
     // A's Project reaches B as A's log does.
     let a_store = a.decided_store();
     flotilla_provisioning_testkit::replicate_home(&a_store, a_store.home(), &b.decided_store());
-    let ensures = b_backend.listed::<ConvoyEnsure>();
-    ensures
-        .create(
-            "flotilla",
-            &InputMeta::builder().name("project-governor".into()).build(),
-            ConvoyEnsureSpec::builder().project_ref("project".into()).role("governor".into()).repositories(Vec::new()).build(),
-        )
-        .await
-        .expect("presence");
 }
 
 /// One escalation pass at `a`, checked at the governor's home `b`.
@@ -3658,9 +3623,11 @@ fn generated_router_repository_identity_operations(tc: hegel::TestCase) {
         .block_on(repository_identity_operations_scenario(alias, observed));
 }
 
-// #2498: the operator's request queries replicated stalls without a crew or repo target.
+// #2498, #5961: the operator's request lists another home's stalls, without a crew or repo target, as
+// that home lists them.
 #[tokio::test]
 async fn operator_crew_stalls_query_reads_remote_obligations() {
+    use flotilla_protocol::{CrewStallRow, StallProposedDisposition, StallRung};
     let leader = empty_daemon_named("stall-reader").await;
     let follower = empty_daemon_named("stall-home").await;
     let remote = follower.lifecycle_reads();
@@ -3726,67 +3693,68 @@ async fn operator_crew_stalls_query_reads_remote_obligations() {
     })
     .await;
     let response = stalls().await;
-    // The row carries what the attention states: the convoy, the role and the operator rung. Its
-    // vessel, evidence, reason and disposition are the home's note, so they are absent here.
-    assert_eq!(response.rows.len(), 1, "{:?}", response.rows);
-    let row = &response.rows[0];
-    assert_eq!(row.namespace, "flotilla");
-    assert_eq!(row.convoy, launch);
-    assert_eq!(row.role, "coder");
-    assert_eq!(row.rung, Some(flotilla_protocol::StallRung::Operator));
-    assert_eq!((row.vessel.as_deref(), row.evidence.as_deref(), row.proposed_disposition), (None, None, None));
-    // The attention states when it was admitted, not when the stall began.
-    assert!(row.raised_at.is_some(), "{row:?}");
-    assert_eq!((row.began_at, row.age_seconds), (None, None));
+    // The home's own answer, which asks no other.
+    let home = topology
+        .follower
+        .execute_query(Command::builder().action(CommandAction::QueryCrewStalls { full: true }).build(), uuid::Uuid::nil())
+        .await
+        .expect("the home's stalls");
+    let CommandValue::CrewStalls(home) = home else { panic!("expected stalls: {home:?}") };
+    let row = &home.rows[0];
+    assert_eq!((row.convoy.as_str(), row.vessel.as_deref(), row.role.as_str()), (launch.as_str(), Some("work"), "coder"));
+    assert_eq!((row.rung, row.proposed_disposition), (Some(StallRung::Operator), Some(StallProposedDisposition::Resume)));
+    assert!(row.evidence.as_deref().is_some_and(|evidence| evidence.starts_with("GitHub rate limit")), "{row:?}");
+    assert!(row.began_at.is_some() && row.supervisor_absence_reason.is_some(), "{row:?}");
+    // The two are asked at different moments, so only the age may differ.
+    let ageless = |mut rows: Vec<CrewStallRow>| {
+        rows.iter_mut().for_each(|row| assert!(row.age_seconds.take().is_some(), "{row:?}"));
+        rows
+    };
+    assert_eq!(ageless(response.rows), ageless(home.rows), "the reader lists what the stall's home does");
 }
 
 mod change_request_observation;
 mod image_layers;
 mod message_homes;
 
-// Project roles retain a home before admission or launch. The ordinary router
+/// `project:flotilla`'s governor, its convoy open at `home` with no crew yet.
+async fn waiting_governor(home: &InProcessDaemon) -> String {
+    flotilla_engine_convoys_testkit::open_role(&home.convoy_engine_path(), "flotilla", "governor").await
+}
+
+/// Waits until `caller` holds convoy `launch` from its home's log.
+async fn follows_convoy(caller: &InProcessDaemon, launch: &str) {
+    eventually(Duration::from_secs(5), Duration::from_millis(20), "the caller follows the role's convoy from its home", || async {
+        convoy_seen(caller, launch).is_some()
+    })
+    .await;
+}
+
+// Project roles retain a home before their crew starts. The ordinary router
 // must create their intent there and admit a reply addressed to a system sender.
 async fn run_message_role_waiting_home_case(remote: bool, admitted: bool) {
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, Message, MessagePhase};
+    use flotilla_resources::{Message, MessagePhase};
     let topology =
         spawn_in_memory_request_topology_stateful(empty_daemon_named("message-caller").await, empty_daemon_named("role-home").await)
             .await
             .expect("role Message topology");
     let home = if remote { &topology.follower } else { &topology.leader };
     let home_backend = home.resource_reads();
-    let declarations = home_backend.listed::<ConvoyEnsure>();
-    declarations
-        .create(
-            "flotilla",
-            &InputMeta::builder().name("waiting-governor".into()).build(),
-            ConvoyEnsureSpec::builder().project_ref("flotilla".into()).role("governor".into()).repositories(Vec::new()).build(),
-        )
-        .await
-        .expect("declared standing role");
-    if admitted {
-        // Admitted on the engine, with no terminal, as the declared role's current generation.
+    let launch = if admitted {
+        // Started on the engine, with no terminal.
         let mut standing = flotilla_engine_convoys_testkit::convoy(
             &flotilla_resources::convoy::engine::standing_name("flotilla", "governor").expect("standing name"),
             ConvoySpec::builder().workflow_ref("standing".into()).project_ref("flotilla".into()).role("governor".into()).build(),
             single_agent("coder"),
         );
-        standing
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
-        admit_convoy(home, standing).await;
-    }
+        let role = flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("governor".into()).build();
+        standing.admission_mut().expect("started").standing = Some(role);
+        admit_convoy(home, standing).await
+    } else {
+        waiting_governor(home).await
+    };
     if remote {
-        // The declaration reaches the caller through its home's log.
-        let caller = topology.leader.resource_reads().listed::<ConvoyEnsure>();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while caller.get("flotilla", "waiting-governor").await.is_err() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the caller follows the declaration from its home");
+        follows_convoy(&topology.leader, &launch).await;
     }
     for (name, intent) in [
         (
@@ -3842,31 +3810,16 @@ async fn run_message_role_waiting_home_case(remote: bool, admitted: bool) {
 // one homed elsewhere is admitted there, never here.
 #[tokio::test]
 async fn a_producers_send_is_admitted_at_its_home_without_a_local_command() {
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, Message, MessagePhase};
+    use flotilla_resources::{Message, MessagePhase};
     for remote in [false, true] {
         let topology =
             spawn_in_memory_request_topology_stateful(empty_daemon_named("message-caller").await, empty_daemon_named("role-home").await)
                 .await
                 .expect("role Message topology");
         let home = if remote { &topology.follower } else { &topology.leader };
-        home.resource_reads()
-            .keyed::<ConvoyEnsure>()
-            .create(
-                "flotilla",
-                &InputMeta::builder().name("waiting-governor".into()).build(),
-                ConvoyEnsureSpec::builder().project_ref("flotilla".into()).role("governor".into()).repositories(Vec::new()).build(),
-            )
-            .await
-            .expect("declared standing role");
+        let governor = waiting_governor(home).await;
         if remote {
-            let caller = topology.leader.resource_reads().listed::<ConvoyEnsure>();
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while caller.get("flotilla", "waiting-governor").await.is_err() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("the caller follows the declaration from its home");
+            follows_convoy(&topology.leader, &governor).await;
         }
         let intent: flotilla_messaging::Intent = serde_json::from_value(serde_json::json!({
             "sender": "fleet:lab/role:turn-rules", "inbox": "project:flotilla/role:governor", "relation": "system", "body": "settled checks"
@@ -3900,30 +3853,12 @@ async fn a_producers_send_is_admitted_at_its_home_without_a_local_command() {
 // installed, the same read is the replica's.
 #[tokio::test]
 async fn a_record_missing_from_the_replica_is_read_through_its_homes_front_door() {
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec};
     let topology =
         spawn_in_memory_request_topology_stateful(empty_daemon_named("message-caller").await, empty_daemon_named("role-home").await)
             .await
             .expect("role Message topology");
-    topology
-        .follower
-        .resource_reads()
-        .keyed::<ConvoyEnsure>()
-        .create(
-            "flotilla",
-            &InputMeta::builder().name("waiting-governor".into()).build(),
-            ConvoyEnsureSpec::builder().project_ref("flotilla".into()).role("governor".into()).repositories(Vec::new()).build(),
-        )
-        .await
-        .expect("declared standing role");
-    let caller = topology.leader.resource_reads().listed::<ConvoyEnsure>();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while caller.get("flotilla", "waiting-governor").await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the caller follows the declaration through its home's front door");
+    let governor = waiting_governor(&topology.follower).await;
+    follows_convoy(&topology.leader, &governor).await;
     topology.hold_follower_stream_at_leader().await;
     let intent: flotilla_messaging::Intent = serde_json::from_value(serde_json::json!({
         "sender": "fleet:lab/role:turn-rules", "inbox": "project:flotilla/role:governor", "relation": "system", "body": "settled checks"
