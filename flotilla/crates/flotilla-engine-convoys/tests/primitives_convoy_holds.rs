@@ -593,7 +593,7 @@ async fn a_convoy_retires_after_its_merge_once_its_change_request_record_is_coll
         };
         fixture.convoys.apply("fix-it", verdict, Timestamp(3_100_000)).expect("kept by verdict");
     }
-    fixture.convoys.apply("fix-it", Deliver { disposition: "merged".into(), uncovered: None }, Timestamp(3_200_000)).expect("delivered");
+    fixture.convoys.apply("fix-it", Deliver { disposition: "merged".into() }, Timestamp(3_200_000)).expect("delivered");
     let observations = EngineObservations::open(Arc::clone(&fixture.service), clock()).expect("observations");
     let name = record_name(&change).expect("record name");
     KindRecords::<ChangeRequest>::delete(&observations, &name).await.expect("collected");

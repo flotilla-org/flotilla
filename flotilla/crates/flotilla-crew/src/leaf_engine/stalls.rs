@@ -19,6 +19,7 @@ use flotilla_resources::{
     convoy_records::{SeatStall, Waiting},
     crew_sessions::{self, CrewSession, CrewState},
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
+    stall_evidence,
     unreadable::refused_by,
     vessel_reads::{self, VesselRead},
     ConvoyAttention, ConvoyPhase, CrewWorkPhase, LeafMaker, NudgeObligation, ResourceObject, StallEvidenceSource, StallNudge, StallRung,
@@ -766,8 +767,11 @@ fn stall_causes<'a>(
     let mut causes = BTreeMap::new();
     for (row, evidence, source) in unable {
         let crew = source == StallEvidenceSource::Crew;
+        // Only a person can move a seat at a permission prompt, or one that refuses its turns, whatever
+        // the convoy's others do meanwhile (#6005).
+        let person = stall_evidence::asked(&evidence).flatten().is_some() || stall_evidence::refused(&evidence).is_some();
         let seat_owes = seats_stuck && matches!(row.maker, LeafMaker::Actor { .. });
-        if !(stuck || seat_owes || (holding && crew)) {
+        if !(stuck || seat_owes || (holding && (crew || person))) {
             continue;
         }
         let seat = owned_seat(flotilla_resources::leaves_seat(&row.leaves));
@@ -1118,8 +1122,14 @@ impl ReconcilerWake {
             if seat.is_none() && held.is_some_and(|held| held.cause == Some(flotilla_resources::StallCause::Capacity)) {
                 continue;
             }
-            // A consumed ladder stays consumed until the crew makes progress.
-            if let Some(held) = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase)) {
+            // A consumed ladder stays consumed until the crew makes progress, or comes to need a
+            // person for another reason.
+            let needs = |evidence: &str| {
+                (stall_evidence::asked(evidence).map(|asked| asked.map(str::to_owned)), stall_evidence::refused(evidence).is_some())
+            };
+            let same = |held: &StalledCondition| cause.as_ref().is_none_or(|cause| needs(&cause.evidence) == needs(&held.evidence));
+            let spent = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase));
+            if let Some(held) = spent.filter(|held| same(held)) {
                 next.set(held.clone());
                 continue;
             }
@@ -1598,11 +1608,23 @@ impl ReconcilerWake {
             let crew_phase = convoy.crew.get(vessel).and_then(|crew| crew.get(role)).map(|work| work.phase);
             let launching = crew_phase == Some(CrewWorkPhase::Pending)
                 && (session.is_none() || idle_since.is_some() || session.is_some_and(|session| session.state() == CrewState::Starting));
+            // What the agent says of itself says more, where it says that it works, asks or was stopped.
+            let speaks = agent.as_ref().is_some_and(|agent| {
+                agent.current
+                    && (agent.reading.stop_notice.is_some()
+                        || matches!(agent.live_activity(), Some(AgentActivity::Working | AgentActivity::NeedsInput)))
+            });
+            let refuses = session.filter(|_| !speaks).and_then(CrewSession::refusal_evidence);
             if let Some(declared) = declared_stall(convoy, vessel, role) {
                 // The crew's own stall note, whichever rung it has reached: its report, not the
                 // diagnostics the judge added to the note's evidence.
                 let report = convoy.crew.get(vessel).and_then(|crew| crew.get(role)).and_then(|work| work.message.clone());
                 Err((report.unwrap_or_else(|| declared.evidence.clone()), StallEvidenceSource::Crew))
+            } else if let Some(why) = refuses {
+                // The message that waits would otherwise leave the seat unjudged until it is
+                // delivered, which it never is (#6005).
+                self.subscriptions.inner.unable_since.lock().await.remove(&row.id);
+                Err((stall_evidence::refuses_turns(&why), StallEvidenceSource::Session))
             } else if convoy.phase == ConvoyPhase::Landing
                 && convoy.work.get(vessel).is_some_and(|work| work.phase == WorkPhase::Complete)
                 && session.is_none_or(|session| session.state() == CrewState::Stopped)
@@ -1656,7 +1678,12 @@ impl ReconcilerWake {
                                 tick.due(until);
                                 return Ok(RowJudgement::Unknown);
                             }
-                            Err(("NeedsInput".into(), evidence_source))
+                            // A daemon that restarted since knows only that it asks: what it asked
+                            // is in the stall noted then.
+                            let asked = session.and_then(CrewSession::permission_asked);
+                            let noted = convoy.notes.stalls.about(Some((vessel, role)));
+                            let noted = noted.and_then(|stall| stall_evidence::asked(&stall.evidence)?);
+                            Err((stall_evidence::needs_input(asked.as_deref().or(noted)), evidence_source))
                         } else if let Some(notice) = agent.reading.stop_notice.as_deref() {
                             // The harness's own notice that it stopped the turn, such as a usage
                             // limit, is stall evidence at once (#4906): no idle grace and no pending
@@ -1965,7 +1992,9 @@ impl ReconcilerWake {
                     !operator_brief_delivered || idle_at.is_none_or(|idle_at| idle_at <= resumed_at)
                 });
             awaiting_resumed_turn = resume_grace;
-            if idle_at.is_some() && declared.is_none() && !resume_grace {
+            // A nudge is one more turn that a crew refusing its turns would refuse.
+            let refuses = stall_evidence::refused(&condition.evidence).is_some();
+            if idle_at.is_some() && declared.is_none() && !resume_grace && !refuses {
                 let limit = nudge_policy(convoy, vessel, role).map_or(2, |policy| policy.max_per_episode) as usize;
                 let grace_seconds = idle_grace_seconds(convoy, vessel, role);
                 let delivery_failed = prior
@@ -2038,7 +2067,7 @@ impl ReconcilerWake {
         let needs_supervisor = matches!(condition.maker, Some(LeafMaker::Supervisor { .. }))
             || condition.source == StallEvidenceSource::Crew
             || condition.source == StallEvidenceSource::Session
-            || condition.evidence == "NeedsInput"
+            || stall_evidence::asked(&condition.evidence).is_some()
             || (condition.rung == StallRung::Operator && !condition.nudge_history.is_empty())
             || (condition.rung == StallRung::Operator
                 && matches!(condition.maker, Some(LeafMaker::Actor { .. }))
@@ -2632,6 +2661,11 @@ impl super::LeafSubscriptionTable {
     /// Tells `person`, or without one the convoy's dispatching principal, of the stall
     /// `condition`; whether it was told.
     async fn tell_operator(&self, namespace: &str, convoy: &ConvoyRead, condition: &StalledCondition, person: Option<&str>) -> bool {
+        // Message delivery tells a person of a crew that refuses its turns, once for each row of
+        // refusals and whether or not the seat still owes work (#5167).
+        if stall_evidence::refused(&condition.evidence).is_some() {
+            return true;
+        }
         // A list of what waits on a person shows a message's first line: why the crew stopped.
         let reason = format!("{}\n\n{}", condition.evidence.trim(), stall_supervision_brief(convoy, condition));
         let told = self.tell_person(namespace, convoy, condition, person, reason).await;
@@ -2847,6 +2881,11 @@ impl super::LeafSubscriptionTable {
             let ladder = self.seat_ladder(namespace, convoy, None).await.inspect_err(|error| {
                 tracing::warn!(namespace, convoy = %name, %role, %error, "a told stall's supervision could not be read");
             });
+            // A prompt is what the crew's hooks told of, not its own report: its answer ends it (#6005).
+            let (evidence, source) = match stall_evidence::asked(&attention.reason) {
+                Some(asked) => (stall_evidence::needs_input(asked), StallEvidenceSource::Hook),
+                None => (attention.reason, StallEvidenceSource::Crew),
+            };
             let condition = StalledCondition {
                 leaves: vec![Leaf {
                     address: LeafAddress::Work { convoy: name.clone(), work: work.to_owned() },
@@ -2855,8 +2894,8 @@ impl super::LeafSubscriptionTable {
                     literal: "Done".into(),
                 }],
                 maker: Some(LeafMaker::Actor { vessel: work.to_owned(), role: role.clone() }),
-                evidence: attention.reason,
-                source: StallEvidenceSource::Crew,
+                evidence,
+                source,
                 cause: None,
                 began_at: attention.raised_at,
                 rung: StallRung::Operator,

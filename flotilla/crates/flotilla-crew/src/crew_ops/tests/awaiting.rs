@@ -210,12 +210,7 @@ impl EngineMessages for RecordingMessages {
         self.ended.lock().expect("ended").push((seats.to_vec(), stalled.to_vec()));
         Ok(Vec::new())
     }
-    async fn uncovered_work(
-        &self,
-        _namespace: &str,
-        _receiver: &str,
-        _claimed: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<flotilla_messaging::UncoveredWork, String> {
+    async fn delivery_hold(&self, _namespace: &str, _receiver: &str) -> Result<flotilla_messaging::DeliveryHold, String> {
         Ok(Default::default())
     }
     async fn delivery_wait(&self, _namespace: &str) -> Result<Option<String>, String> {

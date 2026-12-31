@@ -327,7 +327,7 @@ fn a_resources_edge_moves_since_only_with_the_label() {
     );
     assert_eq!(parts.event.arguments::<ConvoyEdge>().expect("arguments"), event.arguments.edge);
 
-    let event = home.apply(&c, Deliver { disposition: "merged".into(), uncovered: None }, &world, Timestamp(8)).expect("delivered");
+    let event = home.apply(&c, Deliver { disposition: "merged".into() }, &world, Timestamp(8)).expect("delivered");
     let resource = home.get(&c).expect("the log reads").expect("exists");
     let edge = resource.stored_edge(&kept, &event).expect("edge");
     assert_eq!(resource.stored_state(), &State::new(resource.state().clone(), Timestamp(8)), "a label change moves since");

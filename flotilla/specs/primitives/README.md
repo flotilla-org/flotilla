@@ -95,9 +95,7 @@ kept. A convoy-lifetime duty refuses `Deliver` (`DutyHolds`) until an
 authorised `RetireDuty`; a duty while some promises are open has no edges and
 ends with them, and a breach of terms is a message, not an edge. `Deliver` is
 refused while any promise is Pending or Submitted, or while a lifetime duty
-holds. A landing is refused too while a message to one of its running seats is
-covered by no completion claim (`WorkUncovered`), or while those were not read
-(`UncoveredUnread`); one ended by hand waits for none. Delivered and Abandoned retain the work record so delivery and finality
+holds. Delivered and Abandoned retain the work record so delivery and finality
 remain state properties, and take no work edge, except that an abandoned
 convoy's Submitted promise still takes an observed `Keep` or a `Reject`, its
 phase unchanged (#3108 ruling 1): the world resolves a submission that holds

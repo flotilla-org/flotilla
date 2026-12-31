@@ -11,7 +11,7 @@ const NAME_COLUMNS: [&str; 2] = ["{metadata.name}", "{name}"];
 
 /// What `verb` asks before it runs on the subject whose own row is `row`:
 /// `None` for nothing.
-fn question(verb: &Verb, row: &Fields) -> Option<String> {
+pub fn question(verb: &Verb, row: &Fields) -> Option<String> {
     match own_template(verb) {
         Some(_) => confirm_text(verb, row),
         None => unasked(verb, None),

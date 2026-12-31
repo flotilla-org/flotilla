@@ -221,6 +221,8 @@ pub struct ProgressFacts {
     watched_from: DateTime<Utc>,
     sessions: std::sync::Mutex<std::collections::HashMap<String, Held>>,
     listeners: std::sync::Mutex<Vec<std::sync::Weak<ProgressListener>>>,
+    /// Which sessions' hooks are being taken in ([`Self::hook_turn`]).
+    taking: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 /// Called with an AgentSession's name when a tool call or a prompt submit is first seen for it: what
@@ -249,7 +251,23 @@ struct Held {
 impl ProgressFacts {
     /// Starts watching at `now`, having seen nothing.
     pub fn new(now: DateTime<Utc>) -> Self {
-        Self { watched_from: now, sessions: Default::default(), listeners: Default::default() }
+        Self { watched_from: now, sessions: Default::default(), listeners: Default::default(), taking: Default::default() }
+    }
+
+    /// Holds `session`'s hooks to one at a time: agents that run side by side report side by side, and
+    /// what each hook leaves the session doing follows from those taken in before it.
+    pub async fn hook_turn(&self, session: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut taking = self.taking.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            taking.retain(|_, turn| turn.strong_count() > 0);
+            let held = taking.get(session).and_then(std::sync::Weak::upgrade);
+            held.unwrap_or_else(|| {
+                let turn = std::sync::Arc::default();
+                taking.insert(session.to_owned(), std::sync::Arc::downgrade(&turn));
+                turn
+            })
+        };
+        turn.lock_owned().await
     }
 
     /// Calls `listener` at each tool call, prompt submit or hook seen from here on, while it lives.
@@ -399,19 +417,6 @@ impl AgentActivityView {
     /// quiet.
     pub fn live_activity(&self) -> Option<AgentActivity> {
         (self.current && self.reading.ended.is_none()).then_some(self.reading.activity).flatten()
-    }
-
-    /// Whether a turn is under way, as its home last said: it is working or asks for input, or a
-    /// prompt was submitted to it since it was recorded between turns. An ended session has none.
-    pub fn in_turn(&self) -> bool {
-        if self.reading.ended.is_some() {
-            return false;
-        }
-        if matches!(self.reading.activity, Some(AgentActivity::Working | AgentActivity::NeedsInput)) {
-            return true;
-        }
-        let prompted = self.progress.and_then(|progress| progress.prompt_submit_at);
-        prompted.is_some_and(|at| self.reading.activity_since.is_none_or(|since| at > since))
     }
 
     /// When the turn under way began: Working's since, while the agent is working.

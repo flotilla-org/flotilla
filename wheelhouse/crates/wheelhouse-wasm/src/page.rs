@@ -9,7 +9,7 @@ use binnacle_wasm::{WebDescribed, WebGrid};
 use serde::Serialize;
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
-use wheelhouse_tables::{has_crew, Subject};
+use wheelhouse_tables::has_crew;
 
 use crate::conversation::{ConversationView, Follow};
 use crate::fleet::{Fleet, Leads, Standing, NAMESPACE};
@@ -311,10 +311,5 @@ impl Page {
     #[wasm_bindgen(js_name = tableOf)]
     pub fn table_of(&self, address: &str) -> Option<String> {
         self.fleet.table_of(address)
-    }
-
-    /// Carries out an `invoke-verb` effect of the sidebar's.
-    pub fn run(&mut self, request: f64, verb: &str, kind: String, address: String, reason: &str) {
-        self.fleet.run(request as u64, verb, Subject { kind, address }, reason);
     }
 }

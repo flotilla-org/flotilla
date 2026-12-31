@@ -6,9 +6,10 @@
 //! the sidebar doesn't know (never given, or unsubscribed) is an error from
 //! both calls; a host that gets one follows again from a new subscription.
 use super::*;
+use crate::acts::{WHEELHOUSE_ACTING_FAILED, WHEELHOUSE_ACTING_IDLE, WHEELHOUSE_ACTING_PENDING};
 use wheelhouse_core::{
     lifecycle::{CloseKind, Home, HomeEdit, Outcome},
-    presentation::{Content, Presented, Role},
+    presentation::{Content, Presented, Role, VerbRun},
     sidebar::{Intent, IntentReceipt, LevelMenuKind},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
     template_config::SectionOpens,
@@ -54,7 +55,7 @@ pub const WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: u32 = 8;
 pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
 pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
-pub const WHEELHOUSE_INTENT_DISMISS_CONVOY: u32 = 12;
+pub const WHEELHOUSE_INTENT_OPEN_IN_SPLIT: u32 = 12;
 pub const WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY: u32 = 13;
 pub const WHEELHOUSE_INTENT_CLOSE_FINISHED: u32 = 14;
 
@@ -164,7 +165,7 @@ struct StreamNode {
     selected: bool,
     openable: bool,
     has_url: bool,
-    dismissible: bool,
+    verb_run: Option<VerbRun>,
     outcome: &'static str,
     why: String,
     close: u32,
@@ -334,7 +335,7 @@ impl WheelhouseDelta {
             selected: false,
             openable: false,
             has_url: false,
-            dismissible: false,
+            verb_run: None,
             outcome: "",
             why: String::new(),
             close: WHEELHOUSE_CLOSE_NONE,
@@ -377,7 +378,7 @@ impl WheelhouseDelta {
             selected,
             openable: openable || node.has_url,
             has_url: node.has_url,
-            dismissible: node.dismissible,
+            verb_run: node.verb_run.clone(),
             outcome: node.outcome.map_or("", Outcome::label),
             why: node.why.clone().unwrap_or_default(),
             close: close_code(node.close),
@@ -492,8 +493,10 @@ pub struct StreamNodeView {
     pub openable: u32,
     /// Its subject has a URL: COPY_SUBJECT_URL of its entity copies it.
     pub has_url: u32,
-    /// Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
-    pub dismissible: u32,
+    /// WHEELHOUSE_ACTING_*: how the last of its owner's verbs run on its
+    /// subject stands, and why it was refused if it FAILED.
+    pub acting: u32,
+    pub refusal: Text,
     /// How the crew it presents ended, or that it failed, in the words its
     /// row says it with (Landed, Abandoned, Failed, Finished); empty for any
     /// other node.
@@ -562,7 +565,12 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         selected: n.selected as u32,
         openable: n.openable as u32,
         has_url: n.has_url as u32,
-        dismissible: n.dismissible as u32,
+        acting: match n.verb_run {
+            None => WHEELHOUSE_ACTING_IDLE,
+            Some(VerbRun::Pending) => WHEELHOUSE_ACTING_PENDING,
+            Some(VerbRun::Refused { .. }) => WHEELHOUSE_ACTING_FAILED,
+        },
+        refusal: Text::borrowed(if let Some(VerbRun::Refused { why }) = &n.verb_run { why } else { "" }),
         outcome: Text::borrowed(n.outcome),
         why: Text::borrowed(&n.why),
         close: n.close,
@@ -700,7 +708,7 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 /// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
 /// CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
-/// ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+/// ACTIVATE, OPEN_IN_SPLIT and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 /// `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 /// A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 /// host makes it), `name` (empty: the default name), `group` and
@@ -755,7 +763,7 @@ impl IntentView {
                 },
             },
             WHEELHOUSE_INTENT_REMOVE_ENDED => Intent::RemoveEnded { entity: self.entity.read()? },
-            WHEELHOUSE_INTENT_DISMISS_CONVOY => Intent::DismissConvoy { entity: self.entity.read()? },
+            WHEELHOUSE_INTENT_OPEN_IN_SPLIT => Intent::OpenInSplit { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }

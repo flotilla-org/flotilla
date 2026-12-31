@@ -22,13 +22,13 @@ pub enum InboxChange {
     Rescanned,
 }
 
-/// A crew's inbox, and the messages in it that no completion claim covers.
+/// A crew's inbox, and until when the messages in it hold the crew's convoy's delivery.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UncoveredWork {
+pub struct DeliveryHold {
     /// The inbox the crew's messages are admitted to; none until the fleet is designated.
     pub inbox: Option<flotilla_address::Address>,
-    /// The messages, by name.
-    pub messages: std::collections::BTreeSet<String>,
+    /// Until when its undelivered messages hold delivery; none when none does now.
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Where a question a crew asks by stalling stands (#5060, #5152). The stall alone does not say:
@@ -256,14 +256,9 @@ pub trait EngineMessages: Send + Sync {
     /// review); a seat that shares a `stalled` seat's record subject keeps its
     /// records. Returns the records withdrawn.
     async fn end_stalls(&self, namespace: &str, seats: &[String], stalled: &[String], reason: &str) -> Result<Vec<String>, String>;
-    /// `receiver`'s (a crew role address) inbox, and the messages in it from people and other
-    /// agents that it has not taken up, with those it took up since `claimed`, where that is given.
-    async fn uncovered_work(
-        &self,
-        namespace: &str,
-        receiver: &str,
-        claimed: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<UncoveredWork, String>;
+    /// `receiver`'s (a crew role address) inbox, and until when messages to it, admitted at this
+    /// home and not yet delivered, hold its delivery (#3894).
+    async fn delivery_hold(&self, namespace: &str, receiver: &str) -> Result<DeliveryHold, String>;
     /// A tick for each change to the messages after this call, local or replicated, heard from
     /// the store's commits: nothing is listed to hear it.
     fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, flotilla_resources::ResourceError>;

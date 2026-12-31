@@ -316,11 +316,10 @@ impl Convoys {
         flotilla_engine_store::follow::position_on(&self.service).map_err(|error| error.to_string())
     }
 
-    /// Delivers launch `name`, or the newest launch of `name`, as `disposition`, unless `evidence`
-    /// names a message no completion claim covers, unless any of it was written after the position
-    /// it was read from: that is checked in the Deliver edge's own transaction, so nothing written
-    /// before the edge commits goes unseen, and unless the convoy itself moved since it was read. A
-    /// convoy already delivered or retired is left as it is.
+    /// Delivers launch `name`, or the newest launch of `name`, as `disposition`, unless any of
+    /// `evidence` was written after the position it was read from: that is checked in the Deliver
+    /// edge's own transaction, so nothing written before the edge commits goes unseen, and unless the
+    /// convoy itself moved since it was read. A convoy already delivered or retired is left as it is.
     pub fn deliver(&self, name: &str, now: Timestamp, disposition: &str, evidence: SettlementEvidence) -> Result<Delivery, EditError> {
         let homes = self.service.homes();
         let current = self.newest(name).map_err(|error| EditError::Write { error: format!("{error:?}"), applied: 0 })?;
@@ -328,20 +327,15 @@ impl Convoys {
         if matches!(current.label(), ConvoyLabel::Delivered | ConvoyLabel::Retired) {
             return Ok(Delivery::Delivered);
         }
-        let uncovered = Ref::new(format!("{name}/uncovered"));
-        let mut world = self.world_now();
-        world.uncovered.put(&uncovered, evidence.uncovered.clone());
         let log = ConvoyLog::checking(StoreLog::new(self.service.store()), homes, evidence);
         let delivering = Home::with_log(self.home_name.as_str(), log)
             .map_err(|error| EditError::Write { error: format!("Convoy home: {error:?}"), applied: 0 })?;
-        let deliver = Deliver { disposition: disposition.to_owned(), uncovered: Some(uncovered) };
-        let applied = delivering.apply_to(&current, deliver, &world, now);
+        let applied = delivering.apply_to(&current, Deliver { disposition: disposition.to_owned() }, &self.world_now(), now);
         let moved = delivering.log().moved();
         match (applied, moved) {
             (Ok(_), _) => Ok(Delivery::Delivered),
             (Err(_), Some(why)) => Ok(Delivery::Moved(why)),
             (Err(WriteError::Log(error)), None) if error.moved().is_some() => Ok(Delivery::Moved(error.to_string())),
-            (Err(WriteError::Refused(ConvoyRefusal::WorkUncovered(messages))), None) => Ok(Delivery::Uncovered(messages)),
             (Err(WriteError::Refused(refusal)), None) => Err(EditError::Refused { edge: "Deliver".into(), refusal, applied: 0 }),
             (Err(other), None) => Err(EditError::Write { error: format!("{other:?}"), applied: 0 }),
         }

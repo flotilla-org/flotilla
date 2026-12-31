@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::item_actions::{Best, Opening};
+use crate::item_actions::{Best, Offers, Opening};
 use crate::picker::{self, ConvoyStart};
 use crate::wait::{SlotWait, WaitReason};
 
@@ -26,7 +26,7 @@ use crate::{
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
     presentation::{
-        system, PlacementNode, PresentationState, SurfaceSnapshot, FINISHED_KIND, KEY_CONVOY_MESSAGE, SUMMARY_KIND,
+        system, PlacementNode, PresentationState, SurfaceSnapshot, VerbRun, FINISHED_KIND, KEY_CONVOY_MESSAGE, SUMMARY_KIND,
         UNPLACED_WORKSPACES_SECTION,
     },
     profile,
@@ -66,12 +66,6 @@ pub struct Workspace {
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum Intent {
     CopySubjectUrl {
-        entity: EntityRef,
-    },
-    /// Dismiss a failed convoy by abandoning it in the fleet it was read
-    /// from. The convoy leaves when Flotilla publishes it abandoned; nothing
-    /// is hidden here.
-    DismissConvoy {
         entity: EntityRef,
     },
     /// Activate this appearance, focusing its exact workspace when already live.
@@ -233,7 +227,6 @@ impl Intent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::CopySubjectUrl { .. } => "copy-subject-url",
-            Self::DismissConvoy { .. } => "dismiss-convoy",
             Self::ActivatePlacement { .. } => "activate-placement",
             Self::Activate { .. } => "activate",
             Self::OpenOwnWorkspace { .. } => "open-own-workspace",
@@ -349,15 +342,6 @@ pub enum HostEffect {
     RunCommand {
         argv: Vec<String>,
     },
-    /// Run the fleet's `verb` on `entity`, over the connection its
-    /// provider's tables are read on, then [`Sidebar::complete`] the
-    /// request: `None` once the fleet did it, else why it didn't.
-    InvokeVerb {
-        request_id: u64,
-        entity: EntityRef,
-        verb: String,
-        reason: String,
-    },
     Focus {
         request_id: u64,
         workspace_id: WorkspaceId,
@@ -441,16 +425,12 @@ pub struct Snapshot {
 enum Pending {
     Focus(EntityRef),
     Materialize(EntityRef, MaterializeLatentRequest),
-    Dismiss(EntityRef),
+    /// A verb of its owner's, and the drafts that go once it is done.
+    Verb {
+        entity: EntityRef,
+        drafts: Vec<String>,
+    },
     Outcome(EntityRef),
-}
-
-/// What went wrong with something a person asked of an entity.
-#[derive(Debug, Clone)]
-struct Failure {
-    error: ActivationError,
-    /// It was asked to be dismissed: this goes once it no longer could be.
-    dismissal: bool,
 }
 
 /// A convoy a picker started: its address, the start to remember once
@@ -472,7 +452,7 @@ pub struct Sidebar {
     next_request: u64,
     pending: BTreeMap<u64, Pending>,
     /// The newest first, at most one for each entity.
-    errors: Vec<Failure>,
+    errors: Vec<ActivationError>,
     retained_paths: BTreeMap<WorkspaceId, BTreeSet<EntityRef>>,
     retained_paths_revision: Option<u64>,
     /// Each registered workspace's record (`workspace/<id>`).
@@ -747,8 +727,8 @@ impl Sidebar {
         changed |= self.follow_shown_crew(&subjects);
         drop(maintenance);
         if changed {
-            self.drop_settled_errors();
             self.invalidate();
+            self.tell_refusals_without_a_row();
         }
         self.refresh_workspace_records();
         if changed {
@@ -1555,8 +1535,8 @@ impl Sidebar {
         changed |= self.state.mark_ended_workspace_paths(&self.retained_paths, &subjects);
         changed |= self.follow_shown_crew(&subjects);
         if changed {
-            self.drop_settled_errors();
             self.invalidate();
+            self.tell_refusals_without_a_row();
         }
         self.refresh_workspace_records();
         if changed {
@@ -2466,7 +2446,7 @@ impl Sidebar {
             Rc::new(Snapshot {
                 revision: self.revision,
                 surface: self.state.presentation_in(self.evaluation()),
-                errors: self.errors.iter().map(|failure| failure.error.clone()).collect(),
+                errors: self.errors.clone(),
             })
         })
     }
@@ -2568,17 +2548,25 @@ impl Sidebar {
         self.state.evaluation_time()
     }
 
-    /// Whether `entity` is a failed convoy, which can be dismissed.
-    pub fn convoy_dismissible(&self, entity: &EntityRef) -> bool {
-        self.state.convoy_dismissible(entity)
-    }
-
     pub fn subject_text(&self, entity: &EntityRef, key: &str) -> Option<String> {
         self.state.subject_text(entity, key)
     }
 
     pub fn subject_url(&self, entity: &EntityRef) -> Option<String> {
         self.state.subject_url(entity)
+    }
+
+    /// What the Core can do with `entity`, beside its owner's verbs. Opening
+    /// one with a link opens the link, wherever it was to open.
+    pub fn offers(&self, entity: &EntityRef) -> Offers {
+        let has_link = self.state.subject_url(entity).is_some();
+        let opens = || matches!(self.state.best_workspace(entity), Best::Focus(_)) || self.state.activation_for_entity(entity).is_some();
+        Offers {
+            opens: !has_link && opens(),
+            splits: !has_link && self.state.split_opening(entity).is_some(),
+            has_link,
+            removable: self.removable_ended(entity),
+        }
     }
 
     /// The key of a row presenting `entity`, itself or as a reference's
@@ -2701,25 +2689,6 @@ impl Sidebar {
             Intent::CopySubjectUrl { entity } => {
                 let url = self.state.subject_url(&entity).ok_or("subject URL unavailable")?;
                 Ok(vec![HostEffect::CopyUrl { url }])
-            }
-            Intent::DismissConvoy { entity } => {
-                if !self.state.convoy_dismissible(&entity) {
-                    return Err("only a failed convoy can be dismissed".into());
-                }
-                if self.pending.values().any(|pending| matches!(pending, Pending::Dismiss(asked) if *asked == entity)) {
-                    return Ok(vec![]);
-                }
-                if self.clear_error(&entity) {
-                    self.invalidate();
-                }
-                let request_id = self.request_id();
-                self.pending.insert(request_id, Pending::Dismiss(entity.clone()));
-                Ok(vec![HostEffect::InvokeVerb {
-                    request_id,
-                    entity,
-                    verb: "convoy.abandon".into(),
-                    reason: "Dismissed from Wheelhouse".into(),
-                }])
             }
             // A summary shows what its filter hides (sidebar-rules.md,
             // decision 12).
@@ -2850,21 +2819,18 @@ impl Sidebar {
             Pending::Outcome(_) => return true,
             Pending::Focus(entity) => {
                 if let Err(error) = result {
-                    self.fail(entity, error, false);
+                    self.fail(entity, error);
                 }
             }
-            // One that has left meanwhile is dismissed, whoever did it. The
-            // fleet may say so of one it left as it was, or whose row is yet
-            // to come: that is said until the convoy leaves.
-            Pending::Dismiss(entity) => {
-                if self.state.convoy_dismissible(&entity) {
-                    let said = match result {
-                        Ok(_) => "the fleet says it is dismissed, but it is still failed".to_owned(),
-                        Err(error) => format!("not dismissed: {error}"),
-                    };
-                    self.fail(entity, said, true);
+            Pending::Verb { entity, drafts } => match result {
+                Ok(_) => {
+                    self.state.set_verb_run(&entity, None);
+                    drafts.iter().for_each(|draft| self.following.set_draft(draft, ""));
                 }
-            }
+                Err(why) => {
+                    self.state.set_verb_run(&entity, Some(VerbRun::Refused { why }));
+                }
+            },
             Pending::Materialize(entity, request) => match result {
                 Ok(Some(id)) => {
                     // A Dashboard has one workspace per subject: the one it
@@ -2886,11 +2852,12 @@ impl Sidebar {
                 }
                 Err(error) => {
                     self.state.abort_latent_materialization(&request);
-                    self.fail(entity, error, false);
+                    self.fail(entity, error);
                 }
             },
         }
         self.invalidate();
+        self.tell_refusals_without_a_row();
         self.refresh_workspace_records();
         self.refresh_content();
         self.publish_workspaces();
@@ -2901,27 +2868,62 @@ impl Sidebar {
         self.pending.values().any(|pending| match pending {
             Pending::Focus(e) | Pending::Materialize(e, _) => e == entity,
             // It can still be opened.
-            Pending::Dismiss(_) | Pending::Outcome(_) => false,
+            Pending::Verb { .. } | Pending::Outcome(_) => false,
         })
     }
 
-    fn fail(&mut self, entity: EntityRef, message: String, dismissal: bool) {
+    fn fail(&mut self, entity: EntityRef, message: String) {
         self.clear_error(&entity);
-        self.errors.insert(0, Failure { error: ActivationError { entity, message }, dismissal });
+        self.errors.insert(0, ActivationError { entity, message });
     }
 
     /// Returns whether there was one.
     fn clear_error(&mut self, entity: &EntityRef) -> bool {
         let before = self.errors.len();
-        self.errors.retain(|failure| failure.error.entity != *entity);
+        self.errors.retain(|error| error.entity != *entity);
         self.errors.len() != before
     }
 
-    /// A dismissal's error says its convoy is still there: drop those that
-    /// aren't.
-    fn drop_settled_errors(&mut self) {
-        let state = &self.state;
-        self.errors.retain(|failure| !failure.dismissal || state.convoy_dismissible(&failure.error.entity));
+    /// What a row that has gone was told goes on being said, as an error of
+    /// its own.
+    fn tell_refusals_without_a_row(&mut self) {
+        for entity in self.state.refused_verbs() {
+            if self.row_for_entity(&entity).is_some() {
+                continue;
+            }
+            if let Some(VerbRun::Refused { why }) = self.state.set_verb_run(&entity, None) {
+                self.fail(entity, why);
+                self.invalidate();
+            }
+        }
+    }
+
+    /// A verb of its owner's is about to run on `entity`: its row says so
+    /// until the request returned is [completed](Self::complete), and then why
+    /// it was refused, if it was. `drafts` are what was typed for it, dropped
+    /// once it is done. Refused while another has no answer yet.
+    pub fn begin_verb(&mut self, entity: EntityRef, drafts: Vec<String>) -> Result<u64, String> {
+        if self.state.verb_run(&entity) == Some(&VerbRun::Pending) {
+            return Err("the last one has no answer yet".to_owned());
+        }
+        self.state.set_verb_run(&entity, Some(VerbRun::Pending));
+        let request = self.request_id();
+        self.pending.insert(request, Pending::Verb { entity, drafts });
+        self.invalidate();
+        Ok(request)
+    }
+
+    /// What a row for `entity` stands for: a pin's stands for what it pins.
+    pub fn presented_entity(&self, entity: &EntityRef) -> EntityRef {
+        self.state.presented_entity(entity)
+    }
+
+    /// The person has read why the last verb on `entity` was refused.
+    pub fn clear_refusal(&mut self, entity: &EntityRef) {
+        if matches!(self.state.verb_run(entity), Some(VerbRun::Refused { .. })) {
+            self.state.set_verb_run(entity, None);
+            self.invalidate();
+        }
     }
 
     /// Forget every error the snapshot lists: the person has read them.

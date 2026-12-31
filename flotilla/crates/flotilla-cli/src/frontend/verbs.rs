@@ -126,8 +126,8 @@ pub fn ask_of(command: &DomainCommand, crew: bool) -> Result<Option<Result<Ask, 
                 }
                 ConvoyVerb::Promise(promise) if !crew => {
                     let convoy = noun.subject.as_deref().ok_or("convoy name is required before `promise`")?;
-                    let (keep, reason) = promise.verb.verdict();
-                    named(convoy, &|convoy| Ask::promise_verdict(convoy, &promise.subject, keep, reason))
+                    let (keep, reason) = promise.verb.outcome();
+                    named(convoy, &|convoy| Ask::settle_promise(convoy, &promise.subject, keep, reason))
                 }
                 ConvoyVerb::Rename(args) if crew => named(&args.name, &|name| Ask::rename(name, &args.title)),
                 ConvoyVerb::Explain(args) if crew => named(args.convoy(noun.subject.as_ref())?, &Ask::explain),
@@ -145,7 +145,7 @@ pub fn ask_of(command: &DomainCommand, crew: bool) -> Result<Option<Result<Ask, 
             CrewRequest::Supervise { namespace, convoy, vessel, role, operation, message, actor_crew_id }
                 if crew || (namespace.is_none() && actor_crew_id.is_none()) =>
             {
-                named(&convoy, &|convoy| Ask::supervise(convoy, &vessel, &role, operation, &message))
+                named(&convoy, &|convoy| Ask::resolve_stall(convoy, &vessel, &role, operation, &message))
             }
             _ if !crew => return Ok(None),
             CrewRequest::Promise { operation, .. } => Ask::promise(&operation),
@@ -576,7 +576,7 @@ mod tests {
     }
 
     // Behaviour: a command is the verb it names, with its own arguments as the parameters, on the
-    // convoy it names. An operator's verbs are the convoy's endings, prompts and rulings and the
+    // convoy it names. An operator's verbs are the convoy's endings, prompts, settled promises and resolved stalls, and the
     // message receipts; `--reopen`, `--withdraw` and any other command keep the command route.
     #[test]
     fn commands_are_verbs_with_their_own_arguments() {
@@ -595,9 +595,9 @@ mod tests {
                 assert_eq!(called(line, crew), Some((verb, subject.into(), params.clone())), "{line:?} crew {crew}");
             }
         }
-        let verdict = ["convoy", "fix", "promise", "report", "retract", "--reason", "moot"];
-        let ruling = json!({"promise": "report", "ruling": "retract", "reason": "moot"});
-        assert_eq!(called(&verdict, false), Some(("convoy.promise_verdict", "convoy:fix".into(), ruling)));
+        let settle = ["convoy", "fix", "promise", "report", "retract", "--reason", "moot"];
+        let settled = json!({"promise": "report", "outcome": "retract", "reason": "moot"});
+        assert_eq!(called(&settle, false), Some(("convoy.settle_promise", "convoy:fix".into(), settled)));
         let answer = ["message", "answer", "fleet:lab/role:operator/message:m", "yes"];
         assert_eq!(called(&answer, false), Some(("message.answer", "fleet:lab/role:operator/message:m".into(), json!({"text": "yes"}))));
         for line in [
@@ -646,13 +646,13 @@ mod tests {
             ),
             (
                 &["crew", "--convoy", "c", "--vessel", "work", "--role", "coder", "supervise", "resume", "--message", "go"],
-                "convoy.supervise",
+                "convoy.resolve_stall",
                 "convoy:c",
                 json!({"vessel": "work", "role": "coder", "operation": "resume", "message": "go"}),
             ),
             (
                 &["crew", "fail", "--message", "no", "--convoy", "c", "--vessel-ref", "c-work", "--role", "coder"],
-                "convoy.supervise",
+                "convoy.resolve_stall",
                 "convoy:c",
                 json!({"vessel_ref": "c-work", "role": "coder", "operation": "fail", "message": "no"}),
             ),

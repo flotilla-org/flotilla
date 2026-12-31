@@ -56,10 +56,6 @@ module convoy {
   // What holds an ended convoy, read from its dependents' own records and named
   // by kind and record; Unread when they were not read, which is not empty.
   type Holds = Unread | Read(Set[str])
-  // What a delivery waits for of the messages to the convoy's running seats: a
-  // landing, those no completion claim covers (not taken up, or taken up since
-  // the claim in a turn still under way), named by record; one ended by hand, none.
-  type Ending = ByHand | Landing(Holds)
   // Observed: the kind's keeping observation, naming the submission it saw.
   // Verdict: an attributed decision with a reason, from Pending or Submitted.
   type Keeping = Observed({ promise: PromiseId, submission: int })
@@ -99,13 +95,13 @@ module convoy {
     | Start(StartRequest)
     | Link({ subject: str, source: LinkSource, authorised: bool })
     | Unlink({ subject: str, authorised: bool })
-    | Deliver({ disposition: str, uncovered: Ending }) | Abandon({ authorised: bool, cause: AbandonCause, reason: str })
+    | Deliver({ disposition: str }) | Abandon({ authorised: bool, cause: AbandonCause, reason: str })
     | Retire(Holds)
   type Refusal = NoObligations | UnknownProject | NotOpen | UnknownPromise | PromiseSettled
     | PromisesOutstanding(Set[PromiseId]) | Unauthorised | PromiseExists | NotOwner | NotDurable
     | NotSubmitted | StaleEvidence | UnknownDuty | DutyHolds(Set[DutyId]) | UnknownSeat | SeatExists | SeatCycle
     | SeatRetired | SeatsFull | ReplacementsExhausted | SeatFailed | SubjectLinked | UnknownSubject
-    | NotEnded | Held(Set[str]) | HoldsUnread | WorkUncovered(Set[str]) | UncoveredUnread | NotStarted | Started
+    | NotEnded | Held(Set[str]) | HoldsUnread | NotStarted | Started
   type Outcome = Accepted | Refused(Refusal)
 
   // The cap on a convoy's seats, retired ones included when AddSeat checks it;
@@ -318,17 +314,11 @@ module convoy {
     if (not(a.authorised)) Refused(Unauthorised) else if (linked(id).contains(a.subject)) Refused(SubjectLinked) else Accepted
   def subjectUnlinked(id: int, a: { subject: str, authorised: bool }): Outcome =
     if (not(a.authorised)) Refused(Unauthorised) else if (not(linked(id).contains(a.subject))) Refused(UnknownSubject) else Accepted
-  def delivered(id: int, uncovered: Ending): Outcome =
+  def delivered(id: int): Outcome =
     if (not(started(id))) Refused(NotStarted)
     else if (openPromises(id).size() > 0) Refused(PromisesOutstanding(openPromises(id)))
     else if (holdingDuties(id).size() > 0) Refused(DutyHolds(holdingDuties(id)))
-    else match uncovered {
-      | ByHand => Accepted
-      | Landing(messages) => match messages {
-          | Unread => Refused(UncoveredUnread)
-          | Read(named) => if (named.size() > 0) Refused(WorkUncovered(named)) else Accepted
-        }
-    }
+    else Accepted
   def abandoned(a: { authorised: bool, cause: AbandonCause, reason: str }): Outcome =
     if (not(a.authorised) or a.reason == "") Refused(Unauthorised) else Accepted
   // An ended convoy takes Retire, and a retired one nothing. An abandoned
@@ -368,7 +358,7 @@ module convoy {
     | Start(a) => starting(id, a)
     | Link(a) => subjectLinked(id, a)
     | Unlink(a) => subjectUnlinked(id, a)
-    | Deliver(d) => delivered(id, d.uncovered)
+    | Deliver(_) => delivered(id)
     | Abandon(a) => abandoned(a)
     | Retire(_) => Refused(NotEnded)
   }
@@ -488,8 +478,8 @@ module convoy {
     writeSubjects(id, subjects.get(id).foldl([], (rows, l) =>
       rows.append(if (l.subject == subject and not(l.unlinked)) { ...l, unlinked: true } else l))),
   }
-  action deliver(id: int, disposition: str, uncovered: Ending): bool = all {
-    accepts(id, Deliver({ disposition: disposition, uncovered: uncovered })),
+  action deliver(id: int, disposition: str): bool = all {
+    accepts(id, Deliver({ disposition: disposition })),
     writePhase(id, Delivered(disposition)),
   }
   action abandon(id: int, auth: bool, cause: AbandonCause, reason: str): bool = all {
@@ -524,7 +514,7 @@ module convoy {
     | Start(a) => start(id, a)
     | Link(a) => link(id, a.subject, a.source, a.authorised)
     | Unlink(a) => unlink(id, a.subject, a.authorised)
-    | Deliver(d) => deliver(id, d.disposition, d.uncovered)
+    | Deliver(d) => deliver(id, d.disposition)
     | Abandon(a) => abandon(id, a.authorised, a.cause, a.reason)
     | Retire(h) => retire(id, h)
   }

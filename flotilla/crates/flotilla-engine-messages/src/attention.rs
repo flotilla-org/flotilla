@@ -6,7 +6,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_state_machines::machines::message::{MessageBody, MessageReference, MessageSpec, Relation};
 
 use super::{
-    admission::{SESSION_UNBOUND_AFTER, UNBOUND_AFTER},
+    admission::UNBOUND_AFTER,
     roles::{FleetRole, FleetRoles, CAPABILITIES, STALL_JUDGE, STANDING, TEARDOWN, TURN_RULES, VESSELS},
 };
 
@@ -48,8 +48,6 @@ pub enum Cause {
     /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
     /// about is where the store holds which session each was typed into.
     Unconfirmed { session: Read, messages: Vec<Read> },
-    /// A convoy ended before its crew took this message up; its sender is told.
-    Untaken { message: Read },
 }
 
 impl Cause {
@@ -59,7 +57,7 @@ impl Cause {
             Cause::Hold { .. } | Cause::Drift { .. } | Cause::Refused { .. } => STANDING,
             Cause::ReclaimRefused { .. } => TEARDOWN,
             Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
-            Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } | Cause::Untaken { .. } => TURN_RULES,
+            Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } => TURN_RULES,
             Cause::Stalled { .. } | Cause::VesselFailed { .. } => STALL_JUDGE,
             Cause::AgentUnreachable { .. } | Cause::ConversationsUnsaved { .. } | Cause::ConversationEndLost { .. } => VESSELS,
         }
@@ -74,7 +72,6 @@ impl Cause {
             Cause::DeliveryHeld { role } | Cause::AccountLimit { role } | Cause::ConversationEndLost { role } => role,
             Cause::Unconfirmed { session, .. } => session,
             Cause::ConversationsUnsaved { host } => host,
-            Cause::Untaken { message } => message,
         }
     }
 
@@ -95,7 +92,7 @@ pub struct Attention {
 }
 
 impl Attention {
-    /// The message it is sent as, to `inbox`: a person role, or who sent the message it is about.
+    /// The message it is sent as, to the person role `inbox`.
     pub fn spec(&self, roles: &FleetRoles, inbox: Address) -> Result<MessageSpec, String> {
         let sender = self.cause.sender();
         let sender = roles.address(sender.name).ok_or_else(|| format!("the fleet declares no `{}` role", sender.name))?;
@@ -111,12 +108,7 @@ impl Attention {
         }
         Ok(MessageSpec {
             references,
-            unbound_after: match flotilla_resources::outside_session(&inbox) {
-                Some(_) => SESSION_UNBOUND_AFTER,
-                None => UNBOUND_AFTER,
-            }
-            .num_microseconds()
-            .expect("bounded"),
+            unbound_after: UNBOUND_AFTER.num_microseconds().expect("bounded"),
             ..MessageSpec::new(
                 sender,
                 inbox,

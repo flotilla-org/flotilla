@@ -144,8 +144,8 @@ impl Unreachable {
     }
 }
 
-// Behaviour (#5986): a landing convoy is not delivered while a message waits for its crew's live session,
-// however long that is.
+// Behaviour: a landing convoy is not delivered while a message waits for its crew's live session.
+// It holds until the hold runs out, then lands.
 #[tokio::test(start_paused = true)]
 async fn a_message_waiting_for_a_live_crew_holds_its_convoys_landing() {
     let hold = DELIVERY_HOLD_FOR.to_std().expect("a hold");
@@ -157,8 +157,10 @@ async fn a_message_waiting_for_a_live_crew_holds_its_convoys_landing() {
         let done = CommandAction::CrewComplete { context: seat.context(), message: None, disposition: None };
         assert_eq!(daemon.execute(done).await, CommandValue::Ok, "{way}");
 
-        tokio::time::sleep(3 * hold).await;
+        tokio::time::sleep(hold / 2).await;
         assert_eq!(seat.phase(&daemon), ConvoyPhase::Landing, "{way}: held for the message");
+        tokio::time::sleep(hold).await;
+        assert_eq!(seat.phase(&daemon), ConvoyPhase::Landed, "{way}: the hold has run out");
         hidden.restore();
     }
 }

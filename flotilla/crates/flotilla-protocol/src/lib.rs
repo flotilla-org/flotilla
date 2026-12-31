@@ -257,8 +257,9 @@ pub use convoy_preview::{
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{
     Agent, AgentContext, AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AgentStatus, AheadBehind, AttachableId,
-    ChangeRequest, ChangeRequestStatus, Checkout, CloudAgentSession, CommitInfo, Issue, IssueChangeset, IssueRef, IssueSource, IssueState,
-    ProviderData, RemoteAccessPoint, RemoteAccessType, SessionStatus, TerminalStatus, UsageWindowReport, WorkingTreeStatus, Workspace,
+    ChangeRequest, ChangeRequestStatus, Checkout, CloudAgentSession, CommitInfo, HelperAgent, HookToolCall, Issue, IssueChangeset,
+    IssueRef, IssueSource, IssueState, ProviderData, RemoteAccessPoint, RemoteAccessType, SessionStatus, TerminalStatus, UsageWindowReport,
+    WorkingTreeStatus, Workspace,
 };
 pub use query::{
     BlobSyncStatus, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, CrewAttention, CrewCommandContext,

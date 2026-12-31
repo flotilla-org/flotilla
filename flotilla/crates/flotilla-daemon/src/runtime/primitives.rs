@@ -196,6 +196,8 @@ pub(super) struct MessageDelivery {
     inflight: BTreeMap<String, InFlight>,
     /// The sessions whose due messages wait for their launch to take input, each until when.
     starting: BTreeMap<String, tokio::time::Instant>,
+    /// The sessions with a message due whose agents wait at a permission prompt (#6005).
+    prompted: BTreeSet<String>,
     /// By launch, the messages typed there whose hold ran out: judged lost, and due once more.
     lost: BTreeMap<String, BTreeSet<String>>,
     /// By feeder launch, what is known of the turns its thread may have been given.
@@ -429,6 +431,7 @@ impl MessageDelivery {
             sessions_seen: None,
             inflight: BTreeMap::new(),
             starting: BTreeMap::new(),
+            prompted: BTreeSet::new(),
             lost: BTreeMap::new(),
             asked: BTreeMap::new(),
             stuck: BTreeMap::new(),
@@ -809,7 +812,8 @@ impl MessageDelivery {
         // A turn is due on an admission, a settled turn, a hold that ran out, a deferred session's
         // retry, or the end of the crew's session at another home.
         // Or on what shows that a launch it waits for takes input.
-        let heard = !self.starting.is_empty() && (causes.evidence || touched(&self.kinds.agents));
+        // The answer to a permission prompt moves its agent's session on.
+        let heard = !(self.starting.is_empty() && self.prompted.is_empty()) && (causes.evidence || touched(&self.kinds.agents));
         let due = admitted || collected || timed || retry || causes.elsewhere || heard;
         if due {
             self.start_turns().await;
@@ -1342,6 +1346,7 @@ impl MessageDelivery {
         // Evidence that comes as this looks wakes a pass.
         self.holding.store(true, Ordering::SeqCst);
         self.starting = self.launches_starting();
+        self.prompted = self.launches_prompted();
         self.watch_evidence();
         let span = info_span!("message_delivery.start_turns", due = tracing::field::Empty, started = tracing::field::Empty);
         self.state.daemon.reached().at_least(&self.written.tokens()).await;
@@ -1588,6 +1593,19 @@ impl MessageDelivery {
     fn watch_evidence(&self) {
         let waits = !self.starting.is_empty() || self.held_turns.iter().any(|turn| !turn.confirmed);
         self.holding.store(waits, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The sessions with a message due at whose terminal a permission prompt is open, as its harness's
+    /// hooks tell: a prompt takes no turn, and only a person answers it.
+    fn launches_prompted(&self) -> BTreeSet<String> {
+        let reads = self.state.daemon.lifecycle_reads();
+        let Ok(terminals) = reads.terminals(TerminalsOnly::TYPED_TURNS) else { return BTreeSet::new() };
+        let named = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten();
+        let prompted = |name: &&String| {
+            let Some(HeldLaunch::Terminal { launch, .. }) = self.holders.get(*name).map(|holder| &holder.launch) else { return false };
+            terminals.observations().get(&launch.name).is_some_and(|observed| !observed.asks.is_empty())
+        };
+        named.filter(prompted).cloned().collect()
     }
 
     /// The sessions with a message due whose launches have not shown that they take input, and until
@@ -2035,8 +2053,14 @@ impl MessageDelivery {
         if turns.is_empty() || self.ending(&holder.consumer.id)? {
             return Ok(None);
         }
-        if self.starting.contains_key(holder.launch.session()) {
-            let why = "waiting for its crew's launch to begin its brief: a harness drops what is typed before";
+        let why = if self.starting.contains_key(holder.launch.session()) {
+            Some("waiting for its crew's launch to begin its brief: a harness drops what is typed before")
+        } else if self.prompted.contains(holder.launch.session()) {
+            Some("waiting for a person to answer the permission prompt at its crew's terminal")
+        } else {
+            None
+        };
+        if let Some(why) = why {
             let waiting = turns.iter().map(|waiting| (waiting.message.clone(), why.to_owned()));
             self.primitives.hold_back(&holder.consumer.id, waiting.collect());
             return Ok(None);

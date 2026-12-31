@@ -52,10 +52,8 @@ pub struct SettlementEvidence {
     pub checkouts: BTreeSet<String>,
     /// The change requests' record names.
     pub change_requests: BTreeSet<String>,
-    /// The crews' inboxes.
+    /// The crews' inboxes, whose undelivered messages hold delivery.
     pub inboxes: BTreeSet<String>,
-    /// The messages in them that no completion claim covers.
-    pub uncovered: BTreeSet<String>,
 }
 
 impl SettlementEvidence {
@@ -70,8 +68,6 @@ impl SettlementEvidence {
 pub enum Delivery {
     /// The convoy is delivered.
     Delivered,
-    /// Nothing was written: no completion claim covers these messages.
-    Uncovered(BTreeSet<String>),
     /// Nothing was written: what settlement read was written after it read it, as this says.
     Moved(String),
 }

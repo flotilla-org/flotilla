@@ -418,6 +418,20 @@ what is left of its nudges. An
 observer that stops is raised as its own stall meanwhile. A crew whose harness needs input, or was stopped by its usage limit, is
 raised whatever its checks do.
 
+Claude Code tells of a permission prompt with `PermissionRequest`, which names the helper
+agent that asks and its call (#6005). The daemon holds each open prompt in memory with
+its terminal: while one is open the crew needs input, whatever its main agent or its
+other helpers report, `flotilla crew list` and the stall say who asks for what, and no
+message is typed there. Only what shows that prompt answered ends it: its call's
+`PostToolUse`, its agent's `PostToolBatch` (a refused call fires nothing else), the main
+agent's `Stop` or `Interrupt` for its own, and a `Stop` whose `background_tasks` no longer
+lists the helper. The `permission_prompt` notification names no agent; alone, as for a
+sandboxed network request, it raises the crew until the next hook.
+
+A terminal that refuses ten turns in a row raises its crew too, whatever holds the
+screen: message delivery tells a person, and the stall judge lists the seat with the same
+reason. It is not nudged. A turn taken ends both.
+
 Claude Code's `Stop` remains a candidate `Idle` observation: it ends a response,
 not necessarily the assigned work. It is weaker evidence of inability than a
 sustained quiet period; a fresh Stop restarts grace rather than bypassing it.

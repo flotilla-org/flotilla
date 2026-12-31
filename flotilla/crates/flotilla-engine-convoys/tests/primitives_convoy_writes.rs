@@ -2,10 +2,7 @@
 //! admission, crew verbs, observers, verdicts, handoff and delivery write the
 //! engine, its refusals come back to the caller, and readers see each write in the launch's record.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_map, convoy_records::EngineConvoyRecords, convoys::Convoys};
 use flotilla_engine_convoys_testkit::{convoy, workflow};
@@ -192,12 +189,6 @@ async fn delivery_is_refused_when_what_settlement_read_was_written_since() {
     inspect(&fixture, "checkout-c#2");
     let refused = fixture.engine.deliver(&convoy, "merged", &evidence).await.expect("judged");
     assert!(matches!(&refused, Delivery::Moved(why) if why.contains("checkout-c#2")), "another launch is held in its place: {refused:?}");
-    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Open);
-
-    let untaken = BTreeSet::from(["m-turn".to_owned()]);
-    let evidence = SettlementEvidence { uncovered: untaken.clone(), ..judged() };
-    let refused = fixture.engine.deliver(&convoy, "merged", &evidence).await.expect("judged");
-    assert_eq!(refused, Delivery::Uncovered(untaken));
     assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").label(), ConvoyLabel::Open);
 
     let evidence = judged();

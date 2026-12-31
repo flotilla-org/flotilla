@@ -44,6 +44,7 @@ mod message_delivery;
 mod message_framing;
 mod moved_crews;
 mod moved_store;
+mod needs_a_person;
 mod operator_commands;
 mod outside_sessions;
 mod overlay_replication;
@@ -80,7 +81,6 @@ mod unreadable_records;
 mod unsaved_conversations;
 mod unstarted_convoys;
 mod vessel_providers;
-mod work_given_at_landing;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};
 

@@ -65,6 +65,7 @@ struct UIShell_Look
   // The primary button's fill, and the text and icon on it.
   Vec4F32 primary;
   Vec4F32 on_primary;
+  Vec4F32 destructive;
   // Text that says why something can't be done.
   Vec4F32 refusal;
   // The theme's red as it is, for marks and edges.

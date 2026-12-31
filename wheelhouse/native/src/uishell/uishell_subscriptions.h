@@ -64,6 +64,7 @@ internal UIShell_Subscription *uishell_subscription_ensure(String8 kind, String8
 internal String8 uishell_subscription_name(UIShell_Subscription *subscription);
 internal void uishell_subscriptions_retry(void);
 internal void uishell_subscriptions_tell(void);
+internal UIShell_Subscription *uishell_subscription_from_id(String8 id);
 internal UIShell_Subscription *uishell_subscription_from_text(String8 text);
 internal void uishell_subscription_remove(UIShell_Subscription *subscription);
 internal void uishell_subscriptions_poll(void);

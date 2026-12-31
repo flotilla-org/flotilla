@@ -372,7 +372,7 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     let title = if spec.title.as_deref() == Some(word.as_str()) { String::new() } else { word.to_string() };
     candidates.push((Rename { title, by: Some(by.clone()), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     if spec.started() {
-        candidates.push((Deliver { disposition: word.clone(), uncovered: None }.into(), yes(&authority), now));
+        candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
     }
     let abandon = Abandon { by: Some(by.clone()), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
     candidates.push((abandon.into(), yes(&authority), now));

@@ -6,8 +6,8 @@ use flotilla_resources::*;
 use flotilla_store::*;
 mod engine_messages;
 pub use engine_messages::{
-    latest_admitted, AdmittedMessage, AskedSession, EngineMessages, InboxChange, MessageResolution, OutsideSession, QuestionStanding,
-    SeatMessage, SentMessage, SessionQuestion, StallOf, UncoveredWork,
+    latest_admitted, AdmittedMessage, AskedSession, DeliveryHold, EngineMessages, InboxChange, MessageResolution, OutsideSession,
+    QuestionStanding, SeatMessage, SentMessage, SessionQuestion, StallOf,
 };
 mod intent;
 pub use intent::{Admitted, Intent, IntentExpectation, IntentReference, IntentRequest};

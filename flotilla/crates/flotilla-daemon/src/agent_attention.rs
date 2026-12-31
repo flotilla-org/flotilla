@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use flotilla_protocol::{AgentEventType, AgentHookEvent};
 use flotilla_resources::{
     lifecycle_reads::{LifecycleReads, TerminalsOnly},
     terminal_records::TerminalRecords,
@@ -30,6 +31,35 @@ pub(crate) fn observe_hook_attention(
         observation.observe_attention(attention);
     });
     Ok(())
+}
+
+/// Takes `event`, a hook of terminal launch `launch`, into the permission prompts open there
+/// (#6005), and has it report what they leave the crew doing: it needs input while any is open,
+/// whatever its other agents report, and goes on once the last is answered. Whether this hook
+/// answered the last.
+pub(crate) fn observe_asks(terminals: &dyn TerminalRecords, launch: &str, event: &mut AgentHookEvent) -> bool {
+    let observations = terminals.observations();
+    let opens = event.event_type == AgentEventType::WaitingForPermission && event.tool_call.is_some();
+    let held = observations.get(launch).is_some_and(|observation| !observation.asks.is_empty());
+    if !opens && !held {
+        return false;
+    }
+    let mut open = false;
+    observations.update(launch, |observation| {
+        observation.asks.observe(event);
+        open = !observation.asks.is_empty();
+    });
+    if event.event_type == AgentEventType::Ended {
+        return false;
+    }
+    if open {
+        event.event_type = AgentEventType::WaitingForPermission;
+        event.hook_event = Some("PermissionRequest".to_owned());
+        event.stop_notice = None;
+    } else if event.event_type == AgentEventType::NoChange {
+        event.event_type = AgentEventType::ToolActive;
+    }
+    !open
 }
 
 /// Terminal session `session_name`'s current launch at this home, if it has one.

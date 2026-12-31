@@ -401,7 +401,7 @@ pub(super) fn wakes(
     });
     let messages = match messages.changes() {
         Ok(changes) => changes
-            .map(move |()| ConvoyWake::Named(memory.waiting(ConvoyNotes::lands_on_messages), "message commit"))
+            .map(move |()| ConvoyWake::Named(memory.waiting(ConvoyNotes::holds_delivery), "message commit"))
             .chain(futures::stream::once(async { ConvoyWake::Lost("the message commits closed".into()) }))
             .boxed(),
         Err(error) => {

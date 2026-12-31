@@ -9,7 +9,7 @@ use flotilla_engine_messages::{
     crews::{live_parents, pending_for, sessions_holding, sessions_in, sessions_of, threads_of_launches},
     delivered_last,
     inbox_view::{last_session, newest_launch},
-    last_guidance, newest_aboard, replies_at,
+    last_guidance, last_pending, newest_aboard, replies_at,
     session_inbox::{asked, outside_at},
     sweep::{ended_convoy, ended_seat, replies_to, withdrawn},
     unconfirmed::seat_run,
@@ -256,6 +256,8 @@ fn an_inbox_is_told_from_its_messages() {
     assert_eq!(pending(messages().held().later("message", "m1", "admitted_seq", Cell::Int(-1)), &[]), ["m2"]);
     on_both_states!(&mut messages().held().states(), |backend, read| {
         assert_eq!(delivered_last(read, &inbox), Ok(Some(("m3".into(), HERE.into()))), "{backend}");
+        assert_eq!(last_pending(read, &inbox), Ok(Some(Timestamp(20))), "{backend}");
+        assert_eq!(last_pending(read, &address("project:empty")), Ok(None), "{backend}");
         assert_eq!(dropped_from(read, &MessageRef::new("m4", HERE)), Ok(Some(address("project:sender"))), "{backend}");
         assert_eq!(dropped_from(read, &MessageRef::new("m1", HERE)), Ok(None), "{backend}");
     });

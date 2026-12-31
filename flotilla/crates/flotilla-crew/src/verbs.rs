@@ -12,7 +12,7 @@
 //! `convoy.artifacts`); a crew reads its project's artifacts (`project.artifacts`,
 //! `project.artifact`); the convoy's crew, a crew's card and address book are read through it
 //! (`convoy.crew`, `convoy.capabilities`, `convoy.contacts`); and a project's supervisor rules on a
-//! stalled seat (`convoy.supervise`) and reads its project (`project.explain`, `project.fleet`,
+//! stalled seat (`convoy.resolve_stall`) and reads its project (`project.explain`, `project.fleet`,
 //! `project.stalls`). Any crew lists every project's convoys (`project.convoys`). Each answers with a [`CommandValue`], as JSON, which a client prints as it
 //! prints a command's.
 //!

@@ -16,6 +16,8 @@
         "entry.vessel",
         "entry.role",
         "entry.due",
+        "crew.stalled",
+        "promises.open",
         "launch",
         "standing.started",
         "standing.changes",
