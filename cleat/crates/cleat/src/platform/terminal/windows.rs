@@ -1,13 +1,16 @@
 use std::{
     collections::VecDeque,
-    io,
-    sync::atomic::{AtomicBool, Ordering},
+    io::{self, Read},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{sync_channel, Receiver, RecvTimeoutError},
+    },
     time::Duration,
 };
 
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    Storage::FileSystem::{CreateFileW, ReadFile, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
+    Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
     System::{
         Console::{
             GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleInputW, SetConsoleCtrlHandler, SetConsoleMode,
@@ -34,6 +37,9 @@ const VK_RIGHT: u16 = 0x27;
 const VK_DOWN: u16 = 0x28;
 const VK_INSERT: u16 = 0x2d;
 const VK_DELETE: u16 = 0x2e;
+
+/// No more than any caller's buffer holds.
+const BYTE_STREAM_CHUNK: usize = 1024;
 
 static ATTACH_SIGNAL_EXIT: AtomicBool = AtomicBool::new(false);
 
@@ -62,7 +68,7 @@ impl ForegroundTerminal {
                 };
                 (input_reader, Some(ConsoleHandleMode { handle: input_handle, original }))
             }
-            None => (TerminalInput::ByteStream { handle: input_handle.handle }, None),
+            None => (TerminalInput::ByteStream(read_byte_stream()), None),
         };
 
         let output = match console_mode(output_handle.handle)? {
@@ -143,7 +149,7 @@ pub fn stdout_is_tty() -> Result<bool, String> {
 
 enum TerminalInput {
     Console { handle: HANDLE, vt_input: bool, pending_high_surrogate: Option<u16>, pending_bytes: VecDeque<u8> },
-    ByteStream { handle: HANDLE },
+    ByteStream(Receiver<io::Result<Vec<u8>>>),
 }
 
 impl TerminalInput {
@@ -152,19 +158,36 @@ impl TerminalInput {
             Self::Console { handle, vt_input, pending_high_surrogate, pending_bytes } => {
                 read_console_input(*handle, *vt_input, pending_high_surrogate, pending_bytes, timeout, buf)
             }
-            Self::ByteStream { handle } => read_byte_stream(*handle, buf).map(Some),
+            Self::ByteStream(chunks) => match chunks.recv_timeout(timeout) {
+                Ok(chunk) => {
+                    let chunk = chunk?;
+                    buf[..chunk.len()].copy_from_slice(&chunk);
+                    Ok(Some(chunk.len()))
+                }
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(RecvTimeoutError::Disconnected) => Ok(Some(0)),
+            },
         }
     }
 }
 
-fn read_byte_stream(handle: HANDLE, buf: &mut [u8]) -> io::Result<usize> {
-    let mut read = 0;
-    let ok = unsafe { ReadFile(handle, buf.as_mut_ptr(), buf.len() as u32, &mut read, std::ptr::null_mut()) };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(read as usize)
-    }
+/// Input that is no console, read on a thread of its own: a read of a pipe
+/// cannot be given a time, and the attachment may end while one waits. The
+/// thread then ends with the process.
+fn read_byte_stream() -> Receiver<io::Result<Vec<u8>>> {
+    let (chunks, receiver) = sync_channel(0);
+    std::thread::spawn(move || loop {
+        let mut chunk = vec![0; BYTE_STREAM_CHUNK];
+        let read = io::stdin().read(&mut chunk).map(|read| {
+            chunk.truncate(read);
+            chunk
+        });
+        let more = read.as_ref().is_ok_and(|chunk| !chunk.is_empty());
+        if chunks.send(read).is_err() || !more {
+            return;
+        }
+    });
+    receiver
 }
 
 fn read_console_input(
