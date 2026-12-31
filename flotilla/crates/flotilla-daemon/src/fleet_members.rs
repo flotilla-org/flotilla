@@ -168,12 +168,13 @@ impl FleetMembers {
     /// Why this host can't say who is in the roster its designation names, if it can't.
     fn no_roster(&self) -> Option<String> {
         let lost = self.muster().lost()?;
-        let unread = self.muster().read(|_| ()).err();
-        let why = unread.unwrap_or_else(|| "it is not among the changes this host has".to_owned());
-        Some(format!(
-            "this host does not hold the fleet's roster `{lost}`, so it knows none of its people: {why}. Another home gives it back when \
-             they connect, and so does `flotilla people sync` on a person's machine"
-        ))
+        let mends = match self.muster().read(|_| ()) {
+            Ok(()) => "Another home gives it back when they connect, and so does `flotilla people sync` on a person's machine".to_owned(),
+            Err(unread) => {
+                format!("{unread}. Restart flotillad once that is put right, or move the file away for the people to be given back")
+            }
+        };
+        Some(format!("this host does not hold the fleet's roster `{lost}`, so it knows none of its people. {mends}"))
     }
 
     /// Whether anyone this host's Tender trusts may give back the roster it has lost.

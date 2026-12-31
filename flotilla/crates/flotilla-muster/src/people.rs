@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError, RwLock},
-    time::{Duration, Instant},
 };
 
 use muster::{ChangeId, Device, Fingerprint, FleetId, Have, Keeper, Key, Outcome, PersonId, Record, ShortName, Signed, Who};
@@ -64,7 +63,8 @@ pub struct TrustedKeys {
 #[derive(Debug)]
 pub struct People {
     path: Option<PathBuf>,
-    records: Mutex<Result<Records, Unopened>>,
+    /// The records, or why there are none: a file that is damaged or another build's.
+    records: Mutex<Result<Records, String>>,
     charter: RwLock<Charter>,
     /// The roster of a charter not yet taken, as this machine doesn't hold it: asked for too.
     awaited: RwLock<Option<FleetId>>,
@@ -73,27 +73,11 @@ pub struct People {
     changed: watch::Sender<u64>,
 }
 
-/// Why there are no records, a file that is damaged, busy or another build's, and when that was found.
-#[derive(Debug)]
-struct Unopened {
-    reason: String,
-    at: Instant,
-}
-
-/// How long a file that did not open is left before a read tries it again.
-const REOPEN_AFTER: Duration = Duration::from_secs(5);
-
 fn opened(path: Option<&Path>) -> Result<Records, String> {
     let store = path.map_or_else(SqliteStore::in_memory, SqliteStore::open);
     let named = || path.map_or_else(|| "the fleet's people".to_owned(), |path| path.display().to_string());
     let store = store.map_err(|error| format!("{}: {error}", named()))?;
     Keeper::open(store).map_err(|error| format!("{}: {error}", named()))
-}
-
-impl Unopened {
-    fn now(reason: String) -> Self {
-        Self { reason, at: Instant::now() }
-    }
 }
 
 impl People {
@@ -116,7 +100,7 @@ impl People {
     fn of(path: Option<PathBuf>, records: Result<Records, String>) -> Self {
         Self {
             path,
-            records: Mutex::new(records.map_err(Unopened::now)),
+            records: Mutex::new(records),
             charter: RwLock::default(),
             awaited: RwLock::default(),
             homes: RwLock::default(),
@@ -124,23 +108,13 @@ impl People {
         }
     }
 
-    /// The records. Those that could not be read are tried again here once in a while, as what was
-    /// in the way may have gone.
-    fn records(&self) -> MutexGuard<'_, Result<Records, Unopened>> {
-        let mut held = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(&*held, Err(unopened) if unopened.at.elapsed() >= REOPEN_AFTER) {
-            *held = opened(self.path.as_deref()).map_err(Unopened::now);
-            if held.is_ok() {
-                info!("the fleet's people can be read again");
-                self.changed.send_modify(|count| *count += 1);
-            }
-        }
-        held
+    fn records(&self) -> MutexGuard<'_, Result<Records, String>> {
+        self.records.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads the records with `read`, or says why there are none.
     pub fn read<T>(&self, read: impl FnOnce(&Records) -> T) -> Result<T, String> {
-        self.records().as_ref().map(read).map_err(|unopened| unopened.reason.clone())
+        self.records().as_ref().map(read).map_err(Clone::clone)
     }
 
     /// Counts up at each change to the records or to what the charter says of them.
@@ -403,7 +377,7 @@ impl People {
         }
         let ours = self.ours();
         let mut held = self.records();
-        let records = held.as_mut().map_err(|unopened| unopened.reason.clone())?;
+        let records = held.as_mut().map_err(|reason| reason.clone())?;
         let (admitted, mut not_kept) = match from {
             Asker::Account => (changes, Vec::new()),
             Asker::Member | Asker::GivingBack => admit(records, &ours, changes),
@@ -414,7 +388,7 @@ impl People {
             Err(error) => {
                 // Whether the change was kept is not known: what the file holds says.
                 let reason = error.to_string();
-                *held = opened(self.path.as_deref()).map_err(Unopened::now);
+                *held = opened(self.path.as_deref());
                 // Nothing is told while nothing was kept: whoever heard would only ask again at once.
                 let changed = held.as_ref().map_or(true, |records| everything_held(records) != before);
                 drop(held);
