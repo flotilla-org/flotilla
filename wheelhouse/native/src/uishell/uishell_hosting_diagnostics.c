@@ -86,15 +86,14 @@ uishell_hosting_diagnostics(RD_WindowState *ws)
     UIShell_RuntimeSetting setting = uishell_runtime_setting(scratch.arena, view, str8_lit("terminal_hosting"));
     HostingCheck(setting.command.size == 0, "unstarted session has no action");
     UIShell_TerminalViewState *tv = rd_view_state(UIShell_TerminalViewState);
-    cleat_provider_desc pd = {.abi_version = CLEAT_PROVIDER_ABI_VERSION, .backend = CLEAT_PROVIDER_BACKEND_IN_PROCESS};
-    tv->provider = cleat_provider_open(&pd);
     String8 command = str8_lit("/bin/sh -c 'sleep 60'");
     cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
-      .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
-    tv->session = tv->provider ? cleat_session_create(tv->provider, &sd) : 0;
+      .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY, .command = command.str, .command_len = command.size};
+    UIShell_CleatAttachment *attachment = uishell_cleat_session_start((UIShell_CleatRoute){.in_process = 1}, sd);
+    tv->shared = attachment != 0 ? uishell_cleat_view_acquire(attachment, 80, 24, 8, 16) : 0;
     // Real provider collaborator: the runtime row reads the live session.
     setting = uishell_runtime_setting(scratch.arena, view, str8_lit("terminal_hosting"));
-    HostingCheck(tv->session != 0 && str8_match(setting.value, str8_lit("in_process"), 0), "reads real session hosting");
+    HostingCheck(tv->shared != 0 && str8_match(setting.value, str8_lit("in_process"), 0), "reads real session hosting");
     HostingCheck(str8_match(setting.command, str8_lit("terminal_transfer"), 0), "real session offers transfer");
     // Issue #109: the actual terminal canvas only builds the hosting pill
     // when its per-view overlay setting is enabled (off/on/off sequence).

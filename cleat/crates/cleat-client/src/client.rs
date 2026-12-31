@@ -463,6 +463,10 @@ impl Client {
             None if self.status.connected && !self.views => return Err(viewless_unsupported()),
             None => Attachment::without_views(session_id, identity),
         };
+        Ok(self.insert(attachment))
+    }
+
+    fn insert(&mut self, attachment: Attachment) -> u32 {
         let channel = self.next_channel;
         self.next_channel = self.next_channel.wrapping_add(1).max(1);
         self.attachments.insert(channel, attachment);
@@ -472,7 +476,21 @@ impl Client {
             // The caller may have just started the daemon.
             self.retry_now();
         }
-        Ok(channel)
+        channel
+    }
+
+    /// Give up an attachment, for another connection to [`Self::carry`] on
+    /// with once its session has moved there. The host it leaves is not told.
+    pub fn release(&mut self, channel: u32) -> Option<Attachment> {
+        self.attachments.remove(&channel)
+    }
+
+    /// Attach as `attachment` was attached elsewhere, with all its views, and
+    /// say on which channel.
+    pub fn carry(&mut self, mut attachment: Attachment) -> u32 {
+        (attachment.closed, attachment.exit) = (None, None);
+        attachment.reset_for_reopen();
+        self.insert(attachment)
     }
 
     /// Do not wait before connecting again.
@@ -652,6 +670,9 @@ impl Client {
                 | TerminalInputEvent::Resize(_)
                 | TerminalInputEvent::Mouse(TerminalMouseEvent { kind: TerminalMouseEventKind::Wheel, .. })
         );
+        if !any_role && matches!(self.program(channel), Program::Exited(_)) {
+            return Err("the session's program has exited; input was not sent".into());
+        }
         if !any_role && self.role(channel, view) != Some(ChannelRole::Controller) {
             return Err("session is not driving; input was not sent".into());
         }
@@ -777,6 +798,7 @@ impl Client {
             DaemonMessage::Exited(exit) => {
                 if let Some(attachment) = self.attachments.get_mut(&exit.channel) {
                     attachment.exit = Some(exit.exit_code.map_or(ChildExit::Unknown, ChildExit::Code));
+                    self.changed = true;
                 }
             }
             DaemonMessage::ChannelError(error) => {
@@ -816,6 +838,12 @@ impl Client {
                     Some(attachment) => attachment.images.chunk(chunk),
                 };
                 if let Err(reason) = taken {
+                    self.fail_channel(channel, reason);
+                }
+            }
+            DaemonMessage::SharedImage { channel, image } => {
+                let attachment = self.attachments.get_mut(&channel).filter(|attachment| attachment.closed.is_none());
+                if let Some(Err(reason)) = attachment.map(|attachment| attachment.images.shared(image)) {
                     self.fail_channel(channel, reason);
                 }
             }

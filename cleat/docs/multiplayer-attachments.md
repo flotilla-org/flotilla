@@ -3,7 +3,8 @@
 Packet attachments share one PTY and one Ghostty terminal. A CLI attachment
 and daemon-backed library clients can drive the same session together.
 Watchers receive renders and can browse history without writing application
-input. Embedded library sessions remain in-process and are not attachable.
+input. A session that an app runs in its own process has the same attachments
+and views, but only that app can attach to it.
 
 ## Attachments and views
 
@@ -69,8 +70,8 @@ messages they saw before.
 
 A `cleat_session` is the attachment and keeps its default view: every existing
 `cleat_session_*` call behaves as before and acts on that view.
-`cleat_session_open_view(session, &desc)` returns a `cleat_view` for daemon
-sessions (null for in-process and mock ones). `cleat_view_*` mirrors the
+`cleat_session_open_view(session, &desc)` returns a `cleat_view`, wherever the
+session is hosted. `cleat_view_*` mirrors the
 per-view session calls: role, set role and take control; resize and geometry;
 input, input batches and raw bytes; poll and dirty; scrollback extent, scrollbar
 and scrolling; render updates, their release and virtual placements; image bytes
@@ -83,11 +84,10 @@ opening one. It never falls back to a default view: against a daemon already
 known to predate views the call returns null, and one that connects later and
 predates them closes the attachment, so its views report `CLEAT_SESSION_CLOSED`
 with the reason. Ending the session, fixed size, clipboard,
-transfer and adoption stay on the session handle. Adoption and transfer refuse
-while other views are open. Against a daemon older than protocol 16 an opened
+transfer and adoption stay on the session handle, and a move takes its views
+along. Against a daemon older than protocol 16 an opened
 view reports `CLEAT_SESSION_CLOSED` with a reason, and the default view works as
-before. Daemon sessions never served snapshots, so views have no snapshot call;
-a view's first render update carries the whole grid.
+before. A view's first render update carries the whole grid.
 
 ## Roles, geometry and input
 

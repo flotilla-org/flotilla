@@ -13,8 +13,18 @@ struct UIShell_ClipboardFixture
   String8 last_text;
   UIShell_TerminalClipboardContext contexts[2];
   UIShell_TerminalViewState views[2];
+  UIShell_CleatAttachment attachments[2];
+  UIShell_CleatViewRef refs[2];
   B32 sink_failure;
 };
+// Gives view `i` the fixture's session `n`: a handle only the fixture's ops see.
+internal void
+uishell_clipboard_fixture_session(UIShell_ClipboardFixture *f, U64 i, U64 n)
+{
+  f->attachments[n].session = (cleat_session *)&f->attachments[n];
+  f->refs[i].attachment = &f->attachments[n];
+  f->views[i].shared = &f->refs[i];
+}
 internal cleat_clipboard_event const *
 uishell_clipboard_fixture_acquire(void *user, cleat_session *session)
 {
@@ -76,7 +86,7 @@ uishell_terminal_clipboard_host_checks(Arena *arena, CFG_State *cfg)
   rd_state->cfg = cfg; rd_state->frame_index = 10;
   UIShell_ClipboardFixture *f = push_array(arena, UIShell_ClipboardFixture, 1);
   UIShell_TerminalViewState *tv = &f->views[0];
-  tv->session = (cleat_session *)tv; tv->focus_active = 1; tv->input_frame = 9;
+  uishell_clipboard_fixture_session(f, 0, 0); tv->focus_active = 1; tv->input_frame = 9;
   f->contexts[0] = (UIShell_TerminalClipboardContext){.allowed=1, .input_owner=1, .window_active=1, .live=1, .controller=1, .supported=1};
   CFG_Node *user = cfg_node_new(cfg, cfg_node_root(), str8_lit("user"));
   CFG_Node *window = cfg_node_new(cfg, user, str8_lit("window"));
@@ -268,7 +278,7 @@ uishell_terminal_clipboard_diagnostics(void)
   UIShell_ClipboardFixture *f = push_array(scratch.arena, UIShell_ClipboardFixture, 1);
   UIShell_TerminalViewState *saved = uishell_terminal_clipboard_views;
   uishell_terminal_clipboard_views = 0;
-  f->views[0].session = (cleat_session *)&f->views[0];
+  uishell_clipboard_fixture_session(f, 0, 0);
   f->contexts[0] = (UIShell_TerminalClipboardContext){.allowed=1, .input_owner=1, .window_active=1, .live=1, .controller=1, .supported=1};
   UIShell_TerminalClipboardOps ops = {uishell_clipboard_fixture_acquire, uishell_clipboard_fixture_release,
     uishell_clipboard_fixture_write, uishell_clipboard_fixture_context, uishell_clipboard_fixture_dropped, f};
@@ -367,7 +377,7 @@ uishell_terminal_clipboard_diagnostics(void)
   ClipboardCheck(f->writes == before, "empty effect-only wakes never redraw/replay clipboard");
   // Two references to the same session elect the active view before acquisition,
   // then retain the consumed identity when the active reference is removed.
-  f->views[1].session = f->views[0].session;
+  uishell_clipboard_fixture_session(f, 1, 0);
   f->contexts[1] = (UIShell_TerminalClipboardContext){.allowed=1, .input_owner=0, .window_active=0, .live=1, .controller=1, .supported=1};
   uishell_terminal_clipboard_register(&f->views[1], uishell_clipboard_fixture_view(2), 2);
   uishell_clipboard_fixture_event(f, ++seq, 1, 1, str8_lit("alias"));
@@ -391,7 +401,7 @@ uishell_terminal_clipboard_diagnostics(void)
   uishell_terminal_clipboard_dispatch_with_ops(&ops);
   ClipboardCheck(f->writes == before+3, "new actor epoch after hosting transfer");
   // Session replacement clears old view ownership before admitting a new child.
-  f->views[0].session = (cleat_session *)&f->views[1]; f->contexts[0].input_owner = 0;
+  uishell_clipboard_fixture_session(f, 0, 1); f->contexts[0].input_owner = 0;
   uishell_clipboard_fixture_event(f, 1, 0, 1, str8_lit("replacement startup"));
   uishell_terminal_clipboard_dispatch_with_ops(&ops);
   f->contexts[0].input_owner = 1;
