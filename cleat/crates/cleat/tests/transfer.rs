@@ -1235,7 +1235,7 @@ fn submitted_keys_survive_live_transfer() {
 }
 
 // A cleared draft is the session's until it is typed back: once, into an empty composer, with no
-// Enter. It moves with the session, no report shows its text, and it goes when the program ends.
+// Enter. It moves with the session.
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn a_set_aside_draft_is_typed_back_once_and_moves_with_its_session() {
@@ -1250,13 +1250,11 @@ frame() {
   printf '\033[2J\033[H\r\n%s\r\n❯ %s\r\n%s\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\033[3;%sH' $rule $1 $rule $2
 }
 frame draft 8
-dd bs=1 count=25 >/dev/null 2>&1
+dd bs=1 count=50 >/dev/null 2>&1
 frame theirs 9
 dd bs=1 count=1 >/dev/null 2>&1
 printf '\033[2J\033[H\r\n%s\r\n❯ \r\n%s\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\033[3;3H' $rule $rule
 printf '\033[10;1Htyped:%s:' $(dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n')
-dd bs=1 count=1 >/dev/null 2>&1
-frame draft 8
 sleep 100
 ",
     )
@@ -1276,7 +1274,12 @@ sleep 100
     assert!(!set_aside());
     root.ok(&restore);
     root.ok(&clear);
+    // Repeated before the program redraws, it reads the same draft: that is kept once.
+    root.ok(&clear);
     shows("theirs");
+    // How flotilla sees that text it typed back has been drawn.
+    let holds_text = ["wait", "crew", "--select", "composer:not([value=''])", "--timeout", "0"];
+    root.ok(&holds_text);
     assert!(set_aside());
     assert_eq!(root.run_with(&clear, &[]).status.code(), Some(1), "another draft is not this one");
     let refused = root.run_with(&restore, &[]);
@@ -1287,17 +1290,12 @@ sleep 100
     assert!(root.inspect(&["inspect", "crew"]).draft_set_aside, "it moved with the session");
     root.ok(&["send", "crew", "n", "--no-enter"]);
     shows("");
+    assert_eq!(root.run_with(&holds_text, &[]).status.code(), Some(1));
     root.ok(&restore);
     root.ok(&restore);
     root.ok(&["send", "crew", "!", "--no-enter"]);
     // "draft" once, then the probe byte: neither Enter nor a second copy came between.
     root.ok(&["wait", "crew", "--text", "typed:647261667421:", "--timeout", "10"]);
     assert!(!root.inspect(&["inspect", "crew"]).draft_set_aside);
-
-    root.ok(&["send", "crew", "n", "--no-enter"]);
-    shows("draft");
-    root.ok(&clear);
-    assert!(root.inspect(&["inspect", "crew"]).draft_set_aside);
     root.ok(&["kill", "crew"]);
-    assert!(!root.ok(&["--server", "other", "list", "--json"]).contains("draft_set_aside"), "it goes with the session");
 }

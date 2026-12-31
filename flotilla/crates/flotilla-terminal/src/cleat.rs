@@ -22,6 +22,8 @@ use flotilla_provider_runtime::CommandRunner;
 const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(1);
 /// Matches a recognized composer that holds no draft.
 const EMPTY_COMPOSER: &str = "composer[value='']";
+/// Matches a recognized composer that holds text.
+const HELD_COMPOSER: &str = "composer:not([value=''])";
 /// Matches no screen: a value is not two values.
 const NO_COMPOSER: &str = "composer[value='a'][value='b']";
 const RECORDING_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -213,10 +215,10 @@ impl CleatTerminalPool {
         }
     }
 
-    /// Waits for the session's composer to read empty.
-    async fn composer_empties(&self, session: &str, within: Duration) -> Result<(), String> {
+    /// Waits for the session's screen to match `composer`.
+    async fn composer_shows(&self, session: &str, composer: &str, within: Duration) -> Result<(), String> {
         let within = within.as_secs_f64().to_string();
-        run!(self.runner, &self.binary, &["wait", session, "--select", EMPTY_COMPOSER, "--timeout", &within], Path::new("/")).map(drop)
+        run!(self.runner, &self.binary, &["wait", session, "--select", composer, "--timeout", &within], Path::new("/")).map(drop)
     }
 
     /// Each daemon that may retain recordings of sessions no process has, with what cleat lists for
@@ -528,7 +530,7 @@ impl TerminalPool for CleatTerminalPool {
             // The clear's keys are written, not yet drawn: until the application redraws, the
             // composer still reads as the draft and refuses the turn (#5167). One that stays
             // undrawn is cleared all the same, and the turn's own guard refuses it.
-            if let Err(error) = self.composer_empties(session, Duration::from_secs(5)).await {
+            if let Err(error) = self.composer_shows(session, EMPTY_COMPOSER, Duration::from_secs(5)).await {
                 tracing::warn!(%session, %error, "a cleared composer was not seen empty");
             }
             return Ok(cleared);
@@ -543,9 +545,14 @@ impl TerminalPool for CleatTerminalPool {
 
     async fn restore_drafts(&self, session: &str, settle: Duration) -> Result<(), String> {
         if !settle.is_zero() {
-            self.composer_empties(session, settle).await?;
+            self.composer_shows(session, EMPTY_COMPOSER, settle).await?;
         }
-        run!(self.runner, &self.binary, &["restore-composer", session, "--controller-idle", "2s"], Path::new("/")).map(drop)
+        run!(self.runner, &self.binary, &["restore-composer", session, "--controller-idle", "2s"], Path::new("/"))?;
+        // Until the paste is drawn the composer still reads empty, and a turn would be submitted with it.
+        if let Err(error) = self.composer_shows(session, HELD_COMPOSER, Duration::from_secs(1)).await {
+            tracing::debug!(%session, %error, "drafts typed back were not seen in the composer");
+        }
+        Ok(())
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {
@@ -1262,6 +1269,7 @@ mod tests {
             Ok(String::new()),
             Ok(String::new()),
             Ok(String::new()),
+            Ok(String::new()),
         ]));
         let pool =
             crate::scan_cache::SharedTerminalPool::new(Arc::new(test_pool(runner.clone(), "cleat")), std::time::Duration::from_secs(1));
@@ -1272,7 +1280,7 @@ mod tests {
         pool.operator_deliver("agent", "turn").await.unwrap();
         pool.type_without_submit("agent", "draft").await.unwrap();
         let verbs: Vec<_> = logical_calls(&runner).into_iter().map(|call| call.1[..2].join(" ")).collect();
-        let drafts = ["inspect agent", "clear-composer agent", "wait agent", "restore-composer agent"];
+        let drafts = ["inspect agent", "clear-composer agent", "wait agent", "restore-composer agent", "wait agent"];
         assert_eq!(verbs, [&drafts[..], &["send --submit", "send --submit", "send --paste"]].concat());
     }
 

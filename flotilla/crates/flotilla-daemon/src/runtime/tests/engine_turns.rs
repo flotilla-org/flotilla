@@ -4,7 +4,7 @@
 //! after the submission, or this daemon saw a prompt submitted or a tool called after it.
 //! A session's pending messages go in one turn;
 //! an operator's turn supersedes held system turns; cleat's refusal leaves the turn queued; an
-//! abandoned composer draft is set aside in memory and typed back after the turn; and delivery
+//! abandoned composer draft is set aside and typed back after the turn; and delivery
 //! passes run on events, never on a timer.
 
 use flotilla_engine_messages::MessagePrimitives;
@@ -1041,8 +1041,8 @@ async fn send_hook_from(
 
 // Cleat refuses the guarded write while the operator's controller is attached or typing: no input
 // is sent and the turn stays queued. Once the controller detaches, a later pass types it once,
-// with no relaunch or restart. A draft the person abandoned in the composer is held in memory,
-// cleared under the guard, and typed back unsubmitted after the turn.
+// with no relaunch or restart. A draft the person abandoned in the composer is set aside
+// as it is cleared under the guard, and typed back unsubmitted after the turn.
 #[tokio::test(start_paused = true)]
 async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_is_idle() {
     const DRAFT: &str = "--half a thought\nwith 'quotes' and \\";

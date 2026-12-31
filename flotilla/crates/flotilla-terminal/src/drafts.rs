@@ -3,8 +3,8 @@
 //! leaves the text only here, in memory: a person's half-written input is not replicated state.
 
 use std::{
-    collections::{HashMap, HashSet},
-    sync::Mutex,
+    collections::HashMap,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -21,24 +21,9 @@ const TURN_LEAVES_COMPOSER: Duration = Duration::from_secs(1);
 pub struct ComposerDrafts {
     /// Drafts cleared by a pool that cannot keep them, and not yet typed back.
     held: Mutex<HashMap<String, Vec<String>>>,
-    /// The sessions with a turn being submitted, whose composer is to stay clear for it.
-    submitting: Mutex<HashSet<String>>,
-}
-
-/// Marks a session as having a turn submitted until dropped.
-struct Submitting<'a>(&'a ComposerDrafts, &'a str);
-
-impl<'a> Submitting<'a> {
-    fn new(drafts: &'a ComposerDrafts, session: &'a str) -> Self {
-        drafts.submitting.lock().expect("submitting sessions lock poisoned").insert(session.to_owned());
-        Self(drafts, session)
-    }
-}
-
-impl Drop for Submitting<'_> {
-    fn drop(&mut self) {
-        self.0.submitting.lock().expect("submitting sessions lock poisoned").remove(self.1);
-    }
+    /// Held for each session whose composer is being written: a turn sent while a draft is typed back
+    /// could still read the composer as empty, and submit both.
+    writing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl ComposerDrafts {
@@ -57,7 +42,7 @@ impl ComposerDrafts {
         text: &str,
         key: &str,
     ) -> Result<TerminalSubmission, String> {
-        let _submitting = Submitting::new(self, session);
+        let _writing = self.writing(session).lock_owned().await;
         let mut set_aside = false;
         match pool.abandoned_draft(session).await {
             Ok(None) => {}
@@ -94,9 +79,15 @@ impl ComposerDrafts {
     /// Type back what the pool has set aside for `session`, unless a turn is being submitted to it,
     /// which does so itself.
     pub async fn restore_set_aside(&self, pool: &dyn TerminalPool, session: &str) {
-        if !self.submitting.lock().expect("submitting sessions lock poisoned").contains(session) {
+        if let Ok(_writing) = self.writing(session).try_lock_owned() {
             restore_set_aside(pool, session, Duration::ZERO).await;
         }
+    }
+
+    fn writing(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut writing = self.writing.lock().expect("written composers lock poisoned");
+        writing.retain(|_, held| Arc::strong_count(held) > 1);
+        Arc::clone(writing.entry(session.to_owned()).or_default())
     }
 
     /// The drafts held in memory for a session, oldest first.
@@ -129,7 +120,9 @@ impl ComposerDrafts {
                     info!(%session, chars = draft.chars().count(), "composer draft typed back");
                     self.release(session, &draft);
                 }
-                Err(error) => warn!(%session, %error, %draft, "composer draft not typed back; held for the next turn"),
+                Err(error) => {
+                    warn!(%session, %error, chars = draft.chars().count(), "composer draft not typed back; held for the next turn");
+                }
             }
         }
     }
@@ -242,7 +235,7 @@ mod tests {
         drafts.restore_set_aside(&pool, "agent").await;
         assert_eq!(*pool.value.lock().unwrap(), "something else");
         pool.value.lock().unwrap().clear();
-        let submitting = Submitting::new(&drafts, "agent");
+        let submitting = drafts.writing("agent").try_lock_owned().expect("nothing is being written");
         drafts.restore_set_aside(&pool, "agent").await;
         assert_eq!(*pool.value.lock().unwrap(), "", "the composer stays clear for a turn being submitted");
         drop(submitting);

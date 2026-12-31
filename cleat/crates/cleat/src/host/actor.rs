@@ -1737,10 +1737,11 @@ fn session_actor_handle_command(
                     refuse_while_transferring(runtime)?;
                 }
                 let marker_offset = marker_name.map(|name| runtime.mark(Some(name))).transpose()?;
-                runtime.write_input(&keys)?;
+                // Before the write: one that fails partway may still delete some of the draft.
                 if keeping == DraftKeeping::SetAside {
                     runtime.set_draft_aside(draft);
                 }
+                runtime.write_input(&keys)?;
                 Ok(marker_offset)
             });
             let _ = reply.send(result.map(|marker_offset| SendOutcome { marker_offset, already_submitted_at: None }));
@@ -3274,6 +3275,30 @@ pub(crate) mod submission_tests {
                 collect_until(&tap, &mut output, b"DONE");
                 assert!(String::from_utf8(output).unwrap().contains("7072DONE"));
             }
+        }
+    }
+
+    // A program that ends by itself takes its set-aside draft with it.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_set_aside_draft_goes_when_the_program_ends() {
+        let (_temp, actor, tap) = spawn_with(
+            "stty raw -echo; rule=$(printf '%80s' '' | sed 's/ /─/g'); printf '\\033[2J\\033[H\\r\\n%s\\r\\n❯ draft\\r\\n%s\\r\\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\\r\\n\\r\\nREADY\\033[3;8H' \"$rule\" \"$rule\"; \
+             dd bs=1 count=26 >/dev/null 2>&1",
+            cleat_protocol::vt::VtEngineKind::Ghostty,
+            vec!["recognizer:claude-code".into()],
+        );
+        collect_until(&tap, &mut Vec::new(), b"READY");
+        let (selector, keys) = crate::host::submission::composer_clear("draft").unwrap();
+        assert_eq!(keys.len(), 25, "the program ends with the byte after these");
+        let guard = SendPreconditions { controller_idle: Some(Duration::ZERO), selector: Some(selector) };
+        actor.begin_clear_draft("draft", keys, guard, None, DraftKeeping::SetAside).unwrap().recv().unwrap().unwrap();
+        assert!(actor.inspect(false, 0).unwrap().draft_set_aside);
+        actor.write_input(b"x".to_vec()).unwrap();
+        let deadline = Instant::now() + HANG_GUARD;
+        while actor.inspect(false, 0).unwrap().draft_set_aside {
+            assert!(Instant::now() < deadline, "the draft outlived its program");
+            thread::sleep(Duration::from_millis(10));
         }
     }
 

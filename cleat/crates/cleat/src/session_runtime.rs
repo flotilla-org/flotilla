@@ -835,8 +835,11 @@ impl SessionRuntime {
         self.submitted_keys.record(key, unix_timestamp_millis(SystemTime::now()));
     }
 
+    /// A clear repeated before the program redraws reads the same draft again, and is not another.
     pub(crate) fn set_draft_aside(&mut self, draft: String) {
-        self.set_aside_drafts.push(draft);
+        if !self.set_aside_drafts.contains(&draft) {
+            self.set_aside_drafts.push(draft);
+        }
     }
 
     /// The set-aside drafts as one text, oldest first.
