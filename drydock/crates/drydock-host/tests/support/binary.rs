@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use crate::local;
 use drydock::{HostConnection, client::Client};
-use drydock_protocol::{Run, Secret};
+use drydock_protocol::Run;
 use std::{path::PathBuf, process::Stdio};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -37,7 +37,7 @@ impl Binary {
             let token_file = dir.path().join("token");
             let mut process = command.args(["--tcp", &url["http://".len()..], "--token-file"]).arg(&token_file).spawn().unwrap();
             serving(&mut process).await;
-            let bearer = Secret::new(tokio::fs::read_to_string(&token_file).await.unwrap().trim());
+            let bearer = drydock_protocol::Secret::new(tokio::fs::read_to_string(&token_file).await.unwrap().trim());
             let client = Client::external(&url, bearer).unwrap();
             (process, HostConnection::External { url, token_file }, client)
         };

@@ -15,8 +15,10 @@ macro_rules! interface {
         const _: () = {
             const TEXT: &[&str] = &["<rigging-part interface: ", $interface, " :interface rigging-part>"];
             const LENGTH: usize = TEXT[0].len() + TEXT[1].len() + TEXT[2].len();
+            // A library exports it: Microsoft's linker drops what nothing refers to, `#[used]` or not.
             #[used]
-            static WRITTEN: [u8; LENGTH] = {
+            #[cfg_attr(not(target_family = "wasm"), unsafe(no_mangle))]
+            pub static RIGGING_PART_INTERFACE: [u8; LENGTH] = {
                 let mut written = [0; LENGTH];
                 let (mut part, mut at) = (0, 0);
                 while part < TEXT.len() {
