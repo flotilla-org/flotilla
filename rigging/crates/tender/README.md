@@ -468,9 +468,9 @@ forced, whatever is asked for. The dialing side cannot tell which, and has no
 setting for it.
 
 **A key that can only open Tender.** Approving a reply adds the line for one (see
-[Joining by an invite](#joining-by-an-invite)). To do it by hand: on the machine to be reached, as the
-account its Tender runs as, `tender authorized-key` prints the line for
-`~/.ssh/authorized_keys`. It changes no file:
+[Joining by an invite](#joining-by-an-invite)). By hand, on the machine to be
+reached and as the account its Tender runs as, `tender authorized-key` prints the
+line for `~/.ssh/authorized_keys`. It changes no file:
 
 ```text
 $ tender authorized-key "$(cat ada.pub)" --name "Ada's Mac"

@@ -219,7 +219,7 @@ impl Inner {
         if !matches!(untrusted, Ok(()) | Err(TrustError::NotMember)) {
             return untrusted;
         }
-        let Some(file) = self.account.as_deref().and_then(|account| authorized_keys(account)) else { return untrusted };
+        let Some(file) = self.account.as_deref().and_then(authorized_keys) else { return untrusted };
         match authorized::replace(&file, fingerprint, &[]) {
             Ok(lines) if lines.is_empty() => untrusted,
             Ok(_) => Ok(()),
