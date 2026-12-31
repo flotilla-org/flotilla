@@ -37,7 +37,12 @@ export function live(core: Core, root: HTMLElement) {
   picker.add(none);
   foot.append(picker);
   side.append(tree, foot);
-  bar.append(titled, standing, note);
+  const retry = button("retry", "Try again", () => {
+    page.retry();
+    soon();
+  });
+  retry.hidden = true;
+  bar.append(titled, standing, retry, note);
   main.append(bar, letter, frame, talk, answer);
   document.body.classList.add("live");
   root.replaceChildren(ways, side, main, aside);
@@ -166,6 +171,7 @@ export function live(core: Core, root: HTMLElement) {
     const stands = page.standing();
     if (stands) {
       document.body.dataset.reading = stands.reading;
+      retry.hidden = !stands.retry;
       say(standing, stands.reading === "signed-out" ? `Sign in: open the link that "flotilla web login" prints. ${stands.says}` : stands.says);
     }
     const tables = page.tables();

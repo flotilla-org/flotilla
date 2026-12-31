@@ -42,6 +42,8 @@ struct UIShell_Subscriptions
   U64 count;
   // Live once the local endpoint is up: subscriptions read their tables.
   B32 live;
+  // How often their tables were asked for again.
+  U64 retries;
 };
 
 global UIShell_Subscriptions uishell_subscriptions;

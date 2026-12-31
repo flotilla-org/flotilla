@@ -133,6 +133,12 @@ export interface DescribedTable {
   /** The body ended: the source asks for its watch again, and the next one's rows replace these in place. */
   ended(): void;
   /**
+   * The server refused the watch, with HTTP `status` where there is one. `true` where the table asks for another in its
+   * place (`pollRequest`), without what it read from an earlier description: a server that restarted may have dropped a
+   * column. `false` where the server refuses the table itself.
+   */
+  refused(status?: number): boolean;
+  /**
    * For a host in the same wasm module: `carry` takes the source's requests
    * and gives it what came, and returns what `WebDescribed::take` did, or
    * `undefined` where nothing had come. Needs `actions`, and a widget showing
@@ -542,6 +548,7 @@ export function fromDescribed(table: string, scope: DescribedScope, options: Des
       counts.reconnects++;
       fed(live().ended() as Fed);
     },
+    refused: (status) => live().refused(status),
     exchange(carry) {
       let r: Fed | undefined;
       change?.((grid) => (r = carry(live(), grid) as Fed));

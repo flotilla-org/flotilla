@@ -53,6 +53,7 @@ impl Addressee {
         match event {
             Event::Message(message) => drop(self.source.receive(message)),
             Event::Ended => drop(self.source.ended()),
+            Event::Failed { status, .. } if self.source.refused(status) => {}
             // Nothing says they take messages: a server without the table, say.
             _ => return,
         }
