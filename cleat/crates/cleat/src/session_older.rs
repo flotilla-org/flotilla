@@ -1233,7 +1233,9 @@ mod tests {
             older.processes.push(hosting(socket, "moving"));
             let (stream, mut command) = SessionStream::pair().unwrap();
             older.update(&layout, stream, false);
+            let deadline = Instant::now() + Duration::from_secs(20);
             while older.pass.is_some() {
+                assert!(Instant::now() < deadline, "the update did not end");
                 older.service(&layout, |_| false);
             }
             let report: UpdateReport = serde_json::from_slice(&http_uds::read_response(&mut command).unwrap().body).unwrap();

@@ -507,8 +507,10 @@ impl TransferHub {
         }
         let tail = match hosted.actor.release_transfer() {
             Ok(tail) => tail,
+            // The target took so long that more was printed than a move carries.
+            // Another try starts from the screen as it is then.
             Err(err) => {
-                abort_outgoing(hosted, transfer, packet_clients, layout, StatusCode::CONFLICT, &err);
+                abort_outgoing(hosted, transfer, packet_clients, layout, StatusCode::BAD_GATEWAY, &err);
                 return Ok(None);
             }
         };
@@ -709,7 +711,8 @@ impl TransferHub {
 pub(super) fn take_held(socket: &std::path::Path) -> Result<Option<(Vec<HeldSession>, UnixStream)>, String> {
     let failed = |err: std::io::Error| err.to_string();
     let mut stream = UnixStream::connect(socket).map_err(failed)?;
-    stream.set_read_timeout(Some(transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(failed)?;
+    // No limit, on this thread that only follows the process: it may be stopped,
+    // and is asked for these only once.
     http_uds::write_request(&mut stream, http::Method::POST, "/held-sessions", &[]).map_err(failed)?;
     let response = http_uds::read_transfer_response_head(&mut stream).map_err(failed)?;
     if response.status != StatusCode::SWITCHING_PROTOCOLS {
@@ -1043,7 +1046,9 @@ mod tests {
         let (response, mut answer) = UnixStream::pair().unwrap();
         source.start_outgoing(left.get_mut("moving").unwrap(), response, layout.clone(), true, Duration::from_secs(600));
         let mut connections = 0;
+        let deadline = Instant::now() + Duration::from_secs(20);
         while source.busy() {
+            assert!(Instant::now() < deadline, "the move did not end");
             source.service(&layout, &mut left, &mut Vec::new()).unwrap();
             target.service(&layout, &mut arrived, &mut Vec::new()).unwrap();
             let Ok((stream, _)) = listener.accept() else {
@@ -1136,7 +1141,9 @@ mod tests {
         assert_eq!(second.read(&mut ready).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "neither taken nor refused");
 
         drop(first);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while target.early_offers.len() == 1 {
+            assert!(Instant::now() < deadline, "the first did not end");
             target.service(&layout, &mut arrived, &mut Vec::new()).unwrap();
         }
         second.set_nonblocking(false).unwrap();

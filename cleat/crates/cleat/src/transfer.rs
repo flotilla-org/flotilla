@@ -499,6 +499,21 @@ mod tests {
         }
     }
 
+    // A source that was stopped may commit when it continues. Had the target
+    // given up by then, nobody would hold the terminal.
+    #[test]
+    fn a_target_waits_for_the_commit_without_a_limit() {
+        let (mut source, stream) = UnixStream::pair().unwrap();
+        stream.set_read_timeout(Some(DEFAULT_HANDSHAKE_TIMEOUT)).unwrap();
+        let (seen, waiting) = (stream.try_clone().unwrap(), stream);
+        let (outcomes, outcome) = std::sync::mpsc::channel();
+        let receiver = std::thread::spawn(move || run_commit_receiver(waiting, "moving".into(), outcomes));
+        write_commit(&mut source, b"tail").unwrap();
+        assert_eq!(outcome.recv().unwrap(), ("moving".into(), Ok(Some(b"tail".to_vec()))));
+        receiver.join().unwrap();
+        assert_eq!(seen.read_timeout().unwrap(), None);
+    }
+
     #[test]
     fn adoption_and_commit_frames_round_trip() {
         let mut buffer = Vec::new();

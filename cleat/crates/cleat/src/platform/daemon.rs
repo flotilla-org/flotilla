@@ -24,7 +24,6 @@ pub fn daemon_pid_path(root: &Path, daemon_name: &str) -> PathBuf {
         .unwrap_or_else(|_| root.join(daemon_name).join(PID_NAME))
 }
 
-/// Start a daemon process. With `replace`, it takes over from one that serves.
 /// A daemon process as its launcher sees it.
 pub struct Spawned(#[cfg(not(windows))] std::process::Child);
 
@@ -38,6 +37,7 @@ impl Spawned {
     }
 }
 
+/// Start a daemon process. With `replace`, it takes over from one that serves.
 pub fn spawn_daemon_process(root: &Path, daemon_name: &str, replace: bool) -> Result<Spawned, String> {
     let exe = resolve_cleat_executable()?;
     spawn_daemon(&exe, root, daemon_name, replace).map_err(|err| format!("spawn daemon {daemon_name}: {err}"))
