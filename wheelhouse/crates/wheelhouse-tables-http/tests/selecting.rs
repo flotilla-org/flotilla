@@ -118,13 +118,14 @@ fn after_an_item_is_dealt_with_the_next_is_selected() {
 // with what they selected still selected.
 #[test]
 fn a_table_is_narrowed_by_a_variable_in_place() {
-    let rows = [("a", "Running"), ("b", "Landing"), ("c", "Running")].map(|(name, phase)| convoy(name, phase, "")).to_vec();
+    let rows =
+        [("a", "Running"), ("b", "Landing"), ("c", "Running"), ("d", "Failed")].map(|(name, phase)| convoy(name, phase, "")).to_vec();
     let fake = server(convoys().with_rows(rows));
     let scope = encoded(r#"status.phase == bind.phase && name != "c""#);
     let url = format!("{}/tables/convoys?namespace=flotilla&scope={scope}", fake.url().unwrap());
     let mut host = Host::open_link(&ServedLink::parse(&url).unwrap());
     host.table.select(&address("b"));
-    host.until("the rows no variable narrows", |h| polled(h) && h.grid.snapshot().count(Axis::Rows) == 2);
+    host.until("the rows no variable narrows", |h| polled(h) && h.grid.snapshot().count(Axis::Rows) == 3);
     let name = host.grid.snapshot().pinned(Axis::Cols, Edge::Leading)[0].key.unwrap();
     host.grid.request_view(ViewSpec::default().with_sort(Axis::Rows, SortSpec::new(vec![SortColumn::descending(name)])));
     host.frame();
@@ -133,8 +134,18 @@ fn a_table_is_narrowed_by_a_variable_in_place() {
         let rows: Vec<_> = h.grid.snapshot().strip(Axis::Rows).iter().filter_map(|row| row.key).collect();
         rows.into_iter().map(|row| h.table.cell(row, name).text).collect()
     };
-    assert_eq!(shown(&mut host), ["b", "a"]);
-    for (phase, narrowed) in [(Some("Running"), vec!["a"]), (Some("Landing"), vec!["b"]), (None, vec!["b", "a"])] {
+    assert_eq!(shown(&mut host), ["d", "b", "a"]);
+    // The row chosen goes, focus falls twice, and the row comes back beside
+    // the one focus fell to, then alone.
+    let all = vec!["d", "b", "a"];
+    for (phase, narrowed) in [
+        (Some("Running"), vec!["a"]),
+        (Some("Failed"), vec!["d"]),
+        (None, all.clone()),
+        (Some("Running"), vec!["a"]),
+        (Some("Landing"), vec!["b"]),
+        (None, all),
+    ] {
         host.table.bind(|name| phase.filter(|_| name == "phase"));
         host.until("its rows", |h| {
             assert!(!polled(h), "only a person selects");

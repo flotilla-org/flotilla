@@ -634,9 +634,6 @@ impl Table {
         self.copied.take()
     }
 
-    /// Advances the table's own clock to `now` (the host's, from any fixed
-    /// start), and draws its dates as they read at `date`, telling `grid` what changed. Returns how long until it
-    /// changes again by itself, or `None` if it never does.
     /// Narrows a described table by the variables its link names, as `value`
     /// gives what each holds; one that holds nothing narrows it by nothing.
     /// Before each [`Table::tick`]: with none changed it only compares.
@@ -646,6 +643,9 @@ impl Table {
         }
     }
 
+    /// Advances the table's own clock to `now` (the host's, from any fixed
+    /// start), and draws its dates as they read at `date`, telling `grid` what changed. Returns how long until it
+    /// changes again by itself, or `None` if it never does.
     /// A described table takes in what came from its server.
     pub fn tick(&mut self, grid: &mut Grid, now: Duration, date: Timestamp) -> Option<Duration> {
         if self.due.is_some_and(|due| due <= now) {
