@@ -2251,6 +2251,7 @@ async fn stand_in_built(
     let spec = EnvironmentSpec {
         provider_address: Some(address.clone()),
         cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
+            devices: Vec::new(),
             probe_needs: Default::default(),
             image: stand_in_image(),
             image_build_ref: None,

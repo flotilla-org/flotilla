@@ -117,6 +117,8 @@ async fn a_failed_provision_names_what_it_left() {
         egress: EgressRequest::Open,
         ssh_public_key: None,
         mounts: vec![],
+        devices: vec![],
+        overcommit: None,
     };
     let failure = daemon.provision("broken", &request).await.unwrap_err();
     let Left::Made { provider, id } = failure.left else { panic!("{failure}") };

@@ -170,6 +170,11 @@ pub trait Provider: Send + Sync {
     fn rate_limits(&self) -> Vec<RateLimit> {
         vec![]
     }
+    /// The devices it can lend, as its engine lists them; read after each
+    /// refresh of readiness, as the capabilities are.
+    fn devices(&self) -> Vec<OfferedDevice> {
+        vec![]
+    }
     /// How long the module's settings let an operation's own long step take: a
     /// pull, a build, a create. The server allows for the short calls around
     /// it, and at least [`LONG_OPERATION_SECONDS`]. Fixed once configured.

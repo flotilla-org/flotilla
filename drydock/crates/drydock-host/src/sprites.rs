@@ -499,6 +499,7 @@ impl Sprites {
             vendor: Some(VendorState { state: v.status.into(), reason: words, tags }),
             mounts: None,
             image_user,
+            devices: vec![],
         })
     }
     /// The Sprite and its network rules, as Sprites states them.
@@ -641,10 +642,10 @@ impl Provider for Sprites {
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![
-            TimeLimit::new("provision", self.settings.create_seconds),
-            TimeLimit::new("suspend", self.settings.lifecycle_seconds),
-            TimeLimit::new("resume", self.settings.lifecycle_seconds),
-            TimeLimit::new("files", self.settings.upload_seconds),
+            TimeLimit::new(Operation::Provision, self.settings.create_seconds),
+            TimeLimit::new(Operation::Suspend, self.settings.lifecycle_seconds),
+            TimeLimit::new(Operation::Resume, self.settings.lifecycle_seconds),
+            TimeLimit::new(Operation::Files, self.settings.upload_seconds),
         ]
     }
     /// Sprites' changefeed: drydockd opens it, lists, and opens it again.

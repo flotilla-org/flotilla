@@ -136,6 +136,9 @@ struct ReferenceSettings {
     /// instances on one machine. No stream opens.
     #[serde(default)]
     carries: Vec<CarriedKind>,
+    /// The devices to offer. An environment is given those it names.
+    #[serde(default)]
+    devices: Vec<String>,
     /// The modelled vendor states no environment's size.
     #[serde(default)]
     unsized_environments: bool,
@@ -253,6 +256,10 @@ impl Provider for Reference {
             true => Readiness::MissingCredential { reason: "credential not delivered".into() },
             false => Readiness::Ready,
         }
+    }
+    fn devices(&self) -> Vec<OfferedDevice> {
+        let offered = |name: &String| OfferedDevice { name: name.clone(), memory_bytes: None, limits: None };
+        self.settings.devices.iter().map(offered).collect()
     }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone()
@@ -385,6 +392,7 @@ impl Provider for Reference {
             vendor: None,
             mounts: None,
             image_user: self.settings.image_user.clone(),
+            devices: r.devices.into_iter().map(|d| GivenDevice { name: d.name, memory_bytes: d.memory_bytes, limited: false }).collect(),
         };
         state.running_since.insert(s.id.clone(), chrono::Utc::now());
         state.environments.insert(s.id.clone(), s.clone());

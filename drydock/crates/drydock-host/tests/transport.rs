@@ -55,6 +55,8 @@ async fn clients_reach_a_host_over_the_local_endpoint() {
         egress: EgressRequest::default(),
         ssh_public_key: None,
         mounts: vec![],
+        devices: vec![],
+        overcommit: None,
     };
     let environment = client.provision("a", &request).await.unwrap().into_inner();
     let mut stream = client.relay("a", &environment.id).await.unwrap();

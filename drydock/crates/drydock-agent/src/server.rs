@@ -90,6 +90,7 @@ impl Settings {
 pub(crate) struct Shared {
     hello: Hello,
     egress_system: crate::egress::System,
+    devices: crate::devices::System,
     pub(crate) events: Arc<crate::events::Events>,
     pub(crate) outward: Arc<crate::streams::Outward>,
     pub(crate) settings: Mutex<Settings>,
@@ -164,6 +165,7 @@ impl Agent {
                 versions: Some(crate::VERSIONS),
             },
             egress_system: crate::egress::System::default(),
+            devices: crate::devices::System::default(),
             outward: Arc::new(crate::streams::Outward::new(events.clone(), crate::CLAIM_DEADLINE)),
             processes: crate::process::Processes::new(buffer, events.clone()),
             services: Arc::new(crate::service::Services::new(crate::upgrade::sidecar(&executable, "services"), events.clone())),
@@ -213,6 +215,14 @@ impl Agent {
     pub fn with_capture_system(mut self, nft: PathBuf, ca: PathBuf) -> Self {
         let system = &mut Arc::get_mut(&mut self.shared).expect("the capture system is chosen before the agent runs").egress_system;
         (system.nft, system.ca) = (nft, ca);
+        self
+    }
+    /// Ask `nvidia_smi` and the control group file `limits` about the vessel's
+    /// devices instead of its own. Only stand-in vessels use it, whose guest
+    /// is the test host.
+    pub fn with_device_system(mut self, nvidia_smi: PathBuf, limits: PathBuf) -> Self {
+        Arc::get_mut(&mut self.shared).expect("the device system is chosen before the agent runs").devices =
+            crate::devices::System { nvidia_smi, limits };
         self
     }
     /// Listen for capture on `ports` instead of the vessel's fixed ones.
@@ -349,6 +359,7 @@ fn router(shared: Arc<Shared>) -> Router {
         .route("/processes/{id}/stdin", put(write_stdin))
         .route("/processes/{id}/signals", post(signal))
         .route("/activity", get(activity))
+        .route("/devices", get(devices))
         .route("/services", get(list_services))
         .route("/services/{name}", get(service).put(put_service).delete(remove_service))
         .route("/files/{*path}", get(get_file).head(head_file).put(put_file))
@@ -397,6 +408,9 @@ async fn events(State(s): State<Arc<Shared>>, Query(query): Query<crate::events:
     crate::events::follow(s.events.clone(), query.since.as_deref())
 }
 
+async fn devices(State(s): State<Arc<Shared>>) -> Refusal<Json<Vec<crate::Device>>> {
+    s.devices.devices().await.map(Json)
+}
 async fn hello(State(s): State<Arc<Shared>>) -> Json<Hello> {
     // Reading hello never changes anything; confirmation is its own call.
     Json(Hello { probation: crate::upgrade::on_probation(&s.executable), ..s.hello.clone() })

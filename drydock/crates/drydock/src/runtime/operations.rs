@@ -49,6 +49,9 @@ impl Runtime {
             endpoint: i.config.endpoint.clone(),
             parent: None,
             storage_host: i.config.storage_host.clone(),
+            devices: i.provider.devices(),
+            device_choices: None,
+            overcommit: None,
         }
     }
 }
