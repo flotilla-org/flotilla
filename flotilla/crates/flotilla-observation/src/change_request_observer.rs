@@ -19,9 +19,10 @@ use flotilla_resources::{
     convoy_subject_rows,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
-    merge_change_request_history, select_change_requests, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec,
-    ChangeRequestStatus, Clock, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks, ResourceError,
-    ResourceProvenance, SystemClock,
+    merge_change_request_history,
+    promises::PromiseKind,
+    select_change_requests, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Clock, ConvoyPhase,
+    ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks, ResourceError, ResourceProvenance, SystemClock,
 };
 use flotilla_store::{
     kind_ports::KindListed,
@@ -43,6 +44,7 @@ use tokio::{
     sync::{broadcast, Mutex, Notify},
     task::JoinHandle,
 };
+use tracing::Instrument;
 
 /// How often a live convoy's branch is looked up on its forge while the convoy produces no change
 /// request: the forge observer's edge probe (#3108). An event about a change request from the
@@ -107,6 +109,11 @@ pub struct ConvoyDemands {
     /// What each convoy that has not retired wants, by launch: read again only when it changes,
     /// or when what resolves its change requests does.
     wants: HashMap<String, ConvoyWants>,
+    /// The change requests submitted since the convoys were last read whose reads are still to be
+    /// asked for.
+    submitted: BTreeSet<Address>,
+    /// Whether the convoys have been listed since the watch began.
+    listed: bool,
     /// When the first heartbeat that elected another home to observe something wanted goes stale:
     /// the observers are elected again then, since that home's silence changes no record.
     elected_until: Option<DateTime<Utc>>,
@@ -118,9 +125,21 @@ pub struct ConvoyDemands {
 struct ConvoyWants {
     addresses: Vec<Address>,
     branches: Vec<(Address, String)>,
+    /// How often its crews have submitted each change request against a promise: the record keeps
+    /// every submission, the same one made again included.
+    submissions: BTreeMap<Address, usize>,
 }
 
 impl ConvoyDemands {
+    /// Takes what convoy `name` wants now. A change request it has submitted since is to be read.
+    fn want(&mut self, name: String, wants: ConvoyWants) {
+        let before = self.wants.get(&name).map(|wants| &wants.submissions);
+        let seen = |address: &Address| before.and_then(|before| before.get(address)).copied().unwrap_or_default();
+        self.submitted
+            .extend(wants.submissions.iter().filter(|(address, made)| **made > seen(address)).map(|(address, _)| address.clone()));
+        self.wants.insert(name, wants);
+    }
+
     /// The change requests demanded.
     pub fn demanded(&self) -> BTreeSet<&ChangeRequestKey> {
         self.demands.keys().collect()
@@ -514,14 +533,21 @@ impl ChangeRequestRefresher {
     async fn reconcile_convoy_demands(&self, namespace: &str, demands: &mut ConvoyDemands) -> Result<(), String> {
         let convoys = convoy_reads::one_of_each(convoy_reads::listed(self.inner.reads.convoys.as_ref())?.convoys);
         let forges = self.forges(namespace).await?;
-        let mut wants = HashMap::new();
+        let mut listed = HashSet::new();
         for convoy in convoys {
-            wants.insert(convoy.name().to_owned(), self.convoy_wants(demands, &convoy, &forges).await);
+            let wants = self.convoy_wants(demands, &convoy, &forges).await;
+            demands.want(convoy.name().to_owned(), wants);
+            listed.insert(convoy.name().to_owned());
+        }
+        // What was submitted before the first listing is answered by the read that following a
+        // change request begins with. A convoy that appears later may bring a submission with it.
+        if !std::mem::replace(&mut demands.listed, true) {
+            demands.submitted.clear();
         }
         // A convoy no longer listed has retired.
-        demands.holding.retain(|convoy, _| wants.contains_key(convoy));
-        demands.released.retain(|convoy| wants.contains_key(convoy));
-        demands.wants = wants;
+        demands.holding.retain(|convoy, _| listed.contains(convoy));
+        demands.released.retain(|convoy| listed.contains(convoy));
+        demands.wants.retain(|convoy, _| listed.contains(convoy));
         self.demand_wanted(namespace, demands).await
     }
 
@@ -542,7 +568,7 @@ impl ChangeRequestRefresher {
                 continue;
             };
             let wants = self.convoy_wants(demands, &convoy, &forges).await;
-            demands.wants.insert(name.clone(), wants);
+            demands.want(name.clone(), wants);
         }
         self.demand_wanted(namespace, demands).await
     }
@@ -553,8 +579,9 @@ impl ChangeRequestRefresher {
     /// still to be released: that release is judged against them.
     async fn convoy_wants(&self, demands: &mut ConvoyDemands, convoy: &ConvoyRead, forges: &[ForgeSpec]) -> ConvoyWants {
         let subjects = || change_request_subjects(convoy, forges).into_iter().map(|(_, address)| address).collect::<Vec<_>>();
+        let submissions = submissions(convoy, forges);
         if !convoy.is_over() {
-            return ConvoyWants { addresses: subjects(), branches: unproduced_branches(convoy, forges) };
+            return ConvoyWants { addresses: subjects(), branches: unproduced_branches(convoy, forges), submissions };
         }
         let mut addresses = Vec::new();
         // An abandoned convoy still held is observed for the change requests its Submitted pr
@@ -566,12 +593,15 @@ impl ChangeRequestRefresher {
         if !held.is_empty() && self.holds_unreleased(demands, convoy.name()).await {
             addresses.extend(held);
         }
-        ConvoyWants { addresses, branches: Vec::new() }
+        ConvoyWants { addresses, branches: Vec::new(), submissions }
     }
 
-    /// Demands every change request the convoys want that this observer owns, releases the
-    /// demands no convoy wants any more, and schedules the wanted branches.
+    /// Has the submitted change requests that are followed read again, demands every change request
+    /// the convoys want that this observer owns, releases the demands no convoy wants any more, and
+    /// schedules the wanted branches.
     async fn demand_wanted(&self, namespace: &str, demands: &mut ConvoyDemands) -> Result<(), String> {
+        // Before the demands: one that starts now begins with a read made after the submission.
+        self.submitted(namespace, std::mem::take(&mut demands.submitted)).await;
         let branches = demands.wants.values().flat_map(|wants| wants.branches.iter().cloned()).collect::<HashSet<_>>();
         demands.elected_until = self.reconcile_branch_probes(namespace, branches).await?;
         let mut wanted = HashSet::new();
@@ -747,35 +777,6 @@ impl ChangeRequestRefresher {
         Ok(forges.into_iter().map(|forge| forge.spec).collect())
     }
 
-    /// Refresh a claim-time observation even before Landing has armed its
-    /// standing leaf subscriptions.
-    pub async fn refresh_once(&self, subject: &ChangeRequestKey) -> Result<(), ObservationError> {
-        if self.selected_merged(subject).await? {
-            self.inner.observation_errors.lock().await.remove(subject);
-            return Ok(());
-        }
-        let record_name = subject.record_name();
-        let lock = self.subject_lock(subject).await;
-        let _guard = lock.lock().await;
-        // Ownership and publication use the resource store's string errors, not
-        // forge observations. Tag them explicitly as ordinary failures.
-        if !self.owns_record(subject, false).await.map_err(ObservationError::Failed)? {
-            return Ok(());
-        }
-        let status = match self.inner.source.observe_for_completion(subject).await {
-            Ok(status) => {
-                self.inner.observation_errors.lock().await.remove(subject);
-                status
-            }
-            Err(error) => {
-                self.inner.observation_errors.lock().await.insert(subject.clone(), error.clone());
-                self.inner.engine.failed(KIND, &record_name).await;
-                return Err(error);
-            }
-        };
-        self.publish(subject, &record_name, status, true, false).await.map_err(ObservationError::Failed)
-    }
-
     async fn selected_merged(&self, subject: &ChangeRequestKey) -> Result<bool, ObservationError> {
         // Numeric identity is indexed; keep spelling/alias selection in spec_names.
         let sources = self
@@ -886,6 +887,19 @@ impl ChangeRequestRefresher {
         }
         if !followed && event.changed == ChangedPart::Anything {
             self.look_up_branch_of(event);
+        }
+    }
+
+    /// Crews submitted `requests`: each followed is read after its submission. The change this finds
+    /// is not taken for a lost event, since its event may be on its way.
+    async fn submitted(&self, namespace: &str, requests: BTreeSet<Address>) {
+        if requests.is_empty() {
+            return;
+        }
+        for (subject, refresh) in self.inner.active.lock().await.iter_mut() {
+            if subject.namespace() == namespace && requests.contains(subject.address()) {
+                refresh.schedule.submission();
+            }
         }
     }
 
@@ -1034,7 +1048,7 @@ impl ChangeRequestRefresher {
                     continue;
                 }
             }
-            match self.owns_record(&subject, true).await {
+            match self.owns_record(&subject).await {
                 Ok(false) => {
                     self.schedule_next(&subject, Ok(()), state, state).await;
                     continue;
@@ -1047,7 +1061,12 @@ impl ChangeRequestRefresher {
                 Ok(true) => {}
             }
             let read = match due.changed() {
-                Some(changed) => self.inner.source.observe_change(&subject, changed).await,
+                // The span is the caller its calls are counted under.
+                Some(changed) => {
+                    let span =
+                        if due.submitted() { tracing::info_span!("pr_submission_read") } else { tracing::info_span!("pr_event_read") };
+                    self.inner.source.observe_change(&subject, changed).instrument(span).await
+                }
                 None => {
                     let active = self.inner.active.lock().await;
                     let group = active.keys().filter(|candidate| same_repository(candidate, &subject)).cloned().collect::<Vec<_>>();
@@ -1068,9 +1087,9 @@ impl ChangeRequestRefresher {
                         let held = self.inner.reads.change_requests.get(subject.namespace(), &record_name).await.ok();
                         self.judge_announced(&subject, held.and_then(|held| held.status).as_ref(), &status).await;
                     }
-                    // A read an event asked for confirms what it read, changed or not.
+                    // A read an event or a submission asked for confirms what it read, changed or not.
                     let heartbeat = demanded || due.changed().is_some();
-                    let published = self.publish(&subject, &record_name, status.clone(), heartbeat, true).await;
+                    let published = self.publish(&subject, &record_name, status.clone(), heartbeat).await;
                     drop(guard);
                     let delay = self.cadence_after(&subject, &status).await;
                     if let Err(error) = published {
@@ -1097,7 +1116,7 @@ impl ChangeRequestRefresher {
         }
     }
 
-    async fn owns_record(&self, subject: &ChangeRequestKey, allow_takeover: bool) -> Result<bool, String> {
+    async fn owns_record(&self, subject: &ChangeRequestKey) -> Result<bool, String> {
         let source = stored_source(subject);
         if let Some(owner) = crate::forge_observation::source_owner(&self.inner.reads.ownership, subject.namespace(), &source).await? {
             if owner.to_string() != self.inner.authority {
@@ -1151,9 +1170,6 @@ impl ChangeRequestRefresher {
         if record.object.spec.observing_authority == self.inner.authority {
             return Ok(matches!(record.provenance, ResourceProvenance::Local));
         }
-        if !allow_takeover {
-            return Ok(false);
-        }
         let observed_at =
             record.object.status.as_ref().map_or(record.object.metadata.creation_timestamp, |status| status.state.observed_at);
         let takeover_after =
@@ -1187,15 +1203,8 @@ impl ChangeRequestRefresher {
         }
     }
 
-    async fn publish(
-        &self,
-        subject: &ChangeRequestKey,
-        name: &str,
-        status: ChangeRequestStatus,
-        heartbeat: bool,
-        allow_takeover: bool,
-    ) -> Result<(), String> {
-        if !self.owns_record(subject, allow_takeover).await? {
+    async fn publish(&self, subject: &ChangeRequestKey, name: &str, status: ChangeRequestStatus, heartbeat: bool) -> Result<(), String> {
+        if !self.owns_record(subject).await? {
             return Ok(());
         }
         let records = &self.inner.reads.change_requests;
@@ -1279,6 +1288,17 @@ fn change_request_subjects(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(St
             }
         })
         .collect()
+}
+
+/// How often `convoy`'s crews have submitted each change request against a promise.
+fn submissions(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> BTreeMap<Address, usize> {
+    let mut submissions = BTreeMap::new();
+    for submission in convoy.promises().filter(|promise| promise.kind == PromiseKind::Pr).flat_map(|promise| &promise.submissions) {
+        if let Ok(address) = submission.subject_address(forges) {
+            *submissions.entry(address).or_default() += 1;
+        }
+    }
+    submissions
 }
 
 /// The earlier of two instants, where there is one.
@@ -1575,6 +1595,49 @@ mod tests {
         .expect("record name")
     }
     use flotilla_change_request::observation::parse_gh_observation;
+
+    // Behaviour: a restarted observer takes the submissions its convoys already hold for answered.
+    // A convoy that appears after that, as a peer's does, brings a submission that is not.
+    #[tokio::test(start_paused = true)]
+    async fn only_submissions_since_the_first_listing_ask_for_a_read() {
+        let home = home("node");
+        let refresher = observer(&home, open_source());
+        let subject = test_subject(42);
+        refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("followed");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let submitting = |name: &'static str| {
+            let (home, reference) = (&home, subject.address().to_string());
+            async move {
+                let spec = ConvoySpec { role: name.into(), ..convoy_spec() };
+                let launch = home.admit(name, spec, single_agent("coder")).await;
+                let submit = PromiseOperation::Submit {
+                    id: "pr".into(),
+                    kind: PromiseKind::Pr,
+                    source: PromiseSource::Crew,
+                    submission: Submission {
+                        reference,
+                        metadata: BTreeMap::new(),
+                        submitted_at: Some(flotilla_resources::clock::now()),
+                        verdict: None,
+                    },
+                };
+                let convoy = home.convoy(&launch).launch;
+                home.convoys.path().promise(&convoy, "work", "coder", &submit, Actor::Crew).await.expect("submitted");
+                launch
+            }
+        };
+        let asked = || async { refresher.inner.active.lock().await[&subject].schedule.awaiting() };
+
+        submitting("before").await;
+        let mut demands = ConvoyDemands::default();
+        refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
+        assert!(!asked().await, "already answered");
+
+        let appeared = submitting("appeared").await;
+        refresher.reconcile_changed_convoys(NS, &mut demands, &BTreeSet::from([appeared])).await.expect("reconcile");
+        assert!(asked().await, "a submission this observer had not seen");
+        stop_refreshes(&refresher).await;
+    }
 
     // #3108 ruling 1: an abandoned convoy that something still holds is observed only for the
     // change request its Submitted pr promise names, until the promise resolves; the resolution
@@ -1930,7 +1993,7 @@ mod tests {
     // Later failures replace prior diagnostics and success clears every kind,
     // including NotFound, so collection cannot reuse superseded absence evidence.
     #[tokio::test(start_paused = true)]
-    async fn claim_time_recovery_clears_observation_errors() {
+    async fn a_read_that_recovers_clears_observation_errors() {
         struct RecoveringSource(Mutex<Result<ChangeRequestStatus, ObservationError>>);
         #[async_trait]
         impl ChangeRequestObservationSource for RecoveringSource {
@@ -1955,19 +2018,22 @@ mod tests {
                 flotilla_resources::address::stored_change_request_address("github.com", "org/repo", 42, &[]).expect("address"),
             )
             .expect("key");
-            assert_eq!(refresher.refresh_once(&subject).await.unwrap_err(), error);
+            refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("followed");
+            let retried = ChangeRequestRefreshCadence::default().checks_pending;
+            tokio::time::sleep(Duration::from_millis(1)).await;
             assert_eq!(refresher.observation_error(&subject).await, Some(error.clone()));
             let replacement = ObservationError::Failed("new read failed".into());
             *source.0.lock().await = Err(replacement.clone());
-            assert_eq!(refresher.refresh_once(&subject).await.unwrap_err(), replacement);
+            tokio::time::sleep(retried).await;
             assert_eq!(refresher.observation_error(&subject).await, Some(replacement));
             *source.0.lock().await = Ok(parse_gh_observation(
                 r#"{"state":"OPEN","headRefOid":"head","statusCheckRollup":[],"reviewDecision":"APPROVED","mergeable":"MERGEABLE"}"#,
                 flotilla_resources::clock::now(),
             )
             .expect("healthy observation"));
-            refresher.refresh_once(&subject).await.expect("recovered observation");
+            tokio::time::sleep(retried).await;
             assert!(refresher.observation_error(&subject).await.is_none());
+            stop_refreshes(&refresher).await;
         }
     }
 
@@ -2055,8 +2121,7 @@ mod tests {
     async fn the_hosts_read_do_not_grow_with_the_change_requests_watched() {
         let home = home("node");
         own_host(&home, NS, "node", true).await;
-        let source = open_source();
-        let observer = observer(&home, source.clone());
+        let observer = observer(&home, open_source());
         let mut hosts_read = Vec::new();
         for watched in [1, 20] {
             // The next election is made anew.
@@ -2064,17 +2129,20 @@ mod tests {
             let host = hosts.get(NS, "node").await.expect("the Host");
             let spec = flotilla_resources::HostSpec { max_vessels: Some(watched), ..host.spec };
             hosts.update(NS, &InputMeta::from(&host.metadata), &host.metadata.resource_version, spec).await.expect("a Host write");
-            let (refreshed, reads) = flotilla_store::load_metrics::measure(async {
+            // What each read of a followed change request asks of the records.
+            let (owned, reads) = flotilla_store::load_metrics::measure(async {
                 for number in 1..=u64::from(watched) {
-                    observer.refresh_once(&test_subject(number)).await?;
+                    let subject = test_subject(number);
+                    let status = observer.inner.source.observe(&subject).await.map_err(|error| error.to_string())?;
+                    observer.publish(&subject, &subject.record_name(), status, false).await?;
                 }
-                Ok::<_, ObservationError>(())
+                Ok::<_, String>(())
             })
             .await;
-            refreshed.expect("each is refreshed");
+            owned.expect("each is read and recorded");
             hosts_read.push(["Host", "HostObservation"].map(|kind| reads.get(kind).copied().unwrap_or_default()));
         }
-        assert_eq!(source.1.load(Ordering::SeqCst), 21, "each refresh observes the forge");
+        assert_eq!(local_records(&home).await.len(), 20);
         assert!(hosts_read[0].iter().all(|reads| reads.keyed > 0 && reads.whole_kind == 0 && reads.decoded == 0), "{hosts_read:?}");
         assert_eq!(hosts_read[0], hosts_read[1]);
     }
@@ -2089,27 +2157,30 @@ mod tests {
         own_host(&other, NS, "other", true).await;
         let _hearing = other.engine.ports.hosts.follow().expect("the Hosts followed");
         let source = open_source();
-        let observer = observer(&other, source.clone());
+        let every_second = ChangeRequestRefreshCadence { state: Duration::from_secs(1), ..Default::default() };
+        let observer = clocked_observer(&other, source.clone(), every_second);
         let subject = test_subject(7);
-        observer.refresh_once(&subject).await.expect("left to the elected home");
+        observer.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("followed");
+        tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (0, 0));
 
         tokio::time::sleep(Duration::from_secs(179)).await;
-        observer.refresh_once(&subject).await.expect("still left to it");
-        assert_eq!(source.1.load(Ordering::SeqCst), 0);
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        observer.refresh_once(&subject).await.expect("taken over");
-        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await), (1, vec![subject.record_name()]));
+        assert_eq!(source.1.load(Ordering::SeqCst), 0, "still left to it");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(source.1.load(Ordering::SeqCst) > 0, "taken over");
+        assert_eq!(local_records(&other).await, vec![subject.record_name()]);
 
         let mut told = flotilla_resources::host_records::HostRecords::changes(other.engine.ports.hosts.as_ref());
         flotilla_provisioning_testkit::replicate_home_tail(&elected.engine.service, "elected", &other.engine.service);
         told.recv().await.expect("the Hosts of the home heard from again");
-        observer.refresh_once(&subject).await.expect("given back");
-        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (1, 0));
+        let taken = source.1.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!((source.1.load(Ordering::SeqCst), local_records(&other).await.len()), (taken, 0), "given back");
+        stop_refreshes(&observer).await;
     }
 
     // #3710: an already merged demanded record never reaches the forge, even
-    // after ten minutes or when explicitly refreshed for completion.
+    // after ten minutes, when it is submitted or when it is followed anew.
     #[tokio::test(start_paused = true)]
     async fn demanded_merged_subject_not_polled() {
         let home = home("node");
@@ -2125,15 +2196,15 @@ mod tests {
         ));
         let refresher = observer(&home, source.clone());
         let subject = test_subject(42);
-        refresher.refresh_once(&subject).await.expect("initial observation");
+        refresher.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.expect("demand");
+        tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(source.1.load(Ordering::SeqCst), 1);
+        stop_refreshes(&refresher).await;
         let demand = uuid::Uuid::new_v4();
         refresher.demand(demand, subject.clone(), None).await.expect("demand");
-        for _ in 0..12 {
-            tokio::time::advance(Duration::from_secs(60)).await;
-            tokio::task::yield_now().await;
-        }
-        refresher.refresh_once(&subject).await.expect("completion uses merged record");
+        tokio::time::sleep(Duration::from_secs(12 * 60)).await;
+        refresher.submitted(NS, BTreeSet::from([subject.address().clone()])).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(source.1.load(Ordering::SeqCst), 1);
         refresher.release(demand).await;
     }
