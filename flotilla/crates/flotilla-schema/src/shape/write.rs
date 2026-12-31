@@ -155,6 +155,8 @@ fn fields_of(record: &dyn Fields, fields: &'static [super::Field], each: &mut Pa
         let view = record.field(index);
         let omitted = match (&view, field.omit) {
             (View::Missing, _) | (View::Null, Omit::Absent) | (View::Bool(false), Omit::False) => true,
+            (View::Text(text), Omit::Empty) => text.is_empty(),
+            (View::Bytes(bytes), Omit::Empty) => bytes.is_empty(),
             (View::List(items), Omit::Empty) => items.is_empty(),
             (View::Map(entries), Omit::Empty) => entries.is_empty(),
             _ => false,
