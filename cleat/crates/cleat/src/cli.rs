@@ -523,7 +523,7 @@ pub enum Command {
                            For recorded output since a checkpoint, use the transcript command.")]
     Capture { id: String },
     /// Read recorded output since a checkpoint
-    #[command(after_long_help = "Returns recorded PTY output after the given byte offset or named\n\
+    #[command(after_long_help = "Returns recorded PTY output after the given offset or named\n\
                            marker. Requires an active recording.\n\
                            \n\
                            Use mark to set a named checkpoint, then transcript --since-marker\n\
@@ -538,13 +538,13 @@ pub enum Command {
                            `# bounded by EOF (<reason>)` is written to stderr.")]
     Transcript {
         id: String,
-        /// Byte offset in .cast file; return output events after this position
+        /// Offset in the recording, as mark prints it (0: the start of what is held)
         #[arg(long, conflicts_with = "since_marker")]
         since: Option<u64>,
         /// Named marker to use as the start offset
         #[arg(long, conflicts_with = "since")]
         since_marker: Option<String>,
-        /// Byte offset in .cast file; slice ends at this position.
+        /// Offset in the recording at which the slice ends
         #[arg(long, conflicts_with_all = ["until_marker", "until_next_marker", "until_idle"])]
         until: Option<u64>,
         /// Named marker to use as the end offset.
@@ -579,14 +579,14 @@ resolved through the live daemon socket. \n\
         #[arg(long, conflicts_with = "path", required_unless_present = "path")]
         session: Option<String>,
 
-        /// Byte offset in the cast file; slice starts at this position.
+        /// Offset in the recording, as mark prints it (0: the start of what is held)
         #[arg(long, conflicts_with = "since_marker")]
         since: Option<u64>,
         /// Named marker to use as the start offset (requires --session).
         #[arg(long, conflicts_with_all = ["since", "path"])]
         since_marker: Option<String>,
 
-        /// Byte offset in the cast file; slice ends at this position.
+        /// Offset in the recording at which the slice ends
         #[arg(long, conflicts_with_all = ["until_marker", "until_next_marker", "until_idle"])]
         until: Option<u64>,
         /// Named marker to use as the end offset (requires --session).
@@ -828,7 +828,7 @@ resolved through the live daemon socket. \n\
         id: String,
         #[arg(long, required = true, help = "Text pattern to search for in recorded output")]
         text: String,
-        /// Byte offset in .cast file to start searching from
+        /// Offset in the recording to search from (0: the start of what is held)
         #[arg(long, conflicts_with = "since_marker")]
         since: Option<u64>,
         /// Named marker to use as the start offset

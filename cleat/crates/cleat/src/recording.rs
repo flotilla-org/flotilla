@@ -146,22 +146,33 @@ impl CastStorage for DiskStorage {
         let write = || -> io::Result<File> {
             let mut file = File::create(&fresh)?;
             file.write_all(header)?;
+            std::fs::rename(&fresh, path)?;
             Ok(file)
         };
-        let replaced = match (write(), &old) {
-            // The old recording may be what fills the disk.
-            (Err(err), Some(old)) if matches!(err.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) => {
-                old.set_len(0).and_then(|()| write())
-            }
-            (written, _) => written,
-        }
-        .and_then(|file| std::fs::rename(&fresh, path).map(|()| file));
+        let replaced = write();
         if replaced.is_err() {
             let _ = std::fs::remove_file(&fresh);
-        } else if let Some(Err(err)) = old.map(|old| old.set_len(0)) {
-            eprintln!("free replaced recording {}: {err}", path.display());
         }
-        replaced
+        let Some(mut old) = old else { return replaced };
+        match replaced {
+            Ok(file) => {
+                if let Err(err) = old.set_len(0) {
+                    eprintln!("free replaced recording {}: {err}", path.display());
+                }
+                Ok(file)
+            }
+            // The old recording may be what fills the disk. Unless it is only a
+            // header itself, its own space holds the new one.
+            Err(err)
+                if matches!(err.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+                    && old.metadata()?.len() > 2 * header.len() as u64 =>
+            {
+                old.set_len(0)?;
+                old.write_all(header)?;
+                Ok(old)
+            }
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -360,19 +371,28 @@ impl SessionRecorder {
             return Ok(0);
         }
         self.flush_final();
+        self.count_partial_writes();
         let discarded = self.bytes_written;
         // Past the old end, so that a mark made there is an old one too.
         let starts_at = self.offset() + 1;
-        let replaced = self.replace(cols, rows, engine, starts_at);
-        if replaced.is_err() {
+        let mut result = Ok(discarded);
+        if let Err(err) = self.replace(cols, rows, engine, starts_at) {
             if !self.cast_file.metadata().is_ok_and(|file| file.len() < discarded) {
-                return replaced.map(|()| 0);
+                return Err(err);
             }
             (self.starts_at, self.header_len, self.bytes_written) = (starts_at, 0, 0);
+            result = Err(format!("the recording was deleted and has stopped, but its new file could not be written: {err}"));
         }
         self.output_bytes_since_snapshot = 0;
         self.paused = true;
-        replaced.map(|()| discarded)
+        result
+    }
+
+    /// A write that failed may have left part of a line in the file.
+    fn count_partial_writes(&mut self) {
+        if let Ok(file) = self.cast_file.metadata() {
+            self.bytes_written = self.bytes_written.max(file.len());
+        }
     }
 
     /// Start recording again after [`Self::discard`], with a header for the
@@ -535,6 +555,7 @@ impl SessionRecorder {
         let line = encode_event(event, &mut candidate_prev) + "\n";
         if let Err(err) = self.cast_file.write_all(line.as_bytes()) {
             eprintln!("recording write error: {err}");
+            self.count_partial_writes();
             return;
         }
         self.prev_time = candidate_prev;
@@ -645,6 +666,17 @@ mod tests {
         assert_eq!((adopted.starts_at(), adopted.offset()), (rec.starts_at(), rec.offset()));
     }
 
+    #[test]
+    fn a_partial_write_is_part_of_what_a_discard_ends() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut rec = SessionRecorder::new(dir.path(), 80, 24, "ghostty").expect("recorder");
+        rec.append_handle().unwrap().write_all(&[b'x'; 500]).expect("part of a line");
+        let end = std::fs::metadata(dir.path().join(CAST_FILE_NAME)).unwrap().len();
+        assert_eq!(rec.discard(80, 24, "ghostty"), Ok(end));
+        assert_eq!(rec.starts_at(), end + 1);
+    }
+
     /// Fails to replace a recording, after emptying the old file or before.
     struct FailingStorage {
         emptied: bool,
@@ -688,7 +720,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let cast = dir.path().join(CAST_FILE_NAME);
         let mut rec = failing_recorder(dir.path(), true);
-        assert!(rec.discard(80, 24, "ghostty").is_err());
+        assert!(rec.discard(80, 24, "ghostty").unwrap_err().contains("was deleted"));
         let old_end = rec.starts_at() - 1;
         assert!(rec.is_discarded(), "the history is gone all the same");
         rec.output(b"unrecorded", SECOND);

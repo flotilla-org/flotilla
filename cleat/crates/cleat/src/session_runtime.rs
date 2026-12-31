@@ -434,12 +434,18 @@ impl SessionRuntime {
             Some(recorder) if recorder.is_paused() => RecordingState::Paused,
             Some(_) => RecordingState::Active,
         };
+        let (starts_at, bytes_written) = match &self.recorder {
+            Some(recorder) => (recorder.starts_at(), recorder.bytes_written()),
+            // An earlier activation may have left a recording.
+            None => crate::cast_reader::bounds(&self.session_dir.join(crate::recording::CAST_FILE_NAME))
+                .map_or((0, 0), |held| (held.start, held.end - held.start)),
+        };
         cleat_protocol::protocol::RecordingInspect {
             active: state == RecordingState::Active,
-            bytes_written: self.recorder.as_ref().map_or(0, SessionRecorder::bytes_written),
+            bytes_written,
             markers: self.markers.clone(),
             state: Some(state),
-            starts_at: self.recorder.as_ref().map_or(0, SessionRecorder::starts_at),
+            starts_at,
         }
     }
 
@@ -888,7 +894,8 @@ impl SessionRuntime {
         }
         let discarded = discarded?;
         if restart {
-            self.set_recording(true, false)?;
+            self.set_recording(true, false)
+                .map_err(|err| format!("the recording was discarded, but recording did not start again: {err}"))?;
         }
         Ok(Some(discarded))
     }
@@ -1449,6 +1456,8 @@ mod tests {
             };
             let mut runtime =
                 SessionRuntime::spawn(temp.path().to_path_buf(), &session, Box::new(PassthroughVtEngine::new(80, 24))).unwrap();
+            let status = runtime.recording();
+            assert_eq!((status.state().as_str(), status.bytes_written), ("off", mark), "what is held shows");
             if discard {
                 assert_eq!(runtime.discard_recording(false), Ok(Some(mark)));
                 assert!(!runtime.should_keep_session_dir());

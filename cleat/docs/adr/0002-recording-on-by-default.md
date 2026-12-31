@@ -108,8 +108,11 @@ recorder's writes.
 - The header-only file is also the record of the discarded state. It needs no new
   field in the transfer manifest, and it keeps a session whose daemon crashes
   recreatable.
-- On a full disk the old file is emptied before the new one is written, since it
-  may be what filled the disk.
+- On a full disk the old file is emptied and takes the new header itself, since
+  it may be what filled the disk.
+- Releases from before this do not know `cleat.starts_at`. They read a discarded
+  recording at the wrong offsets, and after a move to one, new marks are wrong
+  too. Move such a session only between releases that have it.
 - Media kept beside a recording ([ADR 0003](0003-recording-multi-track-and-image-capture.md)),
   once there is any, belongs to the recording that refers to it and is deleted by
   the same discard.

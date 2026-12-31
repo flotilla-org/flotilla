@@ -4780,7 +4780,9 @@ fn a_recording_is_paused_discarded_and_resumed_while_its_program_runs() {
     assert_eq!(events[1].code, cleat::asciicast::EventCode::Custom('S'));
     assert!(events[1].data.contains("third"), "the snapshot is of the screen at the resume");
     assert_eq!(service.inspect("alpha").unwrap().process.leader_pid, pid);
+    run(&["discard", "alpha"]).expect("discard while recording");
     service.kill("alpha").expect("kill");
+    wait_until("an ended session leaves no discarded recording", || !cast.exists());
 }
 
 #[cfg(feature = "ghostty-vt")]

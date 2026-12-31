@@ -311,7 +311,7 @@ No session recording descriptor is retained for diagnostics.
 
 Offsets count on across a discard and are never used twice. `starts_at` in the status is the first one still held. A `transcript`, `replay` or `expect` that names an earlier offset or marker, or is under way during the discard, fails and says that the recording was discarded. Offset 0 always means the start of what is held. After a discard, a cast file's header carries the same number as `cleat.starts_at`, so an offset into the file is a recording offset less that.
 
-Attaching does not resume a paused or discarded recording. A session that was discarded and not resumed leaves no recording when it ends. If its daemon crashes, the session is recreated without the discarded history. Filesystem snapshots may still hold the deleted data. Over HTTP these are `POST /sessions/{id}/record` with `{"enable": true|false}`, and `POST /sessions/{id}/record/discard` with `{"restart": true|false}`.
+Attaching does not resume a paused or discarded recording. A session that was discarded and not resumed leaves no recording when it ends. If its daemon crashes, the session is recreated without the discarded history, and records again unless it is given `--no-record`. Filesystem snapshots may still hold the deleted data. Over HTTP these are `POST /sessions/{id}/record` with `{"enable": true|false}`, and `POST /sessions/{id}/record/discard` with `{"restart": true|false}`.
 
 ## Behavioral Model
 
