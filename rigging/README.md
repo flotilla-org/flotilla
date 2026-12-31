@@ -50,7 +50,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
 | `rigging-part` | Parts of a program loaded from files while it runs. It checks what a file was built for, and carries calls, byte streams and cancels to copies of it; here as native libraries, over a table of C functions. Here with one user, Drydock's providers, on purpose: Wheelhouse's views and Jackstay's frames are expected next |
 | `rigging-part-wasm` | The same as WebAssembly components, run by wasmtime, which only its users build. It stops a copy that runs too long without returning. Here with one user on purpose, as `rigging-part` is |
-| `rigging-part-echo` | Dev-only: the part their tests load |
+| `rigging-part-echo` | Dev-only: a part to load, and the tests of both that load it |
 | `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |
 | `rigging-alloc` | A global allocator over the system one that counts what each thread allocates and frees, in a slot no other thread writes: no lock and no allocation of its own, about 2 to 3 ns for an allocation and its free. The process's totals keep what ended threads counted. `held` is what each part of a program says it holds now, and what no part claims |
 | `rigging-alloc-derive` | `#[derive(HeapBytes)]`: what a value holds on the heap, field by field, for `rigging-alloc`'s `held` |

@@ -93,7 +93,7 @@ PLATFORMS = {
             # drydockd's hosts and what they started, ended with it.
             ("//drydock:drydock-test-hosts", []),
             # Libraries loaded while the program runs, and drydock's providers from them.
-            "rigging-part", "rigging-part-wasm",
+            "rigging-part", "rigging-part-echo",
             ("//drydock:drydock-host-test-parts", []),
             ("//drydock:drydock-host-test-conformance", ["reference_"]),
             # The launchd agent, checked by plutil.
@@ -139,7 +139,7 @@ PLATFORMS = {
             # drydockd's hosts and what they started, ended with it.
             ("//drydock:drydock-test-hosts", []),
             # Libraries loaded while the program runs, and drydock's providers from them.
-            "rigging-part",
+            "rigging-part", "rigging-part-echo",
             ("//drydock:drydock-host-test-parts", []),
             ("//drydock:drydock-host-test-conformance", ["reference_"]),
             # The logon task, checked by Task Scheduler, which registers nothing.

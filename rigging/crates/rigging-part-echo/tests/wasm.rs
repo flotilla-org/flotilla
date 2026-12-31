@@ -1,4 +1,6 @@
-//! Real components, loaded as a program loads them. Buck builds and names them.
+//! Real components, loaded as a program loads them. Buck builds and names them, but not on
+//! Windows, where their linker does not run (toolchains/wasip3).
+#![cfg(not(windows))]
 use futures_util::future::BoxFuture;
 use rigging_part::{Gone, Joined, Reader, pipe};
 use rigging_part_echo::WASM_INTERFACE;
@@ -19,7 +21,7 @@ use wasmtime::{
 
 mod bindings {
     wasmtime::component::bindgen!({
-        path: "../rigging-part-echo/wit",
+        path: "wit",
         world: "echo",
         imports: { default: async | store | trappable },
         exports: { default: async | store },
@@ -60,8 +62,8 @@ impl Exports<Program> for Echo {
     }
 }
 
-const FIRST: &str = "RIGGING_PART_ECHO";
-const SECOND: &str = "RIGGING_PART_ECHO_SECOND";
+const FIRST: &str = "RIGGING_PART_ECHO_WASM";
+const SECOND: &str = "RIGGING_PART_ECHO_WASM_SECOND";
 fn file(variable: &str) -> Vec<u8> {
     std::fs::read(PathBuf::from(std::env::var_os(variable).expect("run by Buck, which builds the component"))).unwrap()
 }

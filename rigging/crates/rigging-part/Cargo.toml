@@ -17,7 +17,6 @@ tempfile = {workspace = true}
 tokio = {workspace = true, features = ["rt", "time"]}
 
 [dev-dependencies]
-rigging-part-echo = {workspace = true}
 tokio = {workspace = true, features = ["macros"]}
 
 [lints.clippy]

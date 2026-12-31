@@ -230,6 +230,8 @@ RUN_ENV_NOT_ON = {
     "DRYDOCK_TEST_AGENT_BIN": ["prelude//os:windows"],
     "DRYDOCK_TEST_PART_WASM": ["prelude//os:windows"],
     "DRYDOCK_TEST_PART_WASM_SECOND": ["prelude//os:windows"],
+    "RIGGING_PART_ECHO_WASM": ["prelude//os:windows"],
+    "RIGGING_PART_ECHO_WASM_SECOND": ["prelude//os:windows"],
 }
 TEST_RUN_ENV = {
     "binnacle-cli": WORKSPACE_GRAPH,
@@ -247,13 +249,11 @@ TEST_RUN_ENV = {
         "DRYDOCK_TEST_PART_WASM": "$(location :drydock-part-reference-wasm)",
         "DRYDOCK_TEST_PART_WASM_SECOND": "$(location :drydock-part-reference-second-wasm)",
     },
-    "rigging-part": {
+    "rigging-part-echo": {
         "RIGGING_PART_ECHO": "$(location :rigging-part-echo[cdylib])",
         "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo--second[cdylib])",
-    },
-    "rigging-part-wasm": {
-        "RIGGING_PART_ECHO": "$(location :rigging-part-echo-wasm)",
-        "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo-second-wasm)",
+        "RIGGING_PART_ECHO_WASM": "$(location :rigging-part-echo-wasm)",
+        "RIGGING_PART_ECHO_WASM_SECOND": "$(location :rigging-part-echo-second-wasm)",
     },
     "flotilla": WORKSPACE_GRAPH,
     "flotilla-connector-claude-code": {

@@ -10239,7 +10239,6 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "libloading",
- "rigging-part-echo",
  "sha2",
  "tempfile",
  "tokio",
@@ -10249,9 +10248,12 @@ dependencies = [
 name = "rigging-part-echo"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "rigging-part",
  "rigging-part-wasm",
+ "tempfile",
  "tokio",
+ "wasmtime",
  "wit-bindgen 0.64.1",
 ]
 
@@ -10261,7 +10263,6 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "rigging-part",
- "rigging-part-echo",
  "sha2",
  "tempfile",
  "tokio",

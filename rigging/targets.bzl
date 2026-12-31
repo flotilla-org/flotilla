@@ -5,7 +5,7 @@ load("@toolchains//wasm-bindgen:defs.bzl", "wasm_bindgen_package")
 load("//buck2/script_test:defs.bzl", "script_test")
 
 def targets():
-    # The components rigging-part-wasm's tests load.
+    # The components rigging-part-echo's tests load.
     wasip3(name = "rigging-part-echo-wasm", actual = ":rigging-part-echo[cdylib]")
     wasip3(name = "rigging-part-echo-second-wasm", actual = ":rigging-part-echo--second[cdylib]")
 

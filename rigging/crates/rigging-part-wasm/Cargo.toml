@@ -22,7 +22,6 @@ wasmtime = {workspace = true, features = ["call-hook", "component-model-async", 
 wasmtime-wasi = {workspace = true, features = ["p2", "p3"]}
 
 [dev-dependencies]
-rigging-part-echo = {workspace = true}
 tempfile = {workspace = true}
 tokio = {workspace = true, features = ["macros", "time"]}
 
