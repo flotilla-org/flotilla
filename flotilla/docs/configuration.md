@@ -45,8 +45,12 @@ $ flotilla fleet list
   default that cannot be reached is an error; no other fleet is used in its place. Each command says
   on stderr which fleet it acted on.
 - **Two fleets of one name** are listed apart, as `lab@kiwi` and `lab@feta`, by what this machine's
-  Tender calls a home of each. Homes are of one fleet when its designation lists them; a home that
-  cannot be asked is listed apart from the others of its name.
+  Tender calls a home of each. A door joins a fleet only on the word of a home already known to be in it:
+  - Where this machine runs a flotillad, that is its own: its designation lists the homes of its fleet.
+    Until it holds one it is joining, and every door of its fleet's name is of its fleet.
+  - Where none runs here, two homes are of one fleet when each one's designation lists the other.
+- **When a home that would say is not answering**, this machine's own flotillad included, a command
+  says it can't tell whether the fleets of that name are one, and `--fleet` chooses.
 
 A daemon named outright wins over all of this, and nothing is looked up. It is the first of:
 

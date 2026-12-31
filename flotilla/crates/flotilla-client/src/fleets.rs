@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-use fleet_doors::{choose, doors, fleets, front_door_publication_name, to_ask, Door, Fleet, Unchosen};
+use fleet_doors::{choose, doors, fleets, front_door, front_door_publication_name, to_ask, Answer, Answers, Door, Fleet, Unchosen};
 use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_paths::path_policy::daemon_socket_path;
@@ -32,6 +32,8 @@ const UNNAMED: &str = "here";
 pub struct Fleets {
     pub fleets: Vec<Fleet>,
     pub default: Option<String>,
+    /// The fleet of the flotillad at this machine's own socket, where its `daemon.toml` names one.
+    here: Option<String>,
 }
 
 /// The daemon a command acts on.
@@ -72,42 +74,41 @@ impl Fleets {
         // must not go to another fleet because the one here is down.
         let socket = daemon_socket_path(config_dir);
         let answers = local::connect(&socket).await.is_ok();
-        for (_, door) in found.iter_mut().filter(|(_, door)| door.own) {
+        let configured = config.load_daemon_config().map(|daemon| daemon.fleet);
+        // One that does not read may name any fleet.
+        let runs_here = answers || !matches!(configured, Ok(None));
+        let here = configured.unwrap_or_else(|error| {
+            tracing::warn!(%error, "which fleet this machine's own flotillad is of is not known");
+            None
+        });
+        for (_, door) in found.iter_mut().filter(|(_, door)| at_socket(door, here.as_deref())) {
             door.reachable = answers;
         }
-        let named = config.load_daemon_config().ok().and_then(|daemon| daemon.fleet);
-        if (answers || named.is_some()) && !found.iter().any(|(_, door)| door.own) {
-            let fleet = named.unwrap_or_else(|| UNNAMED.to_owned());
+        if runs_here && !found.iter().any(|(_, door)| at_socket(door, here.as_deref())) {
+            let fleet = here.clone().unwrap_or_else(|| UNNAMED.to_owned());
             let publication = PublicationId { scope: Scope::instance(&this), name: front_door_publication_name(&fleet, UNNAMED) };
             let own = Door { publication, instance: this, machine: UNNAMED.to_owned(), own: true, reachable: answers };
             found.push((fleet, own));
         }
-        let mut homes = BTreeMap::new();
-        let mut asked: Vec<_> = to_ask(&found).into_iter().cloned().collect();
-        asked.sort_by_key(|door| !door.own);
-        for door in asked {
-            let grouped = fleets(found.clone(), &homes);
-            let of = grouped.iter().find(|fleet| fleet.doors.contains(&door)).map(|fleet| &fleet.name);
-            if grouped.iter().filter(|fleet| Some(&fleet.name) == of).count() == 1 {
-                continue;
+        let mut said = Answers::new();
+        loop {
+            let asked: Vec<_> = to_ask(&found, &said).into_iter().cloned().collect();
+            if asked.is_empty() {
+                break;
             }
-            match listed_homes(endpoint(&door, config_dir, env)?).await {
-                Ok(Some(listed)) => {
-                    homes.insert(door.instance, listed);
-                }
-                // This machine's own flotillad is joining its fleet: until it holds the designation it
-                // follows every door of its fleet's name bound here. Which doors another home
-                // follows is not known here.
-                Ok(None) if door.own => {
-                    let followed = found.iter().filter(|(fleet, _)| Some(fleet) == of).map(|(_, other)| other.instance.clone()).collect();
-                    homes.insert(door.instance, followed);
-                }
-                Ok(None) => {}
-                // It is not taken to be of another's fleet.
-                Err(error) => tracing::warn!(door = %door.publication, %error, "a home did not say which homes its fleet lists"),
+            for door in asked {
+                let answer = match listed_homes(endpoint(&door, here.as_deref(), config_dir, env)?).await {
+                    Ok(Some(homes)) => Answer::Lists(homes),
+                    Ok(None) => Answer::NoDesignation,
+                    Err(error) => {
+                        tracing::warn!(door = %door.publication, %error, "a home did not say which homes its fleet lists");
+                        Answer::Silent
+                    }
+                };
+                said.insert(door.publication, answer);
             }
         }
-        Ok(Self { fleets: fleets(found, &homes), default })
+        Ok(Self { fleets: fleets(found, &said), default, here })
     }
 
     /// The fleet a command acts on: `asked`, else the default, else the only one. `None` when there
@@ -132,11 +133,16 @@ impl Fleets {
             Err(Unchosen::Unknown) => {
                 Err(format!("{what} is not one this machine can use. It can use:\n{}\n{how}", self.lines(&self.fleets)))
             }
-            Err(Unchosen::Ambiguous(labels)) => {
-                let named: Vec<_> = self.fleets.iter().filter(|fleet| labels.contains(&fleet.label)).collect();
-                Err(format!("{what} may be any of these:\n{}\n{how}", self.lines(named)))
-            }
+            Err(Unchosen::Ambiguous(labels)) => Err(format!("{what} may be any of these:\n{}\n{how}", self.labelled(&labels))),
+            Err(Unchosen::CantTell(labels)) => Err(format!(
+                "can't tell whether these are one fleet, as a home that would say is not answering:\n{}\n{how}",
+                self.labelled(&labels)
+            )),
         }
+    }
+
+    fn labelled(&self, labels: &[String]) -> String {
+        self.lines(self.fleets.iter().filter(|fleet| labels.contains(&fleet.label)))
     }
 
     /// One line for each of `fleets`: the default marked, its label and its homes.
@@ -165,12 +171,18 @@ pub async fn find(asked: Option<&str>, config_dir: &Path, env: &dyn EnvVars) -> 
     // With no home reachable, the first says why: this machine's own, or Tender for another.
     let door = fleet.door().or(fleet.doors.first()).ok_or_else(|| format!("the fleet {} has no home", fleet.label))?;
     let among_several = (known.fleets.len() > 1).then(|| fleet.label.clone());
-    Ok(Found { endpoint: endpoint(door, config_dir, env)?, among_several })
+    Ok(Found { endpoint: endpoint(door, known.here.as_deref(), config_dir, env)?, among_several })
+}
+
+/// Whether `door` is that of the flotillad at this machine's own socket, whose fleet is `here`.
+/// Another of this account's, in another fleet, has a door of this machine's too.
+fn at_socket(door: &Door, here: Option<&str>) -> bool {
+    door.own && here.is_none_or(|here| front_door(&door.publication.name).is_some_and(|(fleet, _)| fleet == here))
 }
 
 /// This machine's own home is used at its socket, as it always was.
-fn endpoint(door: &Door, config_dir: &Path, env: &dyn EnvVars) -> Result<DaemonEndpoint, String> {
-    if door.own {
+fn endpoint(door: &Door, here: Option<&str>, config_dir: &Path, env: &dyn EnvVars) -> Result<DaemonEndpoint, String> {
+    if at_socket(door, here) {
         return Ok(DaemonEndpoint::Local(daemon_socket_path(config_dir)));
     }
     DaemonEndpoint::parse(&door.publication.to_string(), env)

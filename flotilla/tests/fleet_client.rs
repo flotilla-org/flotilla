@@ -343,7 +343,8 @@ async fn a_person_of_two_fleets_chooses_and_is_never_guessed_for() {
 }
 
 // Behaviour: a machine whose own flotillad is down has not thereby chosen the only other fleet it can
-// use.
+// use, nor (#5893) a home of its own fleet's name, which that flotillad may not list: the command
+// says it can't tell, and goes there only when `--fleet` names it.
 #[tokio::test(start_paused = true)]
 async fn a_command_does_not_go_to_another_fleet_because_this_machines_is_down() {
     let kiwi = TestDaemon::builder().tender(true).start().await;
@@ -356,12 +357,26 @@ async fn a_command_does_not_go_to_another_fleet_because_this_machines_is_down() 
     machine.json(&["convoy", "list", "--fleet", "lab"]).await;
     let refused = machine.refusal(&["convoy", "list", "--fleet", "mine"]).await;
     assert!(refused.contains("no flotillad runs"), "{refused}");
+
+    std::fs::write(config.join("daemon.toml"), "fleet = \"lab\"\n").expect("daemon.toml");
+    for args in [&["convoy", "list"][..], &["convoy", "list", "--fleet", "lab"]] {
+        let refused = machine.refusal(args).await;
+        for said in ["can't tell", "lab@here: here (not reachable)", "lab@kiwi: kiwi", "--fleet"] {
+            assert!(refused.contains(said), "{args:?}: {said}: {refused}");
+        }
+    }
+    machine.json(&["convoy", "list", "--fleet", "lab@kiwi"]).await;
+
+    // A `daemon.toml` that does not read may name any fleet.
+    std::fs::write(config.join("daemon.toml"), "fleet = 1\n").expect("daemon.toml");
+    let refused = machine.refusal(&["convoy", "list"]).await;
+    assert!(refused.contains("here (not reachable)") && refused.contains("lab: kiwi"), "{refused}");
 }
 
-// Behaviour: a fleet's two homes, each listing the other, are one fleet: nothing needs choosing, and
-// when the home in use goes, the other is used.
+// Behaviour: a fleet's two homes, each listing the other, are one fleet: nothing needs choosing. When
+// one goes it can't say so (#5893), and `--fleet` still uses the other.
 #[tokio::test(start_paused = true)]
-async fn a_fleet_of_two_homes_is_one_and_either_serves() {
+async fn a_fleet_of_two_homes_is_one_while_each_lists_the_other() {
     let kiwi = TestDaemon::builder().tender(true).start().await;
     let feta = TestDaemon::builder().tender(true).start().await;
     let machine = james_at(&[(&kiwi, "kiwi"), (&feta, "feta")]).await;
@@ -398,11 +413,13 @@ async fn a_fleet_of_two_homes_is_one_and_either_serves() {
     once(&machine, &["convoy", "list"], |output| output.status.success()).await;
     drop(linked);
     drop(feta);
-    once(&machine, &["convoy", "list"], |output| output.status.success()).await;
+    refused_with(&machine, &["convoy", "list"], "can't tell").await;
+    once(&machine, &["convoy", "list", "--fleet", "lab@kiwi"], |output| output.status.success()).await;
 }
 
 // Behaviour: a home joining its fleet, which does not hold the designation yet, follows every door of
 // the fleet bound to its Tender, so a command there has nothing to choose, and uses the flotillad here.
+// Once it holds one (#5893), only the homes that lists are of its fleet, whatever they list themselves.
 #[tokio::test(start_paused = true)]
 async fn a_home_joining_its_fleet_has_one_fleet() {
     let (own, kiwi) = (TestDaemon::builder().tender(true).start().await, TestDaemon::builder().tender(true).start().await);
@@ -424,6 +441,13 @@ async fn a_home_joining_its_fleet_has_one_fleet() {
     let homes = listed["fleets"][0]["homes"].as_array().expect("homes");
     assert_eq!(homes.iter().map(|home| home["machine"].as_str()).collect::<Vec<_>>(), [Some("here"), Some("kiwi")], "{listed}");
     machine.json(&["convoy", "list"]).await;
+
+    let (here, home) = (own.account_tender().identity().await, kiwi.account_tender().identity().await);
+    for (listed, fleets) in [(vec![&here], 2), (vec![&here, &home], 1)] {
+        list_members(&own, &listed, &[]).await;
+        let found = machine.json(&["fleet", "list"]).await;
+        assert_eq!(found["fleets"].as_array().map(Vec::len), Some(fleets), "{found}");
+    }
 }
 
 // Behaviour: no Tender here, no Binding yet, no route to the home and not being listed are told
