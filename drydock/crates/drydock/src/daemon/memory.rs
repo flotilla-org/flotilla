@@ -15,25 +15,34 @@ pub(super) struct Machines {
     /// is set aside, so two provisions never both take the last of it.
     turns: std::sync::Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     held: Arc<std::sync::Mutex<Held>>,
+    /// What vessels said of the devices they were given.
+    pub(super) devices: std::sync::Mutex<devices::Learned>,
 }
 #[derive(Default)]
 struct Held {
     next: u64,
     provisions: BTreeMap<u64, Provisioning>,
 }
-/// A provision under way: whose environment it makes, and the memory set aside.
+/// A provision under way: whose environment it makes, and what is set aside.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Name {
+pub(super) struct Name {
     provider: String,
     holder: String,
 }
 #[derive(Clone)]
-struct Provisioning {
+pub(super) struct Provisioning {
     machine: String,
     name: Name,
     bytes: u64,
+    devices: Vec<DeviceRequest>,
 }
-/// Memory set aside for a provision, until this is dropped.
+impl Provisioning {
+    pub(super) fn holds(&self) -> Vec<GivenDevice> {
+        let given = |d: &DeviceRequest| GivenDevice { name: d.name.clone(), memory_bytes: d.memory_bytes, limited: false };
+        self.devices.iter().map(given).collect()
+    }
+}
+/// What is set aside for a provision, until this is dropped.
 pub(super) struct Reserved {
     id: u64,
     held: Arc<std::sync::Mutex<Held>>,
@@ -47,9 +56,9 @@ impl Machines {
     fn turn(&self, machine: &str) -> Arc<Mutex<()>> {
         self.turns.lock().unwrap().entry(machine.to_owned()).or_default().clone()
     }
-    fn under_way(&self, machine: &str) -> BTreeMap<Name, u64> {
+    fn under_way(&self, machine: &str) -> BTreeMap<Name, Provisioning> {
         let held = self.held.lock().unwrap();
-        held.provisions.values().filter(|p| p.machine == machine).map(|p| (p.name.clone(), p.bytes)).collect()
+        held.provisions.values().filter(|p| p.machine == machine).map(|p| (p.name.clone(), p.clone())).collect()
     }
     fn reserve(&self, provision: Provisioning) -> Reserved {
         let mut held = self.held.lock().unwrap();
@@ -61,7 +70,7 @@ impl Machines {
 }
 
 /// Bytes as a person sizes memory, exact when they are not whole GiB.
-fn amount(bytes: u64) -> String {
+pub(super) fn amount(bytes: u64) -> String {
     const GIB: u64 = 1 << 30;
     if bytes.is_multiple_of(GIB) { format!("{} GiB", bytes / GIB) } else { format!("{:.2} GiB ({bytes} bytes)", bytes as f64 / GIB as f64) }
 }
@@ -115,78 +124,71 @@ impl Daemon {
                 row.limit = Some(memory.limit_bytes as f64);
             }
         }
+        quota.resources.extend(self.device_quota(provider).await);
         Ok(quota)
     }
-    /// Sets aside the memory `request` asks for on the machine `provider`'s
-    /// environments run on, or refuses it when that does not fit beside all
-    /// drydockd provisioned there, as far as the instance overcommits. None where there is nothing to set aside:
-    /// the instance has no machine of the user's own, its machine is an
-    /// environment counted already (a carried one), or the environment the
-    /// request names is there and has its memory.
+    /// Sets aside what `request`, as [`chosen`](Self::chosen) gives it, asks
+    /// for on the machine `provider`'s environments run on: its memory, and
+    /// that of its devices. Refused when either does not fit beside all
+    /// drydockd provisioned there. None where there is nothing to set aside:
+    /// the request names no device and the instance has no machine of the
+    /// user's own, or its machine is an environment counted already (a carried
+    /// one), or the environment the request names is there and has it all.
     pub(super) async fn fits(&self, provider: &str, request: &ProvisionRequest) -> Result<Option<Reserved>, ProvisionError> {
         let statuses = self.statuses();
-        if !self.config.providers.contains_key(provider) || !self.declared(provider, &statuses).capabilities.machine_memory {
+        let shares = self.config.providers.contains_key(provider) && self.declared(provider, &statuses).capabilities.machine_memory;
+        let machine = self.machine_of(provider, &statuses).filter(|_| shares);
+        if machine.is_none() && request.devices.is_empty() {
             return Ok(None);
         }
-        let Some(machine) = self.machine_of(provider, &statuses) else { return Ok(None) };
         // drydockd reads the machine as itself, whoever asks.
         let own = Self::from_inner(self.inner.clone());
-        let root = *self.ancestry(provider).last().expect("an instance is in its own ancestry");
+        let root = self.root(provider);
         let mine = Name { provider: provider.to_owned(), holder: request.holder() };
         let turn = self.machines.turn(root);
         let _turn = turn.lock().await;
-        let allowed = self.config.providers[provider].overcommit.choice();
-        let overcommit = request.overcommit.unwrap_or(allowed.default);
-        if !allowed.allows(overcommit) {
-            return Err(
-                crate::launch::refused(format!("{provider} does not let a request overcommit its machine's memory that far")).into()
-            );
-        }
+        let provisioning = |bytes| Provisioning { machine: root.to_owned(), name: mine.clone(), bytes, devices: request.devices.clone() };
         // Set aside unweighed: the machine's other instances still count it.
-        if overcommit == Overcommit::Unbounded {
-            let memory = own.machine_memory(provider).await?;
-            let bytes = if memory.whole { memory.limit_bytes } else { request.size.memory_bytes };
-            return Ok(Some(self.machines.reserve(Provisioning { machine: root.to_owned(), name: mine, bytes })));
+        let overcommit = request.overcommit.unwrap_or_default();
+        let weighed = machine.filter(|_| overcommit != Overcommit::Unbounded);
+        if weighed.is_none() && request.devices.iter().all(|device| device.hold == Some(Hold::None)) {
+            let bytes = match machine {
+                Some(_) => own.machine_memory(provider).await?.asked(request),
+                None => 0,
+            };
+            return Ok(Some(self.machines.reserve(provisioning(bytes))));
         }
         // Read before the lists: a provision that ends meanwhile is in both, never in neither.
         let mut under_way = self.machines.under_way(root);
-        let reads = self.members(root, &statuses).into_iter().map(|member| {
-            let own = &own;
-            async move {
-                let rows = async { own.runtime(member)?.list(member).await }.await;
-                (member, rows)
-            }
-        });
-        let (rows, memory, own_memory) =
-            tokio::join!(futures::future::join_all(reads), own.machine_memory(machine), own.machine_memory(provider));
-        let (limit, whole) = (overcommit.of(memory?.limit_bytes), own_memory?.whole);
+        let memories = async {
+            let Some(machine) = machine else { return Ok(None) };
+            let (memory, own_memory) = tokio::join!(own.machine_memory(machine), own.machine_memory(provider));
+            Ok::<_, Error>(Some((memory?.limit_bytes, own_memory?)))
+        };
+        let (rows, memories) = tokio::join!(own.on_machine(root, provider, &statuses), memories);
+        let (rows, memories) = (rows, memories?);
 
         // One already being made for the same label ends as one environment.
         under_way.remove(&mine);
-        let mut taken = under_way.values().fold(0u64, |sum, bytes| sum.saturating_add(*bytes));
+        let mut taken = under_way.values().fold(0u64, |sum, p| sum.saturating_add(p.bytes));
         let mut environments = under_way.len();
+        let mut holders: Vec<GivenDevice> = under_way.values().flat_map(Provisioning::holds).collect();
         let mut unread: Vec<String> = vec![];
-        // Two instances of one engine, which one endpoint reaches, list the same containers.
-        let engine = |member: &str| {
-            let provider = &self.config.providers[member];
-            (provider.module.clone(), provider.parent.as_ref().map(|p| (p.instance.clone(), p.endpoint.clone())))
-        };
-        let mut seen = std::collections::HashSet::new();
         for (member, listed) in rows {
             let listed = listed.map_err(|error| {
                 let reason = format!("{provider}'s machine also has the environments of {member}, which cannot be read: {error}");
                 ProvisionError::from(ProtocolError::unavailable(reason, None))
             })?;
             for row in listed {
-                let Some(label) = row.label.as_deref().filter(|_| !matches!(row.state, Observation::Gone { .. })) else { continue };
                 if member == provider && request.names(&row) {
                     return Ok(None);
                 }
-                let name = Name { provider: member.to_owned(), holder: holder(label, row.caller.as_ref()) };
-                if under_way.contains_key(&name) || !seen.insert((engine(member), row.id.clone())) {
+                let holder = holder(row.label.as_deref().unwrap_or_default(), row.caller.as_ref());
+                if under_way.contains_key(&Name { provider: member.to_owned(), holder }) {
                     continue;
                 }
                 environments += 1;
+                holders.extend(row.devices.iter().cloned());
                 match &row.granted_size {
                     Some(size) => taken = taken.saturating_add(size.memory_bytes),
                     None if request.owns(row.caller.as_ref()) => unread.push(format!("{} of {member}", row.id)),
@@ -194,6 +196,13 @@ impl Daemon {
                 }
             }
         }
+        self.devices_fit(provider, request, &holders)?;
+        let Some((limit, own_memory)) = memories else { return Ok(Some(self.machines.reserve(provisioning(0)))) };
+        let whole = own_memory.whole;
+        if weighed.is_none() {
+            return Ok(Some(self.machines.reserve(provisioning(own_memory.asked(request)))));
+        }
+        let limit = overcommit.of(limit);
         if !unread.is_empty() {
             let reason = format!(
                 "the memory left on {provider}'s machine is not known: no memory limit can be read of environment {}",
@@ -215,17 +224,50 @@ impl Daemon {
             );
             return Err(ProtocolError::QuotaExhausted { reason }.into());
         }
-        Ok(Some(self.machines.reserve(Provisioning { machine: root.to_owned(), name: mine, bytes: asked })))
+        Ok(Some(self.machines.reserve(provisioning(asked))))
+    }
+    /// What `provider`'s chain of parents ends at.
+    pub(super) fn root<'a>(&'a self, provider: &'a str) -> &'a str {
+        self.ancestry(provider).last().expect("an instance is in its own ancestry")
+    }
+    /// The environments drydock made on the machine `root`, by the instance
+    /// that lists them, `first`'s own before the others'. Two instances of one
+    /// engine, which one endpoint reaches, list the same ones: each is given once.
+    pub(super) async fn on_machine<'a>(
+        &'a self,
+        root: &str,
+        first: &'a str,
+        statuses: &[crate::HostStatus],
+    ) -> Vec<(&'a str, Result<Vec<Environment>, Error>)> {
+        let mut members = self.members(root, statuses);
+        members.retain(|member| *member != first);
+        members.insert(0, first);
+        let reads = members.into_iter().map(|member| async move { (member, async { self.runtime(member)?.list(member).await }.await) });
+        let mut listed = futures::future::join_all(reads).await;
+        let engine = |member: &str| {
+            let provider = self.config.providers.get(member)?;
+            Some((provider.module.clone(), provider.parent.as_ref().map(|p| (p.instance.clone(), p.endpoint.clone()))))
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (member, rows) in &mut listed {
+            let Ok(rows) = rows else { continue };
+            let engine = engine(member);
+            rows.retain(|row| {
+                row.label.is_some() && !matches!(row.state, Observation::Gone { .. }) && seen.insert((engine.clone(), row.id.clone()))
+            });
+        }
+        listed
     }
     /// The configured instances whose environments take the memory of the
-    /// machine `root` is or runs on. One whose host does not declare it is
+    /// machine `root` is or runs on, or its devices. One whose host does not declare it is
     /// counted in, so that what it holds is never passed over.
     fn members<'a>(&'a self, root: &str, statuses: &[crate::HostStatus]) -> Vec<&'a str> {
         let names = self.config.providers.keys().map(String::as_str);
         let here = names.filter(|name| self.ancestry(name).last() == Some(&root));
         here.filter(|name| {
             let declared = statuses.iter().any(|s| s.providers.iter().any(|p| p.provider == *name));
-            !declared || self.declared(name, statuses).capabilities.machine_memory
+            let declaration = self.declared(name, statuses);
+            !declared || declaration.capabilities.machine_memory || !declaration.devices.is_empty()
         })
         .collect()
     }

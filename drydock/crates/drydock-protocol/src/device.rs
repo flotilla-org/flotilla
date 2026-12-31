@@ -3,6 +3,7 @@
 //! amounts may add up past what there is.
 use crate::validation;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 /// A device an instance can lend, as a request names it.
@@ -47,6 +48,18 @@ pub struct GivenDevice {
     /// Whether the vessel saw a limit on its own use of the device. False
     /// until the vessel has looked.
     pub limited: bool,
+}
+impl GivenDevice {
+    /// What [`DEVICES_TAG`] holds for an environment made with `asked`.
+    pub fn tag(asked: &[DeviceRequest]) -> String {
+        let given: Vec<_> = asked.iter().map(|d| Self { name: d.name.clone(), memory_bytes: d.memory_bytes, limited: false }).collect();
+        serde_json::to_string(&given).expect("devices serialize")
+    }
+    /// The devices an environment's tags say it was made with.
+    pub fn tagged(tags: Option<&BTreeMap<String, String>>) -> Vec<Self> {
+        let tag = tags.and_then(|tags| tags.get(crate::DEVICES_TAG));
+        tag.and_then(|tag| serde_json::from_str(tag).ok()).unwrap_or_default()
+    }
 }
 
 /// How the amount an environment asks for is held.

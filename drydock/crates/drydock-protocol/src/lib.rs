@@ -201,6 +201,9 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 pub const OWNER_TAG: &str = "drydock.provider";
 /// The vendor-side tag holding the [`Caller`] an environment was made for.
 pub const CALLER_TAG: &str = "drydock.caller";
+/// The vendor-side tag holding the devices an environment was made with, for
+/// the engines that keep no amount beside a device ([`GivenDevice::tag`]).
+pub const DEVICES_TAG: &str = "drydock.devices";
 /// Who asked drydockd for an environment, as the connection said: never a
 /// field a client fills in. A string wherever it is kept or sent, of the
 /// characters every vendor's tags take.
@@ -1847,6 +1850,12 @@ pub struct Quota {
     /// that declares `machine_memory`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_memory: Option<MachineMemory>,
+}
+impl MachineMemory {
+    /// The memory an environment made for `request` holds.
+    pub fn asked(&self, request: &ProvisionRequest) -> u64 {
+        if self.whole { self.limit_bytes } else { request.size.memory_bytes }
+    }
 }
 /// What a machine of the user's own has for environments to share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

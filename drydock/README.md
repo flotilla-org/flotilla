@@ -357,6 +357,52 @@ read. `machine_memory` states the ceiling. No other module is refused this way: 
 vendor's capacity is the vendor's, and an environment in a
 [carried instance](#carried-instances) takes memory its parent environment holds.
 
+### Devices
+
+An instance can lend the devices of its machine, such as a graphics card. Its offer
+names them (`devices` in `GET /v1/providers`), in its module's own terms, and an
+environment is given one only when its request names it:
+
+```json
+{"devices": [{"name": "nvidia.com/gpu=0", "memory_bytes": 8589934592}]}
+```
+
+drydockd counts what was asked of each device beside what every environment drydock
+made on that machine asked, for any caller, as it does the machine's memory. Without
+an amount the request is for the whole device: it fits only while nobody holds any of
+it, and nothing fits beside it. The quota has a row for each device: `resource` is
+`gpu`, `class` the device's name, and the unit bytes.
+
+- **The total** is found, never set. The first vessel given a device whole reads it
+  there, and the offer states it as `memory_bytes` for as long as drydockd runs. Until
+  then a request with an amount is refused, saying so. A vessel that is limited can't
+  read it, since its driver may state the limit as the total.
+- **Whether an amount can be a hard limit** is found in the same way, and stated as
+  `limits`. Each environment's `limited` is what its own vessel saw: its control group
+  limits its use of the device, or not.
+
+How amounts are held is the instance's to choose:
+
+```toml
+[providers.feta]
+module = "docker_engine"
+
+[providers.feta.devices]
+hold = { default = "limit", allow = ["count"] }
+overcommit = false
+```
+
+| `hold` | |
+|---|---|
+| `limit` | Counted, and a hard limit where the device can have one. |
+| `count` | Counted, and refused when it does not fit. Nothing enforces it. |
+| `none` | Never refused for what others hold. Others still count it. |
+
+`hold` is one of these for every request, or a table with the `default` and what a
+request may ask for instead (`allow`). `overcommit` is as for the [machine's
+memory](#machine-memory). The offer states both, as `device_choices`. Where an
+instance sets neither, a request with an amount is refused, naming the missing one.
+
 ### Destination checks
 
 The vessel agent can try a list of destinations from inside the vessel

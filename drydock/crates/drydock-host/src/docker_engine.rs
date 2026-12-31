@@ -94,6 +94,15 @@ struct Info {
     security_options: Option<Vec<String>>,
     #[serde(rename = "CgroupDriver")]
     cgroup_driver: Option<String>,
+    #[serde(rename = "DiscoveredDevices")]
+    devices: Option<Vec<Discovered>>,
+}
+#[derive(Deserialize)]
+struct Discovered {
+    #[serde(rename = "Source")]
+    source: String,
+    #[serde(rename = "ID")]
+    id: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -327,6 +336,7 @@ impl Module for DockerEngineModule {
         };
         let address = address.as_str();
         let endpoint = Arc::new(Endpoint::new(ENGINE, address, settings.tls.as_ref())?);
+        let info = kit::api::join(endpoint.base(), &["info"])?;
         let base = kit::api::join(endpoint.base(), &[API_VERSION, ""])?;
         let api = Api::over(ENGINE, base, Auth::None, endpoint.clone());
         Ok(Arc::new(DockerEngine {
@@ -335,11 +345,13 @@ impl Module for DockerEngineModule {
             ownership: config.ownership,
             settings,
             api,
+            info,
             endpoint,
             stated: Mutex::new(Stated {
                 readiness: Readiness::Unknown { reason: "Docker Engine has not been asked yet".into() },
                 platform: None,
                 users: None,
+                devices: vec![],
             }),
             images: Mutex::default(),
             sizes: Mutex::default(),
@@ -353,6 +365,9 @@ pub struct DockerEngine {
     ownership: Ownership,
     settings: Settings,
     api: Api,
+    /// Its `/info`, of no version: it leaves its devices out of an answer
+    /// to [`API_VERSION`].
+    info: reqwest::Url,
     endpoint: Arc<Endpoint>,
     stated: Mutex<Stated>,
     /// Each image's platform as the engine stated it, by image id.
@@ -362,11 +377,12 @@ pub struct DockerEngine {
     sizes: Mutex<BTreeMap<String, Size>>,
 }
 /// What the engine last said of itself. An engine that stops answering keeps
-/// its facts and loses its readiness; one that answers replaces all three.
+/// its facts and loses its readiness; one that answers replaces them all.
 struct Stated {
     readiness: Readiness,
     platform: Option<Platform>,
     users: Option<Users>,
+    devices: Vec<OfferedDevice>,
 }
 
 /// How the engine's guests' users are its machine's.
@@ -411,6 +427,31 @@ fn unenforced(info: &Info) -> Option<String> {
         reason.push_str(&format!("; {}", warnings.join("; ")));
     }
     Some(reason)
+}
+/// The devices the engine lists that a request can name through CDI. A kind's
+/// `all` is every device of it, and an NVIDIA card also has its UUID for a
+/// name: neither is offered beside the names they stand for, since drydockd
+/// counts each name as a device of its own.
+fn offered(info: &Info) -> Vec<OfferedDevice> {
+    let ids = info.devices.iter().flatten().filter(|d| d.source == "cdi").map(|d| d.id.as_str());
+    let names: Vec<(&str, &str, &str)> = ids.filter_map(|id| id.split_once('=').map(|(kind, name)| (id, kind, name))).collect();
+    let another = |name: &str| name == "all" || name.starts_with("GPU-") || name.starts_with("MIG-");
+    let stands_alone = |kind: &str| !names.iter().any(|(_, k, name)| *k == kind && !another(name));
+    let kept = names.iter().filter(|(_, kind, name)| !another(name) || (*name != "all" && stands_alone(kind)));
+    kept.map(|(id, ..)| OfferedDevice { name: (*id).to_owned(), memory_bytes: None, limits: None }).collect()
+}
+/// The variable from which NVIDIA's CDI hook sets a container's limit, in
+/// MiB, on each of its cards; none where no amount is to be one.
+fn limit_variable(devices: &[DeviceRequest]) -> Result<Option<String>> {
+    let mut amounts: Vec<u64> = devices.iter().filter(|d| d.hold == Some(Hold::Limit)).filter_map(|d| d.memory_bytes).collect();
+    amounts.sort_unstable();
+    amounts.dedup();
+    match amounts[..] {
+        [] => Ok(None),
+        [bytes] if bytes < 1 << 20 => Err(refused("Docker Engine limits a device's memory in whole MiB: ask for at least one")),
+        [bytes] => Ok(Some(format!("NVIDIA_GPU_MEMORY_LIMIT={}", bytes >> 20))),
+        _ => Err(refused("Docker Engine limits every device of a container to one amount: ask for the same of each")),
+    }
 }
 /// The engine's time for a state, unless it is Go's zero time, which says none.
 fn time(text: Option<&str>) -> Option<Timestamp> {
@@ -563,6 +604,7 @@ impl DockerEngine {
             provider: self.name.clone(),
             label: labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
             caller: Caller::tagged(labels.as_ref()),
+            devices: GivenDevice::tagged(labels.as_ref()),
             state: kit::observe(STATES, &state),
             granted_size: size,
             egress: if isolated { Enforcement::Enforced } else { Enforcement::Advisory },
@@ -574,7 +616,6 @@ impl DockerEngine {
             mounts: None,
             image_user: None,
             resources: None,
-            devices: vec![],
         }
     }
     /// The memory a container uses now; none when the engine does not say.
@@ -590,12 +631,16 @@ impl DockerEngine {
             }
         }
     }
+    async fn info(&self, c: &Credentials) -> Result<Info> {
+        self.api.get(self.info.clone(), c).await
+    }
     /// What the engine says of itself now: ready once it has answered both its
     /// version and its info.
     async fn state(&self, c: &Credentials) -> Result<Stated> {
         let version: Version = self.api.get(self.url(&["version"])?, c).await?;
-        let info: Info = self.api.get(self.url(&["info"])?, c).await?;
-        Ok(Stated { readiness: Readiness::Ready, platform: stated_platform(version.os, version.arch), users: users(info) })
+        let info = self.info(c).await?;
+        let devices = offered(&info);
+        Ok(Stated { readiness: Readiness::Ready, platform: stated_platform(version.os, version.arch), users: users(info), devices })
     }
     fn users(&self) -> Option<Users> {
         self.stated.lock().unwrap_or_else(PoisonError::into_inner).users
@@ -674,7 +719,7 @@ impl DockerEngine {
     }
     /// The systemd scope the engine ran a container in; none under another cgroup driver.
     async fn scope(&self, id: &str, c: &Credentials) -> Option<String> {
-        let info: Info = self.api.get(self.url(&["info"]).ok()?, c).await.ok()?;
+        let info = self.info(c).await.ok()?;
         (info.cgroup_driver.as_deref() == Some("systemd")).then(|| format!("docker-{id}.scope"))
     }
     /// A process made by exec, as `user`, with stdin attached or stderr. Root
@@ -754,6 +799,9 @@ impl Provider for DockerEngine {
             remaps_users: self.users().map(|users| users != Users::Same),
             ..remote
         }
+    }
+    fn devices(&self) -> Vec<OfferedDevice> {
+        self.stated.lock().unwrap_or_else(PoisonError::into_inner).devices.clone()
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
         vec![TimeLimit::new(Operation::Prepare, self.settings.pull_seconds), TimeLimit::new(Operation::Files, self.settings.upload_seconds)]
@@ -841,7 +889,7 @@ impl Provider for DockerEngine {
         if r.size.disk_bytes.is_some() {
             return Err(refused("Docker Engine sets no per-container disk size: ask for no disk").into());
         }
-        let info: Info = self.api.get(self.url(&["info"])?, c).await?;
+        let info = self.info(c).await?;
         if let Some(reason) = unenforced(&info) {
             return Err(refused(reason).into());
         }
@@ -856,6 +904,8 @@ impl Provider for DockerEngine {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
+        let devices = (!r.devices.is_empty()).then(|| GivenDevice::tag(&r.devices));
+        labels.extend(devices.as_deref().map(|devices| (DEVICES_TAG, devices)));
         let memory = i64::try_from(r.size.memory_bytes).map_err(|_| refused("memory size too large for Docker Engine"))?;
         // NET_ADMIN is for the agent's capture table. Only root holds it:
         // the engine starts a process of another user with no capabilities,
@@ -892,9 +942,16 @@ impl Provider for DockerEngine {
             });
             host["Mounts"] = json!(mounts.collect::<Vec<_>>());
         }
-        let body = json!({
+        if !r.devices.is_empty() {
+            let names: Vec<&str> = r.devices.iter().map(|d| d.name.as_str()).collect();
+            host["DeviceRequests"] = json!([{"Driver": "cdi", "DeviceIDs": names}]);
+        }
+        let mut body = json!({
             "Image": r.prepared.id, "Entrypoint": ["sleep"], "Cmd": ["infinity"], "Labels": labels, "HostConfig": host,
         });
+        if let Some(limit) = limit_variable(&r.devices)? {
+            body["Env"] = json!([limit]);
+        }
         // The engine holds a name once, so it decides between two creates of
         // the instance's label that drydockd's hold did not order.
         let name = format!("drydock-{}", &kit::digest(&format!("{}\0{}", self.name, r.holder()))[..40]);
@@ -916,9 +973,13 @@ impl Provider for DockerEngine {
                 // A maker refuses, unstarted, a container the engine did not give its limits.
                 let held = found.resources.as_ref();
                 let swapless = info.swap_limit != Some(true) || held.and_then(|r| r.swap_limit_bytes) == Some(0);
-                if found.granted_size.as_ref() != Some(&r.size) || held.and_then(|r| r.cpu_shares) != self.settings.cpu_shares || !swapless
+                let given = found.devices.iter().map(|d| (&d.name, d.memory_bytes)).eq(r.devices.iter().map(|d| (&d.name, d.memory_bytes)));
+                if found.granted_size.as_ref() != Some(&r.size)
+                    || held.and_then(|r| r.cpu_shares) != self.settings.cpu_shares
+                    || !swapless
+                    || !given
                 {
-                    let reason = format!("container {name} was made and never started, without the limits asked for");
+                    let reason = format!("container {name} was made and never started, without the limits and devices asked for");
                     return Err(ProvisionFailure::made(refused(reason), &self.name, &found.id));
                 }
                 return self.started(&found.id, c).await.map(Provisioned::Existing);
@@ -1138,7 +1199,7 @@ impl Journal for DockerEngine {
 #[async_trait]
 impl QuotaOperation for DockerEngine {
     async fn quota(&self, c: &Credentials) -> Result<Quota> {
-        let info: Info = self.api.get(self.url(&["info"])?, c).await?;
+        let info = self.info(c).await?;
         let Some(limit_bytes) = info.memory_total.filter(|n| *n > 0) else {
             return Err(ProtocolError::unavailable("Docker Engine's /info states no MemTotal", None));
         };
@@ -1164,6 +1225,7 @@ mod tests {
     fn info(memory: Option<bool>, cpu: Option<bool>, warnings: &[&str]) -> Info {
         let warnings = Some(warnings.iter().map(|w| w.to_string()).collect());
         Info {
+            devices: None,
             cgroup_driver: None,
             memory_limit: memory,
             swap_limit: None,
