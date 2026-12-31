@@ -1204,6 +1204,7 @@ async fn convoy_rows_name_their_subject_by_address() {
         Some(daemon.decided_store()),
         daemon.memory_tables(),
         SubjectTables::registered(),
+        daemon.fleet_people().clone(),
         "test".into(),
     ))
     .0;
@@ -1575,7 +1576,7 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
     assert!(key("live").is_some(), "a live session is listed");
     assert!(key("retired").is_none(), "a retired session is not");
 
-    let subjects = StoredSubjects::new(Catalog::stores(reads, Some(service), Vec::new(), SubjectTables::registered(), "default".into())).0;
+    let subjects = StoredSubjects::new(Catalog::stores(reads, Some(service), Vec::new(), SubjectTables::registered(), Arc::new(flotilla_muster::People::in_memory()), "default".into())).0;
     let address = flotilla_engine_messages::session_address("home", &launched, "coder", "retired").expect("an address");
     let Held::Here(read) = subjects.held("default", &address).await.unwrap() else { panic!("a retired session reads by its address") };
     assert_eq!((read["state"].as_str(), read["reason"].as_str()), (Some("Retired"), Some("Completed")));

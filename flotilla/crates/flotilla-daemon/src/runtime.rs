@@ -287,6 +287,7 @@ impl DaemonRuntime {
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
+        let named_for_pushes: Vec<String> = ntfy.iter().filter_map(|topic| topic.person_name().ok().map(str::to_owned)).collect();
         let link_prefix = daemon_config.web.link_prefix;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
         let blob_store = Arc::new(TieredBlobStore::over(config.state_dir().as_path(), &fleet_stores));
@@ -715,7 +716,7 @@ impl DaemonRuntime {
                 .maybe_front_door(front_door.clone())
                 .maybe_drydock_scope(drydock_scope)
                 .maybe_replication(replication)
-                .fleet(fleet)
+                .named_for_pushes(named_for_pushes).fleet(fleet)
                 .build(),
         ));
 
@@ -747,6 +748,8 @@ struct StartupRestoration {
     replication: Option<Arc<Replication>>,
     /// This host's fleet, whose front doors alone are followed.
     fleet: String,
+    /// The people `[[notify.ntfy]]` names.
+    named_for_pushes: Vec<String>,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -850,6 +853,12 @@ impl StartupRestoration {
         }
         let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
         controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_charter_reading(members)));
+        controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_typed_names(people_trust::TypedNames {
+            daemon: Arc::clone(&state.daemon),
+            members: crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon)),
+            health: runtime_health.clone(),
+            configured: self.named_for_pushes.clone(),
+        })));
         if let Some(runtime) = &options.tender_runtime {
             let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
             let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));

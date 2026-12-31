@@ -297,6 +297,11 @@ impl People {
         }
     }
 
+    /// `address` with the person it says by id said by name ([`Self::shown`]); any other as it is.
+    pub fn shown_address(&self, address: &str) -> String {
+        address.strip_prefix("person:").map_or_else(|| address.to_owned(), |person| format!("person:{}", self.shown(person)))
+    }
+
     // Exchange.
 
     /// Takes what `asked` gives, as far as it may come `from` there, and answers with what the

@@ -34,6 +34,8 @@ tender-types = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 
 [dev-dependencies]
+flotilla-daemon-testkit = {workspace = true}
+flotilla-resources = {workspace = true}
 tempfile = {workspace = true}
 
 [lints.rust.unexpected_cfgs]

@@ -176,6 +176,11 @@ impl HttpRouter {
         }
     }
 
+    /// The fleet's people as the daemon holds them; none where no daemon is served.
+    fn people(&self) -> Arc<flotilla_muster::People> {
+        self.daemon.as_ref().map_or_else(|| Arc::new(flotilla_muster::People::in_memory()), |daemon| Arc::clone(daemon.fleet_people()))
+    }
+
     /// The tables this router serves; named queries are read through `queries`, or a feed of
     /// their own when it is `None`.
     pub(in crate::server) fn catalog(&self, queries: Option<Arc<QueryFeed>>) -> Catalog {
@@ -183,6 +188,7 @@ impl HttpRouter {
             reads: self.reads.clone(),
             service: table_api::store(self),
             subjects: self.subjects.clone(),
+            people: self.people(),
             derived: self.derived.clone(),
             memory: self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default(),
             keyed: self.daemon.as_ref().map(|daemon| daemon.keyed_tables()).unwrap_or_default(),
@@ -236,7 +242,7 @@ impl HttpRouter {
         let verbs = self.verbs.take().unwrap_or_else(|| {
             let memory = self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default();
             let stores =
-                Catalog::stores(self.reads.clone(), table_api::store(&self), memory, self.subjects.clone(), self.incarnation.clone());
+                Catalog::stores(self.reads.clone(), table_api::store(&self), memory, self.subjects.clone(), self.people(), self.incarnation.clone());
             let (subjects, undescribed) = verbs::subjects::StoredSubjects::new(stores);
             // A daemon's stores describe every registered subject table; one they cannot would
             // leave its verbs broken, so the daemon refuses to start. A router over bare stores
