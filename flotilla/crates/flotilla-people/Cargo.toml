@@ -1,0 +1,56 @@
+[package]
+name = "flotilla-people"
+description = "`flotilla people`: who a person is, their devices, and the people of their fleets (#5370)"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[[bin]]
+name = "flotilla-people"
+path = "src/main.rs"
+
+[dependencies]
+flotilla-client = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-muster = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+base64 = {workspace = true, default-features = true}
+chrono = {workspace = true, features = ["clock"]}
+clap = {workspace = true, features = ["derive", "string"]}
+color-eyre = {workspace = true}
+flotilla-cbor = {workspace = true}
+getrandom = {workspace = true}
+libc = {workspace = true}
+# Unused here: `flotilla-client` reaches Tender with it, and this keeps its features those of the
+# other siblings, so they share one build of it.
+rigging-http-client = {workspace = true, default-features = true}
+rigging-process = {workspace = true}
+rigging-stream = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+tender-client = {workspace = true}
+tender-types = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+
+[dev-dependencies]
+tempfile = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

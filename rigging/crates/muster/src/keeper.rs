@@ -387,6 +387,19 @@ impl<S: Store> Keeper<S> {
         nodes.flat_map(|node| node.what.devices()).map(|device| (device.key.clone(), device.clone())).collect()
     }
 
+    /// Every fleet whose roster this keeper has, with the label its first change gave it.
+    pub fn fleets(&self) -> impl Iterator<Item = (&FleetId, &str)> {
+        self.rosters.iter().filter_map(|(fleet, roster)| match &roster.graph.nodes.first()?.what.change.action {
+            RosterAction::Begin { label, .. } => Some((fleet, label.as_str())),
+            _ => None,
+        })
+    }
+
+    /// Every person whose device list this keeper has, in a fleet or not.
+    pub fn known(&self) -> impl Iterator<Item = &PersonId> {
+        self.lists.keys()
+    }
+
     /// Everyone a fleet's roster ever brought in or settled on.
     pub fn ever_named(&self, fleet: &FleetId) -> BTreeSet<PersonId> {
         self.rosters.get(fleet).map(|roster| roster.everyone().into_iter().cloned().collect()).unwrap_or_default()

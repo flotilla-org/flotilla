@@ -35,6 +35,7 @@ mod last_output;
 mod launch_asks;
 mod local_host;
 mod passed_on;
+mod people_trust;
 mod ports;
 mod primitives;
 mod provider_path;
@@ -846,6 +847,14 @@ impl StartupRestoration {
                 runtime_health.clone(),
             ));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
+        }
+        let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
+        controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_charter_reading(members)));
+        if let Some(runtime) = &options.tender_runtime {
+            let tender = tender_link::TenderLink::new(runtime.clone(), runtime_health.clone());
+            let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
+            let trust = people_trust::PeopleTrust::new(tender, members, Arc::clone(state.daemon.fleet_people()));
+            controller_tasks.push(AbortOnDropHandle::new(people_trust::spawn_people_trust(trust)));
         }
         if let (Some(Ok(runtime)), Some(replication)) = (&options.tender_runtime, &self.replication) {
             let doors = state.door_changes.clone();

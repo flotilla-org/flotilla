@@ -21,6 +21,7 @@ flotilla-provisioning = {workspace = true}
 flotilla-state-machines = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-messaging = {workspace = true}
+flotilla-muster = {workspace = true}
 flotilla-observation = {workspace = true}
 flotilla-projections = {workspace = true}
 flotilla-executor = {workspace = true}

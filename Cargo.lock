@@ -3436,6 +3436,7 @@ dependencies = [
  "flotilla-log-testkit",
  "flotilla-manifest",
  "flotilla-messaging",
+ "flotilla-muster",
  "flotilla-observation",
  "flotilla-paths",
  "flotilla-projections",
@@ -3689,6 +3690,7 @@ dependencies = [
  "flotilla-log-testkit",
  "flotilla-mcp",
  "flotilla-messaging",
+ "flotilla-muster",
  "flotilla-observation",
  "flotilla-orchestration-testkit",
  "flotilla-paths",
@@ -4632,6 +4634,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-muster"
+version = "0.1.0"
+dependencies = [
+ "flotilla-cbor",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "muster",
+ "muster-sqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "flotilla-observation"
 version = "0.1.0"
 dependencies = [
@@ -4732,6 +4750,43 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
+ "tokio",
+]
+
+[[package]]
+name = "flotilla-people"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "color-eyre",
+ "flotilla-build-features",
+ "flotilla-build-features-async",
+ "flotilla-build-features-base",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-logging",
+ "flotilla-build-features-os",
+ "flotilla-build-features-time",
+ "flotilla-build-features-tracing",
+ "flotilla-build-features-types",
+ "flotilla-cbor",
+ "flotilla-client",
+ "flotilla-daemon-api",
+ "flotilla-muster",
+ "flotilla-paths",
+ "flotilla-protocol",
+ "getrandom 0.3.4",
+ "libc",
+ "rigging-http-client",
+ "rigging-process",
+ "rigging-stream",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tender-client",
+ "tender-types",
  "tokio",
 ]
 

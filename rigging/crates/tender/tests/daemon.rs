@@ -145,8 +145,7 @@ async fn it_signs_for_the_muster_device_that_lists_it() {
     assert_eq!(draft.signers().len(), 2);
     assert!(matches!(draft.with(vec![theirs]), Err(Refusal::NotSignedBy(key)) if key == secret.key()), "Tender's signature is good");
 
-    let refused =
-        |request: SignDevice| async { control.post::<_, DeviceSignature>(api::SIGN_DEVICE, &request).await.expect_err("refused") };
+    let refused = async |request: SignDevice| control.post::<_, DeviceSignature>(api::SIGN_DEVICE, &request).await.expect_err("refused");
     let (status, body) = refused(ask(&begin(vec![]))).await;
     assert_eq!((status, body.code.as_str()), (StatusCode::FORBIDDEN, "not_listed"));
     for payload in ["00", "zz", "0"] {

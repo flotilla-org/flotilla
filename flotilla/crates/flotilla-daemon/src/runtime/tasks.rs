@@ -526,6 +526,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_vcs(vcs)
                     .with_follow_cache(follow_cache)
                     .with_fleet(fleet)
+                    .with_people(Arc::clone(daemon.fleet_people()))
                     .with_project_operations(daemon)
                     .run(interval)
                     .await
