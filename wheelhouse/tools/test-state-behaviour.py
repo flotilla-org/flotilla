@@ -95,9 +95,10 @@ def rows_of(rows, keys):
                         for name, value in rows[0].items()], 'primaryKey': keys}, rows)
 
 
-def verb(name, label):
-    return {'name': name, 'subject': 'convoy', 'label': label, 'default': False, 'effect': 'write', 'idempotent': True, 'picks': 'one',
-            'when': [], 'reads': [], 'source': 'builtin', 'crew_only': False}
+def verb(name, label, **more):
+    return {'name': name, 'subject': name.split('.')[0].replace('crew', 'convoy'), 'label': label, 'help': '', 'confirm': '', 'default': False,
+            'effect': 'write', 'idempotent': True, 'picks': 'one', 'when': [], 'person_when': [], 'reads': [], 'source': 'builtin',
+            'crew_only': False} | more
 
 
 def parameter(verb, name, kind, required):
@@ -146,12 +147,6 @@ fake_tables = args.fake_tables.resolve()
 run_dir = BUILD / 'state_behaviour_run'
 shutil.rmtree(run_dir, ignore_errors=True)
 run_dir.mkdir()
-fixtures = run_dir / 'flotillad'
-fixtures.mkdir()
-for table, (schema, rows) in FLOTILLAD_TABLES.items():
-    (fixtures / f'rows-{table}.ndjson').write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' +
-                                                    json.dumps({'type': 'rows', 'rows': rows}) + '\n')
-flotillad = run_dir / 'flotillad.sh'
 # It hangs up on the first connection before it serves, so that Wheelhouse's
 # request is written to a closed connection (flotilla#5249).
 hang_up = run_dir / 'hang_up.py'
@@ -162,14 +157,30 @@ with socket.socket(socket.AF_UNIX) as listener:
     listener.accept()[0].close()
 os.unlink(sys.argv[1])
 ''')
-flotillad.write_text('#!/bin/sh\n' + shlex.join([sys.executable, str(hang_up)]) + ' "$1" || exit\n' +
-                     'exec ' + shlex.join([str(fake_tables), '--person', 'person:me', '--answer', 'crew.tell:',
-                                          '--answer', 'crew.refuse:nobody reads it', '--socket']) + ' "$1" ' +
-                     ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
-flotillad.chmod(0o755)
+
+
+def stand_in(name, tables, answers):
+    """A script serving `tables` that answers each verb: done, or why not."""
+    fixtures = run_dir / name
+    fixtures.mkdir()
+    for table, (schema, rows) in tables.items():
+        (fixtures / f'rows-{table}.ndjson').write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' +
+                                                        json.dumps({'type': 'rows', 'rows': rows}) + '\n')
+    script = run_dir / f'{name}.sh'
+    script.write_text('#!/bin/sh\n' + shlex.join([sys.executable, str(hang_up)]) + ' "$1" || exit\n' +
+                      'exec ' + shlex.join([str(fake_tables), '--person', 'person:me',
+                                           *(arg for answer in answers for arg in ('--answer', answer)), '--socket']) + ' "$1" ' +
+                      ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
+    script.chmod(0o755)
+    return script
+
+
+flotillad = stand_in('flotillad', FLOTILLAD_TABLES, ['crew.tell:', 'crew.refuse:nobody reads it'])
+
+
 # Unix socket paths are short; a private directory of its own holds the
 # local endpoint's name, which subscriptions' endpoints are named after.
-def run_scenario(directory, *phase):
+def run_scenario(directory, *phase, flotillad=flotillad):
     with tempfile.TemporaryDirectory(prefix='wh-sb-', dir='/tmp') as sockets:
         subprocess.run([str(binary), '--async_thread_count:1', '--state_dir:'+str(directory),
                         '--user:'+str(directory/'user.wheelhouse'), '--dashboard:'+str(directory/'dashboard-a'),
@@ -212,6 +223,35 @@ inbox_dir = BUILD / 'state_behaviour_inbox'
 shutil.rmtree(inbox_dir, ignore_errors=True)
 inbox_dir.mkdir()
 run_scenario(inbox_dir, '--state_phase:inbox')
+
+# A row's menu: its owner's verbs, for convoys and for berths, which are no
+# part of Wheelhouse or of flotilla.
+GOING = ['.status.phase != Landed']
+
+
+def going(phase):
+    return (FLOTILLAD_TABLES['convoys'][0], [{'metadata.name': 'going', 'spec.project_ref': 'fleet', 'spec.role': 'Fix the pump',
+                                              'status.phase': phase, 'address': 'project:fleet/convoy:going'}])
+
+
+HARBOUR_TABLES = {
+    'projects': FLOTILLAD_TABLES['projects'],
+    'convoys': going('Active'),
+    'berths': (described([('name', ['caption']), ('project', []), ('state', ['state']), ('address', [])], ['name'], 'berth',
+                         parent=('project', 'projects')),
+               [{'name': 'North berth', 'project': 'fleet', 'state': 'Free', 'address': 'project:fleet/berth:north'}]),
+    'verbs': rows_of([verb('convoy.halt', 'Halt', effect='destructive', confirm='Halt {metadata.name}? Its crew stops.', person_when=GOING),
+                      verb('convoy.rename', 'Rename', person_when=GOING),
+                      verb('berth.dredge', 'Dredge', when=['.state == Free']),
+                      verb('berth.salvage', 'Salvage', when=['.state == Sunk']),
+                      verb('berth.scuttle', 'Scuttle', effect='destructive', help='Sinks what is moored there')], ['name']),
+    'verbs_params': rows_of([parameter('convoy.rename', 'title', 'string', True) | {'label': 'Title'}], ['verb', 'name']),
+}
+menu_dir = BUILD / 'state_behaviour_row_menu'
+shutil.rmtree(menu_dir, ignore_errors=True)
+menu_dir.mkdir()
+run_scenario(menu_dir, '--state_phase:row_menu', '--later_flotillad:'+str(stand_in('later', HARBOUR_TABLES | {'convoys': going('Landed')}, [])),
+             flotillad=stand_in('harbour', HARBOUR_TABLES, ['convoy.halt:the tide is out', 'convoy.rename:', 'berth.dredge:']))
 
 # A profile main wrote before the core kept workspaces' Life (#631): its
 # `save` phase's files, given `lives_with` on two workspaces (one with

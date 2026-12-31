@@ -2013,7 +2013,7 @@ internal void
 uishell_sidebar_open_in_split(UIShell_SidebarState *state, UIShell_ControlledSplit *split, WheelhouseEffect *effect)
 {
   CFG_Node *workspace = split->inventory.selected ? cfg_node_from_id(split->inventory.selected->id) : &cfg_nil_node;
-  if(!str8_match(workspace->string, str8_lit("workspace"), 0)) { uishell_sidebar_say(state, str8_lit("there is no workspace shown to split")); return; }
+  if(workspace == &cfg_nil_node) { uishell_sidebar_say(state, str8_lit("there is no workspace shown to split")); return; }
   Temp scratch = scratch_begin(0, 0);
   UIShell_ViewSpec spec = {.content = WHEELHOUSE_SLOT_COMMAND, .command = uishell_sidebar_string(effect->recipe), .has_cwd = effect->has_cwd,
                            .cwd = uishell_sidebar_string(effect->cwd)};
