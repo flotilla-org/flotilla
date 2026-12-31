@@ -10,10 +10,7 @@ use std::{
 use cleat_protocol::{
     protocol::ChildExit,
     protocol::InspectResult,
-    provider::{
-        DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, ViewportCommand,
-        ViewportCommandOutcome,
-    },
+    provider::{DirtyState, TerminalRenderUpdate, TerminalSnapshot, ViewportCommand},
     vt::TerminalModeState,
 };
 
@@ -546,14 +543,6 @@ impl SessionRuntime {
         self.vt_engine.with_image_resource_data(image_id, generation, callback)
     }
 
-    pub(crate) fn scrollback_extent(&self) -> Result<TerminalScrollbackExtent, String> {
-        self.vt_engine.scrollback_extent()
-    }
-
-    pub(crate) fn scrollbar_state(&self) -> Result<TerminalScrollbarState, String> {
-        self.vt_engine.scrollbar_state()
-    }
-
     pub(crate) fn set_attachment_view(&mut self, id: u128, command: ViewportCommand) -> Result<bool, String> {
         let history = self.vt_engine.set_attachment_view(id, command)?;
         if history {
@@ -574,14 +563,6 @@ impl SessionRuntime {
             self.write_input(&bytes)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn scroll_viewport(&mut self, command: ViewportCommand) -> Result<ViewportCommandOutcome, String> {
-        let outcome = self.vt_engine.scroll_viewport(command)?;
-        if outcome == ViewportCommandOutcome::Moved {
-            self.release_input(0)?;
-        }
-        Ok(outcome)
     }
 
     pub(crate) fn terminal_mode_state(&self) -> Result<TerminalModeState, String> {

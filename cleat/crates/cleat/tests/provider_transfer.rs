@@ -426,7 +426,7 @@ fn views_opened_on_a_viewless_attachment_move_with_the_session() {
         };
         settled();
         std::thread::sleep(Duration::from_millis(300));
-        let up = CleatViewportCommand { kind: CLEAT_VIEWPORT_COMMAND_DELTA_ROWS, delta_rows: -50, ..Default::default() };
+        let up = CleatViewportCommand { kind: CLEAT_VIEWPORT_COMMAND_DELTA_ROWS, delta_rows: -50 };
         let mut scrolled = CleatViewportCommandResult::default();
         assert!(cleat_view_scroll_viewport(watcher, &up, &mut scrolled));
         std::thread::sleep(Duration::from_millis(300));

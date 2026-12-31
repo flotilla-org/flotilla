@@ -6450,7 +6450,7 @@ fn push_due_packet_renders(
     }
     // While every stream waits for its reader, let damage gather: the frame
     // that follows has all of it, and those between would go unseen.
-    if actor.observation().dirty() != DirtyState::Clean && attached_streams(session_id, packet_clients).any(RenderStream::is_free) {
+    if actor.observation().dirty() != DirtyState::Clean && attached_streams(session_id, packet_clients).any(|stream| stream.is_free()) {
         let result = actor.packet_render(false);
         match result {
             Ok(Some(update)) => render_cache.store(update),
@@ -6658,7 +6658,7 @@ struct RenderStream<'a> {
 }
 
 impl RenderStream<'_> {
-    fn is_free(self) -> bool {
+    fn is_free(&self) -> bool {
         self.credit.in_flight_generation.is_none()
     }
 
@@ -7639,7 +7639,7 @@ mod tests {
         let mut bytes = Vec::new();
         renderer.apply_and_render(&mut bytes, &source.render_update(DirtyState::Full).unwrap()).unwrap();
         host.feed(&bytes).unwrap();
-        assert!(publish_from_engine(&mut gate, &mut host, DirtyState::Full).cursor.visible);
+        assert!(publish_from_engine(&mut gate, &mut host, DirtyState::Full).unwrap().cursor.visible);
         // The source only echoes a character: it never requests cursor hiding.
         source.feed(b"a").unwrap();
         let update = source.render_update(DirtyState::Partial).unwrap();
@@ -7652,13 +7652,9 @@ mod tests {
         host.feed(&bytes[..split]).unwrap();
         let intermediate = publish_from_engine(&mut gate, &mut host, DirtyState::Partial);
         host.feed(&bytes[split..]).unwrap();
-        let completed = publish_from_engine(&mut gate, &mut host, DirtyState::Partial);
-        eprintln!(
-            "source visible={}, outer mid-batch={}, outer completed={}",
-            update.cursor.visible, intermediate.cursor.visible, completed.cursor.visible
-        );
+        let completed = publish_from_engine(&mut gate, &mut host, DirtyState::Partial).expect("the batch ended");
         assert!(completed.cursor.visible);
-        assert!(intermediate.cursor.visible, "attach repaint exposed a hidden cursor although source cursor stayed visible");
+        assert!(intermediate.is_none(), "attach repaint exposed a hidden cursor although source cursor stayed visible");
         assert!(host.screen_text().unwrap().contains("prompt> a"));
     }
 

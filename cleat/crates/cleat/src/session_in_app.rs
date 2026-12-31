@@ -309,7 +309,7 @@ impl Sessions {
 
 /// When a stream is owed a frame that it was not sent just now.
 fn next_look(id: &str, hosted: &HostedSession, clients: &[PacketClient]) -> Option<Instant> {
-    if hosted.actor.observation().dirty() != DirtyState::Clean && attached_streams(id, clients).any(RenderStream::is_free) {
+    if hosted.actor.observation().dirty() != DirtyState::Clean && attached_streams(id, clients).any(|stream| stream.is_free()) {
         return Some(Instant::now() + READ_AGAIN);
     }
     let latest = hosted.packet_render_cache.latest_generation()?;
