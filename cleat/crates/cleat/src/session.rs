@@ -687,7 +687,7 @@ fn relay_packet_stdio(
                 Ok(frame) => Ok(frame),
                 Err(err) => {
                     // Normal session exit queues a channel-scoped ControlError
-                    // in remove_packet_channels_for_session before flushing the
+                    // in close_exited_session_channels before flushing the
                     // client. The handler below consumes that close and returns;
                     // EOF here while still alive is not a confirmed session end.
                     // Detach clears alive before shutting down the stream.
@@ -2807,7 +2807,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
                     hosted.active_client = None;
                     hosted.watchers.clear();
                     let _ = fs::remove_file(layout.foreground_path(&session_id));
-                    remove_packet_channels_for_session(&session_id, hosted.actor.observation().exit(), &mut packet_clients);
+                    close_exited_session_channels(&session_id, hosted.actor.observation().exit(), &mut packet_clients);
                     broadcast_directory_upsert(directory_entry_for_session(&layout, hosted, &packet_clients)?, &mut packet_clients)?;
                 }
                 Some((session_did_work, None)) => {
@@ -2825,14 +2825,14 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
             cleanup_exited_session(&layout, &session_id, true);
             broadcast_directory_remove(&session_id, &mut packet_clients)?;
             sessions.remove(&session_id);
-            remove_packet_channels_for_session(&session_id, None, &mut packet_clients);
+            close_exited_session_channels(&session_id, None, &mut packet_clients);
         }
 
         if let Some((session_id, should_keep_session_dir)) = exited_session.take() {
             cleanup_exited_session(&layout, &session_id, should_keep_session_dir);
             broadcast_directory_remove(&session_id, &mut packet_clients)?;
             let exit = sessions.remove(&session_id).and_then(|hosted| hosted.actor.observation().exit());
-            remove_packet_channels_for_session(&session_id, exit, &mut packet_clients);
+            close_exited_session_channels(&session_id, exit, &mut packet_clients);
         }
 
         service_activity_subscriptions(&layout, &sessions, &mut packet_clients)?;
@@ -2984,7 +2984,15 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-fn remove_packet_channels_for_session(session_id: &str, exit: Option<ChildExit>, packet_clients: &mut [PacketClient]) {
+/// Close every channel to a session. `moved` is one that goes with the session
+/// to another host; the others hear `reason`.
+fn remove_packet_channels_for_session(
+    session_id: &str,
+    exit: Option<ChildExit>,
+    reason: &str,
+    moved: Option<u32>,
+    packet_clients: &mut [PacketClient],
+) {
     for client in packet_clients {
         // Tell the client each affected channel is gone before dropping it.
         // Directory deltas are selector-filtered, so an attached client may
@@ -2993,13 +3001,20 @@ fn remove_packet_channels_for_session(session_id: &str, exit: Option<ChildExit>,
         // is already dead and its teardown path will reap it.
         let closed: Vec<u32> = client.channels.iter().filter(|(_, ch)| ch.session_id == session_id).map(|(id, _)| *id).collect();
         for channel in closed {
+            client.channels.remove(&channel);
+            if moved == Some(channel) {
+                continue;
+            }
             if let Some(exit) = exit {
                 let _ = client.send(DaemonMessage::Exited(ChannelExit { channel, exit_code: exit.code() }));
             }
-            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: format!("session {session_id} exited") }));
-            client.channels.remove(&channel);
+            let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: reason.into() }));
         }
     }
+}
+
+fn close_exited_session_channels(session_id: &str, exit: Option<ChildExit>, packet_clients: &mut [PacketClient]) {
+    remove_packet_channels_for_session(session_id, exit, &format!("session {session_id} exited"), None, packet_clients);
 }
 
 /// O(clients x channels) scan, run on every directory-entry build. Fine at

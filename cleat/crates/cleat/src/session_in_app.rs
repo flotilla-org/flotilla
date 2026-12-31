@@ -11,9 +11,6 @@ use cleat_client::{connection::Connection, ffi::Wake, transport::Host};
 use super::*;
 use crate::host::actor::WakeCallback;
 
-/// How long to leave a screen that could not be read.
-const READ_AGAIN: Duration = Duration::from_millis(250);
-
 pub(crate) struct InAppHost {
     inbox: Arc<Inbox>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -213,16 +210,9 @@ impl Sessions {
         if self.hosted.remove(id).is_none() {
             return;
         }
-        let client = &mut self.clients[CLIENT];
-        let channels: Vec<u32> =
-            client.channels.iter().filter(|(_, channel)| channel.session_id == id).map(|(channel, _)| *channel).collect();
-        for channel in channels {
-            client.channels.remove(&channel);
-            self.told_exit.remove(&channel);
-            if moved != Some(channel) {
-                let _ = client.send(DaemonMessage::ChannelError(ControlError { channel, message: reason.into() }));
-            }
-        }
+        remove_packet_channels_for_session(id, None, reason, moved, &mut self.clients);
+        let open = &self.clients[CLIENT].channels;
+        self.told_exit.retain(|channel| open.contains_key(channel));
         let _ = broadcast_directory_remove(id, &mut self.clients);
     }
 
@@ -307,11 +297,8 @@ impl Sessions {
     }
 }
 
-/// When a stream is owed a frame that it was not sent just now.
+/// When a stream is owed a frame that its credit holds back for now.
 fn next_look(id: &str, hosted: &HostedSession, clients: &[PacketClient]) -> Option<Instant> {
-    if hosted.actor.observation().dirty() != DirtyState::Clean && attached_streams(id, clients).any(|stream| stream.is_free()) {
-        return Some(Instant::now() + READ_AGAIN);
-    }
     let latest = hosted.packet_render_cache.latest_generation()?;
     attached_streams(id, clients).filter_map(|stream| stream.retry_at(latest)).min()
 }

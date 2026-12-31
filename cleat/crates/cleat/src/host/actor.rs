@@ -117,6 +117,9 @@ pub(crate) struct ObservationState {
     terminal_modes: Option<cleat_protocol::vt::TerminalModeState>,
     /// Publication is held for an open synchronized-output batch.
     held: bool,
+    /// The host was woken for this damage but could not read it, so the next
+    /// damage wakes it again.
+    unread: bool,
     mirror: Option<Arc<ObservationMirror>>,
 }
 
@@ -134,6 +137,7 @@ impl ObservationState {
             dirty_rows: Vec::new(),
             terminal_modes: None,
             held: false,
+            unread: false,
             mirror,
         };
         state.mark_full(rows);
@@ -170,24 +174,29 @@ impl ObservationState {
         !held && self.dirty() != DirtyState::Clean
     }
 
+    /// Hosts are woken when a clean screen becomes dirty, not for each change.
+    fn next_damage_wakes(&mut self) -> bool {
+        !self.held && (std::mem::take(&mut self.unread) || self.pending_dirty() == DirtyState::Clean)
+    }
+
     pub(crate) fn mark_full(&mut self, _rows: u16) -> bool {
-        let was_clean = self.dirty() == DirtyState::Clean;
+        let wake = self.next_damage_wakes();
         self.render_generation = self.render_generation.saturating_add(1);
         self.dirty = DirtyState::Full;
         self.dirty_rows.clear();
         self.publish_mirror();
-        was_clean && !self.held
+        wake
     }
 
     pub(crate) fn mark_partial_unknown(&mut self) -> bool {
-        let was_clean = self.dirty() == DirtyState::Clean;
+        let wake = self.next_damage_wakes();
         self.render_generation = self.render_generation.saturating_add(1);
         if self.dirty != DirtyState::Full {
             self.dirty = DirtyState::Partial;
             self.dirty_rows.clear();
         }
         self.publish_mirror();
-        was_clean && !self.held
+        wake
     }
 
     /// Publish the child's exit code to the mirror (once), waking observers
@@ -215,6 +224,7 @@ impl ObservationState {
             return false;
         }
         self.observed_generation = self.observed_generation.max(generation);
+        self.unread = false;
         if self.observed_generation >= self.render_generation {
             self.dirty = DirtyState::Clean;
             self.dirty_rows.clear();
@@ -1635,10 +1645,14 @@ fn session_actor_handle_command(
                 state.presentation.published();
                 Ok(Some(cleat_protocol::image_delivery::RenderBundle::live(update, images)))
             })();
-            if let Ok(Some(bundle)) = &result {
+            match &result {
                 // The daemon cache owns this captured generation, independently
                 // of when each attachment acknowledges its delivered view.
-                state.observation.mark_observed(bundle.packet.update.render_generation);
+                Ok(Some(bundle)) => {
+                    state.observation.mark_observed(bundle.packet.update.render_generation);
+                }
+                Ok(None) => {}
+                Err(_) => state.observation.unread = true,
             }
             let _ = reply.send(result);
         }
@@ -2256,6 +2270,48 @@ mod idle_tests {
         fn terminal_mode_state(&self) -> Result<cleat_protocol::vt::TerminalModeState, String> {
             self.polls.fetch_add(1, Ordering::SeqCst);
             self.inner.terminal_mode_state()
+        }
+    }
+
+    // The screen stays dirty after a failed render, so only this wakes a host
+    // that sleeps until it is told of something new.
+    #[cfg(unix)]
+    #[test]
+    fn output_after_a_failed_render_wakes_the_host_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
+        let wakes = Arc::new(AtomicU64::new(0));
+        let counter = wakes.clone();
+        let wake: WakeCallback = Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+        let actor = SessionActor::spawn(24, wake, move || {
+            let session = crate::runtime::SessionMetadata {
+                id: "failed-render".into(),
+                vt_engine: cleat_protocol::vt::VtEngineKind::Passthrough,
+                cwd: None,
+                cmd: Some("stty raw -echo; cat".into()),
+                argv: None,
+                tags: vec![],
+                environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+                environment: vec![],
+                record: false,
+                initial_size: Default::default(),
+                colors: Default::default(),
+            };
+            // It has no screen to read, so every render fails.
+            SessionRuntime::spawn(dir, &session, Box::new(vt::passthrough::PassthroughVtEngine::new(80, 24)))
+        })
+        .unwrap();
+        for _ in 0..2 {
+            assert!(actor.packet_render(false).is_err());
+            let before = wakes.load(Ordering::SeqCst);
+            actor.write_input(b"output".to_vec()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while wakes.load(Ordering::SeqCst) == before {
+                assert!(Instant::now() < deadline, "output after a failed render woke nobody");
+                thread::sleep(Duration::from_millis(2));
+            }
         }
     }
 

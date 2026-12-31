@@ -15,7 +15,7 @@ A terminal that an app ran itself used to have its own path through the C interf
 ## Considered options
 
 - **Encode in memory too.** One kind of peer instead of two, but every key and row would be encoded and decoded in one process.
-- **Call the session directly for the common cases** (typing, the live grid). Rejected for now: it is the second path again. The messages cost a few microseconds a key, measured on the pull request. A faster path can be added behind `transport::Host` if a part needs one.
+- **Call the session directly for the common cases** (typing, the live grid). Rejected for now: it is the second path again. The messages cost a few microseconds a key, measured with `examples/inapp_terminal.rs`, which stays to repeat the measurement on another machine or to judge a faster path. A faster path can be added behind `transport::Host` if a part needs one.
 
 ## Consequences
 
