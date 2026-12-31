@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+use flotilla_provider_runtime::carry;
+
 use super::{DirEntry, EntryKind, FileFollow};
 
 /// How often a followed file is looked at again once its appends are read, as drydock's agent
@@ -25,7 +27,7 @@ const FOLLOW_CHUNK: usize = 256 * 1024;
 /// when nothing is there.
 pub(super) async fn list_dir(path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
     let directory = path.to_owned();
-    tokio::task::spawn_blocking(move || listed(&directory))
+    tokio::task::spawn_blocking(carry(move || listed(&directory)))
         .await
         .map_err(|error| format!("list {}: {error}", path.display()))?
         .map_err(|error| format!("list {}: {error}", path.display()))
@@ -77,11 +79,11 @@ pub(super) async fn entry(path: &Path) -> io::Result<Option<DirEntry>> {
 pub(super) async fn follow_file(path: &Path, start: u64) -> Result<FileFollow, String> {
     let failed = |error: io::Error| format!("follow {}: {error}", path.display());
     let opening = path.to_owned();
-    let opened = tokio::task::spawn_blocking(move || {
+    let opened = tokio::task::spawn_blocking(carry(move || {
         let file = File::open(opening)?;
         let metadata = file.metadata()?;
         Ok((file, metadata))
-    });
+    }));
     let (file, opened) = opened.await.map_err(io::Error::other).flatten().map_err(failed)?;
     if !opened.is_file() {
         return Err(format!("follow {}: not a regular file", path.display()));
@@ -122,7 +124,7 @@ impl Followed {
     async fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
         loop {
             let (file, path, identity, sent) = (Arc::clone(&self.file), Arc::clone(&self.path), self.identity, self.sent);
-            let look = tokio::task::spawn_blocking(move || look(&file, &path, identity, sent)).await.map_err(io::Error::other)??;
+            let look = tokio::task::spawn_blocking(carry(move || look(&file, &path, identity, sent))).await.map_err(io::Error::other)??;
             match look {
                 Look::Appended(bytes) => {
                     self.sent += bytes.len() as u64;
@@ -167,13 +169,13 @@ fn read_at(file: &File, start: u64, len: usize) -> io::Result<Vec<u8>> {
 /// Up to `len` bytes of the regular file at `path` from `start`, fewer only where it ends.
 pub(super) async fn read_range(path: &Path, start: u64, len: usize) -> Result<Vec<u8>, String> {
     let opened = path.to_owned();
-    let read = tokio::task::spawn_blocking(move || {
+    let read = tokio::task::spawn_blocking(carry(move || {
         let file = File::open(opened)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(io::Error::other("not a regular file"));
         }
         read_at(&file, start, usize::try_from(metadata.len().saturating_sub(start)).unwrap_or(usize::MAX).min(len))
-    });
+    }));
     read.await.map_err(io::Error::other).flatten().map_err(|error| format!("read {}: {error}", path.display()))
 }

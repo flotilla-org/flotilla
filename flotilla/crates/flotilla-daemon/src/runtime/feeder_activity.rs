@@ -300,13 +300,13 @@ async fn record(
     let name = session.to_owned();
     let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
     // A SQLite write: off the async workers.
-    let observed = tokio::task::spawn_blocking(move || {
+    let observed = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         let held = || Ok::<_, String>(sessions.get(&name)?.and_then(|session| session.state().observation()?.stop).is_some());
         if ran && stop.is_none() && activity != Activity::Working && held()? {
             sessions.observe(&name, Activity::Working, FEARNOUGHT_CAUSE.to_owned(), now)?;
         }
         sessions.observe_stop(&name, activity, FEARNOUGHT_CAUSE.to_owned(), stop, now)
-    })
+    }))
     .await;
     match observed {
         Ok(Ok(_)) => {}

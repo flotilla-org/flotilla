@@ -1713,7 +1713,7 @@ impl ConvoyAdmission {
         }
         let document = decision_document(launch, agents, chosen, self.account_random().seed(), self.clock.now());
         let launch = launch.to_owned();
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_schema::reads::inherit(async move {
             match tokio::time::timeout(DECISION_WRITE_BOUND, documents.write(&document)).await {
                 Ok(Ok(())) => info!(convoy = %launch, "kept the launch's decision document"),
                 Ok(Err(error)) => {
@@ -1725,7 +1725,7 @@ impl ConvoyAdmission {
                     "the launch's decision document was not written in time; its draws' spans carry the working"
                 ),
             }
-        });
+        }));
     }
 
     /// The accounts a start of `admission` would draw among at its placements, as the start's own

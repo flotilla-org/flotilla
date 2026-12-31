@@ -882,7 +882,7 @@ impl FearnoughtServers {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread, thread_given) = (session.clone(), record.harness.clone(), thread.clone(), thread.clone());
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-            tokio::task::spawn_blocking(move || sessions.identify(&session, &harness, &thread, now))
+            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || sessions.identify(&session, &harness, &thread, now)))
                 .await
                 .map_err(|error| error.to_string())
                 .flatten()

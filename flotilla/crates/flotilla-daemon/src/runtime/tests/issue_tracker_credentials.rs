@@ -5,6 +5,8 @@
 //! processes, and drives credential delivery as crew operations do. The GitHub App's HTTP is
 //! replayed; what the test reads back is what the vessel holds: its token files and its `gh`.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::runtime::credentials::RuntimeWorkCredentialReconciler;
 use crate::testkits::engine::{admit_convoy, engine};
@@ -59,7 +61,14 @@ impl CommandRunner for StandInGh {
         }
         ProcessCommandRunner.run_output(cmd, args, cwd, label).await
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         ProcessCommandRunner.run_with_input(cmd, args, cwd, label, input).await
     }
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {

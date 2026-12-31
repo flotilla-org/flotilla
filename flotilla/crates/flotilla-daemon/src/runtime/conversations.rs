@@ -829,7 +829,7 @@ async fn open(source: &dyn ByteSource, file: &SourceFile, seat: &Seat, to: u64, 
         (from, bytes) = (back, earlier);
         let seat = seat.clone();
         // A megabyte of JSON is work for a thread that may block.
-        let translated = spawn_blocking(move || (translated(&seat, &bytes, from, want, ends), bytes));
+        let translated = spawn_blocking(flotilla_schema::reads::carry(move || (translated(&seat, &bytes, from, want, ends), bytes)));
         let (translated, read) = translated.await.map_err(unread)?;
         match translated {
             Translated::More => bytes = read,

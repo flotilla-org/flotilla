@@ -516,7 +516,7 @@ impl ExecutorActions<'_> {
             repo: None,
             description: command.description().into(),
         });
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_store::load_metrics::inherit(async move {
             let operation = async {
                 if let CommandAction::OpenIssue { id } = &action {
                     let forge = repository.spec.issue_source_forge().ok_or("Repository has no forge issue source")?;
@@ -556,7 +556,7 @@ impl ExecutorActions<'_> {
                 result,
                 ran_at: None,
             });
-        });
+        }));
         Ok(command_id)
     }
 }

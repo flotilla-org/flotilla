@@ -715,7 +715,7 @@ impl TieredBlobStore {
 /// filesystem's, so the real clock's.
 async fn touch(path: &Path) -> Result<(), String> {
     let file = tokio::fs::File::open(path).await.map_err(|error| error.to_string())?.into_std().await;
-    tokio::task::spawn_blocking(move || file.set_modified(std::time::SystemTime::now()))
+    tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || file.set_modified(std::time::SystemTime::now())))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("touch {}: {error}", path.display()))

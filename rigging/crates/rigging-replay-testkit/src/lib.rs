@@ -5,6 +5,7 @@
 pub mod http_contract;
 pub mod testing;
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -542,7 +543,14 @@ impl<E: ExtraChannel> CommandRunner for ReplayRunner<E> {
         }
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, _input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        _input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         self.run(cmd, args, cwd, label).await
     }
 
@@ -860,7 +868,14 @@ impl<E: ExtraChannel> CommandRunner for RecordingRunner<E> {
         }
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         let result = self.inner.run_with_input(cmd, args, cwd, label, input).await;
 
         self.record_run(cmd, args, cwd, label, &result);

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use flotilla_provider_runtime::{execution_context::ObservationContext, ChannelLabel, CommandOutput, CommandRunner};
+use flotilla_provider_runtime::{carry_task, execution_context::ObservationContext, ChannelLabel, CommandOutput, CommandRunner};
 
 pub(super) const OBSERVATION_SCRIPT: &str = r#"
 set -eu
@@ -116,7 +116,7 @@ pub(super) async fn run_with_cleanup(
 ) -> Result<CommandOutput, String> {
     let command = command.to_string();
     let cleanup_command = cleanup_command.to_string();
-    tokio::spawn(async move {
+    tokio::spawn(carry_task(async move {
         let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
         let result = tokio::time::timeout(Duration::from_secs(12), runner.run_output(&command, &argv, &cwd, &ChannelLabel::Default)).await;
         if cleanup_always || result.is_err() || result.as_ref().is_ok_and(Result::is_err) {
@@ -132,7 +132,7 @@ pub(super) async fn run_with_cleanup(
             }
         }
         result.map_err(|_| "observation exceeded its deadline".to_string())?
-    })
+    }))
     .await
     .map_err(|_| "observation owner failed".to_string())?
 }

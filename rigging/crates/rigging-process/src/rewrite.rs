@@ -2,6 +2,7 @@
 //! one [`CommandRunner`] implementation here forwards every operation.
 
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -186,7 +187,14 @@ impl<R: CommandRewrite> CommandRunner for R {
         self.inner().stream_lines(&command, &borrowed(&arguments), cwd, label).await
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
         let (command, arguments) = rewritten(self, None, cmd, args).await?;
         self.inner().run_with_input(&command, &borrowed(&arguments), cwd, label, input).await
     }
@@ -309,7 +317,7 @@ mod tests {
         async fn stream_lines(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
             self.command("stream_lines", cmd, args)
         }
-        async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, _: &[u8]) -> Result<String, String> {
+        async fn run_with_input(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel, _: Cow<'_, [u8]>) -> Result<String, String> {
             self.command("run_with_input", cmd, args)
         }
         async fn run_to_file(&self, cmd: &str, args: &[&str], _: &Path, _: &Path) -> Result<(), String> {
@@ -390,7 +398,7 @@ mod tests {
         assert!(runner.run_output_with_env("tool", args, root, label, &[("NAME", "value")]).await.is_err());
         assert!(runner.spawn_long_lived("tool", args, root, label).await.is_err());
         assert!(runner.stream_lines("tool", args, root, label).await.is_err());
-        runner.run_with_input("tool", args, root, label, b"").await.expect_err("run_with_input");
+        runner.run_with_input("tool", args, root, label, Cow::Borrowed(b"")).await.expect_err("run_with_input");
         runner.run_to_file("tool", args, root, root).await.expect_err("run_to_file");
         runner.run_from_file("tool", args, root, root).await.expect_err("run_from_file");
         assert!(!runner.exists("tool", args).await);

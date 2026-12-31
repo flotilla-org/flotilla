@@ -228,7 +228,7 @@ where
     F: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let mut batch = tokio::task::JoinSet::new();
-    batch.spawn(async move {
+    batch.spawn(flotilla_schema::reads::carry_task(async move {
         let mut queued = jobs.into_iter();
         let mut active = tokio::task::JoinSet::new();
         let mut errors = Vec::new();
@@ -238,7 +238,7 @@ where
                     break;
                 };
                 let timed_out = timed_out.clone();
-                active.spawn(async move {
+                active.spawn(flotilla_schema::reads::carry_task(async move {
                     match tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, job).await {
                         Ok(result) => result,
                         // Drop never destroys backing; the next pass label-adopts
@@ -248,7 +248,7 @@ where
                             Err(format!("cloud environment {name} adoption timed out; will retry"))
                         }
                     }
-                });
+                }));
             }
             match active.join_next().await {
                 Some(Ok(Ok(()))) => {}
@@ -262,7 +262,7 @@ where
         } else {
             Err(errors.join("; "))
         }
-    });
+    }));
     batch
 }
 

@@ -27,12 +27,13 @@ async fn blocking_with_slots<T: Send + 'static>(
 ) -> Result<T, String> {
     // Fail immediately rather than queue unrelated work behind pending prompts.
     let permit = slots.try_acquire_owned().map_err(|_| format!("{name} probe capacity exhausted"))?;
+    let span = tracing::Span::current();
     tokio::time::timeout(timeout, async {
         tokio::task::spawn_blocking(move || {
             // Retain the slot even if the caller times out. Blocking OS calls
             // cannot be cancelled; bounded capacity prevents retry storms.
             let _permit = permit;
-            probe()
+            span.in_scope(probe)
         })
         .await
         .map_err(|error| format!("{name} probe task failed: {error}"))?

@@ -18,7 +18,7 @@ use crate::runtime::archive;
 const INTERACTIVE_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The caller a client request's reads and store holds count for, unless the request names its
-/// own: its route.
+/// own: its route, or the command it executes.
 fn client_route(request: &Request) -> &'static str {
     match request {
         Request::Shutdown => "client Shutdown",
@@ -27,7 +27,7 @@ fn client_route(request: &Request) -> &'static str {
         Request::ArtifactGet { .. } => "client ArtifactGet",
         Request::ArtifactList { .. } => "client ArtifactList",
         Request::ArchiveRead { .. } => "client ArchiveRead",
-        Request::Execute { .. } => "client Execute",
+        Request::Execute { command, .. } => command.action.operation(),
         Request::Cancel { .. } => "client Cancel",
         Request::Refresh { .. } => "client Refresh",
         Request::AddRepo { .. } => "client AddRepo",

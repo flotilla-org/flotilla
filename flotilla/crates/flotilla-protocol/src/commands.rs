@@ -1646,6 +1646,97 @@ pub enum CommandAction {
 }
 
 impl CommandAction {
+    /// The operation this command's work counts under in the daemon's figures. Its kind alone names
+    /// it, never an argument, so the names are a fixed set.
+    pub fn operation(&self) -> &'static str {
+        match self {
+            Self::Checkout { .. } => "command checkout",
+            Self::RemoveCheckout { .. } => "command remove_checkout",
+            Self::FetchCheckoutStatus { .. } => "command fetch_checkout_status",
+            Self::OpenChangeRequest { .. } => "command open_change_request",
+            Self::CloseChangeRequest { .. } => "command close_change_request",
+            Self::MergeChangeRequest { .. } => "command merge_change_request",
+            Self::OpenIssue { .. } => "command open_issue",
+            Self::LinkIssuesToChangeRequest { .. } => "command link_issues_to_change_request",
+            Self::ArchiveSession { .. } => "command archive_session",
+            Self::GenerateBranchName { .. } => "command generate_branch_name",
+            Self::ConvoyWorkForceComplete { .. } => "command convoy_work_force_complete",
+            Self::ConvoyPromiseVerdict { .. } => "command convoy_promise_verdict",
+            Self::ConvoyLink { .. } => "command convoy_link",
+            Self::ConvoyUnlink { .. } => "command convoy_unlink",
+            Self::ConvoyRename { .. } => "command convoy_rename",
+            Self::ConvoyAbandon { .. } => "command convoy_abandon",
+            Self::ConvoyEnd { .. } => "command convoy_end",
+            Self::ConvoyRebind { .. } => "command convoy_rebind",
+            Self::ConvoyResume { .. } => "command convoy_resume",
+            Self::ConvoyWithdrawPendingBrief { .. } => "command convoy_withdraw_pending_brief",
+            Self::CrewHandoff { .. } => "command crew_handoff",
+            Self::CrewStart { .. } => "command crew_start",
+            Self::CrewPromise { .. } => "command crew_promise",
+            Self::CrewComplete { .. } => "command crew_complete",
+            Self::CrewFail { .. } => "command crew_fail",
+            Self::CrewStall { .. } => "command crew_stall",
+            Self::CrewSupervise { .. } => "command crew_supervise",
+            Self::ConvoyCreate { .. } => "command convoy_create",
+            Self::ConvoyStart { .. } => "command convoy_start",
+            Self::ConvoyPreview { .. } => "command convoy_preview",
+            Self::WorkflowTemplateApply { .. } => "command workflow_template_apply",
+            Self::ProjectAdd { .. } => "command project_add",
+            Self::ProjectApply { .. } => "command project_apply",
+            Self::ProjectRegister { .. } => "command project_register",
+            Self::ProjectRefresh { .. } => "command project_refresh",
+            Self::ImageCheck { .. } => "command image_check",
+            Self::ImageBuildRetry { .. } => "command image_build_retry",
+            Self::EnvironmentShell { .. } => "command environment_shell",
+            Self::TrackRepoPath { .. } => "command track_repo_path",
+            Self::UntrackRepo { .. } => "command untrack_repo",
+            Self::RepositoryRemoteRemove { .. } => "command repository_remote_remove",
+            Self::Refresh { .. } => "command refresh",
+            Self::QueryIssues { .. } => "command query_issues",
+            Self::QueryIssueFetchByIds { .. } => "command query_issue_fetch_by_ids",
+            Self::QueryIssueOpenInBrowser { .. } => "command query_issue_open_in_browser",
+            Self::QueryResolveRepository { .. } => "command query_resolve_repository",
+            Self::QueryRepoProviders { .. } => "command query_repo_providers",
+            Self::QueryHostList { .. } => "command query_host_list",
+            Self::QueryProjectList { .. } => "command query_project_list",
+            Self::QueryExplainProject { .. } => "command query_explain_project",
+            Self::QueryCliList { .. } => "command query_cli_list",
+            Self::QueryHostStatus { .. } => "command query_host_status",
+            Self::QueryHostProviders { .. } => "command query_host_providers",
+            Self::QueryFleetHealth { .. } => "command query_fleet_health",
+            Self::FleetPostInstall { .. } => "command fleet_post_install",
+            Self::FleetForgetHome { .. } => "command fleet_forget_home",
+            Self::QueryFulfilmentList { .. } => "command query_fulfilment_list",
+            Self::QueryImageBuild { .. } => "command query_image_build",
+            Self::QueryFleetList { .. } => "command query_fleet_list",
+            Self::QueryCrewStalls { .. } => "command query_crew_stalls",
+            Self::QueryBlob { .. } => "command query_blob",
+            Self::QueryCrewCapabilities { .. } => "command query_crew_capabilities",
+            Self::QueryMessageContacts { .. } => "command query_message_contacts",
+            Self::QueryCrewList { .. } => "command query_crew_list",
+            Self::QueryDaemonLogs { .. } => "command query_daemon_logs",
+            Self::QuerySessionLogs { .. } => "command query_session_logs",
+            Self::QuerySessionLog { .. } => "command query_session_log",
+            Self::QueryExplainConvoy { .. } => "command query_explain_convoy",
+            Self::QueryDecisionDocument { .. } => "command query_decision_document",
+            Self::QueryResourceList { .. } => "command query_resource_list",
+            Self::QueryManifestRoots { .. } => "command query_manifest_roots",
+            Self::QueryResourceGet { .. } => "command query_resource_get",
+            Self::ResourceApply { .. } => "command resource_apply",
+            Self::ResourceManifestResolve { .. } => "command resource_manifest_resolve",
+            Self::ConvoyEnsureRoll { .. } => "command convoy_ensure_roll",
+            Self::ResourceReconcileNow { .. } => "command resource_reconcile_now",
+            Self::InvokeVerb { .. } => "command invoke_verb",
+            Self::PersonInbox { .. } => "command person_inbox",
+            Self::QuerySessionHanded { .. } => "command query_session_handed",
+            Self::PersonAcknowledge { .. } => "command person_acknowledge",
+            Self::PersonAnswer { .. } => "command person_answer",
+            Self::ResourceStatusPatch { .. } => "command resource_status_patch",
+            Self::ResourceDelete { .. } => "command resource_delete",
+            Self::ResourceWatch { .. } => "command resource_watch",
+        }
+    }
+
     /// Whether this action is a read-only query command.
     pub fn is_query(&self) -> bool {
         matches!(
@@ -2402,6 +2493,9 @@ mod tests {
 
         for cmd in cases {
             assert_json_roundtrip(&cmd);
+            // Its operation is its kind as the wire has it.
+            let wire = serde_json::to_value(&cmd.action).expect("action");
+            assert_eq!(cmd.action.operation(), format!("command {}", wire["action"].as_str().expect("tagged")));
         }
     }
 

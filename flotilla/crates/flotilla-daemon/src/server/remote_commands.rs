@@ -18,38 +18,19 @@ use flotilla_protocol::{
 };
 use flotilla_resources::reached::Reached;
 use flotilla_schema::Tokens;
-use flotilla_store::off_frame;
+use flotilla_store::{
+    load_metrics::{carry_task, inherit_or},
+    off_frame,
+};
+use futures::future::BoxFuture;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
-use tracing::{info, Instrument};
+use tracing::info;
 
 use crate::blobs::TieredBlobStore;
 
 /// How long the other homes have, together, to give their stalls: one that is down does not hold
 /// the listing up.
 const STALLS_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
-
-fn command_action_name(command: &Command) -> &'static str {
-    match &command.action {
-        CommandAction::ConvoyLink { .. } => "convoy_link",
-        CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
-        CommandAction::ConvoyRename { .. } => "convoy_rename",
-        CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
-        CommandAction::ConvoyEnd { .. } => "convoy_end",
-        CommandAction::ConvoyRebind { .. } => "convoy_rebind",
-        CommandAction::ConvoyResume { .. } => "convoy_resume",
-        CommandAction::CrewPromise { .. } => "crew_promise",
-        CommandAction::CrewComplete { .. } => "crew_complete",
-        CommandAction::CrewFail { .. } => "crew_fail",
-        CommandAction::CrewStall { .. } => "crew_stall",
-        CommandAction::CrewSupervise { .. } => "crew_supervise",
-        CommandAction::CrewHandoff { .. } => "crew_handoff",
-        CommandAction::CrewStart { .. } => "crew_start",
-        CommandAction::ResourceApply { .. } => "resource_apply",
-        CommandAction::ResourceDelete { .. } => "resource_delete",
-        CommandAction::ResourceStatusPatch { .. } => "resource_status_patch",
-        _ => command.description(),
-    }
-}
 
 fn command_subject(action: &CommandAction) -> String {
     match action {
@@ -195,7 +176,7 @@ impl RemoteCommandRouter {
         let route = self.route(&mut command).await?;
         let local = self.daemon.node_id();
         let desc = command.description();
-        let action = command_action_name(&command);
+        let action = command.action.operation();
         let subject = command_subject(&command.action);
         let caller_label = caller.as_ref().map(ToString::to_string).unwrap_or_else(|| "unattributed".to_string());
         info!(home = %route.home, %local, %caller_label, %action, %subject, %desc, reason = ?route.target.reason, "dispatch_execute");
@@ -223,50 +204,47 @@ impl RemoteCommandRouter {
             description: command.description().to_owned(),
         });
         let router = self.clone();
-        tokio::spawn(
-            async move {
-                let daemon = Arc::clone(&router.daemon);
-                let home = route.home.clone();
-                let (step_daemon, step_home) = (Arc::clone(&daemon), home.clone());
-                let mut progress = move |event: CallEvent| {
-                    if let CallEvent::Step { repo_identity, repo, step_index, step_count, description, status } = event {
-                        step_daemon.send_event(DaemonEvent::CommandStepUpdate {
-                            command_id,
-                            node_id: step_home.clone(),
-                            repo_identity,
-                            repo,
-                            step_index,
-                            step_count,
-                            description,
-                            status,
-                        });
-                    }
-                };
-                let about = command.about_record();
-                let called = tokio::select! {
-                    called = router.call_until_reached(&route, command, caller, &mut progress) => Some(called),
-                    () = cancelled.cancelled() => None,
-                };
-                daemon.end_followed_command(command_id).await;
-                let host = daemon.home_named(home.as_str()).await;
-                let (node_id, result, ran_at) = match called {
-                    None => (local, CommandValue::Cancelled, None),
-                    Some(Ok(value)) => (home, value, Some(RanAt { host, home_of: about.map(|about| about.record()) })),
-                    Some(Err(NotRun::Refused(message))) => (local, CommandValue::Error { message }, None),
-                    Some(Err(NotRun::Lost(reason))) => {
-                        let asked = about.map_or_else(|| "the command".to_owned(), |about| format!("`{}`", about.typed()));
-                        let message = format!("{asked} got no answer from its home {host} ({reason}): it may have been carried out");
-                        (local, CommandValue::Error { message }, None)
-                    }
-                    Some(Err(NotRun::Unreached(reason) | NotRun::Unsent(reason))) => match about {
-                        Some(about) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
-                        None => (local, CommandValue::Error { message: reason }, None),
-                    },
-                };
-                daemon.send_event(DaemonEvent::CommandFinished { command_id, node_id, repo_identity, repo: None, result, ran_at });
-            }
-            .in_current_span(),
-        );
+        tokio::spawn(carry_task(async move {
+            let daemon = Arc::clone(&router.daemon);
+            let home = route.home.clone();
+            let (step_daemon, step_home) = (Arc::clone(&daemon), home.clone());
+            let mut progress = move |event: CallEvent| {
+                if let CallEvent::Step { repo_identity, repo, step_index, step_count, description, status } = event {
+                    step_daemon.send_event(DaemonEvent::CommandStepUpdate {
+                        command_id,
+                        node_id: step_home.clone(),
+                        repo_identity,
+                        repo,
+                        step_index,
+                        step_count,
+                        description,
+                        status,
+                    });
+                }
+            };
+            let about = command.about_record();
+            let called = tokio::select! {
+                called = router.call_until_reached(&route, command, caller, &mut progress) => Some(called),
+                () = cancelled.cancelled() => None,
+            };
+            daemon.end_followed_command(command_id).await;
+            let host = daemon.home_named(home.as_str()).await;
+            let (node_id, result, ran_at) = match called {
+                None => (local, CommandValue::Cancelled, None),
+                Some(Ok(value)) => (home, value, Some(RanAt { host, home_of: about.map(|about| about.record()) })),
+                Some(Err(NotRun::Refused(message))) => (local, CommandValue::Error { message }, None),
+                Some(Err(NotRun::Lost(reason))) => {
+                    let asked = about.map_or_else(|| "the command".to_owned(), |about| format!("`{}`", about.typed()));
+                    let message = format!("{asked} got no answer from its home {host} ({reason}): it may have been carried out");
+                    (local, CommandValue::Error { message }, None)
+                }
+                Some(Err(NotRun::Unreached(reason) | NotRun::Unsent(reason))) => match about {
+                    Some(about) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
+                    None => (local, CommandValue::Error { message: reason }, None),
+                },
+            };
+            daemon.send_event(DaemonEvent::CommandFinished { command_id, node_id, repo_identity, repo: None, result, ran_at });
+        }));
         command_id
     }
 
@@ -366,7 +344,7 @@ impl RemoteCommandRouter {
     /// Runs a query where it runs and awaits its answer. Each step is its
     /// own function run off this frame: a debug build's poll frame holds every local of its
     /// function, and resource intents route deep from crew turn delivery.
-    #[tracing::instrument(skip_all)]
+    #[tracing::instrument(skip_all, fields(operation = command.action.operation()))]
     async fn answer(&self, mut command: Command, session_id: uuid::Uuid) -> Result<CommandValue, String> {
         let route = off_frame(|| self.route(&mut command)).await?;
         if route.home == *self.daemon.node_id() {
@@ -435,11 +413,11 @@ impl RemoteCommandRouter {
     /// Runs `command` here for a call, streaming its progress until its outcome. A command whose
     /// home is elsewhere is refused, naming that home: a call is not forwarded. Dropping the
     /// stream cancels the command.
-    pub(super) async fn run_called(
-        &self,
-        mut command: Command,
-        caller: CommandCaller,
-    ) -> Result<mpsc::Receiver<CallEvent>, DispatcherError> {
+    pub(super) async fn run_called(&self, command: Command, caller: CommandCaller) -> Result<mpsc::Receiver<CallEvent>, DispatcherError> {
+        inherit_or(command.action.operation(), self.start_called(command, caller)).await
+    }
+
+    async fn start_called(&self, mut command: Command, caller: CommandCaller) -> Result<mpsc::Receiver<CallEvent>, DispatcherError> {
         self.here(&mut command).await?;
         let (events, receiver) = mpsc::channel(64);
         if let CommandAction::QueryBlob { digest } = &command.action {
@@ -454,17 +432,11 @@ impl RemoteCommandRouter {
         }
         if command.action.is_query() {
             let router = self.clone();
-            tokio::spawn(
-                async move {
-                    let result = router
-                        .daemon
-                        .execute_query(command, uuid::Uuid::nil())
-                        .await
-                        .unwrap_or_else(|message| CommandValue::Error { message });
-                    let _ = events.send(CallEvent::finished(result)).await;
-                }
-                .in_current_span(),
-            );
+            tokio::spawn(carry_task(async move {
+                let result =
+                    router.daemon.execute_query(command, uuid::Uuid::nil()).await.unwrap_or_else(|message| CommandValue::Error { message });
+                let _ = events.send(CallEvent::finished(result)).await;
+            }));
             return Ok(receiver);
         }
         let finished = self.daemon.capture_completion();
@@ -474,47 +446,44 @@ impl RemoteCommandRouter {
         let written = flotilla_schema::reads::Written::new();
         let command_id = written.collecting(self.daemon.execute_for_caller_typed(command, Some(caller))).await?;
         let daemon = Arc::clone(&self.daemon);
-        tokio::spawn(
-            async move {
-                let finished = finished.finished(command_id);
-                tokio::pin!(finished);
-                let mut following = true;
-                loop {
-                    // Progress already broadcast goes before the outcome; a closed stream cancels.
-                    let event = tokio::select! {
-                        biased;
-                        () = events.closed() => {
-                            let _ = daemon.cancel_typed(command_id).await;
-                            return;
-                        }
-                        event = progress.recv(), if following => match event {
-                            Ok(DaemonEvent::CommandStarted { command_id: id, repo_identity, repo, description, .. }) if id == command_id => {
-                                CallEvent::Started { repo_identity, repo, description }
-                            }
-                            Ok(DaemonEvent::CommandStepUpdate {
-                                command_id: id, repo_identity, repo, step_index, step_count, description, status, ..
-                            }) if id == command_id => CallEvent::Step { repo_identity, repo, step_index, step_count, description, status },
-                            Ok(_) | Err(RecvError::Lagged(_)) => continue,
-                            Err(RecvError::Closed) => {
-                                following = false;
-                                continue;
-                            }
-                        },
-                        event = &mut finished => match event {
-                            Some(DaemonEvent::CommandFinished { result, .. }) => {
-                                CallEvent::Finished { result, written: written.tokens().iter().map(|token| (token.home, token.position)).collect() }
-                            }
-                            _ => CallEvent::finished(CommandValue::Error { message: "the daemon stopped before the command finished".into() }),
-                        },
-                    };
-                    let last = matches!(event, CallEvent::Finished { .. });
-                    if events.send(event).await.is_err() || last {
+        tokio::spawn(carry_task(async move {
+            let finished = finished.finished(command_id);
+            tokio::pin!(finished);
+            let mut following = true;
+            loop {
+                // Progress already broadcast goes before the outcome; a closed stream cancels.
+                let event = tokio::select! {
+                    biased;
+                    () = events.closed() => {
+                        let _ = daemon.cancel_typed(command_id).await;
                         return;
                     }
+                    event = progress.recv(), if following => match event {
+                        Ok(DaemonEvent::CommandStarted { command_id: id, repo_identity, repo, description, .. }) if id == command_id => {
+                            CallEvent::Started { repo_identity, repo, description }
+                        }
+                        Ok(DaemonEvent::CommandStepUpdate {
+                            command_id: id, repo_identity, repo, step_index, step_count, description, status, ..
+                        }) if id == command_id => CallEvent::Step { repo_identity, repo, step_index, step_count, description, status },
+                        Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => {
+                            following = false;
+                            continue;
+                        }
+                    },
+                    event = &mut finished => match event {
+                        Some(DaemonEvent::CommandFinished { result, .. }) => {
+                            CallEvent::Finished { result, written: written.tokens().iter().map(|token| (token.home, token.position)).collect() }
+                        }
+                        _ => CallEvent::finished(CommandValue::Error { message: "the daemon stopped before the command finished".into() }),
+                    },
+                };
+                let last = matches!(event, CallEvent::Finished { .. });
+                if events.send(event).await.is_err() || last {
+                    return;
                 }
             }
-            .in_current_span(),
-        );
+        }));
         Ok(receiver)
     }
 
@@ -538,7 +507,12 @@ impl RemoteCommandRouter {
     /// its outcome. Run elsewhere, it answers once this host holds what it wrote there, so the
     /// caller's next call here reads it: a convoy a crew away from its home just started is held
     /// where the crew calls next (#5113). `Err` is why it came to no outcome.
-    pub(super) async fn run_at_home(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
+    pub(super) fn run_at_home(&self, command: Command, caller: CommandCaller) -> BoxFuture<'_, Result<CommandValue, String>> {
+        // Boxed, so its future is proved `Send` once, here.
+        Box::pin(inherit_or(command.action.operation(), self.awaited_at_home(command, caller)))
+    }
+
+    async fn awaited_at_home(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
         let route = match self.route(&mut command).await {
             Ok(route) => route,
             Err(message) => return Ok(CommandValue::Error { message }),

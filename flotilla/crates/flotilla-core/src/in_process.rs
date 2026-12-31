@@ -1419,7 +1419,7 @@ impl InProcessDaemon {
         // The views every reader reads, built from the decided log by one materialiser (#4662).
         let views = {
             let service = Arc::clone(&engine.service);
-            tokio::task::spawn_blocking(move || flotilla_engine_store::views::Views::of(&service.store()))
+            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || flotilla_engine_store::views::Views::of(&service.store())))
                 .await
                 .map_err(|error| format!("the views did not open: {error}"))?
                 .map_err(|error| format!("the views could not read the decided log: {error}"))?
@@ -3179,13 +3179,13 @@ impl InProcessDaemon {
             return Err(format!("this host holds no records of home {home}"));
         }
         let home = home.to_string();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             service.with_store(|store| {
                 let mut write = store.write()?;
                 write.forget(&home)?;
                 write.commit()
             })
-        })
+        }))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
@@ -5681,8 +5681,7 @@ impl InProcessDaemon {
         command: Command,
         caller: Option<flotilla_protocol::CommandCaller>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
-        let execution = self.execute_impl(command, caller);
-        flotilla_store::load_metrics::inherit_or(COMMANDS, execution).await
+        flotilla_store::load_metrics::inherit_or(command.action.operation(), self.execute_impl(command, caller)).await
     }
 
     /// Runs `execute` once per `request_key` from `caller`. A retry with the same key gets its
@@ -5723,12 +5722,12 @@ impl InProcessDaemon {
             }
         };
         let daemon = self.self_weak.clone();
-        tokio::spawn(async move {
+        tokio::spawn(flotilla_schema::reads::inherit(async move {
             let Some(DaemonEvent::CommandFinished { result, .. }) = completion.finished(id).await else { return };
             if let Some(daemon) = daemon.upgrade() {
                 daemon.finish_followers(&key, result);
             }
-        });
+        }));
         Ok(id)
     }
 
@@ -5895,7 +5894,7 @@ impl InProcessDaemon {
 
     // This executor has many async arms. Box substantial nested futures below
     // so their combined state fits on the default Tokio test-thread stack.
-    #[tracing::instrument(name = "execute_impl", skip_all, fields(command = %command.description()))]
+    #[tracing::instrument(name = "execute_impl", skip_all, fields(command = %command.description(), operation = command.action.operation()))]
     async fn execute_impl(
         &self,
         command: Command,
@@ -6270,13 +6269,16 @@ impl DaemonHandle for InProcessDaemon {
     }
 
     async fn execute_query(&self, command: Command, _session_id: uuid::Uuid) -> Result<CommandValue, String> {
-        if let Some(answer) = self.session_log_query(&command.action).await {
-            return Ok(answer);
-        }
-        if let Some(answer) = self.host_query(&command.action).await {
-            return answer;
-        }
-        self.projections_actions().await.execute_query(command).await
+        flotilla_store::load_metrics::inherit_or(command.action.operation(), async move {
+            if let Some(answer) = self.session_log_query(&command.action).await {
+                return Ok(answer);
+            }
+            if let Some(answer) = self.host_query(&command.action).await {
+                return answer;
+            }
+            self.projections_actions().await.execute_query(command).await
+        })
+        .await
     }
 
     async fn cancel(&self, command_id: u64) -> Result<(), String> {

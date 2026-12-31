@@ -338,12 +338,13 @@ impl UpgradeWatch<'_> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let (transport, socket, vessel) = (self.connector.transport.clone(), self.connector.socket(), self.connector.vessel.clone());
         let build = self.connector.executable_bytes.clone();
-        runtime.spawn(async move {
+        runtime.spawn(flotilla_provider_runtime::inherit(async move {
             // Hashed here, off the failing caller's path: a connect that
             // succeeds pays nothing.
-            let Ok(Some((digest, length))) =
-                tokio::task::spawn_blocking(move || build.get().map(|bytes| (format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64)))
-                    .await
+            let Ok(Some((digest, length))) = tokio::task::spawn_blocking(flotilla_provider_runtime::carry(move || {
+                build.get().map(|bytes| (format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64))
+            }))
+            .await
             else {
                 return;
             };
@@ -367,7 +368,7 @@ impl UpgradeWatch<'_> {
                 }
                 Err(_) => tracing::debug!(%vessel, %digest, %reason, "the vessel agent did not report its upgrade upload in time"),
             }
-        });
+        }));
     }
 }
 

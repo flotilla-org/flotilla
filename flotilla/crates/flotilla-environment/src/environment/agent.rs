@@ -2,6 +2,7 @@
 //! client. A layer update writes files and publishes links; it never activates
 //! an agent upgrade.
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io,
     net::SocketAddr,
@@ -15,11 +16,12 @@ use client::{
     AgentClient, AgentLink, ArtifactSource, ByteStream, Configuration, Endpoint, Exec, ExecEvent, ExitStatus, Fetch, FileOptions,
     InwardForward, OutwardForward, Platform, Rename, Unpack,
 };
-use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
+use flotilla_provider_runtime::{carry, ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_resources::PinUnpack;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::{
+    io::AsyncRead,
     net::{UnixListener, UnixStream},
     sync::{Mutex, OnceCell},
 };
@@ -441,6 +443,18 @@ impl AgentRunner {
         self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(failed(format_args!("`{cmd}`")))
     }
 
+    /// Runs the command with `input` on its stdin, sent as it is read.
+    async fn fed(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        input: Box<dyn AsyncRead + Unpin + Send>,
+    ) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), String> {
+        let exec = self.exec(cmd, args, cwd)?;
+        self.client().await?.run_with_input(exec, input, OUTPUT_LIMIT).await.map_err(|error| error.to_string())
+    }
+
     async fn shell(&self, script: &str, args: &[&str]) -> Result<String, VesselError> {
         let mut words = vec!["-c", script, "flotilla-agent"];
         words.extend_from_slice(args);
@@ -489,13 +503,13 @@ impl AgentRunner {
             if assets.is_empty() {
                 continue;
             }
-            let Sending { files, mut links, current } = tokio::task::spawn_blocking(move || {
+            let Sending { files, mut links, current } = tokio::task::spawn_blocking(carry(move || {
                 let mut sending = Sending::default();
                 for asset in assets {
                     collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut sending)?;
                 }
                 Ok::<_, String>(sending)
-            })
+            }))
             .await
             .map_err(|e| e.to_string())??;
             let client = self.client().await?;
@@ -824,14 +838,18 @@ impl CommandRunner for AgentRunner {
         Err("agent file stream ended without exit status".into())
     }
     async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
-        self.run_with_input(cmd, args, cwd, &ChannelLabel::Default, &tokio::fs::read(source).await.map_err(|e| e.to_string())?)
-            .await
-            .map(|_| ())
+        let file = tokio::fs::File::open(source).await.map_err(|e| e.to_string())?;
+        let (_, stderr, status) = self.fed(cmd, args, cwd, Box::new(file)).await?;
+        if status.success() {
+            return Ok(());
+        }
+        match String::from_utf8_lossy(&stderr).trim() {
+            "" => Err(format!("{cmd} exited {:?}", status.code)),
+            said => Err(said.to_owned()),
+        }
     }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, _: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        let exec = self.exec(cmd, args, cwd)?;
-        let (stdout, stderr, status) =
-            self.client().await?.run_with_input(exec, input.to_vec(), OUTPUT_LIMIT).await.map_err(|e| e.to_string())?;
+    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, _: &ChannelLabel, input: Cow<'_, [u8]>) -> Result<String, String> {
+        let (stdout, stderr, status) = self.fed(cmd, args, cwd, Box::new(io::Cursor::new(input.into_owned()))).await?;
         if status.success() {
             Ok(String::from_utf8_lossy(&stdout).into_owned())
         } else {

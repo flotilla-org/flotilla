@@ -28,11 +28,13 @@ pub use rewrite::{CommandAttempt, CommandRewrite, RefusableCall};
 pub use sibling::resolve_sibling_binary;
 
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     time::Duration,
 };
 
 use async_trait::async_trait;
+use tracing::Instrument;
 
 use atomic_write::{Durability, write_atomic_async};
 
@@ -270,14 +272,16 @@ pub trait CommandRunner: Send + Sync {
 
     /// Run a command with bytes supplied on stdin. The input is deliberately
     /// separate from argv so sensitive content cannot leak into process lists
-    /// or recorded command transcripts.
+    /// or recorded command transcripts. A caller that owns the bytes gives them
+    /// over: a runner that must keep them copies only what is borrowed. A
+    /// command may end without reading all of them: how it ended is its answer.
     async fn run_with_input(
         &self,
         _cmd: &str,
         _args: &[&str],
         _cwd: &Path,
         _label: &ChannelLabel,
-        _input: &[u8],
+        _input: Cow<'_, [u8]>,
     ) -> Result<String, String> {
         Err("command runner does not support stdin input".to_string())
     }
@@ -287,7 +291,9 @@ pub trait CommandRunner: Send + Sync {
         Err("command runner does not support binary file reads".to_string())
     }
 
-    /// Stream a daemon-host file into a command's binary stdin.
+    /// Stream a daemon-host file into a command's binary stdin, holding a fixed
+    /// amount of it at once. A command that fails gives its own error, whether or
+    /// not it read the whole file.
     async fn run_from_file(&self, _cmd: &str, _args: &[&str], _cwd: &Path, _source: &Path) -> Result<(), String> {
         Err("command runner does not support binary file writes".to_string())
     }
@@ -407,6 +413,41 @@ pub fn dies_with_parent(command: &mut tokio::process::Command) {
             Ok(())
         });
     }
+}
+
+/// Runs `command` with `input` on its stdin, written while its output is read.
+async fn fed(
+    mut command: tokio::process::Command,
+    cwd: &Path,
+    stdout: std::process::Stdio,
+    mut input: impl tokio::io::AsyncRead + Unpin,
+) -> Result<std::process::Output, String> {
+    // The child is work the runtime cannot see.
+    let _busy = busy::busy();
+    let mut child = command
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::piped())
+        .stdout(stdout)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| spawn_error(error, cwd))?;
+    #[cfg(unix)]
+    let mut guard = ProcessGroupGuard::for_child(&child)?;
+    // Stdin was requested as piped at spawn and has not been taken.
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let write = async move {
+        match tokio::io::copy(&mut input, &mut stdin).await {
+            // The command ended, or closed its stdin, without reading all of it.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+            written => written.map(drop),
+        }
+    };
+    let ((), output) = tokio::try_join!(write, child.wait_with_output()).map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        guard.0 = 0;
+    }
+    Ok(output)
 }
 
 pub fn command_timeout_message(cmd: &str, timeout: Duration) -> String {
@@ -683,8 +724,8 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         // JoinSet owns the pipe readers, so cancellation or an error aborts
         // them rather than detaching a task holding an inherited pipe open.
         let mut drains = tokio::task::JoinSet::new();
-        drains.spawn(async move { drain(stdout).await.map(|bytes| (true, bytes)) });
-        drains.spawn(async move { drain(stderr).await.map(|bytes| (false, bytes)) });
+        drains.spawn(async move { drain(stdout).await.map(|bytes| (true, bytes)) }.in_current_span());
+        drains.spawn(async move { drain(stderr).await.map(|bytes| (false, bytes)) }.in_current_span());
         let waited = tokio::time::timeout(timeout, child.wait()).await;
         let timed_out = waited.is_err();
         let status = match waited {
@@ -801,8 +842,8 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             pipe.read_to_end(&mut bytes).await.map(|_| bytes)
         }
         // Both pipes were requested at spawn and have not been taken.
-        let stdout = tokio::spawn(drain(child.stdout.take().expect("piped stdout")));
-        let stderr = tokio::spawn(drain(child.stderr.take().expect("piped stderr")));
+        let stdout = tokio::spawn(drain(child.stdout.take().expect("piped stdout")).in_current_span());
+        let stderr = tokio::spawn(drain(child.stderr.take().expect("piped stderr")).in_current_span());
         let mut guard = GracefulTermination { child: Some(child), grace };
         let status = guard.child.as_mut().expect("guarded child").wait().await.map_err(|e| e.to_string())?;
         // Exited and reaped: nothing is left to terminate.
@@ -836,32 +877,16 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         Ok(Box::new(lines::ChildLines::spawn(self.checked_command(cmd, args, cwd).await?, cwd)?))
     }
 
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        use tokio::io::AsyncWriteExt;
-
-        let mut child = self
-            .checked_command(cmd, args, cwd)
-            .await?
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| spawn_error(e, cwd))?;
-        #[cfg(unix)]
-        let mut guard = ProcessGroupGuard::for_child(&child)?;
-        // Stdin was requested as piped at spawn and has not been taken.
-        let mut stdin = child.stdin.take().expect("piped stdin should be available");
-        let write_input = async move {
-            stdin.write_all(input).await.map_err(|e| e.to_string())?;
-            stdin.shutdown().await.map_err(|e| e.to_string())
-        };
-        let wait_for_output = async move { child.wait_with_output().await.map_err(|e| e.to_string()) };
-        let ((), output) = tokio::try_join!(write_input, wait_for_output)?;
-        #[cfg(unix)]
-        {
-            guard.0 = 0;
-        }
+    async fn run_with_input(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        _label: &ChannelLabel,
+        input: Cow<'_, [u8]>,
+    ) -> Result<String, String> {
+        let command = self.checked_command(cmd, args, cwd).await?;
+        let output = fed(command, cwd, std::process::Stdio::piped(), &*input).await?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
@@ -886,24 +911,16 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
     }
 
     async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
-        use tokio::io::AsyncWriteExt;
-        let mut child = self
-            .checked_command(cmd, args, cwd)
-            .await?
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|error| spawn_error(error, cwd))?;
-        let mut input = tokio::fs::File::open(source).await.map_err(|error| error.to_string())?;
-        // Stdin was requested as piped at spawn and has not been taken.
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        tokio::io::copy(&mut input, &mut stdin).await.map_err(|error| error.to_string())?;
-        stdin.shutdown().await.map_err(|error| error.to_string())?;
-        drop(stdin);
-        let status = child.wait().await.map_err(|error| error.to_string())?;
-        if status.success() { Ok(()) } else { Err(format!("{cmd} exited with {status}")) }
+        let command = self.checked_command(cmd, args, cwd).await?;
+        let source = tokio::fs::File::open(source).await.map_err(|error| error.to_string())?;
+        let output = fed(command, cwd, std::process::Stdio::null(), source).await?;
+        if output.status.success() {
+            return Ok(());
+        }
+        match String::from_utf8_lossy(&output.stderr).trim() {
+            "" => Err(format!("{cmd} exited with {}", output.status)),
+            said => Err(said.to_owned()),
+        }
     }
 
     async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
@@ -1074,7 +1091,7 @@ mod tests {
                 runner.run("cargo", &[], cwd, &label).await.err(),
                 runner.run_with_timeout("cargo", &[], cwd, &label, Duration::from_secs(5)).await.err(),
                 runner.run_output_with_grace("cargo", &[], cwd, &label, Duration::from_secs(5)).await.err(),
-                runner.run_with_input("cargo", &[], cwd, &label, b"").await.err(),
+                runner.run_with_input("cargo", &[], cwd, &label, Cow::Borrowed(b"")).await.err(),
                 runner.run_to_file("cargo", &[], cwd, &root.path().join("out")).await.err(),
                 runner.run_from_file("cargo", &[], cwd, &file).await.err(),
                 runner.spawn_long_lived("cargo", &[], cwd, &label).await.err(),
@@ -1373,7 +1390,7 @@ mod guard_tests {
         assert_eq!(runner.run_output(cmd, &[], cwd, &label).await.err().unwrap(), "policy refusal");
         assert_eq!(runner.run_output_with_grace(cmd, &[], cwd, &label, timeout).await.err().unwrap(), "policy refusal");
         assert_eq!(runner.spawn_long_lived(cmd, &[], cwd, &label).await.err().unwrap(), "policy refusal");
-        assert_eq!(runner.run_with_input(cmd, &[], cwd, &label, b"secret").await.unwrap_err(), "policy refusal");
+        assert_eq!(runner.run_with_input(cmd, &[], cwd, &label, Cow::Borrowed(b"secret")).await.unwrap_err(), "policy refusal");
         let path = cwd.join("file");
         assert_eq!(runner.run_to_file(cmd, &[], cwd, &path).await.unwrap_err(), "policy refusal");
         assert_eq!(runner.run_from_file(cmd, &[], cwd, &path).await.unwrap_err(), "policy refusal");
