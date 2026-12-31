@@ -1,5 +1,5 @@
 //! A projection of rows by resource into views scoped to a project, each view's sequence moving
-//! only when its rows do: standing roles and Project repositories are both served this way.
+//! only when its rows do: Project repositories are served this way.
 
 use std::{
     cmp::Ordering,

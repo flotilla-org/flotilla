@@ -1,4 +1,6 @@
-use super::super::{credentials::Grants, tasks::EnsureWake};
+use flotilla_admission::reconcilers::standing::StandingSelection;
+
+use super::super::credentials::Grants;
 use super::*;
 use flotilla_resources::unreadable::UnreadableRecord;
 
@@ -129,13 +131,13 @@ impl CloneRuntime for UnusedCloneRuntime {
     }
 }
 
-// Behaviour (#3108): a clone requested of the engine (renewed demand for it) wakes standing
-// ensure admission through the engine's clone changes, not an old Clone watch.
+// Behaviour (#3108): a clone requested of the engine (renewed demand for it) wakes the
+// standing convoys' pass through the engine's clone changes, not an old Clone watch.
 #[tokio::test(start_paused = true)]
-async fn a_requested_clone_wakes_standing_ensure_admission() {
+async fn a_requested_clone_wakes_the_standing_convoys() {
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", NAMESPACE);
     let engine = flotilla_provisioning_testkit::clones::RunningClones::start("home", Arc::new(UnusedCloneRuntime));
-    let mut wakes = super::super::tasks::convoy_ensure_dependency_watches(home.reads(), &*home.messages.attentions(), &engine.reads).await;
+    let mut wakes = super::super::tasks::standing_dependency_watches(home.reads(), &*home.messages.attentions(), &engine.reads).await;
     let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
     flotilla_resources::clone_records::CloneRecords::request(
         engine.clones.as_ref(),
@@ -155,9 +157,9 @@ async fn a_requested_clone_wakes_standing_ensure_admission() {
         .expect("the wakes stay open");
 }
 
-/// Waits for the next wake of standing ensure admission, then lets any others the same change
+/// Waits for the next wake of the standing convoys' pass, then lets any others the same change
 /// raised pass, so the next change is judged on its own wakes: the wakes it raised.
-async fn next_wake(wakes: &mut (impl futures::Stream<Item = EnsureWake> + Unpin), change: &str) -> Vec<EnsureWake> {
+async fn next_wake(wakes: &mut (impl futures::Stream<Item = StandingSelection> + Unpin), change: &str) -> Vec<StandingSelection> {
     let first = tokio::time::timeout(Duration::from_secs(1), wakes.next())
         .await
         .unwrap_or_else(|_| panic!("{change} should wake promptly"))
@@ -170,59 +172,25 @@ async fn next_wake(wakes: &mut (impl futures::Stream<Item = EnsureWake> + Unpin)
 }
 
 #[tokio::test(start_paused = true)]
-async fn standing_ensure_dependency_changes_emit_wakes() {
+async fn standing_dependency_changes_emit_wakes() {
     let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", NAMESPACE);
     // The lifecycle reads as the composition root installs them, the engine's convoys among them.
     let lifecycle = Arc::clone(home.convoys.reads());
-    for kind in ["Convoy", "ConvoyEnsure", "WorkflowTemplate"] {
-        let mut wakes = super::super::tasks::convoy_ensure_dependency_watches(home.reads(), &*home.messages.attentions(), &lifecycle).await;
+    for kind in ["Convoy", "WorkflowTemplate"] {
+        let mut wakes = super::super::tasks::standing_dependency_watches(home.reads(), &*home.messages.attentions(), &lifecycle).await;
         match kind {
             "Convoy" => {
-                // A generation of a standing role, admitted then ended (a launch is never
-                // deleted), wakes that role alone.
-                let spec = || {
-                    ConvoySpec::builder()
-                        .workflow_ref("workflow".to_string())
-                        .project_ref(NAMESPACE.into())
-                        .role("governor".to_string())
-                        .build()
-                };
-                let mut generation = flotilla_engine_convoys_testkit::convoy(
-                    &flotilla_resources::convoy::engine::standing_name(NAMESPACE, "governor").expect("standing name"),
-                    spec(),
-                    flotilla_engine_convoys_testkit::single_agent("governor"),
-                );
-                generation
-                    .admission_mut()
-                    .expect("started")
-                    .provenance
-                    .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
-                let launch = home.convoys.launch(generation).await;
-                let standing = EnsureWake::Standing(NAMESPACE.into(), "governor".into());
-                assert_eq!(next_wake(&mut wakes, "a generation's admission").await, std::slice::from_ref(&standing));
-                let view = home.convoy(&launch);
-                home.convoys.path().abandon(&view.launch, "operator", "abandoned").await.expect("end the launch");
-                assert!(next_wake(&mut wakes, "a generation's end").await.iter().all(|wake| *wake == standing));
-                // A finite convoy is no ensure's generation: its admission wakes none.
-                home.admit("finite", spec(), flotilla_engine_convoys_testkit::single_agent("coder")).await;
-                assert!(tokio::time::timeout(Duration::from_secs(1), wakes.next()).await.is_err(), "a finite convoy wakes no ensure");
-            }
-            "ConvoyEnsure" => {
-                home.reads()
-                    .keyed::<ConvoyEnsure>()
-                    .create(
-                        NAMESPACE,
-                        &empty_meta("readmitted"),
-                        ConvoyEnsureSpec::builder()
-                            .project_ref("project".to_string())
-                            .role("governor".to_string())
-                            .workflow_ref("workflow".to_string())
-                            .repositories(vec![RepositoryKey("github.com/flotilla-org/flotilla".to_string())])
-                            .build(),
-                    )
-                    .await
-                    .expect("create readmitted ensure");
-                assert!(next_wake(&mut wakes, "an ensure create").await.iter().all(|wake| *wake == EnsureWake::Every));
+                // A standing role's convoy, opened and ended, wakes a pass over itself alone.
+                let path = home.convoys.path();
+                let opened = flotilla_engine_convoys_testkit::open_role(&path, NAMESPACE, "governor").await;
+                let named = StandingSelection::Named([opened.clone()].into());
+                assert_eq!(next_wake(&mut wakes, "a role's convoy opening").await, std::slice::from_ref(&named));
+                path.abandon(&home.convoy(&opened).launch, "operator", "abandoned").await.expect("end the convoy");
+                assert!(next_wake(&mut wakes, "a role's convoy ending").await.iter().all(|wake| *wake == named));
+                // A finite convoy holds no role: its admission wakes none.
+                let finite = ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref(NAMESPACE.into()).build();
+                home.admit("finite", finite, flotilla_engine_convoys_testkit::single_agent("coder")).await;
+                assert!(tokio::time::timeout(Duration::from_secs(1), wakes.next()).await.is_err(), "a finite convoy wakes no pass");
             }
             "WorkflowTemplate" => {
                 let templates = home.reads().keyed::<WorkflowTemplate>();

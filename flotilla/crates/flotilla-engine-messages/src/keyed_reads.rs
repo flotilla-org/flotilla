@@ -20,7 +20,7 @@ use flotilla_resources::{
     project_records::ProjectRecords,
     repository_records::RepositoryRecords,
     vessel_records::VesselRecord,
-    ConvoyEnsure, FleetDesignation, Project, ResourceError, ResourceObject,
+    FleetDesignation, Project, ResourceError, ResourceObject,
 };
 use flotilla_schema::reads::carry;
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
@@ -44,15 +44,13 @@ pub struct KeyedReads {
     records: OnceLock<RecordPorts>,
 }
 
-/// The declarations a message's delivery reads, each by its name; the Projects and
-/// ensures are also read whole, for the person roles and the standing roles they declare.
+/// The declarations a message's delivery reads, each by its name; the Projects
+/// are also read whole, for the person roles they declare.
 #[derive(Clone)]
 pub struct MessageKinds {
     pub projects: Arc<dyn KindKeyed<Project>>,
     pub project_declarations: Arc<dyn KindListed<Project>>,
     pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
-    pub ensures: Arc<dyn KindKeyed<ConvoyEnsure>>,
-    pub ensure_declarations: Arc<dyn KindListed<ConvoyEnsure>>,
 }
 
 /// The engine's ports for the records a message names that are not lifecycle records, each read

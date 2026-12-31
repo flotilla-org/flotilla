@@ -1929,6 +1929,19 @@ it, is unknown, refresh refuses, names the repository and changes nothing. The
 Project's `flotilla.work/project-bootstrap-commit` annotation is the commit
 read. Registering still reads the clone's `HEAD`.
 
+Refresh runs at the Project's home. Where another host reads the ops members,
+because their `charter_store` names it or because it alone holds a checkout of
+them, the home has that host read them again and send the standing roles they
+declare. The answer says the roles were applied, or names that host and why they
+were not sent, and says `already current` only when they were applied.
+
+When a Project's home moves to another host, a standing role's open convoy stays
+at the old home, and so does each workflow only that host materialized. The new
+home can change neither. A refresh then says what did not apply, which convoy
+holds it and on which host, and what to run: `flotilla convoy abandon` and
+another refresh for a convoy, and `flotilla manifest delete WorkflowTemplate`
+and another refresh for a workflow.
+
 The daemon writes `project-bootstraps.toml`, which rejects unknown fields:
 
 ```toml

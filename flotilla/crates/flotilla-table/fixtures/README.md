@@ -8,7 +8,7 @@
 | `convoys.json` | `GET /tables/convoys` (the description a view file is checked against) |
 | `listing.json` | `GET /tables` |
 
-They were recorded on 2026-12-24 from the daemon's own router, in process, over six convoys seeded with fixed names, roles and phases (one unreadable, so without a phase). Each view file under `views/` needs its table's description here as `<table>.json`.
+They were recorded on 2026-12-28 from the daemon's own router, in process, over six convoys seeded with fixed names, roles and phases (one unreadable, so without a phase). Each view file under `views/` needs its table's description here as `<table>.json`.
 
 ## Re-recording
 
@@ -19,7 +19,7 @@ Add this test to `crates/flotilla-daemon/src/server/http/table_tests.rs`, which 
 async fn record_table_fixtures() {
     use flotilla_engine_convoys::{admitting::Uniqueness, convoy_map};
     use flotilla_engine_convoys_testkit::{convoy, keep_all, single_agent};
-    use flotilla_resources::{convoy::engine::EngineConvoys, convoy_reads, ConvoyPhase};
+    use flotilla_resources::{convoy_reads, ConvoyPhase};
     use flotilla_schema::{Frozen, Timestamp};
     use flotilla_state_machines::machines::convoy::AdmissionBytes;
     let (_dir, daemon) = empty_daemon().await;
@@ -40,7 +40,7 @@ async fn record_table_fixtures() {
         let convoy = convoy(name, spec, single_agent("coder"));
         let Some(phase) = phase else {
             let mut request = convoy_map::request(&convoy).unwrap();
-            request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).unwrap();
+            request.admission = Some(Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).unwrap());
             let (rule, now) = (Uniqueness::of(&request), Timestamp::from_datetime(&flotilla_resources::clock::now()));
             let launch = daemon.engine_convoys().reserve(name, now).unwrap();
             daemon.engine_convoys().create_reserved(&launch, request, rule, now).unwrap();

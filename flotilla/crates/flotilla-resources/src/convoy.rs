@@ -21,8 +21,6 @@ pub mod view;
 
 pub use reconcile::{evaluate_landing_settlement, SettlementEvaluation, SettlementMode, SettlementSubject, UnmetSettlementExpectation};
 
-pub const ENSURED_FROM_ANNOTATION: &str = "flotilla.work/ensured-from";
-
 /// What convoy launch `name` (`<launch_of>#<n>`) is a launch of; a name with no launch number
 /// returns as is.
 pub fn launch_of(name: &str) -> &str {

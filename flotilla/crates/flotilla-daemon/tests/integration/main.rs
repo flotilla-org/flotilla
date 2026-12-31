@@ -63,6 +63,7 @@ mod session_wait;
 mod stalls_over_restarts;
 mod stalls_to_people;
 mod standing_ended_runs;
+mod standing_roles;
 mod standing_rolls;
 mod standing_two_homes;
 mod start_preview;

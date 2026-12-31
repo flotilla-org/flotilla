@@ -33,7 +33,7 @@ use flotilla_state_machines::{
 use super::{
     admitting::{Admitting, AdmittingLog, OpeningLog, Rules, Uniqueness},
     delivery::ConvoyLog,
-    holds::{holds, HoldsError},
+    holds::{holds, HoldsError, STANDING_ROLE},
     reads::in_place,
 };
 
@@ -55,6 +55,9 @@ pub struct Convoys {
     world: Mutex<MemoryConvoyWorld>,
     /// What this home observes of its launches, shared with their readers.
     memory: Arc<ConvoyMemory>,
+    /// The ended launches here whose standing role is no longer declared, until they retire: no
+    /// record says so of one that had ended before ([`Convoys::withdraw`]).
+    withdrawn: Mutex<BTreeSet<String>>,
 }
 
 /// Declares on `service` what a snapshot of a Convoy carries: a retired launch's end entry, which
@@ -80,6 +83,7 @@ impl Convoys {
             rules,
             world: Mutex::new(MemoryConvoyWorld::default()),
             memory: Arc::default(),
+            withdrawn: Mutex::default(),
         })
     }
 
@@ -337,22 +341,43 @@ impl Convoys {
         }
     }
 
+    /// Takes ended launch `name`'s standing role as no longer declared: the role holds it no more,
+    /// whenever its other holds release. Kept in memory: after a restart, the next set of roles this
+    /// home is sent says it again.
+    pub fn withdraw(&self, name: &str) {
+        locked(&self.withdrawn).insert(name.to_owned());
+    }
+
+    /// Whether launch `name`'s role was withdrawn after it ended.
+    pub fn withdrawn(&self, name: &str) -> bool {
+        locked(&self.withdrawn).contains(name)
+    }
+
     /// Retires launch `name` homed here once it has ended and nothing holds it: its holds are
     /// read in place ([`holds`]), then Retire applies with what was read, so the log
     /// records why it retired. A hold that appears after the read finds the
     /// convoy retired, and its dependent takes it as gone. One the archive removes meanwhile is gone.
+    /// The standing role of a withdrawn one does not hold it.
     pub fn retire(&self, name: &str, now: Timestamp) -> Result<Retirement, String> {
-        let Some(current) = self.launch(name)? else { return Ok(Retirement::Gone) };
+        // One that will not be tried again needs no withdrawal remembered.
+        let done = |retirement| {
+            locked(&self.withdrawn).remove(name);
+            Ok(retirement)
+        };
+        let Some(current) = self.launch(name)? else { return done(Retirement::Gone) };
         match current.label() {
             ConvoyLabel::Open => return Ok(Retirement::NotEnded),
-            ConvoyLabel::Retired => return Ok(Retirement::Retired),
+            ConvoyLabel::Retired => return done(Retirement::Retired),
             ConvoyLabel::Delivered | ConvoyLabel::Abandoned => {}
         }
         let held = in_place(&self.service, |read| match read.get(name, &self.home_name)? {
             Some(convoy) => holds(read, &convoy).map(Some),
             None => Ok::<_, HoldsError>(None),
         })?;
-        let Some(held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return Ok(Retirement::Gone) };
+        let Some(mut held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return done(Retirement::Gone) };
+        if self.withdrawn(name) {
+            held.retain(|hold| !hold.starts_with(STANDING_ROLE));
+        }
         if !held.is_empty() {
             return Ok(Retirement::Held(held));
         }
@@ -366,13 +391,13 @@ impl Convoys {
             Ok((vec![Retire { holds: Ref::new(reference.as_str()) }.into()], ()))
         });
         let (applied, ()) = match edited {
-            Err(EditError::Unknown(_)) => return Ok(Retirement::Gone),
+            Err(EditError::Unknown(_)) => return done(Retirement::Gone),
             edited => edited.map_err(|error| error.to_string())?,
         };
         if applied > 0 {
             tracing::info!(convoy = name, "convoy retired: nothing holds it");
         }
-        Ok(Retirement::Retired)
+        done(Retirement::Retired)
     }
 }
 

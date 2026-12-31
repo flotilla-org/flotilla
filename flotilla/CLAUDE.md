@@ -208,9 +208,9 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `src/main.rs` | Entry point, CLI dispatch |
 | `crates/flotilla-daemon-api/src/daemon.rs` | `DaemonHandle` trait |
 | `crates/flotilla-core/src/in_process.rs` | `InProcessDaemon` composition root and narrow controller ports |
-| `crates/flotilla-admission/src/convoy_ensure.rs` | Narrow admission and controller ports for standing convoys |
+| `crates/flotilla-admission/src/standing.rs` | Narrow admission and controller ports for standing convoys |
 | `crates/flotilla-admission/src/convoy_admission.rs` | Transaction-owning convoy admission primitive |
-| `crates/flotilla-admission/src/reconcilers/convoy_ensure.rs` | Standing-convoy reconciliation, retry state and the complete ensure transaction guard |
+| `crates/flotilla-admission/src/reconcilers/standing.rs` | Standing roles: the declared set compared with a project's convoys, and their starts, holds and rolls |
 | `crates/flotilla-crew/src/crew_ops.rs` | `CrewService`: crew outcomes, lifecycle teardown and serialized crew message delivery |
 | `crates/flotilla-crew/src/leaf_engine.rs` | Leaf subscriptions, wait wakes, turn delivery, stalls and supervision |
 | `crates/flotilla-crew/src/convoy.rs` | Convoy phase and landing reconciler; reaches crew operations only through `ConvoyTeardownRuntime` |

@@ -1,7 +1,7 @@
 //! Write the dummy fleet's catalog as resource documents, one JSON file per
 //! document, for `flotilla manifest apply --file` on a daemon running with
-//! `[dummy_fleet]`, ending with the Fleet project's standing governor. Prints
-//! the files in apply order, one path per line.
+//! `[dummy_fleet]`. Prints the files in apply order, one path per line. The Fleet
+//! project has no standing governor: only its git could declare one.
 //!
 //! ```sh
 //! dummy-fleet-catalog --host-ref NAME --out-dir DIR --home FINGERPRINT... [--fleet lab] \
@@ -51,8 +51,7 @@ fn run() -> Result<(), String> {
     if homes.is_empty() {
         return Err(format!("--home is required, once for each home of the fleet\n{USAGE}"));
     }
-    let mut documents = catalog::documents(&forge_service_url, &host_ref, turns, &fleet, &homes)?;
-    documents.extend(catalog::standing_governor_documents(&forge_service_url)?);
+    let documents = catalog::documents(&forge_service_url, &host_ref, turns, &fleet, &homes)?;
     for path in catalog::write_documents(&out_dir, &documents)? {
         println!("{}", path.display());
     }

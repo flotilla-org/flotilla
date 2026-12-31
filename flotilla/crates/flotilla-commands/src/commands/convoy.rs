@@ -44,6 +44,9 @@ pub enum ConvoyVerb {
     End(ConvoyEndArgs),
     /// Close a crew's account binding and open a new one; its harness restarts on it and continues its conversation
     Rebind(ConvoyRebindArgs),
+    /// Start a standing role's crew with what git declares of it now: in its convoy, or, once that
+    /// has ended, in a new one
+    Roll(ConvoyRollArgs),
     /// Send crew a message; use --reopen to reactivate a settled completion
     Resume(ConvoyResumeArgs),
     /// Start a convoy through Project-scoped admission completion
@@ -107,6 +110,16 @@ pub struct ConvoyRebindArgs {
     /// Pin the new binding to this authorized credential; otherwise a random draw
     #[arg(long)]
     pub account: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct ConvoyRollArgs {
+    /// Convoy role or role@project address
+    #[arg(required_unless_present = "drifted", conflicts_with = "drifted")]
+    pub name: Option<String>,
+    /// Every standing convoy whose settings changed since its crew started
+    #[arg(long)]
+    pub drifted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -496,6 +509,7 @@ impl ConvoyNoun {
             ConvoyVerb::Abandon(_) => "convoy abandon takes its name after `abandon`",
             ConvoyVerb::End(_) => "convoy end takes its name after `end`",
             ConvoyVerb::Rebind(_) => "convoy rebind takes its name after `rebind`",
+            ConvoyVerb::Roll(_) => "convoy roll takes its name after `roll`",
             ConvoyVerb::Resume(_) => "convoy resume takes its name after `resume`",
             ConvoyVerb::Start(_) => "convoy start does not take a positional convoy name; use --name",
             ConvoyVerb::Preview(_) => "convoy preview does not take a positional convoy name; use --name",
@@ -562,6 +576,10 @@ impl ConvoyNoun {
             }
             ConvoyVerb::Rebind(ConvoyRebindArgs { name, role, account }) => {
                 Ok(Resolved::local(CommandAction::ConvoyRebind { namespace: None, name, role, account }))
+            }
+            ConvoyVerb::Roll(ConvoyRollArgs { name, .. }) => {
+                let name = name.ok_or_else(|| "convoy roll --drifted is several rolls, one for each changed convoy".to_string())?;
+                Ok(Resolved::local(CommandAction::ConvoyRoll { namespace: None, name }))
             }
             ConvoyVerb::Resume(ConvoyResumeArgs { name, prompt, withdraw, vessel, role, reopen }) => {
                 let action = match prompt {
@@ -875,6 +893,19 @@ mod tests {
         let error =
             ConvoyNoun::try_parse_from(["convoy", "start", "--project", "flotilla", "--account", "coder"]).expect_err("malformed pin");
         assert!(error.to_string().contains("role=credential"));
+    }
+
+    // Glue (#5633): roll names one convoy, or takes every changed one.
+    #[test]
+    fn roll_names_one_convoy_or_takes_every_changed_one() {
+        let Resolved::NeedsContext { command, .. } = parse(&["convoy", "roll", "governor@demo"]).resolve().expect("resolve roll") else {
+            panic!("command expected")
+        };
+        assert_eq!(command.action, CommandAction::ConvoyRoll { namespace: None, name: "governor@demo".into() });
+        assert!(parse(&["convoy", "roll", "--drifted"]).resolve().is_err(), "the CLI rolls each it reads");
+        for refused in [&["convoy", "roll"][..], &["convoy", "roll", "governor@demo", "--drifted"]] {
+            assert!(ConvoyNoun::try_parse_from(refused).is_err());
+        }
     }
 
     // Glue (#3907): rebind names the convoy, the role and an optional pin.

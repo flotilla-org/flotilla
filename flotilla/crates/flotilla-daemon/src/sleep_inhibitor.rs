@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     process::{Output, Stdio},
     sync::Arc,
     time::Duration,
@@ -252,15 +252,17 @@ enum FailureLog {
     Degraded,
 }
 
-/// The names of the convoys that hold this host awake.
-struct ActiveConvoys(BTreeSet<String>);
+/// The convoys that hold this host awake, by name, each with whether it stays placed as it is until
+/// it ends. A standing role's may not: it opens before it is placed, and a roll places it again.
+struct ActiveConvoys(BTreeMap<String, bool>);
 
 impl ActiveConvoys {
     fn listed(reads: &dyn LifecycleReads, host_id: &flotilla_protocol::CanonicalHostId) -> Result<Self, String> {
         let ConvoyReads { convoys, unreadable } = convoy_reads::live(reads)?;
-        let active = convoys.into_iter().filter(|convoy| requires_inhibitor(convoy, host_id)).map(|convoy| convoy.launch.name);
+        let active = convoys.into_iter().filter(|convoy| requires_inhibitor(convoy, host_id));
+        let active = active.map(|convoy| (convoy.name().to_owned(), !convoy.launch.standing()));
         // Nothing says a launch that cannot be read is over, or placed elsewhere.
-        Ok(Self(active.chain(unreadable.into_iter().map(|launch| launch.name)).collect()))
+        Ok(Self(active.chain(unreadable.into_iter().map(|launch| (launch.name, false))).collect()))
     }
 
     /// Reads again the convoys `changes` names.
@@ -275,19 +277,20 @@ impl ActiveConvoys {
             return Ok(());
         }
         for name in changes.iter().filter_map(CrewChange::convoy).collect::<BTreeSet<_>>() {
-            // How it is placed is fixed at its admission: it is read whole only where it newly
-            // holds this host, or its works decide whether it is over.
+            // One that stays placed is read whole only where it newly holds this host, or its works
+            // decide whether it is over.
             let copies = reads.convoys()?.copies(name)?;
             if copies.iter().all(|copy| copy.read.as_ref().is_some_and(|record| !record.open)) {
                 self.0.remove(name);
                 continue;
             }
-            if copies.len() == 1 && self.0.contains(name) && matches!(reads.convoys()?.over(name)?, Some((_, Over::Open))) {
+            if copies.len() == 1 && self.0.get(name) == Some(&true) && matches!(reads.convoys()?.over(name)?, Some((_, Over::Open))) {
                 continue;
             }
             let ConvoyReads { convoys, unreadable } = convoy_reads::named(reads, name, None)?;
             if !unreadable.is_empty() || convoys.iter().any(|convoy| requires_inhibitor(convoy, host_id)) {
-                self.0.insert(name.to_owned());
+                let stays = unreadable.is_empty() && convoys.iter().all(|convoy| !convoy.launch.standing());
+                self.0.insert(name.to_owned(), stays);
             } else {
                 self.0.remove(name);
             }
@@ -534,11 +537,11 @@ fn platform_inhibitor_commands(_daemon_pid: u32) -> Result<Vec<InhibitorCommand>
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, VecDeque};
+    use std::collections::VecDeque;
 
-    use flotilla_engine_convoys_testkit::{convoy, land, single_agent, EngineHome};
+    use flotilla_engine_convoys_testkit::{convoy, land, open_role, single_agent, EngineHome};
     use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost, PrincipalRef};
-    use flotilla_resources::{vessel_records::VesselStep, ConvoyPhase, ConvoySpec, HostSpec, InputMeta};
+    use flotilla_resources::{vessel_records::VesselStep, ConvoyPhase, ConvoySpec, HostSpec, InputMeta, StandingAdmission};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -780,6 +783,33 @@ mod tests {
 
         assert!(next_state(&mut rx).await);
         assert!(!next_state(&mut rx).await);
+        task.abort();
+    }
+
+    // Behaviour (#5633): a standing role's convoy opens before its crew is placed, and may hold any
+    // host until then. One that starts elsewhere lets this host sleep.
+    #[tokio::test]
+    async fn a_standing_convoy_that_starts_elsewhere_releases_this_host() {
+        let backend = EngineHome::open("test-host");
+        create_host(&*backend.reads().keyed::<Host>()).await;
+        let path = backend.convoys.path();
+        let opened = open_role(&path, "flotilla", "governor").await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run_with_inhibitor(
+            reads(&backend),
+            "test-host".to_string(),
+            RecordingInhibitor { states: tx },
+            FixedSleepCapabilityProbe::available(),
+        ));
+        assert!(next_state(&mut rx).await, "uncertain startup must hold");
+        assert!(next_state(&mut rx).await, "its crew may start here");
+
+        let mut configured = convoy(&opened, convoy_spec(), single_agent("governor"));
+        let admission = configured.admission_mut().expect("started");
+        admission.standing = Some(StandingAdmission::builder().project_ref("flotilla".into()).role("governor".into()).build());
+        admission.placement_decision = Some(placed_on("other-host"));
+        path.start(&backend.convoy(&opened).launch, &configured, &[]).await.expect("start its crew");
+        held_until_released(&mut rx).await;
         task.abort();
     }
 

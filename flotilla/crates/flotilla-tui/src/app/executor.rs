@@ -1,4 +1,4 @@
-use flotilla_protocol::{Command, CommandAction, CommandValue, ConvoyAutoAttach};
+use flotilla_protocol::{commands::project_refresh_words, Command, CommandAction, CommandValue, ConvoyAutoAttach};
 use tokio::sync::mpsc;
 use tracing::info;
 
@@ -201,6 +201,7 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         | CommandValue::MessageContacts { .. }
         | CommandValue::CrewList(_)
         | CommandValue::PersonInbox(_)
+        | CommandValue::StandingRolesDeclared { .. }
         | CommandValue::DaemonLogs { .. }
         | CommandValue::SessionLogs { .. }
         | CommandValue::SessionLog(_)
@@ -254,10 +255,10 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
             let moved = moved_from.map(|from| format!("; moved from {from}")).unwrap_or_default();
             app.set_status_message(Some(format!("Project registered: {name} ({members} members){moved}")));
         }
-        CommandValue::ProjectRefreshed { name, members, converged, changes, operational_entries } => {
+        CommandValue::ProjectRefreshed { name, members, converged, changes, operational_entries, roles_unapplied } => {
             info!(%name, %members, %converged, ?changes, ?operational_entries, "project declaration refreshed");
-            let outcome = if converged { format!("changed: {}", changes.join(", ")) } else { "already current".to_string() };
-            let entries = if operational_entries.is_empty() { String::new() } else { format!("; {}", operational_entries.join("; ")) };
+            let (outcome, lines) = project_refresh_words(converged, &changes, &operational_entries, roles_unapplied.as_deref());
+            let entries: String = lines.iter().map(|line| format!("; {line}")).collect();
             app.set_status_message(Some(format!("Project refreshed: {name} ({members} members, {outcome}){entries}")));
         }
     }

@@ -133,7 +133,7 @@ holds only its request and host. The scenario keeps what each placement's
 priority rule read (available capacity and waiting requests), so the priority
 invariant checks the evidence the rule used. A standing role has no machine: its
 strike run, backoff and hold are derived from its convoy generations
-(ConvoyEnsure B, #3108). The shared lifecycle's Requested carries its
+(#3108, #5633). The shared lifecycle's Requested carries its
 own attempt history: `GiveUp` needs that history exhausted and its last
 failure to have the cause given up with. `FailedEarly` records a try made
 before its pending retry was due: it replaces that failure's cause without

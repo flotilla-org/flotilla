@@ -94,7 +94,6 @@ fn serve(service: Arc<Service>, own_host: String, clock: Arc<dyn Clock>) -> Resu
         repository_observations,
         credentials,
         manifest_roots,
-        standing_roles,
         hosts,
     } = open_ports(&service, &own_host, clock)?;
     Ok(ComposedEngine {
@@ -112,7 +111,6 @@ fn serve(service: Arc<Service>, own_host: String, clock: Arc<dyn Clock>) -> Resu
         repository_observations,
         credentials,
         manifest_roots,
-        standing_roles,
         hosts,
     })
 }

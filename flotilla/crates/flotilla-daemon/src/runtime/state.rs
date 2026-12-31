@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_admission::convoy_ensure::StandingConvoyBackingInspector;
+use flotilla_admission::standing::StandingConvoyBackingInspector;
 use flotilla_agent::{adapter::AgentAdapter, process::ExitReceiptObserver};
 use flotilla_config::ConfigStore;
 use flotilla_config::DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY;

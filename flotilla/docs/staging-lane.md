@@ -488,7 +488,7 @@ table's watch. Each step has a deadline (the whole run defaults to 15 minutes):
    drydockd fails here;
 2. the seed host (b3) applies the dummy catalog once (the `fleet` Project, the
    FleetDesignation listing both hosts' Tender instances as homes, the dummy forge
-   and repository, the workflows; not its standing governor); each host applies the
+   and repository, the workflows); each host applies the
    catalog's plain FulfilmentKind as `dummy-crews-<host>`. The FleetDesignation each
    host holds must name the fleet its `daemon.toml` does, and list homes;
 3. the peer's Host is replicated here, and this one there;

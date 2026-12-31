@@ -11,6 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::repository_inspection::LocalCheckoutInspection;
 use flotilla_admission::repository_inspection::ProjectDeclarationInspection;
 use flotilla_admission::repository_inspection::RepositoryInspection;
@@ -30,14 +31,13 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_discovery_testkit::fake_discovery_on_host_os;
 use flotilla_discovery_testkit::git_process_discovery;
 use flotilla_discovery_testkit::init_git_repo_with_remote;
-use flotilla_orchestration_testkit::EnsurePasses;
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, AgentOverride, Command, CommandAction, CommandValue, DaemonEvent, HostName, RepoSelector,
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    CheckoutSpec, ConvoyEnsure, InputMeta, IssueSource, ObservedCheckoutSpec, Project, ProjectRepositoryRole, ProjectSpec, Repository,
-    RepositoryKey, RepositorySpec, RepositoryStatus, WorkflowTemplate, WorkflowTemplateSpec, MANAGED_BY_LABEL,
+    promises::PromiseKind, CheckoutSpec, InputMeta, IssueSource, ObservedCheckoutSpec, Project, ProjectRepositoryRole, ProjectSpec,
+    Repository, RepositoryKey, RepositorySpec, RepositoryStatus, WorkflowTemplate, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
 
 fn test_config(dir: PathBuf) -> Arc<ConfigStore> {
@@ -54,6 +54,17 @@ fn symlinked_fixture(tmp: &tempfile::TempDir) -> PathBuf {
     let alias = tmp.path().join("alias");
     symlink(&physical, &alias).expect("fixture directory symlink");
     alias
+}
+
+/// The open convoy of `project`'s standing role `role`.
+fn standing_convoy(daemon: &InProcessDaemon, project: &str, role: &str) -> Option<convoy_reads::ConvoyRead> {
+    let live = convoy_reads::live_of_role(daemon.lifecycle_reads().as_ref(), project, role).expect("the role's convoys").convoys;
+    live.into_iter().find(|convoy| convoy.launch.standing())
+}
+
+/// One full pass over the standing convoys of `namespace`.
+async fn standing_pass(daemon: &InProcessDaemon, namespace: &str) -> Result<Vec<String>, String> {
+    daemon.standing().reconcile(daemon, namespace, StandingSelection::Every, daemon).await
 }
 
 async fn start_daemon() -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
@@ -660,6 +671,7 @@ async fn project_refresh_reports_a_project_a_manifest_declares_as_its_charters()
             converged: false,
             changes: Vec::new(),
             operational_entries: vec!["project managed by registered charter".to_string()],
+            roles_unapplied: Some("a refresh reads no standing roles of a project its manifests declare".to_string()),
         }
     );
 }
@@ -781,6 +793,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
             converged: true,
             changes: vec!["Project/demo".to_string()],
             operational_entries: vec!["operational entries refused: an ops member has no local checkout on this host".to_string()],
+            roles_unapplied: Some("operational entries refused: an ops member has no local checkout on this host".to_string()),
         }
     );
     let refreshed = projects.get("flotilla", "demo").await.expect("refreshed project");
@@ -803,6 +816,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
             converged: false,
             changes: Vec::new(),
             operational_entries: vec!["operational entries refused: an ops member has no local checkout on this host".to_string()],
+            roles_unapplied: Some("operational entries refused: an ops member has no local checkout on this host".to_string()),
         }
     );
 }
@@ -857,7 +871,7 @@ async fn ops_entries_materialization_scenario() {
         &ensure_path,
         "---\nkind: ensure\nrole: quartermaster\nrepos: [operations]\n---\nworkflow: all-code\npresents-as: fleet\n",
     )
-    .expect("write standing convoy ensure");
+    .expect("write standing role entry");
 
     let mut rx = daemon.subscribe();
     assert_eq!(
@@ -884,17 +898,12 @@ async fn ops_entries_materialization_scenario() {
     let docs_repository = backend.keyed::<Repository>().get(NAMESPACE, &docs.repo.to_string()).await.expect("docs repository");
     assert_eq!(app_repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
     assert!(docs_repository.spec.verification_commands().is_empty());
-    let ensures = backend.listed::<ConvoyEnsure>();
-    let ensure =
-        ensures.definitions(NAMESPACE).await.expect("list ensures").into_iter().next().expect("materialized standing convoy ensure");
-    let ensure_name = ensure.metadata.name.clone();
-    assert_eq!(ensure.spec.project_ref, "demo");
-    assert_eq!(ensure.spec.role, "quartermaster");
-    assert_eq!(ensure.spec.workflow_ref, "all-code");
-    assert_eq!(ensure.spec.repositories, vec![operations.repo.clone()]);
-    assert!(ensure.spec.agent_overrides.is_empty());
-    assert_eq!(ensure.metadata.annotations.get(SOURCE_COMMIT_ANNOTATION).map(String::as_str), Some("ops-commit"));
-    assert_eq!(ensure.spec.presents_as.as_deref(), Some("fleet"));
+    let opened = standing_convoy(&daemon, "demo", "quartermaster").expect("the declared role's convoy");
+    assert!(!opened.launch.started(), "its crew starts on a later pass");
+    assert_eq!(opened.launch.title.as_deref(), Some("fleet"));
+    let wanted = opened.launch.wanted.clone().expect("what it is to run");
+    assert_eq!((wanted.workflow_ref.as_str(), &wanted.repositories), ("all-code", &vec![operations.repo.clone()]));
+    assert!(wanted.agent_overrides.is_empty());
 
     let repositories = backend.listed::<flotilla_resources::Repository>();
     for source in repositories.local(NAMESPACE).await.expect("list repositories") {
@@ -924,13 +933,12 @@ async fn ops_entries_materialization_scenario() {
         )
         .await
         .expect("designate the fleet");
-    daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("start ensured standing convoy");
-    let ensured_convoy_ref = flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster")
-        .await
-        .expect("the standing role reads")
-        .convoy_ref
-        .expect("ensured convoy ref");
-    convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ensured_convoy_ref).expect("ensured standing convoy record");
+    standing_pass(&daemon, NAMESPACE).await.expect("start the standing convoy");
+    let standing_convoy_name = opened.name().to_owned();
+    let started = standing_convoy(&daemon, "demo", "quartermaster").expect("the role's convoy");
+    assert!(started.launch.started());
+    let promised: Vec<_> = started.promises().map(|promise| (promise.role.clone(), promise.kind)).collect();
+    assert_eq!(promised, [("verify".to_string(), PromiseKind::DecisionLedger)], "its workflow's promise is kept");
 
     workflows
         .update(
@@ -952,13 +960,14 @@ async fn ops_entries_materialization_scenario() {
             name: "demo".to_string(),
             members: 3,
             converged: true,
-            changes: vec![format!("ConvoyEnsure/{ensure_name}"), "WorkflowTemplate/scoped".to_string()],
+            changes: vec!["WorkflowTemplate/scoped".to_string(), "quartermaster@demo: its settings changed".to_string()],
             operational_entries: vec![
                 "all-code.entry: WorkflowTemplate/all-code accepted".to_string(),
-                format!("quartermaster: named.entry: ConvoyEnsure/{ensure_name} accepted"),
+                "quartermaster: named.entry: standing role `quartermaster` accepted".to_string(),
                 "test-command.entry: verification command `test` accepted".to_string(),
                 "verification-commands/this-is-a-workflow.md: WorkflowTemplate/scoped accepted".to_string(),
             ],
+            roles_unapplied: None,
         }
     );
     assert_eq!(workflows.get(NAMESPACE, &scoped_name).await.expect("converged workflow").spec, scoped.spec);
@@ -968,7 +977,8 @@ async fn ops_entries_materialization_scenario() {
         model: Some("claude-fable-5-1".to_string()),
         shape: None,
     };
-    assert_eq!(ensures.get(NAMESPACE, &ensure_name).await.expect("refreshed ensure").spec.agent_overrides, vec![expected_override]);
+    let shown = || standing_convoy(&daemon, "demo", "quartermaster").expect("the role's convoy").launch.wanted.expect("its changed entry");
+    assert_eq!(shown().agent_overrides, std::slice::from_ref(&expected_override));
 
     std::fs::write(&ensure_path, "---\nkind: ensure\nrole: quartermaster\n---\nworkflow: all-code\nagents: ['quartermaster=']\n")
         .expect("declare invalid ensure");
@@ -978,13 +988,7 @@ async fn ops_entries_materialization_scenario() {
     let refusal = project.status.expect("status").declaration_refused.expect("visible refusal condition");
     assert!(refusal.message.contains("agent override must be"), "{}", refusal.message);
     assert_eq!(refusal.entry_path, "quartermaster: named.entry");
-    ensures.get(NAMESPACE, &ensure_name).await.expect("last accepted ensure remains");
-    // The standing role shows its project's refusal, read from the Project.
-    let role =
-        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster").await.expect("the role reads");
-    assert!(role
-        .last_failure
-        .is_some_and(|failure| failure.starts_with("DeclarationRefused:") && failure.contains("agent override must be")));
+    assert_eq!(shown().agent_overrides, std::slice::from_ref(&expected_override), "a refused entry changes nothing");
     let refused = |fleet: flotilla_protocol::FleetListResponse| {
         fleet
             .declaration_attention
@@ -1009,10 +1013,7 @@ async fn ops_entries_materialization_scenario() {
         .expect("status")
         .declaration_refused
         .is_none());
-    ensures.get(NAMESPACE, &ensure_name).await.expect("retained ensure");
-    let role =
-        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "quartermaster").await.expect("the role reads");
-    assert!(!role.last_failure.is_some_and(|failure| failure.starts_with("DeclarationRefused:")), "the repair clears the role's refusal");
+    assert_eq!(shown().agent_overrides, [expected_override], "the repaired entry says what was accepted before");
     assert!(!refused(daemon.fleet_list_internal().await.expect("fleet list")), "a repaired declaration needs no one");
 
     std::fs::remove_file(ensure_path).expect("remove ensure entry");
@@ -1022,17 +1023,17 @@ async fn ops_entries_materialization_scenario() {
             name: "demo".to_string(),
             members: 3,
             converged: true,
-            changes: vec![format!("deleted ConvoyEnsure/{ensure_name}"),],
+            changes: vec![format!("quartermaster@demo: closed convoy {standing_convoy_name}, no longer declared")],
             operational_entries: vec![
                 "all-code.entry: WorkflowTemplate/all-code accepted".to_string(),
                 "test-command.entry: verification command `test` accepted".to_string(),
                 "verification-commands/this-is-a-workflow.md: WorkflowTemplate/scoped accepted".to_string(),
             ],
+            roles_unapplied: None,
         }
     );
-    assert!(matches!(ensures.get(NAMESPACE, &ensure_name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
     // A convoy ends on the engine and is never deleted: the torn-down standing convoy reads Abandoned.
-    let ended = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ensured_convoy_ref).expect("the ended standing convoy");
+    let ended = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &standing_convoy_name).expect("the ended standing convoy");
     assert_eq!(ended.phase, flotilla_resources::ConvoyPhase::Abandoned, "removing the ops entry must tear down its live standing convoy");
 
     std::fs::remove_file(misleading_directory.join("this-is-a-workflow.md")).expect("remove workflow entry");
@@ -1047,6 +1048,7 @@ async fn ops_entries_materialization_scenario() {
                 "all-code.entry: WorkflowTemplate/all-code accepted".to_string(),
                 "test-command.entry: verification command `test` accepted".to_string(),
             ],
+            roles_unapplied: None,
         }
     );
     assert!(matches!(
@@ -1143,7 +1145,6 @@ async fn a_replica_project_is_refused_a_refresh_naming_its_home() {
         backend.keyed::<WorkflowTemplate>().get("flotilla", "replica-authored").await,
         Err(flotilla_resources::ResourceError::NotFound { .. })
     ));
-    assert!(backend.listed::<ConvoyEnsure>().local("flotilla").await.expect("list ensures").is_empty());
 
     let register =
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })
@@ -2612,14 +2613,10 @@ async fn moved_project_scenario() {
         )
         .await
         .expect("designate the fleet");
-    daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("admit the standing role");
-    let role = || async {
-        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "governor").await.expect("the standing role reads")
-    };
-    let first = role().await.convoy_ref.expect("the role's convoy");
-    assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
-    let ensure_name =
-        backend.listed::<ConvoyEnsure>().definitions(NAMESPACE).await.expect("ensures").into_iter().next().expect("ensure").metadata.name;
+    standing_pass(&daemon, NAMESPACE).await.expect("start the standing role");
+    let role = || standing_convoy(&daemon, "demo", "governor").expect("the role's convoy").launch;
+    let first = role().name;
+    assert_eq!((role().started(), role().changes()), (true, Vec::new()));
     let old_key = RepositorySpec::remote("https://github.com/example/app").expect("old").key();
     let new_key = RepositorySpec::remote("https://github.com/example/tree").expect("new").key();
 
@@ -2644,27 +2641,24 @@ async fn moved_project_scenario() {
         .await
         .expect("move the project");
 
-    let drift = role().await.last_failure.expect("the moved project's role drifts");
-    assert!(drift.starts_with("ConfigDrift: "), "{drift}");
-    assert!(drift.contains(&format!("repository {old_key} is no longer a member of project demo")), "{drift}");
-    assert!(drift.contains(&format!("workflow template demo--govern names repository {old_key}")), "{drift}");
-    let refused = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect_err("no roll onto the old key");
+    let refused = daemon.standing().roll(&*daemon, NAMESPACE, &first).await.expect_err("no roll onto the old key");
     assert!(refused.contains("refresh project demo"), "{refused}");
+    assert!(refused.contains(&format!("repository {old_key} is no longer a member of project demo")), "{refused}");
+    assert!(refused.contains(&format!("workflow template demo--govern names repository {old_key}")), "{refused}");
 
     std::fs::write(tmp.path().join("project.yaml"), declaration("https://github.com/example/tree")).expect("move the declaration");
     let refreshed = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
     assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
-    let drift = role().await.last_failure.expect("the role still runs its old configuration");
-    assert!(drift.contains(&format!("repository added: {new_key}")) && !drift.contains("no longer a member"), "{drift}");
+    assert!(role().changes().contains(&format!("repository added: {new_key}")), "it still runs its old settings: {:?}", role().changes());
     // The roll applies the configuration to the role's one convoy, relaunching its crew there (#4957).
-    let rolled = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect("roll onto the tree");
+    let rolled = daemon.standing().roll(&*daemon, NAMESPACE, &first).await.expect("roll onto the tree");
     assert!(rolled.contains(&format!("relaunched convoy {first} in place as launch ")), "{rolled}");
     assert!(rolled.contains(&format!("repository added: {new_key}")), "the roll says what changed: {rolled}");
-    let second = role().await.convoy_ref.expect("the role's convoy");
+    let second = role().name;
     assert_eq!(second, first, "{rolled}");
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &second).expect("the rolled convoy");
     assert_eq!(convoy.launch.repositories().iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
-    assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
+    assert!(role().changes().is_empty(), "{:?}", role().changes());
 }
 
 /// #4847 D1/D2: the stage-1 manifests (each Project binding the one tree once, at its subpaths,

@@ -4,8 +4,7 @@
 //! and a write of a hold kind is mapped to the convoy its record names; when nothing is held,
 //! no record is read for it. A dependent deleted outright names nothing any more, so its
 //! deletion tries every held convoy. A write of a convoy, at any home, tries the held ones of its
-//! project and role, which it may have replaced, and a write of a ConvoyEnsure tries every held one,
-//! whose role it may have withdrawn. A rescan of the log, which passes over the entries
+//! project and role, which it may have replaced. A rescan of the log, which passes over the entries
 //! written since the last pass, tries every ended convoy homed here, as the start does.
 //!
 //! The archive removes a retired convoy, and its delete and its expunge are each a write of that
@@ -23,7 +22,6 @@ use flotilla_engine_store::{
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingSpec},
     checkout::{Checkout, CheckoutRequest},
-    definition::ConvoyEnsureDefinition,
     environment::{Environment, EnvironmentRequest},
     Holder,
 };
@@ -51,9 +49,8 @@ use super::{
 
 /// The kinds whose writes can retire a convoy: the convoy's own, which ends it and keeps or
 /// returns its pr promise, and each other hold's.
-fn followed_kinds() -> [KindCode; 9] {
+fn followed_kinds() -> [KindCode; 8] {
     [
-        ConvoyEnsureDefinition::CODE,
         <Resource<Convoy> as Kind>::CODE,
         <Resource<Message> as Kind>::CODE,
         <Resource<AwaitingReply> as Kind>::CODE,
@@ -299,8 +296,7 @@ pub fn subject_names(read: &impl EngineRead, name: &str, home: &str) -> Result<O
     Ok(Some(convoy_records(&subject)))
 }
 
-/// The convoys dependent `identity` names; `None` when it is gone or cannot be read, or is a
-/// ConvoyEnsure, which names a role and not its runs.
+/// The convoys dependent `identity` names; `None` when it is gone or cannot be read.
 fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Message> as Kind>::CODE {
@@ -313,8 +309,6 @@ fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>
         subject_names(&read.in_place(), name, at).ok().flatten()
     } else if PROVISIONED.contains(&kind) {
         provisioned_names(&read.in_place(), identity, home).ok().flatten()
-    } else if kind == ConvoyEnsureDefinition::CODE {
-        None
     } else {
         Some(Vec::new())
     }

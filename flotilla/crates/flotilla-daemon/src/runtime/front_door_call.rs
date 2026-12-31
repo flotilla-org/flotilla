@@ -14,9 +14,9 @@ use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::owner_calls::{Called, HomeAnswer, NoAnswer, OwnerCalls};
 use flotilla_protocol::{
-    call::{CallEvent, CommandCall},
+    call::{CallEvent, CommandCall, UNREADABLE_COMMAND},
     result_set::{front_door_home, FLEET_HEADER},
-    versions::{Interface, HEADER},
+    versions::{Interface, VersionRange, HEADER, HOSTS_NAME_UNREADABLE},
 };
 use flotilla_schema::{reads::operation, Token};
 use futures::StreamExt;
@@ -25,7 +25,7 @@ use hyper::{body::Incoming, http::request::Builder, Response};
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 use tokio_util::task::AbortOnDropHandle;
-use tracing::Instrument;
+use tracing::{debug, Instrument};
 
 use super::tender_link::TenderControl;
 
@@ -58,17 +58,25 @@ impl OwnerCalls for FrontDoorCalls {
     async fn call(&self, home: &str, call: CommandCall, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Called {
         let Some(daemon) = self.daemon.upgrade() else { return Called::Unreachable("the daemon is shutting down".into()) };
         let named = daemon.home_named(home).await;
-        if let Some(theirs) = daemon.home_hosts_versions(home).await {
-            if let Err(refusal) = Interface::Hosts.agree(theirs, "this host", &named) {
-                return Called::Incompatible(refusal.to_string());
-            }
+        let theirs = daemon.home_hosts_versions(home).await;
+        if let Some(Err(refusal)) = theirs.map(|theirs| Interface::Hosts.agree(theirs, "this host", &named)) {
+            let refusal = refusal.to_string();
+            daemon.tell_incompatible(home, &refusal);
+            return Called::Incompatible(refusal);
         }
         let door = match self.doors.door(home).await {
             Ok(door) => door,
             Err(reason) => return Called::Unreachable(reason),
         };
         match run(&door, &call, daemon.fleet_name(), progress).await {
-            Ok(called) => called,
+            Ok(Ran::Called(called)) => called,
+            Ok(Ran::BadRequest { unreadable, message }) if unreadable || theirs.is_some_and(reads_badly) => {
+                debug!(%home, %message, "a home could not read a command");
+                let refusal = older_build(&named);
+                daemon.tell_incompatible(home, &refusal);
+                Called::Incompatible(refusal)
+            }
+            Ok(Ran::BadRequest { message, .. }) => Called::Refused(message),
             Err(NoHead::NotOpened(reason)) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
             Err(NoHead::Unheard(reason)) => Called::Unheard(format!("{}: {reason}", door_of(&named, home))),
         }
@@ -155,9 +163,34 @@ async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Re
     })
 }
 
+/// Whether a build of `theirs` answers a command it cannot read as any other bad request.
+///
+/// Shim `hosts-without-unreadable-code`: retires when the interface's oldest version reaches
+/// [`HOSTS_NAME_UNREADABLE`].
+fn reads_badly(theirs: VersionRange) -> bool {
+    theirs.current < HOSTS_NAME_UNREADABLE
+}
+
+/// Why `named`'s home did not run a command its build cannot read.
+fn older_build(named: &str) -> String {
+    format!("{named} runs an older build of flotilla that does not take this command: update flotilla on {named}")
+}
+
+/// What came of a call that was answered.
+#[derive(Debug, PartialEq)]
+enum Ran {
+    Called(Called),
+    /// The home refused it as a bad request: `unreadable` when it says its build cannot read the
+    /// command.
+    BadRequest {
+        unreadable: bool,
+        message: String,
+    },
+}
+
 /// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
 /// following its progress until its outcome. `Err` is a call that was never answered.
-async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, NoHead> {
+async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Ran, NoHead> {
     let request = hyper::Request::post("/v1/commands")
         .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
         .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type());
@@ -167,18 +200,23 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
     let mut body = response.into_body();
     if !status.is_success() {
         let refusal = body.collect().await.map(|body| body.to_bytes()).unwrap_or_default();
-        let message = flotilla_cbor::from_slice::<serde_json::Value>(&refusal, &rigging_http_wire::LIMITS)
+        let refusal = flotilla_cbor::from_slice::<serde_json::Value>(&refusal, &rigging_http_wire::LIMITS)
             .ok()
             .or_else(|| serde_json::from_slice(&refusal).ok())
-            .and_then(|refusal| refusal.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
-            .unwrap_or_else(|| status.to_string());
-        return Ok(Called::Refused(message));
+            .unwrap_or_default();
+        let said = |field: &str| refusal.get(field).and_then(serde_json::Value::as_str);
+        let message = said("message").map_or_else(|| status.to_string(), str::to_owned);
+        return Ok(if status == hyper::StatusCode::BAD_REQUEST {
+            Ran::BadRequest { unreadable: said("code") == Some(UNREADABLE_COMMAND), message }
+        } else {
+            Ran::Called(Called::Refused(message))
+        });
     }
     let mut items = Items::new(Encoding::Cbor);
     loop {
         match body.frame().await {
-            None => return Ok(Called::Lost("its front door ended the call before the command finished".into())),
-            Some(Err(error)) => return Ok(Called::Lost(format!("its front door's call broke: {error}"))),
+            None => return Ok(Ran::Called(Called::Lost("its front door ended the call before the command finished".into()))),
+            Some(Err(error)) => return Ok(Ran::Called(Called::Lost(format!("its front door's call broke: {error}")))),
             Some(Ok(frame)) => {
                 let Ok(data) = frame.into_data() else { continue };
                 items.push(&data);
@@ -189,10 +227,10 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
                 Ok(None) => break,
                 Ok(Some(CallEvent::Finished { result, written })) => {
                     let written = written.into_iter().map(|(home, position)| Token::new(home, position)).collect();
-                    return Ok(Called::Answered(Box::new(result), written));
+                    return Ok(Ran::Called(Called::Answered(Box::new(result), written)));
                 }
                 Ok(Some(event)) => progress(event),
-                Err(error) => return Ok(Called::Lost(format!("its front door's call is unreadable: {error}"))),
+                Err(error) => return Ok(Ran::Called(Called::Lost(format!("its front door's call is unreadable: {error}")))),
             }
         }
     }
@@ -277,9 +315,44 @@ fn door_of(named: &str, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use flotilla_protocol::{Command, CommandAction};
-    use tokio::{io::AsyncReadExt, net::UnixListener};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+    };
 
     use super::*;
+
+    /// What a home answering `body`, a bad request, makes of a call.
+    async fn answered(body: &str) -> Ran {
+        let sockets = tempfile::Builder::new().prefix("fd-").tempdir_in("/tmp").expect("socket directory");
+        let door = sockets.path().join("door.sock");
+        let listener = UnixListener::bind(&door).expect("a door");
+        let answer = format!("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+        let home = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("a call");
+            let _ = stream.read(&mut [0; 4096]).await;
+            stream.write_all(answer.as_bytes()).await.expect("the answer");
+        });
+        let action = CommandAction::ProjectRolesRead { project: "app".into() };
+        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
+        let Ok(ran) = run(&door, &call, None, &mut |_| {}).await else { panic!("no answer") };
+        home.await.expect("the home answered");
+        ran
+    }
+
+    // Behaviour (#5633): a home that cannot read a command says so by a code; one on a build before
+    // the code is known by its version, and its answer, which lists every command it reads, is not
+    // passed on.
+    #[tokio::test]
+    async fn a_command_an_older_build_cannot_read_is_told_from_a_bad_request() {
+        let message = "unknown variant `project_roles_read`, expected one of `checkout`, `refresh`".to_owned();
+        let before = answered(&serde_json::json!({"code": "command_error", "message": message}).to_string()).await;
+        assert_eq!(before, Ran::BadRequest { unreadable: false, message: message.clone() });
+        let named = answered(&serde_json::json!({"code": UNREADABLE_COMMAND, "message": message}).to_string()).await;
+        assert_eq!(named, Ran::BadRequest { unreadable: true, message });
+        assert!(reads_badly(VersionRange::new(23, 25)) && !reads_badly(Interface::Hosts.range()));
+        assert_eq!(older_build("kiwi"), "kiwi runs an older build of flotilla that does not take this command: update flotilla on kiwi");
+    }
 
     // Behaviour (#5921): a call is said to be unsent only where no connection was opened. One whose
     // connection breaks before any answer may have been run.

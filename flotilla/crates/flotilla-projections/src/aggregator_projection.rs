@@ -13,7 +13,7 @@ use flotilla_protocol::{
     issue_query::READY_ISSUE_LABEL,
     result_set::{
         AwarenessGrouping, AwarenessLimit, CheckoutRow, ConvoyPhase, ConvoyRow, IndependentRow, IssueRow, ProjectRepositoriesRow, QueryId,
-        QueryScope, ResultDelta, ResultSet, ResultSetState, Rows, StandingRoleRow,
+        QueryScope, ResultDelta, ResultSet, ResultSetState, Rows,
     },
     HostName, IssueRef, QueryCursor, RepositoryKey, ResourceRef,
 };
@@ -26,7 +26,6 @@ use crate::{
     query_registry::QueryRegistry,
     salience::SalienceFacts,
     scoped_store::{ScopedCheckoutProjection, ScopedIndependentProjection},
-    standing_roles::StandingRoleProjection,
 };
 
 /// A typed row of some named query's result set.
@@ -131,8 +130,6 @@ pub struct AggregatorProjectionState {
     independents: Arc<RwLock<ScopedIndependentProjection>>,
     #[builder(skip)]
     checkouts: Arc<RwLock<ScopedCheckoutProjection>>,
-    #[builder(skip)]
-    standing_roles: Arc<RwLock<StandingRoleProjection>>,
     #[builder(skip)]
     project_repositories: Arc<RwLock<ProjectRepositoryProjection>>,
     #[builder(skip)]
@@ -250,12 +247,6 @@ impl AggregatorProjectionState {
         self.checkouts.write().await.replace_replica_rows(replicas)
     }
 
-    /// Replace the fleet-wide standing-role declarations. Ensures replicate as
-    /// definitions, so these rows are already fleet-merged.
-    pub async fn replace_standing_role_rows(&self, rows: Vec<StandingRoleRow>) -> Vec<ResultDelta> {
-        self.standing_roles.write().await.replace_rows(rows)
-    }
-
     pub async fn replace_project_repository_rows(&self, rows: Vec<ProjectRepositoriesRow>) -> Vec<ResultDelta> {
         self.project_repositories.write().await.replace_rows(rows)
     }
@@ -348,7 +339,6 @@ impl AggregatorProjectionState {
             QueryId::Issues { .. } => self.demand_backed.result_set(query),
             QueryId::Checkouts { scope } => Some(self.checkouts.write().await.result_set(scope)),
             QueryId::Awareness { scope, grouping, limit } => Some(self.awareness_result_set(scope, *grouping, *limit).await),
-            QueryId::StandingRoles { scope } => Some(self.standing_roles.write().await.result_set(scope)),
             QueryId::ProjectRepositories { scope } => Some(self.project_repositories.write().await.result_set(scope)),
         };
         if let Some(result_set) = result_set.as_ref().filter(|result_set| matches!(result_set.query(), QueryId::Convoys { scope: Some(_) }))

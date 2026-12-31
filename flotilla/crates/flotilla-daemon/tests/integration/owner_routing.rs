@@ -23,7 +23,7 @@ use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, Http
 use flotilla_resources::{ConvoyPhase, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate};
 use tender_types::{api::PublicationEntry, Availability};
 
-use crate::logged;
+use crate::{lines, logged};
 
 /// Two hosts, `there` started first: each seeds the Fleet project, and `there`'s copy, the earliest,
 /// makes it the project's home, where the project's convoys are admitted.
@@ -319,7 +319,7 @@ async fn a_command_for_another_host_runs_there() {
 
 /// `call` posted to the front door served at `socket`, stating the host interface `versions`:
 /// the response's status and body.
-async fn post_call(socket: &std::path::Path, versions: &str, call: &CommandCall) -> (hyper::StatusCode, Vec<u8>) {
+async fn post_call(socket: &std::path::Path, versions: &str, call: &impl serde::Serialize) -> (hyper::StatusCode, Vec<u8>) {
     use http_body_util::BodyExt;
     let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.expect("handshake");
@@ -366,6 +366,49 @@ async fn a_call_sharing_no_host_interface_version_is_refused_naming_both() {
     let refusal = String::from_utf8_lossy(&body);
     assert_eq!(status, hyper::StatusCode::CONFLICT, "{refusal}");
     assert!(refusal.contains("1-1") && refusal.contains(&Interface::Hosts.range().to_string()), "{refusal}");
+}
+
+// A call whose command the home's build does not have is refused with a code that says so (#5633).
+#[tokio::test(start_paused = true)]
+async fn a_command_the_home_cannot_read_is_refused_by_its_code() {
+    let daemon = TestDaemon::builder().start().await;
+    let sockets = tempfile::Builder::new().prefix("oc-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = daemon.serve_socket(&socket);
+    let known = CommandCall { command: Command::builder().action(CommandAction::QueryHostList {}).build(), on_behalf_of: None };
+    let mut later = serde_json::to_value(&known).expect("the call");
+    let read = later["command"]["action"].as_str() == Some("query_host_list");
+    assert!(read, "a command names its action: {later}");
+    later["command"]["action"] = "a_later_builds_command".into();
+    let (status, body) = post_call(&socket, &Interface::Hosts.range().to_string(), &later).await;
+    let refusal: serde_json::Value = serde_json::from_slice(&body).expect("a refusal");
+    assert_eq!((status, &refusal["code"]), (hyper::StatusCode::BAD_REQUEST, &serde_json::json!("unreadable_command")), "{refusal}");
+}
+
+// A home on a build this host cannot call is said in the log once, however often it is called, until
+// it links again (#5633).
+#[tokio::test(start_paused = true)]
+async fn a_home_that_takes_no_call_is_logged_once() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
+    let host = here.list::<Host>().await.into_iter().find(|host| host.spec.display_name == "here").expect("here's host");
+    let mut status = serde_json::to_value(host.status.expect("its status")).expect("a status");
+    status["interface_versions"] = "hosts=1-1".into();
+    let (namespace, name) = (NAMESPACE.into(), host.metadata.name.clone());
+    let patched = here.execute(CommandAction::ResourceStatusPatch { namespace, kind: "Host".into(), name, status }).await;
+    assert!(!matches!(patched, CommandValue::Error { .. }), "{patched:?}");
+    let states_it = |read: &flotilla_resources::ResourceObject<Host>| {
+        read.metadata.name == host.metadata.name
+            && read.status.as_ref().and_then(|status| status.interface_versions.as_deref()) == Some("hosts=1-1")
+    };
+    there.wait("the older build stated", states_it).await;
+    for _ in 0..3 {
+        let call = CommandCall { command: Command::builder().action(reconcile_now(&convoy)).build(), on_behalf_of: None };
+        let (called, _) = there.call_home(&here.home(), call).await;
+        assert!(matches!(called, Called::Incompatible(_)), "{called:?}");
+    }
+    assert_eq!(lines(&logs, &["a home does not take this host's calls"]), 1, "{}", logs.text());
 }
 
 // A home asked to run a command whose record is homed elsewhere refuses, naming the real home: a

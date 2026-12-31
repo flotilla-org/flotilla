@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_resources::{
-    lifecycle_reads::LifecycleReads, ChangeRequest, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights,
-    FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError,
-    ResourceObject, ResourceProvenance, WorkflowTemplate,
+    lifecycle_reads::LifecycleReads, ChangeRequest, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation,
+    Forge, FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject,
+    ResourceProvenance, WorkflowTemplate,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
@@ -24,7 +24,6 @@ pub struct AdmissionKinds {
     pub hosts: Arc<dyn KindListed<Host>>,
     pub fulfilment_kinds: Arc<dyn KindListed<FulfilmentKind>>,
     pub workflow_templates: Arc<dyn KindListed<WorkflowTemplate>>,
-    pub convoy_ensures: Arc<dyn KindListed<ConvoyEnsure>>,
     pub crew_defaults: Arc<dyn KindListed<CrewDefaults>>,
     pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
     pub credential_grants: Arc<dyn KindQueried<CredentialGrant>>,
@@ -48,7 +47,6 @@ impl AdmissionKinds {
             hosts: snapshot.listed(),
             fulfilment_kinds: snapshot.listed(),
             workflow_templates: snapshot.listed(),
-            convoy_ensures: snapshot.listed(),
             crew_defaults: snapshot.listed(),
             designations: snapshot.keyed(),
             credential_grants: snapshot.queried(),

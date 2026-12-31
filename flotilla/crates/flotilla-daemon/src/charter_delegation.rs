@@ -18,8 +18,8 @@ use flotilla_charter::{
     },
 };
 use flotilla_resources::{
-    CharterPointer, CharterSource, ConvoyEnsureSpec, FleetDesignation, Project, ProjectRepositoryRole, ProjectSpec, ResourceError,
-    FLEET_DESIGNATION_NAME,
+    CharterPointer, CharterSource, DeclaredRole, FleetDesignation, Project, ProjectRepositoryRole, ProjectSpec, ResourceError,
+    StandingConfiguration, FLEET_DESIGNATION_NAME,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use serde_json::{json, Value};
@@ -134,6 +134,16 @@ impl CharterCatalogReads {
     }
 }
 
+/// What registered charters declare, their scopes authorized.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ExpandedCharters {
+    /// Every document to apply.
+    pub files: Vec<LoadedManifestFile>,
+    /// Every standing role each registered project declares, none when it declares none, by its
+    /// namespace and name (#5633). Its repositories are the project's own.
+    pub standing: BTreeMap<(String, String), Vec<DeclaredRole>>,
+}
+
 /// Return None when no registration pointer is declared, preserving the legacy
 /// parser's per-document refusals and its original application behavior.
 pub(crate) async fn expand_registered_charters(
@@ -142,7 +152,7 @@ pub(crate) async fn expand_registered_charters(
     default_namespace: &str,
     stored: &CharterCatalogReads,
     reader: &dyn CharterReader,
-) -> Result<Option<Vec<LoadedManifestFile>>, String> {
+) -> Result<Option<ExpandedCharters>, String> {
     let active = files
         .iter()
         .filter_map(|(_, parsed)| parsed.as_ref().ok())
@@ -163,6 +173,7 @@ pub(crate) async fn expand_registered_charters(
         }
     }
     let mut documents = Vec::<Document>::new();
+    let mut standing = BTreeMap::<(String, String), Vec<DeclaredRole>>::new();
     let mut repository_fetches = 0;
     let mut claims = BTreeMap::<(String, String), String>::new();
     let mut registration_fleets = BTreeMap::<String, String>::new();
@@ -285,6 +296,7 @@ pub(crate) async fn expand_registered_charters(
                     }
                 };
                 let scope = Some((ns.clone(), project.clone()));
+                let mut roles = Vec::<DeclaredRole>::new();
                 let prefix = document.path.with_extension("").join(format!("charter-{project}"));
                 for (index, mut value) in inline_documents.into_iter().enumerate() {
                     inherit_namespace(&mut value, &ns)?;
@@ -356,8 +368,17 @@ pub(crate) async fn expand_registered_charters(
                     if path.starts_with(&layer_prefix) {
                         continue;
                     }
-                    let values = parse_charter_file(&path, &contents, &project, &spec)
+                    let (values, role) = parse_charter_file(&path, &contents, &project, &spec)
                         .map_err(|error| format!("{source}/{path}: charter scope `{ns}/{project}`: {error}"))?;
+                    if let Some(role) = role {
+                        if roles.iter().any(|declared| declared.role == role.role) {
+                            return Err(format!(
+                                "{source}/{path}: charter scope `{ns}/{project}`: standing role `{}` is declared twice",
+                                role.role
+                            ));
+                        }
+                        roles.push(role);
+                    }
                     for (index, mut value) in values.into_iter().enumerate() {
                         // A delegated source's omitted namespace inherits the registration.
                         inherit_namespace(&mut value, &ns)?;
@@ -374,6 +395,7 @@ pub(crate) async fn expand_registered_charters(
                         );
                     }
                 }
+                standing.insert((ns, project), roles);
             }
         }
         documents.push(document);
@@ -474,7 +496,6 @@ pub(crate) async fn expand_registered_charters(
                                     fleets.get(scope_ns).map(String::as_str),
                                 ))
                     }
-                    "ConvoyEnsure" => document.value.pointer("/spec/project_ref").and_then(Value::as_str).is_some_and(in_scope),
                     "WorkflowTemplate" => {
                         document
                             .value
@@ -534,7 +555,7 @@ pub(crate) async fn expand_registered_charters(
             .map_err(|error| format!("{}: {error}", document.path.display()))?;
         result.push((document.path, Ok(vec![document.value])));
     }
-    Ok(Some(result))
+    Ok(Some(ExpandedCharters { files: result, standing }))
 }
 
 /// Parent lookups for scope authorization: `None` for an unknown Project,
@@ -627,9 +648,6 @@ fn validate_repository_targets(
     owners: &BTreeMap<&str, Vec<&str>>,
 ) -> Result<(), String> {
     let mut references = Vec::new();
-    if kind == "ConvoyEnsure" {
-        references.extend(document.pointer("/spec/repositories").and_then(Value::as_array).into_iter().flatten());
-    }
     if kind == "WorkflowTemplate" {
         references.extend(document.pointer("/spec/repository_refs").and_then(Value::as_array).into_iter().flatten());
         for vessel in document.pointer("/spec/vessels").and_then(Value::as_array).into_iter().flatten() {
@@ -644,12 +662,13 @@ fn validate_repository_targets(
     Ok(())
 }
 
-fn parse_charter_file(path: &str, contents: &str, project: &str, spec: &ProjectSpec) -> Result<Vec<Value>, String> {
+/// The documents charter file `path` declares and, for a standing role's entry, the role.
+fn parse_charter_file(path: &str, contents: &str, project: &str, spec: &ProjectSpec) -> Result<(Vec<Value>, Option<DeclaredRole>), String> {
     match Path::new(path).extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("yaml" | "yml" | "json") => parse_document_contents(Path::new(path), contents),
+        Some("yaml" | "yml" | "json") => Ok((parse_document_contents(Path::new(path), contents)?, None)),
         Some("md" | "markdown") => {
             let Some(entry) = parse_operational_entry(contents)? else {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), None));
             };
             let targets = match &entry.repos {
                 Some(aliases) => aliases
@@ -687,26 +706,25 @@ fn parse_charter_file(path: &str, contents: &str, project: &str, spec: &ProjectS
                     }
                     flotilla_resources::validate(&workflow)
                         .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
-                    Ok(vec![
-                        json!({"apiVersion": "flotilla.work/v1", "kind": "WorkflowTemplate", "metadata": {"name": materialized_workflow_name(project, &entry.name), "annotations": annotations}, "spec": workflow}),
-                    ])
+                    Ok((
+                        vec![
+                            json!({"apiVersion": "flotilla.work/v1", "kind": "WorkflowTemplate", "metadata": {"name": materialized_workflow_name(project, &entry.name), "annotations": annotations}, "spec": workflow}),
+                        ],
+                        None,
+                    ))
                 }
                 OperationalEntryDefinition::Ensure(ensure) => {
-                    let digest = Sha256::digest(format!("{project}\0{}", entry.name).as_bytes());
-                    let ensure_spec = ConvoyEnsureSpec::builder()
-                        .project_ref(project.to_string())
-                        .role(entry.name)
-                        .workflow_ref(ensure.workflow)
-                        .repositories(targets)
-                        .maybe_driver_ref(ensure.driver)
-                        .maybe_placement_policy(ensure.placement)
-                        .maybe_escalation_reason(ensure.escalation_reason)
-                        .maybe_presents_as(ensure.presents_as)
-                        .agent_overrides(ensure.agent_overrides)
-                        .build();
-                    Ok(vec![
-                        json!({"apiVersion": "flotilla.work/v1", "kind": "ConvoyEnsure", "metadata": {"name": format!("ensure-{digest:x}"), "annotations": annotations}, "spec": ensure_spec}),
-                    ])
+                    for field in &entry.unknown_fields {
+                        tracing::warn!(entry = path, field, "ignoring an operational entry field this build does not declare");
+                    }
+                    let configuration = StandingConfiguration {
+                        workflow_ref: ensure.workflow,
+                        placement_policy: ensure.placement,
+                        escalation_reason: ensure.escalation_reason,
+                        repositories: targets,
+                        agent_overrides: ensure.agent_overrides,
+                    };
+                    Ok((Vec::new(), Some(DeclaredRole { role: entry.name, title: ensure.presents_as, configuration })))
                 }
                 OperationalEntryDefinition::VerificationCommand { .. } => {
                     Err("registered charters declare verification commands on their Repository resource".into())
@@ -715,7 +733,7 @@ fn parse_charter_file(path: &str, contents: &str, project: &str, spec: &ProjectS
         }
         _ => {
             tracing::debug!(path, project, "ignoring charter file with unrecognized extension");
-            Ok(Vec::new())
+            Ok((Vec::new(), None))
         }
     }
 }
@@ -796,14 +814,14 @@ mod tests {
             .build();
         json!({"apiVersion": "flotilla.work/v1", "kind": "Project", "metadata": {"name": name}, "spec": spec})
     }
-    fn ensure(project: &str) -> Value {
-        let spec = ConvoyEnsureSpec::builder()
-            .project_ref(project.into())
-            .role("governor".into())
-            .workflow_ref("govern".into())
-            .repositories(vec![RepositoryKey(format!("repo-{project}"))])
-            .build();
-        json!({"apiVersion": "flotilla.work/v1", "kind": "ConvoyEnsure", "metadata": {"name": format!("{project}-governor")}, "spec": spec})
+    /// `project`'s own workflow over its own repository.
+    fn workflow(project: &str) -> Value {
+        json!({
+            "apiVersion": "flotilla.work/v1",
+            "kind": "WorkflowTemplate",
+            "metadata": {"name": format!("{project}--govern"), "annotations": {MATERIALIZED_PROJECT_ANNOTATION: project}},
+            "spec": {"repository_refs": [format!("repo-{project}")], "vessels": []},
+        })
     }
     fn inline(documents: Vec<Value>) -> CharterPointer {
         CharterPointer::Inline { documents, files: BTreeMap::new() }
@@ -814,7 +832,7 @@ mod tests {
     async fn expand(documents: Vec<Value>, backend: &EngineReads, reader: &dyn CharterReader) -> Result<Vec<LoadedManifestFile>, String> {
         expand_registered_charters(&inputs(documents), "commit-a", "flotilla", &CharterCatalogReads::of(backend), reader)
             .await
-            .map(|result| result.expect("registered"))
+            .map(|result| result.expect("registered").files)
     }
 
     fn layer_files(prefix: &str) -> BTreeMap<String, String> {
@@ -935,19 +953,19 @@ mod tests {
     // activate the same checks; spelling cannot bypass delegated scope.
     #[tokio::test]
     async fn alias_registration_activates_scope_checks() {
-        let mut registration = project("app", None, Some(inline(vec![ensure("other")])));
+        let mut registration = project("app", None, Some(inline(vec![workflow("other")])));
         registration["kind"] = json!("projects");
         let error = expand(vec![registration], &backend(), &reader(BTreeMap::new())).await.expect_err("alias scope refusal");
         assert!(error.contains("delegated scope `flotilla/app`"), "{error}");
     }
 
     // #2721: scoped sources cannot author fleet credentials, fulfilment kinds,
-    // another Project's governor, foreign repository targets, or cross-namespace records.
+    // another Project's workflow, foreign repository targets, or cross-namespace records.
     #[hegel::test]
     fn generated_out_of_scope_documents_name_the_scope(tc: hegel::TestCase) {
         // Span forbidden global kinds and project/namespace/reference escape routes.
         let variant = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-        let mut escaped = ensure("app");
+        let mut escaped = workflow("app");
         match variant {
             0 => {
                 escaped["kind"] = json!("CredentialSpec");
@@ -956,13 +974,13 @@ mod tests {
                 escaped["kind"] = json!("FulfilmentKind");
             }
             2 => {
-                escaped = ensure("other");
+                escaped = workflow("other");
             }
             3 => {
                 escaped["metadata"]["namespace"] = json!("other");
             }
             4 => {
-                escaped["spec"]["repositories"] = json!(["repo-other"]);
+                escaped["spec"]["repository_refs"] = json!(["repo-other"]);
             }
             5 => {
                 escaped["kind"] = json!("Forge");
@@ -1062,6 +1080,44 @@ mod tests {
         }
     }
 
+    // Behaviour (#5633): each registered project's standing roles are read from its charter's ensure
+    // entries, all of them together, and one that declares none says so; a role declared twice, or
+    // over a repository outside the charter's scope, refuses the whole candidate.
+    #[tokio::test]
+    async fn registered_projects_declare_their_standing_roles() {
+        let standing = |role: &str| format!("---\nkind: ensure\nrole: {role}\n---\nworkflow: govern\npresents_as: {role} title\n");
+        let charter = |files: &[(&str, String)]| CharterPointer::Inline {
+            documents: Vec::new(),
+            files: files.iter().map(|(path, contents)| ((*path).to_owned(), contents.clone())).collect(),
+        };
+        let read = |pointer: CharterPointer| async move {
+            let documents = vec![project("app", None, Some(pointer)), project("quiet", None, Some(charter(&[])))];
+            expand_registered_charters(
+                &inputs(documents),
+                "commit-a",
+                "flotilla",
+                &CharterCatalogReads::of(&backend()),
+                &reader(BTreeMap::new()),
+            )
+            .await
+            .map(|expanded| expanded.expect("registered").standing)
+        };
+        let declared = read(charter(&[("ops/governor.md", standing("governor")), ("ops/porter.md", standing("porter"))])).await;
+        let configuration =
+            StandingConfiguration::builder().workflow_ref("govern".into()).repositories(vec![RepositoryKey("repo-app".into())]).build();
+        let role =
+            |role: &str| DeclaredRole { role: role.into(), title: Some(format!("{role} title")), configuration: configuration.clone() };
+        assert_eq!(
+            declared.expect("read"),
+            BTreeMap::from([
+                (("flotilla".into(), "app".into()), vec![role("governor"), role("porter")]),
+                (("flotilla".into(), "quiet".into()), Vec::new()),
+            ])
+        );
+        let twice = read(charter(&[("ops/a.md", standing("governor")), ("ops/b.md", standing("governor"))])).await;
+        assert!(twice.expect_err("a role twice").contains("standing role `governor` is declared twice"));
+    }
+
     // #2721: reject a scope-escaping registration before following its pointer,
     // and refuse malformed inline metadata without panicking or writing records.
     #[tokio::test]
@@ -1075,10 +1131,13 @@ mod tests {
         let error = expand(vec![project("app", None, Some(inline(vec![foreign])))], &backend(), &reader).await.expect_err("scope refusal");
         assert!(error.contains("delegated scope `flotilla/app`"), "{error}");
         assert!(reader.reads.lock().expect("reads").is_empty());
-        let error =
-            expand(vec![project("app", None, Some(inline(vec![json!({"kind": "ConvoyEnsure", "metadata": 42})])))], &backend(), &reader)
-                .await
-                .expect_err("malformed metadata refused");
+        let error = expand(
+            vec![project("app", None, Some(inline(vec![json!({"kind": "WorkflowTemplate", "metadata": 42})])))],
+            &backend(),
+            &reader,
+        )
+        .await
+        .expect_err("malformed metadata refused");
         assert!(error.contains("metadata must be an object"), "{error}");
     }
 
@@ -1121,10 +1180,10 @@ mod tests {
             }
         }
 
-        fn ensure(&self) -> Value {
-            let mut document = ensure(&self.known());
+        fn workflow(&self) -> Value {
+            let mut document = workflow(&self.known());
             if self.pick(3) == 0 {
-                document["spec"]["repositories"] = json!(["repo-shared"]);
+                document["spec"]["repository_refs"] = json!(["repo-shared"]);
             }
             document
         }
@@ -1157,7 +1216,7 @@ mod tests {
                     escaped["metadata"]["namespace"] = json!("other");
                     escaped
                 }
-                3..=5 => self.ensure(),
+                3..=5 => self.workflow(),
                 _ => self.project(scope, depth + 1),
             }
         }
@@ -1208,7 +1267,7 @@ mod tests {
                 let meta = flotilla_resources::InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
                 let _ = backend.keyed::<FleetDesignation>().create("flotilla", &meta, spec).await;
             }
-            let files = BTreeMap::from([("child.yaml".into(), serde_json::to_string(&ensure("p1")).expect("encode"))]);
+            let files = BTreeMap::from([("child.yaml".into(), serde_json::to_string(&workflow("p1")).expect("encode"))]);
             let incremental = expand_registered_charters(
                 &inputs(roots.clone()),
                 "commit-a",
@@ -1216,7 +1275,8 @@ mod tests {
                 &CharterCatalogReads::of(&backend),
                 &reader(files.clone()),
             )
-            .await;
+            .await
+            .map(|expanded| expanded.map(|expanded| expanded.files));
             let reference = reference::expand_registered_charters(
                 &inputs(roots),
                 "commit-a",
@@ -1239,8 +1299,8 @@ mod tests {
             document["spec"]["repositories"][0]["repo"] = json!("repo-shared");
             document
         };
-        let mut shared_ensure = ensure("p1");
-        shared_ensure["spec"]["repositories"] = json!(["repo-shared"]);
+        let mut shared_workflow = workflow("p1");
+        shared_workflow["spec"]["repository_refs"] = json!(["repo-shared"]);
         let cases = [
             vec![project(
                 "app",
@@ -1258,7 +1318,7 @@ mod tests {
             )],
             vec![
                 shared(project("a0", None, None)),
-                project("app", None, Some(inline(vec![shared(project("p1", Some("app"), None)), shared_ensure]))),
+                project("app", None, Some(inline(vec![shared(project("p1", Some("app"), None)), shared_workflow]))),
             ],
         ];
         let mut outcomes = Vec::new();
@@ -1270,7 +1330,8 @@ mod tests {
                 &CharterCatalogReads::of(&backend()),
                 &reader(BTreeMap::new()),
             )
-            .await;
+            .await
+            .map(|expanded| expanded.map(|expanded| expanded.files));
             let reference = reference::expand_registered_charters(
                 &inputs(roots),
                 "commit-a",
@@ -1313,10 +1374,10 @@ mod tests {
                     sibling => format!("c{}", sibling - 1),
                 };
                 let name = format!("c{index}");
-                let mut charter = vec![ensure(&name)];
+                let mut charter = vec![workflow(&name)];
                 if tc.draw(gs::booleans()) {
                     let grandchild = format!("{name}-g");
-                    charter.push(project(&grandchild, Some(name.as_str()), Some(inline(vec![ensure(&grandchild)]))));
+                    charter.push(project(&grandchild, Some(name.as_str()), Some(inline(vec![workflow(&grandchild)]))));
                 }
                 project(&name, Some(parent.as_str()), Some(inline(charter)))
             })
@@ -1340,10 +1401,10 @@ mod tests {
         let children = (0..children)
             .map(|index| {
                 let name = format!("child-{index}");
-                let mut charter = vec![ensure(&name)];
+                let mut charter = vec![workflow(&name)];
                 if index % 2 == 0 {
                     let grandchild = format!("grandchild-{index}");
-                    charter.push(project(&grandchild, Some(name.as_str()), Some(inline(vec![ensure(&grandchild)]))));
+                    charter.push(project(&grandchild, Some(name.as_str()), Some(inline(vec![workflow(&grandchild)]))));
                 }
                 project(&name, Some("app"), Some(inline(charter)))
             })
@@ -1357,15 +1418,15 @@ mod tests {
     async fn large_nested_charter_expands_every_scope() {
         let output = expand(large_nested_charter(1_000), &backend(), &reader(BTreeMap::new())).await.expect("large charter");
         assert_eq!(output.len(), 3_001);
-        let mut ensures = BTreeMap::new();
+        let mut workflows = BTreeMap::new();
         for document in output.iter().flat_map(|(_, parsed)| parsed.as_ref().expect("parsed")) {
-            if document["kind"] == "ConvoyEnsure" {
-                let project = document["spec"]["project_ref"].as_str().expect("project").to_string();
-                ensures.insert(project, document["metadata"]["annotations"][CHARTER_SCOPE].clone());
+            if document["kind"] == "WorkflowTemplate" {
+                let project = document["metadata"]["annotations"][MATERIALIZED_PROJECT_ANNOTATION].as_str().expect("project").to_string();
+                workflows.insert(project, document["metadata"]["annotations"][CHARTER_SCOPE].clone());
             }
         }
-        assert_eq!(ensures.len(), 1_500);
-        for (project, scope) in ensures {
+        assert_eq!(workflows.len(), 1_500);
+        for (project, scope) in workflows {
             assert_eq!(scope, json!(format!("flotilla/{project}")));
         }
     }
@@ -1374,7 +1435,7 @@ mod tests {
     // a source cannot enlarge its scope by reparenting an existing foreign Project.
     #[tokio::test]
     async fn nested_delegation_allows_children_and_refuses_stolen_project() {
-        let child = project("child", Some("app"), Some(inline(vec![ensure("child")])));
+        let child = project("child", Some("app"), Some(inline(vec![workflow("child")])));
         let output = expand(vec![project("app", None, Some(inline(vec![child])))], &backend(), &reader(BTreeMap::new()))
             .await
             .expect("child delegation");

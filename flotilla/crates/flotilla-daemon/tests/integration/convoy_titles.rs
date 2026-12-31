@@ -46,17 +46,13 @@ fn names(contacts: &flotilla_messaging::TitledContacts) -> Vec<&str> {
 #[tokio::test(start_paused = true)]
 async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_first() {
     let fleet = TestDaemon::builder().start().await;
-    let forge = fleet.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url;
     let starter = CrewScript::Starter { name: "child".into(), workflow: CrewMix::Coder.workflow_name().into(), title: "Review".into() };
-    for catalog::CatalogDocument { kind, name, document } in
-        catalog::standing_governor_running(&forge, starter).expect("governor documents")
-    {
-        let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-        assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
-    }
+    crate::dummy_fleet::standing_governor(&fleet, starter).await;
     let child = fleet.wait_convoy("the governor's child", |convoy: &ConvoyRead| convoy.role() == "child").await;
     let governor = fleet
-        .wait_convoy("the governor's generation", |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE))
+        .wait_convoy("the governor's generation", |convoy: &ConvoyRead| {
+            crate::standing_roles::holds(convoy, catalog::FLEET_PROJECT, catalog::GOVERNOR_ROLE)
+        })
         .await
         .launch
         .name;

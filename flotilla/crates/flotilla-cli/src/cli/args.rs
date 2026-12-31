@@ -120,11 +120,6 @@ pub enum SubCommand {
         #[command(subcommand)]
         command: HooksSubCommand,
     },
-    /// Roll changed standing-convoy declarations at an operator-chosen boundary
-    Ensure {
-        #[command(subcommand)]
-        command: EnsureSubCommand,
-    },
     /// Invoke a native verb on this host's daemon (`flotilla verb run convoy.start --subject project:P --brief ...`), or list them
     Verb {
         #[command(subcommand)]
@@ -705,28 +700,12 @@ pub struct ManifestRecordArgs {
 
 #[derive(clap::Args)]
 pub struct ReconcileArgs {
-    /// Clone, Convoy, ConvoyEnsure, CredentialDelivery, ManifestRoot or Repository
+    /// Clone, Convoy, CredentialDelivery, ManifestRoot or Repository
     pub kind: String,
     /// Exact name
     pub name: String,
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-}
-
-#[derive(clap::Subcommand)]
-pub enum EnsureSubCommand {
-    /// Relaunch a standing role's crew in its convoy: one that drifted or stopped after failed
-    /// launches, or all drifted ensures
-    Roll {
-        #[arg(required_unless_present = "drifted", conflicts_with = "drifted")]
-        name: Option<String>,
-        #[arg(long)]
-        drifted: bool,
-        #[arg(long, default_value = "flotilla")]
-        namespace: String,
-        #[arg(long)]
-        host: Option<String>,
-    },
 }
 
 #[derive(clap::Subcommand)]
@@ -1094,15 +1073,6 @@ mod tests {
     }
 
     #[test]
-    fn ensure_roll_cli_accepts_one_ensure_or_all_drifted() {
-        for args in [vec!["flotilla", "ensure", "roll", "demo--governor"], vec!["flotilla", "ensure", "roll", "--drifted"]] {
-            Cli::try_parse_from(args).expect("explicit ensure roll should parse");
-        }
-        assert!(Cli::try_parse_from(["flotilla", "ensure", "roll"]).is_err());
-        assert!(Cli::try_parse_from(["flotilla", "ensure", "roll", "demo--governor", "--drifted"]).is_err());
-    }
-
-    #[test]
     fn wait_cli_accepts_an_or_set_and_timeout() {
         let cli = Cli::try_parse_from([
             "flotilla",
@@ -1190,10 +1160,10 @@ mod tests {
             assert_eq!(record(verb, &[]), ("flotilla".into(), None));
             assert_eq!(record(verb, &["--namespace", "ops", "--host", "feta"]), ("ops".into(), Some("feta".into())));
         }
-        let reconcile = ["flotilla", "reconcile", "ConvoyEnsure", "quartermaster"];
+        let reconcile = ["flotilla", "reconcile", "Convoy", "quartermaster"];
         let cli = Cli::try_parse_from(reconcile).expect("reconcile");
         assert!(matches!(cli.command, Some(SubCommand::Reconcile(ReconcileArgs { kind, name, namespace }))
-            if kind == "ConvoyEnsure" && name == "quartermaster" && namespace == "flotilla"));
+            if kind == "Convoy" && name == "quartermaster" && namespace == "flotilla"));
         assert!(Cli::try_parse_from([&reconcile[..], &["--host", "feta"]].concat()).is_err());
     }
 

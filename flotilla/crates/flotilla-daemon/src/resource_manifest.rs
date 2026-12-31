@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use flotilla_admission::project_ops::ProjectOperations;
 use flotilla_charter::charter_store::{read_charter_source, AuthoringLocks};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -27,7 +28,7 @@ use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
 // the annotation writers when the definitions move onto the engine (layer 2b-ii).
@@ -35,7 +36,7 @@ pub use flotilla_resources::definition_provenance::{
     IGNORED_FIELDS_ANNOTATION, MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION,
     MANIFEST_REVISION_ANNOTATION, MANIFEST_SOURCE_ANNOTATION,
 };
-use flotilla_resources::designation_refusal;
+use flotilla_resources::{designation_refusal, DeclaredRole};
 pub const LAST_APPLIED_HASH_ANNOTATION: &str = "flotilla.work/last-applied-hash";
 pub const MANIFEST_BASELINE_HASH_ANNOTATION: &str = "flotilla.work/manifest-baseline-hash";
 
@@ -104,6 +105,8 @@ pub struct ResourceManifestReconciler {
     fleet: Option<String>,
     /// The daemon's charter-authoring locks, which its project registration and refresh share.
     authoring: AuthoringLocks,
+    /// Sends the standing roles registered charters declare to their projects' homes (#5633).
+    operations: Option<Arc<dyn ProjectOperations>>,
 }
 
 /// The private cache unbound declared roots fetch their sources into, under the daemon's state
@@ -192,6 +195,28 @@ impl ResourceManifestReconciler {
             warned_drift: HashSet::new(),
             follow_cache: None,
             fleet: None,
+            operations: None,
+        }
+    }
+
+    /// Sends the standing roles registered charters declare through `operations`.
+    pub fn with_project_operations(mut self, operations: Arc<dyn ProjectOperations>) -> Self {
+        self.operations = Some(operations);
+        self
+    }
+
+    /// Sends `standing`, every role each registered project declares, to its project's home, unless
+    /// that home holds the same already. Those not taken are sent again by the next pass, or as the
+    /// home answers again.
+    async fn declare_standing(&self, standing: BTreeMap<(String, String), Vec<DeclaredRole>>) {
+        let Some(operations) = &self.operations else { return };
+        for ((namespace, project), roles) in standing {
+            if operations.standing_roles_taken(&namespace, &project, &roles) {
+                continue;
+            }
+            if let Err(reason) = operations.declare_standing_roles(&namespace, &project, roles).await {
+                debug!(%project, %reason, "a registered project's standing roles were not taken by its home");
+            }
         }
     }
 
@@ -313,10 +338,14 @@ impl ResourceManifestReconciler {
 
     pub async fn reconcile_once(&mut self) -> Result<ManifestPassReport, String> {
         let lock = self.authoring.namespace(&self.default_namespace);
-        let _guard = lock.lock().await;
+        let guard = lock.lock().await;
         let result = self.reconcile_pass().await;
         self.retire_unused_caches().await;
-        result
+        // The home's own passes take the lock while they hold theirs.
+        drop(guard);
+        let (report, standing) = result?;
+        self.declare_standing(standing).await;
+        Ok(report)
     }
 
     /// Retire this root's unused object caches (#2743). Retention is
@@ -341,7 +370,9 @@ impl ResourceManifestReconciler {
         }
     }
 
-    async fn reconcile_pass(&mut self) -> Result<ManifestPassReport, String> {
+    /// Applies the root's documents, returning with them the standing roles its registered projects
+    /// declare.
+    async fn reconcile_pass(&mut self) -> Result<(ManifestPassReport, BTreeMap<(String, String), Vec<DeclaredRole>>), String> {
         let root_resource = self
             .roots
             .root(&self.default_namespace, &self.root_name())
@@ -358,6 +389,7 @@ impl ResourceManifestReconciler {
         };
         let reader =
             crate::charter_delegation::BoundCharterReader { cache: &self.root.with_extension("charter-cache"), vcs: self.vcs.as_deref() };
+        let mut standing = BTreeMap::new();
         let registered = match flotilla_charter::charter_store::source_read(crate::charter_delegation::expand_registered_charters(
             &files,
             &revision,
@@ -368,7 +400,8 @@ impl ResourceManifestReconciler {
         .await
         {
             Ok(Some(expanded)) => {
-                files = expanded;
+                files = expanded.files;
+                standing = expanded.standing;
                 true
             }
             Ok(None) => false,
@@ -547,7 +580,7 @@ impl ResourceManifestReconciler {
         // and orphans are judged from the records it leaves.
         let pass = PassReport { revision, complete: true, documents, at: flotilla_resources::clock::now() };
         self.roots.record_pass(&self.default_namespace, &self.root_name(), pass).await?;
-        Ok(report)
+        Ok((report, standing))
     }
 
     async fn load_inputs(&self) -> Result<(String, Vec<LoadedManifestFile>), String> {
@@ -657,6 +690,10 @@ impl ResourceManifestReconciler {
         }
         if key.kind.is_empty() {
             // A document refused before its identity was read names no resource.
+            return Ok(None);
+        }
+        if flotilla_store::canonical_resource_kind(&key.kind).is_err() {
+            // Neither does one of a kind this build no longer has.
             return Ok(None);
         }
         let identity = ObjectIdentity { kind: key.kind.clone(), namespace: key.namespace.clone(), name: key.name.clone() };
@@ -2601,8 +2638,8 @@ mod registered_charter_tests {
     async fn unbound_source_refreshes_charter_provenance_and_can_return_to_legacy() {
         let directory = tempfile::tempdir().expect("fleet input");
         let backend = EngineReads::open(HOME);
-        let ensure = serde_json::json!({"apiVersion": "flotilla.work/v1", "kind": "ConvoyEnsure", "metadata": {"name": "app-governor"}, "spec": {"project_ref": "app", "role": "governor", "workflow_ref": "govern", "repositories": ["app-repo"]}});
-        let mut registration = project(CharterPointer::Inline { documents: vec![ensure.clone()], files: BTreeMap::new() });
+        let workflow = serde_json::json!({"apiVersion": "flotilla.work/v1", "kind": "WorkflowTemplate", "metadata": {"name": "app--govern", "annotations": {flotilla_resources::definition_provenance::MATERIALIZED_PROJECT_ANNOTATION: "app"}}, "spec": {"repository_refs": ["app-repo"], "vessels": []}});
+        let mut registration = project(CharterPointer::Inline { documents: vec![workflow.clone()], files: BTreeMap::new() });
         let mut legacy_spec: ProjectSpec = serde_json::from_value(registration["spec"].clone()).expect("legacy spec");
         legacy_spec.charter = None;
         backend
@@ -2630,22 +2667,22 @@ mod registered_charter_tests {
         let registered = backend.listed::<Project>().get("flotilla", "app").await.expect("transferred registration");
         assert!(registered.spec.charter.is_some());
         assert_eq!(registered.metadata.labels[MANAGED_BY_LABEL], MANIFEST_MANAGED_BY_VALUE);
-        let ensures = backend.listed::<flotilla_resources::ConvoyEnsure>();
+        let workflows = backend.listed::<flotilla_resources::WorkflowTemplate>();
         assert_eq!(
-            ensures.get("flotilla", "app-governor").await.expect("ensure").metadata.annotations[MANIFEST_REVISION_ANNOTATION],
+            workflows.get("flotilla", "app--govern").await.expect("workflow").metadata.annotations[MANIFEST_REVISION_ANNOTATION],
             "first"
         );
         reconciler.fixed_revision = Some("second".into());
         reconciler.reconcile_once().await.expect("refresh same specs");
-        let refreshed = ensures.get("flotilla", "app-governor").await.expect("ensure");
+        let refreshed = workflows.get("flotilla", "app--govern").await.expect("workflow");
         assert_eq!(refreshed.metadata.annotations[MANIFEST_REVISION_ANNOTATION], "second");
         assert_eq!(refreshed.metadata.annotations[crate::charter_delegation::CHARTER_REVISION], "second");
         registration["spec"].as_object_mut().expect("spec").remove("charter");
         std::fs::write(&path, serde_json::to_string(&registration).expect("encode")).expect("remove pointer");
-        std::fs::write(directory.path().join("ensure.json"), serde_json::to_string(&ensure).expect("encode")).expect("legacy document");
+        std::fs::write(directory.path().join("workflow.json"), serde_json::to_string(&workflow).expect("encode")).expect("legacy document");
         reconciler.fixed_revision = Some("third".into());
         reconciler.reconcile_once().await.expect("return to legacy");
-        let legacy = ensures.get("flotilla", "app-governor").await.expect("preserved ensure");
+        let legacy = workflows.get("flotilla", "app--govern").await.expect("preserved workflow");
         assert!(!legacy.metadata.annotations.contains_key(crate::charter_delegation::CHARTER_SCOPE));
         assert!(!legacy.metadata.annotations.contains_key(crate::charter_delegation::CHARTER_REVISION));
         assert_eq!(legacy.spec, refreshed.spec);

@@ -24,8 +24,8 @@ use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     repository::forge_service_url_key,
     unreadable::UnreadableRecord,
-    ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge, ImageLayer, ImageLayerSpec,
-    Resource, WorkflowTemplate,
+    CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge, ImageLayer, ImageLayerSpec, Resource,
+    WorkflowTemplate,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
 use futures::stream::BoxStream;
@@ -36,8 +36,8 @@ use super::provenance;
 use super::reads::{by_name, joined, names_at, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::definition::{
-    ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition,
-    FleetDesignationDefinition, ForgeDefinition, ImageLayerDefinition, WorkflowTemplateDefinition,
+    CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition, FleetDesignationDefinition,
+    ForgeDefinition, ImageLayerDefinition, WorkflowTemplateDefinition,
 };
 use crate::stored::manifest_root::ManifestRoot;
 
@@ -94,7 +94,6 @@ whole!(
     CredentialSpecDefinition => CredentialSpec;
     CredentialGrantDefinition => CredentialGrant;
     CrewDefaultsDefinition => CrewDefaults;
-    ConvoyEnsureDefinition => ConvoyEnsure;
     DispatchWeightsDefinition => DispatchWeights;
 );
 
@@ -134,7 +133,7 @@ impl Defined for WorkflowTemplate {
 const ROOT: KindCode = <flotilla_state_machines::Resource<ManifestRoot> as Kind>::CODE;
 
 /// The codes of the definition kinds. Each is read with the root's.
-const KINDS: [KindCode; 9] = [
+const KINDS: [KindCode; 8] = [
     ForgeDefinition::CODE,
     FleetDesignationDefinition::CODE,
     CredentialSpecDefinition::CODE,
@@ -142,7 +141,6 @@ const KINDS: [KindCode; 9] = [
     CrewDefaultsDefinition::CODE,
     ImageLayerDefinition::CODE,
     WorkflowTemplateDefinition::CODE,
-    ConvoyEnsureDefinition::CODE,
     DispatchWeightsDefinition::CODE,
 ];
 
@@ -337,7 +335,6 @@ impl flotilla_store::ServesKinds for EngineDefinitions {
             flotilla_resources::engine_records::KindPort::of::<CrewDefaults>(self.clone()),
             flotilla_resources::engine_records::KindPort::of::<ImageLayer>(self.clone()),
             flotilla_resources::engine_records::KindPort::of::<WorkflowTemplate>(self.clone()),
-            flotilla_resources::engine_records::KindPort::of::<ConvoyEnsure>(self.clone()),
             flotilla_resources::engine_records::KindPort::of::<DispatchWeights>(self.clone()),
         ]
     }
