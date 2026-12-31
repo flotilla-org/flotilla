@@ -316,10 +316,10 @@ impl ProviderSet<dyn EnvironmentProvider> {
                 });
             // An instance that has declared nothing is unready, with its readiness's reason.
             let capabilities = provider.capabilities().unwrap_or_default();
-            let capture = provider.capture().map(|purser| flotilla_protocol::provider::ProviderCapture {
+            let capture = provider.capture().map(|capture| flotilla_protocol::provider::ProviderCapture {
                 unmet: (capabilities.egress_route != flotilla_protocol::provider::EgressRoute::TransparentProxy)
                     .then(|| "its provider cannot capture its vessels' egress".to_owned()),
-                purser,
+                purser: capture.purser,
             });
             advertisements.push(flotilla_environment::environment::ProviderAdvertisement {
                 instance: instance.clone(),
