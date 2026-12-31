@@ -428,8 +428,17 @@ impl CrewSession {
         self.launch.terminal().map(|terminal| terminal.session_id().unwrap_or(self.name()))
     }
 
-    /// What holds its idle agent's screen while it runs, for a person (#3460).
+    /// The permission prompt open at its terminal while it runs: who asks for what (#6005).
+    pub fn permission_asked(&self) -> Option<String> {
+        self.observation.asks.describe().filter(|_| self.is_running())
+    }
+
+    /// What holds its agent's screen while it runs, for a person: a permission prompt, or what keeps
+    /// an idle one from taking a turn (#3460).
     pub fn attention_obstruction(&self) -> Option<String> {
+        if let Some(asked) = self.permission_asked() {
+            return Some(format!("{asked}: attach with `cleat attach {}` and answer it", self.pool_name()?));
+        }
         let obstruction = self.observation.attention_obstruction().filter(|_| self.is_running())?;
         Some(obstruction.describe(self.pool_name()?))
     }
@@ -443,6 +452,12 @@ impl CrewSession {
     /// Why it needs a person while it runs: it keeps refusing the turns offered it (#4795).
     pub fn refusals_needing_attention(&self) -> Option<String> {
         self.refusals(DeliveryRefusals::need_attention)
+    }
+
+    /// [`Self::refusals_needing_attention`], the same however many more turns are refused.
+    pub fn refusal_evidence(&self) -> Option<String> {
+        let refusals = self.delivery.refusals.as_ref().filter(|refusals| self.is_running() && refusals.need_attention())?;
+        Some(refusals.evidence(self.pool_name()))
     }
 
     fn refusals(&self, told: impl Fn(&DeliveryRefusals) -> bool) -> Option<String> {
@@ -459,6 +474,9 @@ impl CrewSession {
             CrewState::Running => {}
             CrewState::Failed => return Some(CrewAttention::NeedsInput),
             CrewState::Starting | CrewState::Lost | CrewState::Stopped => return None,
+        }
+        if !self.observation.asks.is_empty() {
+            return Some(CrewAttention::NeedsInput);
         }
         if self.delivery.unconfirmed_since.is_some() {
             return Some(CrewAttention::DeliveryUnconfirmed);
@@ -496,11 +514,12 @@ impl CrewSession {
     }
 
     /// Why [`Self::attention`] says a person is needed, where the session itself says why: its launch
-    /// failed, a turn it was given cannot be confirmed, or it keeps refusing the turns offered it
+    /// failed, a permission prompt is open, a turn it was given cannot be confirmed, or it keeps refusing the turns offered it
     /// (#5167).
     pub fn attention_reason(&self) -> Option<String> {
         match self.state() {
             CrewState::Failed => self.not_running(),
+            CrewState::Running if !self.observation.asks.is_empty() => self.attention_obstruction(),
             CrewState::Running if self.delivery.unconfirmed_since.is_some() => self.delivery.unconfirmable.clone(),
             CrewState::Running => self.refusals_needing_attention(),
             CrewState::Starting | CrewState::Lost | CrewState::Stopped => None,

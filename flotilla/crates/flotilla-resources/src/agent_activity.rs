@@ -221,6 +221,8 @@ pub struct ProgressFacts {
     watched_from: DateTime<Utc>,
     sessions: std::sync::Mutex<std::collections::HashMap<String, Held>>,
     listeners: std::sync::Mutex<Vec<std::sync::Weak<ProgressListener>>>,
+    /// Which sessions' hooks are being taken in ([`Self::hook_turn`]).
+    taking: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 /// Called with an AgentSession's name when a tool call or a prompt submit is first seen for it: what
@@ -249,7 +251,23 @@ struct Held {
 impl ProgressFacts {
     /// Starts watching at `now`, having seen nothing.
     pub fn new(now: DateTime<Utc>) -> Self {
-        Self { watched_from: now, sessions: Default::default(), listeners: Default::default() }
+        Self { watched_from: now, sessions: Default::default(), listeners: Default::default(), taking: Default::default() }
+    }
+
+    /// Holds `session`'s hooks to one at a time: agents that run side by side report side by side, and
+    /// what each hook leaves the session doing follows from those taken in before it.
+    pub async fn hook_turn(&self, session: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut taking = self.taking.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            taking.retain(|_, turn| turn.strong_count() > 0);
+            let held = taking.get(session).and_then(std::sync::Weak::upgrade);
+            held.unwrap_or_else(|| {
+                let turn = std::sync::Arc::default();
+                taking.insert(session.to_owned(), std::sync::Arc::downgrade(&turn));
+                turn
+            })
+        };
+        turn.lock_owned().await
     }
 
     /// Calls `listener` at each tool call, prompt submit or hook seen from here on, while it lives.

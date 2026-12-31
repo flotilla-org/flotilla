@@ -2,11 +2,11 @@
 //! sent on the verb route a described table's row menu uses, in a slot of
 //! its own, and ends as one [`Answer`].
 
-use binnacle_described::{not_done, CommandRequest, Event, HostRequest, VerbAnswer, VerbRequest};
+use binnacle_described::{not_done, param_json, CommandRequest, Event, HostRequest, VerbAnswer, VerbRequest};
 use rigging_verbs::wire::new_invocation_id;
 
 use crate::port::{Came, Port, Slot};
-use crate::subjects::Subject;
+use crate::row_menu::Asked;
 use crate::Random;
 
 /// The first slot a run is served in, past any table's.
@@ -53,18 +53,18 @@ impl Runs {
         slot >= FIRST
     }
 
-    pub(crate) fn start(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str, port: &mut Port) {
+    pub(crate) fn start(&mut self, ticket: Ticket, asked: Asked, port: &mut Port) {
         let slot = FIRST + self.started;
         self.started += 1;
         let invocation = new_invocation_id((self.random)());
         let request = VerbRequest {
-            name: verb.to_owned(),
+            name: asked.verb,
             invocation: invocation.clone(),
-            subjects: vec![subject.address.clone()],
-            params: [("reason".to_owned(), reason.into())].into_iter().collect(),
+            subjects: vec![asked.subject.address.clone()],
+            params: asked.params.iter().map(|(name, value)| (name.clone(), param_json(value))).collect(),
         };
         port.invoke(slot, HostRequest::InvokeVerb(request));
-        self.running.push(Run { slot, ticket, invocation, address: subject.address, command: None });
+        self.running.push(Run { slot, ticket, invocation, address: asked.subject.address, command: None });
     }
 
     pub(crate) fn refuse(&mut self, ticket: Ticket, why: String) {

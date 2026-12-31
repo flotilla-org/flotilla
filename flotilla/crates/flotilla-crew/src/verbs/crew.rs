@@ -29,8 +29,8 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Read::<CrewList>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Capabilities>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Contacts>(run(), std::marker::PhantomData))?;
-    registry.register(Read::<Supervise>(run(), std::marker::PhantomData))?;
-    registry.register(Read::<PromiseVerdict>(run(), std::marker::PhantomData))?;
+    registry.register(Read::<ResolveStall>(run(), std::marker::PhantomData))?;
+    registry.register(Read::<SettlePromise>(run(), std::marker::PhantomData))?;
     registry.register(Read::<ExplainProject>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Fleet>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Convoys>(run(), std::marker::PhantomData))?;
@@ -406,10 +406,10 @@ impl SubjectVerb for Contacts {
     }
 }
 
-/// Rules on a stalled crew member of the convoy: resume it, fail its work, or escalate.
+/// Resolves a stalled crew member of the convoy: resume it, fail its work, or escalate.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.supervise", subject = "convoy", effect = "write", crew(supervised))]
-struct Supervise {
+#[verb(name = "convoy.resolve_stall", subject = "convoy", effect = "write", crew(supervised))]
+struct ResolveStall {
     /// The stalled member's vessel, as its address or its name in the convoy; inferred when exactly
     /// one open stall is about the role.
     #[param(subject = "vessel")]
@@ -424,7 +424,7 @@ struct Supervise {
 }
 
 #[async_trait]
-impl SubjectVerb for Supervise {
+impl SubjectVerb for ResolveStall {
     async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let (namespace, name) = convoy(call)?;
         let operation = serde_json::from_value::<CrewSupervisionAction>(Value::String(self.operation.clone()))
@@ -456,7 +456,7 @@ impl SubjectVerb for Supervise {
             .maybe_actor_crew_id(call.caller.crew.as_ref().map(|crew| crew.crew_id.clone()))
             .build();
         let caller = call.caller.clone();
-        operate(host, move |crew| async move { crew.supervise(&ruling, Some(&caller)).await }).await
+        operate(host, move |crew| async move { crew.resolve_stall(&ruling, Some(&caller)).await }).await
     }
 }
 
@@ -473,30 +473,30 @@ async fn stalled_vessel(host: &dyn ConvoyCommands, name: &str, role: &str) -> Re
     }
 }
 
-/// Rules on a promise of the convoy in its crew's place: keep it as met, or retract it.
+/// Settles a promise of the convoy in its crew's place: keep it as met, or retract it.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.promise_verdict", subject = "convoy", effect = "write")]
-struct PromiseVerdict {
+#[verb(name = "convoy.settle_promise", subject = "convoy", effect = "write")]
+struct SettlePromise {
     /// The promise, by the name the convoy lists it under.
     promise: String,
     #[param(options("keep", "retract"))]
-    ruling: String,
+    outcome: String,
     #[param(text)]
     reason: String,
 }
 
 #[async_trait]
-impl SubjectVerb for PromiseVerdict {
+impl SubjectVerb for SettlePromise {
     async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
-        let keep = match self.ruling.as_str() {
+        let keep = match self.outcome.as_str() {
             "keep" => true,
             "retract" => false,
-            other => return Err(Failure::Refused(format!("ruling `{other}` is not keep or retract"))),
+            other => return Err(Failure::Refused(format!("outcome `{other}` is not keep or retract"))),
         };
         let (_, convoy) = convoy(call)?;
         let (caller, promise, reason) = (call.caller.clone(), self.promise.clone(), self.reason.clone());
         operate(host, move |crew| async move {
-            crew.promise_verdict(&convoy, &promise, keep, &reason, Some(&caller)).await.map(|()| CommandValue::Ok)
+            crew.settle_promise(&convoy, &promise, keep, &reason, Some(&caller)).await.map(|()| CommandValue::Ok)
         })
         .await
     }

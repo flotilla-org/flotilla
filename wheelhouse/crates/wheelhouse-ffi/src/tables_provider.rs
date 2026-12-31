@@ -25,7 +25,7 @@ pub const WHEELHOUSE_STANDING_REFUSED: u32 = 4;
 pub type WheelhouseTablesProviderApply = Option<unsafe extern "C" fn(context: *mut c_void, json: *const u8, len: usize) -> u32>;
 
 pub struct WheelhouseTablesProvider {
-    provider: ServedProvider,
+    pub(crate) provider: ServedProvider,
     answers: std::vec::IntoIter<Answer>,
     /// What the last answer given out borrows.
     answer: Option<Answer>,
@@ -34,10 +34,10 @@ pub struct WheelhouseTablesProvider {
     state: Option<StateRead>,
 }
 
-/// What came of a verb wheelhouse_tables_provider_run sent.
+/// What came of a verb wheelhouse_row_menu_run ran.
 #[repr(C)]
 pub struct VerbAnswerView {
-    /// As given to wheelhouse_tables_provider_run.
+    /// The window it was given, and its core's request.
     pub window: u64,
     pub request: u64,
     /// The fleet says it did it.
@@ -324,34 +324,6 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_retry(provider: *mut Wheelho
     if let Some(provider) = unsafe { provider.as_mut() } {
         provider.provider.retry();
     }
-}
-
-/// Runs the fleet's verb `verb` on `entity`, one of the provider's, giving
-/// `reason`, over the connection its tables are read on (wheelhouse-tables'
-/// `Provider::run`). Its answer comes with a later poll, from
-/// wheelhouse_tables_provider_answer, with this `window` and `request`.
-/// Returns 0, and runs nothing, for a NULL provider or malformed text.
-///
-/// # Safety
-/// `provider` is NULL or a live handle; the texts are valid for the call.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_tables_provider_run(
-    provider: *mut WheelhouseTablesProvider,
-    verb: Text,
-    entity: EntityView,
-    reason: Text,
-    window: u64,
-    request: u64,
-) -> u32 {
-    // SAFETY: the caller's contract.
-    let (Some(provider), Ok(verb), Ok(entity), Ok(reason)) =
-        (unsafe { (provider.as_mut(), verb.borrow(), entity.read(), reason.borrow()) })
-    else {
-        return 0;
-    };
-    let subject = Subject { kind: entity.kind.to_string(), address: entity.id.to_string() };
-    provider.provider.run(Ticket { window, request }, verb, subject, reason);
-    1
 }
 
 /// The next verb that ended, borrowed until the next call: 0 for none. With

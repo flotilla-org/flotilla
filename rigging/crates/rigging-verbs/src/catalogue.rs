@@ -49,6 +49,12 @@ pub struct Verb {
     /// The conditions that must also hold for a person to run it ([`crate::for_person`]).
     #[serde(default)]
     pub person_when: Vec<When>,
+    /// Where it comes among its subject's, lowest first.
+    #[serde(default)]
+    pub order: i64,
+    /// Offered to no person, who can still call it by name.
+    #[serde(default)]
+    pub unlisted: bool,
     /// A template whose `{column}`s are filled from the subject's row.
     pub confirm: Option<String>,
     /// The columns `when` reads.
@@ -84,6 +90,11 @@ pub enum Note {
     /// A kind has more than one `default` verb: `kept` is the first by name,
     /// and `ignored` is not treated as the default.
     ExtraDefault { kind: String, kept: String, ignored: String },
+}
+
+/// Whether a person is offered `verb` at all.
+fn offered(verb: &Verb) -> bool {
+    !verb.crew_only && !verb.unlisted
 }
 
 /// Every verb and parameter the watched tables hold.
@@ -124,9 +135,11 @@ impl Catalogue {
         self.verbs.get(name)
     }
 
-    /// The verbs whose subject is `kind` that a person can run, by name.
-    pub fn verbs_for<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Verb> {
-        self.verbs.values().filter(move |verb| verb.subject == kind && !verb.crew_only)
+    /// The verbs whose subject is `kind` to offer a person, in their order, then by name.
+    pub fn verbs_for(&self, kind: &str) -> impl Iterator<Item = &Verb> {
+        let mut verbs: Vec<_> = self.verbs.values().filter(|verb| verb.subject == kind && offered(verb)).collect();
+        verbs.sort_by_key(|verb| verb.order);
+        verbs.into_iter()
     }
 
     /// `verb`'s parameters, by name: the table holds no declaration order.
@@ -140,7 +153,7 @@ impl Catalogue {
     }
 
     fn defaults(&self) -> impl Iterator<Item = &Verb> {
-        self.verbs.values().filter(|verb| verb.default && !verb.crew_only)
+        self.verbs.values().filter(|verb| verb.default && offered(verb))
     }
 
     /// Every default after the first of its kind.

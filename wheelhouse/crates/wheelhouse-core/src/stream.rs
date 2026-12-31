@@ -21,7 +21,7 @@ use stream::{apply_list, list_ops};
 pub use stream::{ListOp, SubscriptionId, UnknownSubscription};
 
 use crate::lifecycle::{CloseKind, Outcome};
-use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section};
+use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section, VerbRun};
 use crate::sidebar::{ActivationError, Snapshot};
 use crate::template_config::{SectionTable, TemplateVariableDefinition};
 use crate::{DisplayVariableValue, EntityRef, PlacementKey, PlacementLoopKey};
@@ -96,9 +96,9 @@ pub struct NodeContent {
     pub collapsed: bool,
     pub stale: bool,
     pub has_url: bool,
-    /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub dismissible: bool,
+    /// How the last verb run on its subject stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verb_run: Option<VerbRun>,
     /// How the crew it presents ended, once it has, or that it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
@@ -214,7 +214,7 @@ impl NodeContent {
             collapsed: node.collapsed,
             stale: node.stale,
             has_url: node.has_url,
-            dismissible: node.dismissible,
+            verb_run: node.verb_run.clone(),
             outcome: node.outcome,
             why: node.why.clone(),
             close: node.close,
@@ -243,7 +243,7 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.collapsed == b.collapsed
         && a.stale == b.stale
         && a.has_url == b.has_url
-        && a.dismissible == b.dismissible
+        && a.verb_run == b.verb_run
         && a.outcome == b.outcome
         && a.why == b.why
         && a.close == b.close

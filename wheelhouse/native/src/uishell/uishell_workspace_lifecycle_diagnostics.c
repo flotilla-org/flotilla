@@ -90,7 +90,7 @@ uishell_workspace_lifecycle_drag(RD_WindowState *ws, CFG_Node *window, Arena *ar
     ui_state->mouse = at;
     UIShell_RegsScope(.window = window->id)
     UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-    { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+    { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
     uishell_sidebar_drag_finish(ws);
     ui_end_build();
     if(frame == 0) { start = uishell_workspace_lifecycle_center(test, from); }
@@ -145,8 +145,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   CFG_Node *marker = cfg_node_new(rd_state->cfg, subject, str8_lit("lifecycle_marker"));
   CFG_ID subject_id = subject->id, marker_id = marker->id;
   U64 open_count = split.inventory.count;
-  LifecycleCheck(uishell_sidebar_close_kind(node) == UIShell_SidebarCloseKind_Detach,
-                 "a live subject workspace offers detach");
+  LifecycleCheck(node.close == WHEELHOUSE_CLOSE_DETACH, "closing a live subject's workspace keeps it");
 
   //- Detach from the palette (no explicit workspace) acts on the Visible Workspace.
   ws->root_controlled_split_selected_workspace_id = subject_id;
@@ -181,8 +180,8 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   uishell_sidebar_refresh(state);
   UIShell_SidebarNode loose_node = {0};
   LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_zero(), loose_id, &loose_node) &&
-                 uishell_sidebar_close_kind(loose_node) == UIShell_SidebarCloseKind_Destroy,
-                 "a subjectless workspace offers close");
+                 loose_node.close == WHEELHOUSE_CLOSE_DESTROY,
+                 "closing a subjectless workspace destroys it");
   LifecycleCheck(!uishell_workspace_cfg_has_subject(loose), "new workspaces have no subject");
 
   //- A local workspace is its own host entity: it has details (a hover card).
@@ -287,7 +286,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       ui_state->mouse = frame == 0 ? v2f32(-100, -100) : frame >= 6 ? more_at : title;
       UIShell_RegsScope(.window = window->id)
       UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-      { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+      { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
       uishell_sidebar_drag_finish(ws);
       ui_end_build();
       if(frame == 0)
@@ -331,16 +330,15 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     uishell_workspace_lifecycle_find(state, str8_lit("project:p"), 0, &project);
     LifecycleCheck(title.x > 0 && more_closed, "a project with no open workspace or order shows ⋯ for its level's view");
     LifecycleCheck(project.state == WHEELHOUSE_LIVE && !project.collapsed, "a click on its header opens its workspace, and leaves it open");
-    LifecycleCheck(more_open && more_inside && uishell_sidebar_close_kind(project) != UIShell_SidebarCloseKind_None,
-                   "once open, it shows ⋯ in its status slot, as a row does, for the workspace's menu, which leads with its close");
-    LifecycleCheck(menu_opened, "⋯ opens the project workspace's menu");
+    LifecycleCheck(more_open && more_inside, "once open, it shows ⋯ in its status slot, as a row does");
+    LifecycleCheck(menu_opened, "⋯ opens the project's menu");
     CFG_Node *opened = cfg_node_from_id(uishell_sidebar_node_cfg(&project));
     if(opened != &cfg_nil_node) { uishell_workspace_close(window, uishell_workspace_id_from_cfg(opened), 0); }
   }
 
   //- Hovering a row swaps its status mark for ⋯, inside the row, and ⋯ opens
-  //  the row's menu, which leads with the close the core chooses: Detach
-  //  workspace for a subject, Close workspace for none. The Workspaces group
+  //  the row's menu: Open leads a subject's, and Close workspace is in the
+  //  one of a workspace with none. The Workspaces group
   //  hosts chrome: its header's + makes a workspace, and its New workspace
   //  footer opens on hover only with the dev toggle sidebar_footer_rows
   //  (sidebar-headers.md, One row, one workspace).
@@ -366,7 +364,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       ui_state->mouse = hover == 0 ? v2f32(-100, -100) : row_centers[hover-1];
       UIShell_RegsScope(.window = window->id)
       UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-      { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+      { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
       ui_end_build();
       for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
       {
@@ -406,18 +404,16 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     LifecycleCheck(entry_row && !footer_open[0] && !footer_open[1] && !footer_open[2],
                    "without the dev toggle the Workspaces footer is built closed");
 
-    // ⋯ opens the row's menu; its first item is the close, and choosing it
-    // queues that command for the row's workspace.
+    // ⋯ opens the row's menu, and choosing an item does it.
     // Frames: 0-1 hover the row, 2 presses ⋯, 3 releases, 4-5 settle with
-    // the menu open, 6 presses its first item, 7 releases, 8 settles.
+    // the menu open, 6 presses the item, 7 releases, 8 settles.
     for(U32 target = 0; target < 2; target++)
     {
-      String8 command = target == 0 ? str8_lit("detach_workspace") : str8_lit("close_workspace");
-      String8 label = target == 0 ? str8_lit("Detach workspace") : str8_lit("Close workspace");
-      CFG_ID expected = target == 0 ? subject_id : loose_id;
-      U64 queued_before = uishell_workspace_lifecycle_queued(command, expected);
+      String8 label = target == 0 ? str8_lit("Open") : str8_lit("Close workspace");
+      U64 queued_before = uishell_workspace_lifecycle_queued(str8_lit("close_workspace"), loose_id);
+      ws->root_controlled_split_selected_workspace_id = loose_id;
       Vec2F32 more = {0}, item = {0};
-      B32 menu_open = 0, leads = 0;
+      B32 menu_open = 0, leads = 0, closes_workspace = 0;
       for(U32 frame = 0; frame < 9; frame++)
       {
         UI_IconInfo icons = ws->ui->icon_info;
@@ -433,7 +429,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         ui_state->mouse = at;
         UIShell_RegsScope(.window = window->id)
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
         ui_end_build();
         for(UI_Box *box = test->root; frame == 1 && !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
         {
@@ -447,17 +443,25 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         {
           menu_open = ui_any_ctx_menu_is_open();
           UI_Box *first = &ui_nil_box;
-          for(UI_Box *b = test->ctx_menu_root; !ui_box_is_nil(b) && ui_box_is_nil(first); b = ui_box_rec_df_pre(b, test->ctx_menu_root).next)
-          { if(b->flags & UI_BoxFlag_Clickable && ui_box_display_string(b).size && b != test->ctx_menu_root) { first = b; } }
-          leads = str8_match(ui_box_display_string(first), label, 0);
-          if(leads) { item = center_2f32(first->rect); }
+          for(UI_Box *b = test->ctx_menu_root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, test->ctx_menu_root).next)
+          {
+            if(!(b->flags & UI_BoxFlag_Clickable) || b == test->ctx_menu_root) { continue; }
+            String8 shown = ui_box_display_string(b);
+            if(ui_box_is_nil(first)) { first = b; }
+            if(str8_match(shown, label, 0)) { item = center_2f32(b->rect); }
+            closes_workspace |= str8_match(shown, str8_lit("Detach workspace"), 0) || str8_match(shown, str8_lit("Close and discard layout"), 0);
+          }
+          leads = str8_match(ui_box_display_string(first), str8_lit("Open"), 0);
         }
       }
       LifecycleCheck(more.x > 0, target == 0 ? "a subject row's ⋯ has a hit rect" : "a subjectless row's ⋯ has a hit rect");
       LifecycleCheck(menu_open, "clicking ⋯ opens the row's menu");
-      LifecycleCheck(leads, target == 0 ? "a subject's menu leads with Detach workspace" : "a subjectless row's menu leads with Close workspace");
-      LifecycleCheck(uishell_workspace_lifecycle_queued(command, expected) > queued_before,
-                     target == 0 ? "choosing Detach queues detach_workspace" : "choosing Close queues close_workspace");
+      LifecycleCheck(item.x > 0 && !closes_workspace, target == 0 ? "a subject's menu has Open, and nothing about its workspace" :
+                     "a subjectless row's menu has Close workspace");
+      if(target == 0)
+      { LifecycleCheck(leads && ws->root_controlled_split_selected_workspace_id == subject_id, "Open leads a subject's menu, and shows its workspace"); }
+      else
+      { LifecycleCheck(uishell_workspace_lifecycle_queued(str8_lit("close_workspace"), loose_id) > queued_before, "choosing Close queues close_workspace"); }
       ui_ctx_menu_close();
     }
 
@@ -483,7 +487,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         ui_state->mouse = at;
         UIShell_RegsScope(.window = window->id)
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
         ui_end_build();
         for(UI_Box *box = test->root; frame < 2 && !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
         {
@@ -534,7 +538,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         ui_state->mouse = last_row;
         UIShell_RegsScope(.window = window->id)
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
         ui_end_build();
       }
       for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
@@ -550,7 +554,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         ui_state->mouse = v2f32(-100, -100);
         UIShell_RegsScope(.window = window->id)
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
         ui_end_build();
       }
     }
@@ -572,7 +576,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
         ui_state->mouse = v2f32(-100, -100);
         UIShell_RegsScope(.window = window->id)
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
-        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); }
+        { uishell_sidebar_ui(r2f32p(0, 0, 320, 900), &split); uishell_row_menu_ui(ws); }
         ui_end_build();
         for(UI_Box *box = test->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, test->root).next)
         {
@@ -650,18 +654,14 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
     uishell_sidebar_refresh(state);
     UIShell_SidebarNode ended = {0};
     LifecycleCheck(uishell_workspace_lifecycle_find(state, str8_zero(), subject_id, &ended) &&
-                   uishell_sidebar_close_kind(ended) == UIShell_SidebarCloseKind_Destroy, "an ended subject's row offers close, not detach");
+                   ended.close == WHEELHOUSE_CLOSE_DESTROY, "closing an ended subject's workspace destroys it");
     ws->root_controlled_split_selected_workspace_id = subject_id;
     UIShell_RegsScope(.window = window->id) { uishell_dispatch_window_command(str8_lit("detach_workspace")); }
     LifecycleCheck(cfg_node_from_id(subject_id) == &cfg_nil_node, "detaching an ended subject's workspace destroys it");
 
-    //- An ended row no open workspace stands for offers Remove (sidebar-
-    //  headers.md, One row, one workspace; the core's lifecycle tests cover
-    //  what it destroys). With nothing keeping the row it is refused, and
-    //  nothing changes.
-    UIShell_SidebarNode removable = {.close = WHEELHOUSE_CLOSE_REMOVE};
-    LifecycleCheck(uishell_sidebar_close_kind(removable) == UIShell_SidebarCloseKind_Remove &&
-                   str8_match(uishell_sidebar_close_label(UIShell_SidebarCloseKind_Remove), str8_lit("Remove"), 0), "an ended row's close is Remove");
+    //- An ended row no open workspace stands for can be removed (the core's
+    //  lifecycle tests cover what that destroys). With nothing keeping the row
+    //  it is refused, and nothing changes.
     UIShell_SidebarNode gone = {0};
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     U64 before = split.inventory.count;

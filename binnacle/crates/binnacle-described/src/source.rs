@@ -2396,7 +2396,7 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
 
 /// A parameter's value as the invocation sends it: a whole number as an
 /// integer.
-fn param_json(value: &ParamValue) -> serde_json::Value {
+pub fn param_json(value: &ParamValue) -> serde_json::Value {
     match *value {
         ParamValue::Text(ref text) => text.clone().into(),
         ParamValue::Boolean(flag) => flag.into(),

@@ -161,7 +161,7 @@ use crate::template_config::{
 use crate::WorkspaceId;
 use crate::{
     managed::{DesiredContent, Resolved},
-    presentation::{system, PresentationState, Role, SurfaceContext, SurfaceKept, SurfaceSnapshot, FINISHED_KIND},
+    presentation::{system, PresentationState, Role, SurfaceContext, SurfaceKept, SurfaceSnapshot, VerbRun, FINISHED_KIND},
     records::{recordable, DashboardState, SubjectRecord},
     sidebar_arrangement::RegionHints,
     suggested_layout::{self, LayoutError, SuggestedLayout},
@@ -1418,6 +1418,9 @@ pub struct ControllerState {
     workspace_retained: BTreeSet<EntityRef>,
     /// The crew of the workspace shown, while it hasn't finished.
     shown_live: Option<EntityRef>,
+    /// How the last verb run on each subject stands, until it is done or its
+    /// refusal is read.
+    verb_runs: BTreeMap<EntityRef, VerbRun>,
     /// The crew that finished while its workspace was shown, and so keeps
     /// its place until another is (sidebar-rules.md, decision 15).
     finished_in_place: Option<EntityRef>,
@@ -1457,6 +1460,7 @@ impl Default for ControllerState {
             metadata: Default::default(),
             retained_subjects: Default::default(),
             workspace_retained: Default::default(),
+            verb_runs: Default::default(),
             shown_live: None,
             finished_in_place: None,
             ended_subjects: Default::default(),
@@ -2441,7 +2445,10 @@ impl ControllerState {
         };
         let surface_phase = profile::span("surface");
         let has_url = |entity: &EntityRef| self.subject_url(entity).is_some();
-        let dismissible = |entity: &EntityRef| self.convoy_dismissible(entity);
+        let verb_run = |entity: &EntityRef| match self.verb_runs.is_empty() {
+            true => None,
+            false => self.verb_runs.get(&self.presented_entity(entity)).cloned(),
+        };
         // A row bound to an open workspace closes it by the lifecycle rule;
         // an ended one bound to none is only here for the workspaces on its
         // path, which it removes.
@@ -2462,7 +2469,7 @@ impl ControllerState {
             state: &state,
             stale: &stale,
             has_url: &has_url,
-            dismissible: &dismissible,
+            verb_run: &verb_run,
             close: &close,
             active: &active,
         };
@@ -5223,16 +5230,21 @@ impl ControllerState {
         (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
     }
 
-    /// Whether `subject` is a failed convoy, which can be dismissed. It
-    /// stays published, resumable, until it is abandoned.
-    pub fn convoy_dismissible(&self, subject: &EntityRef) -> bool {
-        if subject.kind != "convoy" {
-            return false;
+    pub(crate) fn verb_run(&self, entity: &EntityRef) -> Option<&VerbRun> {
+        self.verb_runs.get(entity)
+    }
+
+    /// Returns how the one before stood.
+    pub(crate) fn set_verb_run(&mut self, entity: &EntityRef, run: Option<VerbRun>) -> Option<VerbRun> {
+        match run {
+            Some(run) => self.verb_runs.insert(entity.clone(), run),
+            None => self.verb_runs.remove(entity),
         }
-        let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
-        metadata_entry_text(&facts, KEY_SUBJECT_STATE)
-            .or_else(|| metadata_entry_text(&facts, KEY_CONVOY_PHASE))
-            .is_some_and(|phase| phase.eq_ignore_ascii_case("failed"))
+    }
+
+    pub(crate) fn refused_verbs(&self) -> Vec<EntityRef> {
+        let refused = self.verb_runs.iter().filter(|(_, run)| matches!(run, VerbRun::Refused { .. }));
+        refused.map(|(entity, _)| entity.clone()).collect()
     }
 
     /// The command that renames a convoy at its home (`convoy.rename`,

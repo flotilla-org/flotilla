@@ -778,7 +778,7 @@ async fn agent_hook(
         }
     }
 
-    let Some(terminal) = event.terminal.as_ref() else { return Ok(()) };
+    let Some(terminal) = event.terminal.clone() else { return Ok(()) };
     // A hook names its session; what it reports is of the launch running there (#5189).
     let now = daemon.as_ref().map(|daemon| daemon.clock().now());
     let launch = match daemon.as_ref() {
@@ -799,11 +799,22 @@ async fn agent_hook(
             progress.prompt_submit(crew, now, event.prompt.as_deref());
         }
     }
+    // Its asks and what they leave the crew doing are one step: agents side by side report side by side.
+    let _turn = match daemon.as_ref().zip(crew) {
+        Some((daemon, crew)) => Some(daemon.crew_progress().hook_turn(crew).await),
+        None => None,
+    };
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
     if event.event_type == AgentEventType::Idle && event.hook_event.as_deref() == Some("Stop") {
         if let Some(daemon) = daemon.as_ref() {
             daemon.inspect_after_turn(&terminal.namespace, &terminal.session_name);
         }
+    }
+    let mut answered = false;
+    if let Some((daemon, launch)) = daemon.as_ref().zip(launch.as_ref().ok().and_then(Option::as_ref)) {
+        let terminals = daemon.lifecycle_reads();
+        let terminals = terminals.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::HOOKS)?;
+        answered = crate::agent_attention::observe_asks(terminals, &launch.name, &mut event);
     }
     if let Some((daemon, primitives)) = daemon.as_ref().zip(primitives) {
         let recorded = match launch {
@@ -820,6 +831,8 @@ async fn agent_hook(
         AgentEventType::Active | AgentEventType::ToolActive => flotilla_resources::TerminalAttentionState::Working,
         AgentEventType::Idle | AgentEventType::Started => flotilla_resources::TerminalAttentionState::Idle,
         AgentEventType::WaitingForPermission => flotilla_resources::TerminalAttentionState::NeedsInput,
+        // The turn that waited at the prompt is over, and nothing else says so.
+        AgentEventType::Interrupted if answered => flotilla_resources::TerminalAttentionState::Idle,
         // Interrupted changes only the gated AgentSession observation; preserve legacy terminal attention.
         AgentEventType::Ended | AgentEventType::NoChange | AgentEventType::Interrupted => return Ok(()),
     };

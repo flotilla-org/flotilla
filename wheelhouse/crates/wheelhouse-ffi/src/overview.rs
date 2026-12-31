@@ -374,7 +374,7 @@ pub unsafe extern "C" fn wheelhouse_overview_activate(
 ) -> u32 {
     run(h, error_out, |h| {
         let Some(tile) = h.overview.item(Key(item_id)) else { return Ok(false) };
-        let intent = Sidebar::placement_intent(&tile.key, &primary_action(subject_kind(&tile.entity)), &tile.entity);
+        let intent = Sidebar::placement_intent(&tile.key, primary_action(subject_kind(&tile.entity)), &tile.entity);
         let workspace = tile.workspace_id;
         h.effects.extend(h.sidebar.dispatch(intent)?);
         h.overview.pick(workspace, now_ms);
