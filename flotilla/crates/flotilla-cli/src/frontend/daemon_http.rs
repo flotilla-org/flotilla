@@ -22,6 +22,31 @@ use serde_json::Value as Json;
 #[cfg(unix)]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Why a request has no answer to read.
+#[cfg(unix)]
+pub enum Failed {
+    /// The daemon was not reached, refused it, or answered what cannot be read.
+    Answered(String),
+    /// It was sent, or may have been, and no whole answer came: the daemon may have done it.
+    Unanswered(String),
+}
+
+#[cfg(unix)]
+impl From<String> for Failed {
+    fn from(reason: String) -> Self {
+        Self::Answered(reason)
+    }
+}
+
+#[cfg(unix)]
+impl From<Failed> for String {
+    fn from(failed: Failed) -> Self {
+        match failed {
+            Failed::Answered(reason) | Failed::Unanswered(reason) => reason,
+        }
+    }
+}
+
 /// Sends `method path` to `daemon` and returns its JSON answer. A refusal is an
 /// error naming `what` was asked for, its status and the daemon's message.
 #[cfg(unix)]
@@ -43,11 +68,11 @@ pub async fn request_lines(daemon: &DaemonEndpoint, method: Method, path: &str, 
 /// Posts `body` to `path` on `daemon` and returns its JSON answer, refusing as [`request_json`]
 /// does. The daemon answers once the work is done, however long that takes, so no timeout is set.
 #[cfg(unix)]
-pub async fn post_json(daemon: &DaemonEndpoint, path: &str, body: &Json, what: &str) -> Result<Json, String> {
+pub async fn post_json(daemon: &DaemonEndpoint, path: &str, body: &Json, what: &str) -> Result<Json, Failed> {
     let mut request = to(Method::POST, path)?;
     request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     *request.body_mut() = Some(body.to_string().into());
-    json(&send(daemon, request, what).await?, what)
+    Ok(json(&send(daemon, request, what).await?, what)?)
 }
 
 /// Sends `method path` to `daemon` and returns its answer as it came; refused as
@@ -56,7 +81,7 @@ pub async fn post_json(daemon: &DaemonEndpoint, path: &str, body: &Json, what: &
 pub async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
     let mut request = to(method, path)?;
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
-    send(daemon, request, what).await
+    Ok(send(daemon, request, what).await?)
 }
 
 /// The header saying which crew of a vessel asks, from this process's environment; none for a user.
@@ -78,18 +103,18 @@ fn to(method: Method, path: &str) -> Result<Request, String> {
 }
 
 #[cfg(unix)]
-async fn send(daemon: &DaemonEndpoint, request: Request, what: &str) -> Result<Bytes, String> {
+async fn send(daemon: &DaemonEndpoint, request: Request, what: &str) -> Result<Bytes, Failed> {
     let open = daemon.http().ok_or_else(|| over_ssh(daemon))?;
     let answer = ReqwestHttpClient::over(open).send(request).await.map_err(|error| match error {
-        SendError::NotOpened(error) => format!("could not reach the daemon at {daemon}: {error}"),
-        error => format!("the daemon at {daemon} was asked for {what}, and {error}"),
+        SendError::NotOpened(error) => Failed::Answered(format!("could not reach the daemon at {daemon}: {error}")),
+        error => Failed::Unanswered(format!("the daemon at {daemon} was asked for {what}, and {error}")),
     })?;
     let status = answer.status();
-    let body = answer.into_body().whole().await.map_err(|error| format!("read daemon response ({status}): {error}"))?;
+    let body = answer.into_body().whole().await.map_err(|error| Failed::Unanswered(format!("read daemon response ({status}): {error}")))?;
     if !status.is_success() {
         let message = refusal_message(&body);
         let message = if message.is_empty() { "no reason given" } else { &message };
-        return Err(format!("daemon refused {what} ({status}): {message}"));
+        return Err(Failed::Answered(format!("daemon refused {what} ({status}): {message}")));
     }
     Ok(body)
 }

@@ -24,6 +24,9 @@ pub enum Called {
     Answered(Box<CommandValue>, Tokens),
     /// The home is known unreachable, for this reason: nothing was sent.
     Unreachable(String),
+    /// The call was sent, and its connection broke before any answer: the home was not reached behind
+    /// its door, or it ran the command and ended.
+    Unheard(String),
     /// The two hosts speak no common version of the call: nothing was sent.
     Incompatible(String),
     /// The home refused the call, for this reason: the command did not run there.
@@ -83,7 +86,7 @@ impl Delivery for CallDelivery {
                 value => Err(Undelivered::Refused(format!("unexpected admission result: {value:?}"))),
             },
             Called::Incompatible(reason) | Called::Refused(reason) => Err(Undelivered::Refused(reason)),
-            Called::Unreachable(reason) | Called::Lost(reason) => Err(Undelivered::Unreachable(reason)),
+            Called::Unreachable(reason) | Called::Unheard(reason) | Called::Lost(reason) => Err(Undelivered::Unreachable(reason)),
         }
     }
 

@@ -107,8 +107,10 @@ impl std::ops::Deref for RemoteCommandRouter {
 enum NotRun {
     /// The home answered, refusing the call.
     Refused(String),
-    /// The home gave no answer.
+    /// The home was not called.
     Unreached(String),
+    /// The call ended before the home answered: it may have run the command.
+    Lost(String),
     /// The home was not reached: nothing was sent to it.
     Unsent(String),
 }
@@ -116,7 +118,7 @@ enum NotRun {
 impl From<NotRun> for String {
     fn from(not_run: NotRun) -> Self {
         match not_run {
-            NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Unsent(reason) => reason,
+            NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Lost(reason) | NotRun::Unsent(reason) => reason,
         }
     }
 }
@@ -247,6 +249,11 @@ impl RemoteCommandRouter {
                     None => (local, CommandValue::Cancelled, None),
                     Some(Ok(value)) => (home, value, Some(RanAt { host, home_of: about.map(|about| about.record()) })),
                     Some(Err(NotRun::Refused(message))) => (local, CommandValue::Error { message }, None),
+                    Some(Err(NotRun::Lost(reason))) => {
+                        let asked = about.map_or_else(|| "the command".to_owned(), |about| format!("`{}`", about.typed()));
+                        let message = format!("{asked} got no answer from its home {host} ({reason}): it may have been carried out");
+                        (local, CommandValue::Error { message }, None)
+                    }
                     Some(Err(NotRun::Unreached(reason) | NotRun::Unsent(reason))) => match about {
                         Some(about) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
                         None => (local, CommandValue::Error { message: reason }, None),
@@ -330,9 +337,11 @@ impl RemoteCommandRouter {
         match calls.call(route.home.as_str(), call, progress).await {
             Called::Answered(value, written) => Ok((*value, written)),
             Called::Refused(message) => Err(NotRun::Refused(message)),
-            Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
+            Called::Incompatible(reason) => Err(NotRun::Unreached(reason)),
+            Called::Lost(reason) => Err(NotRun::Lost(reason)),
+            Called::Unheard(reason) if about_record => Err(NotRun::Lost(reason)),
             Called::Unreachable(reason) if about_record => Err(NotRun::Unsent(reason)),
-            Called::Unreachable(reason) => Err(NotRun::Unsent(match &route.target.host {
+            Called::Unreachable(reason) | Called::Unheard(reason) => Err(NotRun::Unsent(match &route.target.host {
                 TargetHost::ConvoyHome(home) => home.unreachable_message(&reason),
                 TargetHost::Node(origin) if route.target.reason == TargetReason::RecordHome => {
                     format!("resource origin {origin} is unreachable: {reason}")
@@ -558,9 +567,11 @@ impl crate::blobs::BlobPeers for LinkedHomes {
                     CommandValue::Blob { content: None } => {}
                     other => failure = Some(format!("{home} answered a blob read with {other:?}")),
                 },
-                Called::Refused(reason) | Called::Incompatible(reason) | Called::Lost(reason) | Called::Unreachable(reason) => {
-                    failure = Some(format!("{home}: {reason}"))
-                }
+                Called::Refused(reason)
+                | Called::Incompatible(reason)
+                | Called::Lost(reason)
+                | Called::Unheard(reason)
+                | Called::Unreachable(reason) => failure = Some(format!("{home}: {reason}")),
             }
         }
         match failure {

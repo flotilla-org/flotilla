@@ -79,6 +79,9 @@ pub enum TerminalDeliveryOutcome {
     AlreadyTyped {
         at_unix_ms: u64,
     },
+    /// The same, and it was lost, but some of its messages no longer wait: nothing was written, and the
+    /// rest are to be typed without them.
+    Lost,
 }
 
 /// Why a typed turn's submission was not confirmed.

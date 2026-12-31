@@ -41,6 +41,16 @@ pub(super) enum Standing {
     TakenUp,
 }
 
+/// A message that a turn an earlier daemon typed may have carried.
+#[derive(Clone, Debug)]
+pub(super) struct Carriable {
+    /// As it is typed.
+    pub(super) text: String,
+    pub(super) sent: DateTime<Utc>,
+    /// Whether it waits still.
+    pub(super) waits: bool,
+}
+
 /// The transcript of one launch whose harness records there the prompts it takes up.
 pub(super) struct Transcript {
     state: Arc<ControllerRuntimeState>,
@@ -159,23 +169,34 @@ impl Transcript {
         (!held.is_empty()).then_some(held)
     }
 
+    /// Which of `messages` the prompt of `record` holds, some that wait among them: those that wait alone
+    /// where they are all of it, as one that no longer does may have had the same text.
+    fn carried(&self, record: &PromptRecord, messages: &[Carriable]) -> Option<Vec<usize>> {
+        let of = |indexes: Vec<usize>| {
+            let texts: Vec<&str> = indexes.iter().map(|index| messages[*index].text.as_str()).collect();
+            Some(self.holds(record, &texts)?.into_iter().map(|held| indexes[held]).collect::<Vec<_>>())
+        };
+        let waiting = (0..messages.len()).filter(|index| messages[*index].waits).collect();
+        let carried = of(waiting).or_else(|| of((0..messages.len()).collect()))?;
+        carried.iter().any(|index| messages[*index].waits).then_some(carried)
+    }
+
     /// Whether `reading` says that a turn is under way. One begun before the launch was requested is an
     /// earlier launch's of the same thread, whose end was never written.
     fn busy(&self, reading: &Reading) -> bool {
         reading.turn.is_some_and(|(under_way, at)| under_way && at.is_none_or(|at| at >= self.requested_at - CLOCKS_APART))
     }
 
-    /// Adds to `taken` those of `messages`, each its text and when it was sent, that `record` says were
-    /// taken up.
-    fn credit(&self, record: &PromptRecord, messages: &[(String, DateTime<Utc>)], taken: &mut BTreeSet<usize>) {
+    /// Adds to `taken` those of `messages` that wait and that `record` says were taken up.
+    fn credit(&self, record: &PromptRecord, messages: &[Carriable], taken: &mut BTreeSet<usize>) {
         if !matches!(record.fate, PromptFate::TakenUp { .. }) {
             return;
         }
         // An earlier message may have had the same text.
         let sent_by = |sent: &DateTime<Utc>| record.at.is_none_or(|at| sent.timestamp_millis() <= at.timestamp_millis());
-        let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].1)).collect();
-        let texts: Vec<&str> = due.iter().map(|index| messages[*index].0.as_str()).collect();
-        taken.extend(self.holds(record, &texts).into_iter().flatten().map(|index| due[index]));
+        let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].sent)).collect();
+        let sent: Vec<Carriable> = due.iter().map(|index| messages[*index].clone()).collect();
+        taken.extend(self.carried(record, &sent).into_iter().flatten().map(|index| due[index]).filter(|index| messages[*index].waits));
     }
 
     /// The harness and thread the session's hooks last named.
@@ -261,24 +282,23 @@ fn cannot_confirm(launch: &TerminalRecord, why: Waiting) -> Option<String> {
 pub(super) enum Typings {
     /// These, by their indexes, are one prompt there: typed together, if they were, under one key.
     Together(Vec<usize>),
+    /// A prompt is queued there by a line without its text: some of them may be it.
+    Queued,
     /// None of them is there.
     None,
     /// There is no transcript to tell yet, or ever.
     Unknown,
 }
 
-/// Which of the due `messages`, each its text and when it was sent, launch `launch`'s transcript
-/// holds as one prompt. A prompt still queued by a line without its text is taken to be what was due
-/// as it was queued: delivery types all that is due as one turn.
+/// Which of `messages` launch `launch`'s transcript holds as one prompt, some that wait among them.
 pub(super) async fn typings(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
-    messages: &[(String, DateTime<Utc>)],
+    messages: &[Carriable],
 ) -> Result<Typings, String> {
     let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|read| read.as_ref().is_ok_and(|read| read.whole)) else {
         return Ok(Typings::Unknown);
     };
-    let texts: Vec<&str> = messages.iter().map(|(text, _)| text.as_str()).collect();
     let mut together = None;
     // Those queued without their text and not seen taken up, by when they were sent. An earlier
     // launch's are not this one's.
@@ -291,25 +311,25 @@ pub(super) async fn typings(
                 _ => {}
             }
             if together.is_none() {
-                together = transcript.holds(&record, &texts);
+                together = transcript.carried(&record, messages);
             }
         })
         .await?;
-    let due_by = |at: &DateTime<Utc>| -> Vec<usize> { (0..messages.len()).filter(|index| messages[*index].1 <= *at).collect() };
-    let together = together.or_else(|| untexted.iter().map(due_by).find(|due| !due.is_empty()));
+    let due_by = |at: &DateTime<Utc>| messages.iter().any(|message| message.waits && message.sent <= *at);
     Ok(match together {
         Some(together) => Typings::Together(together),
+        None if untexted.iter().any(due_by) => Typings::Queued,
         None if read => Typings::None,
         None => Typings::Unknown,
     })
 }
 
-/// Which of `messages`, each its text and when it was sent, launch `launch`, still running, took up,
-/// where its transcript has only the prompts taken up. An error while that cannot be read.
+/// Which of `messages` that wait launch `launch`, still running, took up, where its transcript has only
+/// the prompts taken up. An error while that cannot be read.
 pub(super) async fn taken_up_so_far(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
-    messages: &[(String, DateTime<Utc>)],
+    messages: &[Carriable],
 ) -> Result<BTreeSet<usize>, String> {
     let mut taken = BTreeSet::new();
     if let Some(Ok(transcript)) = Transcript::of(state, launch).filter(|_| !messages.is_empty()) {
@@ -320,13 +340,13 @@ pub(super) async fn taken_up_so_far(
     Ok(taken)
 }
 
-/// Which of `messages`, each its text and when it was sent, ended launch `launch` took up, as its
-/// transcript says: its vessel's, or, once that is gone, the log shipped from it. None while its
-/// vessel is there and cannot be read: the log shipped from it may lack its end.
+/// Which of `messages` that wait ended launch `launch` took up, as its transcript says: its vessel's, or,
+/// once that is gone, the log shipped from it. None while its vessel is there and cannot be read: the log
+/// shipped from it may lack its end.
 pub(super) async fn taken_up(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
-    messages: &[(String, DateTime<Utc>)],
+    messages: &[Carriable],
 ) -> Result<Option<BTreeSet<usize>>, String> {
     let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(Some(BTreeSet::new())) };
     let mut taken = BTreeSet::new();

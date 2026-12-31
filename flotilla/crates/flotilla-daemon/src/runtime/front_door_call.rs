@@ -69,7 +69,8 @@ impl OwnerCalls for FrontDoorCalls {
         };
         match run(&door, &call, daemon.fleet_name(), progress).await {
             Ok(called) => called,
-            Err(reason) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
+            Err(NoHead::NotOpened(reason)) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
+            Err(NoHead::Unheard(reason)) => Called::Unheard(format!("{}: {reason}", door_of(&named, home))),
         }
     }
 
@@ -81,11 +82,27 @@ impl OwnerCalls for FrontDoorCalls {
         }
         let door = self.doors.door(home).await.map_err(NoAnswer::Unreachable)?;
         let answer = get(&door, target, accept, daemon.fleet_name()).await;
-        answer.map_err(|reason| NoAnswer::Unreachable(format!("{}: {reason}", door_of(&named, home))))
+        answer.map_err(|(NoHead::NotOpened(reason) | NoHead::Unheard(reason))| {
+            NoAnswer::Unreachable(format!("{}: {reason}", door_of(&named, home)))
+        })
     }
 
     async fn name_of(&self, home: &str) -> Option<String> {
         self.doors.name_of(home).await
+    }
+}
+
+/// Why a request to a front door has no answer.
+enum NoHead {
+    /// It was not sent.
+    NotOpened(String),
+    /// It was sent, or may have been, and the connection broke.
+    Unheard(String),
+}
+
+impl From<String> for NoHead {
+    fn from(reason: String) -> Self {
+        Self::NotOpened(reason)
     }
 }
 
@@ -96,7 +113,7 @@ async fn send(
     mut request: Builder,
     body: Vec<u8>,
     fleet: Option<&str>,
-) -> Result<(Response<Incoming>, AbortOnDropHandle<hyper::Result<()>>), String> {
+) -> Result<(Response<Incoming>, AbortOnDropHandle<hyper::Result<()>>), NoHead> {
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
@@ -115,12 +132,12 @@ async fn send(
         .map_err(|error| error.to_string())?;
     // The home answers through another process (Tender): its answer is the runtime's own work.
     let _busy = rigging_process::busy::busy();
-    let response = sender.send_request(request).await.map_err(|error| error.to_string())?;
+    let response = sender.send_request(request).await.map_err(|error| NoHead::Unheard(error.to_string()))?;
     Ok((response, connection))
 }
 
 /// GETs `target` at the front door whose local endpoint is `door`, stating this host's `fleet`.
-async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, String> {
+async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, NoHead> {
     let request = hyper::Request::get(target).header(hyper::header::ACCEPT, accept);
     let (response, connection) = send(door, request, Vec::new(), fleet).await?;
     let content_type = response.headers().get(hyper::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
@@ -139,9 +156,8 @@ async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Re
 }
 
 /// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
-/// following its progress until its outcome. `Err` is a call that was never answered: the door
-/// could not be reached.
-async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
+/// following its progress until its outcome. `Err` is a call that was never answered.
+async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, NoHead> {
     let request = hyper::Request::post("/v1/commands")
         .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
         .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type());
@@ -255,5 +271,33 @@ fn door_of(named: &str, home: &str) -> String {
         format!("{home}'s front door")
     } else {
         format!("{named}'s front door for home {home}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flotilla_protocol::{Command, CommandAction};
+    use tokio::{io::AsyncReadExt, net::UnixListener};
+
+    use super::*;
+
+    // Behaviour (#5921): a call is said to be unsent only where no connection was opened. One whose
+    // connection breaks before any answer may have been run.
+    #[tokio::test]
+    async fn a_call_that_was_sent_is_not_said_to_be_unsent() {
+        let directory = tempfile::Builder::new().prefix("fd-").tempdir_in("/tmp").expect("a socket directory");
+        let door = directory.path().join("door.sock");
+        let action = CommandAction::QueryBlob { digest: "any".into() };
+        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
+        assert!(matches!(run(&door, &call, None, &mut |_| {}).await, Err(NoHead::NotOpened(_))));
+
+        let listener = UnixListener::bind(&door).expect("a door");
+        let home = async {
+            let (mut stream, _) = listener.accept().await.expect("the call");
+            assert!(stream.read(&mut [0; 1024]).await.expect("its request") > 0);
+        };
+        let mut progress = |_| {};
+        let (called, ()) = tokio::join!(run(&door, &call, None, &mut progress), home);
+        assert!(matches!(called, Err(NoHead::Unheard(_))));
     }
 }

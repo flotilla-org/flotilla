@@ -533,12 +533,12 @@ impl TerminalPool for CleatTerminalPool {
         self.submit(session_name, text, Some(key)).await
     }
 
-    async fn accepted(&self, session_name: &str, key: &str) -> Result<bool, String> {
+    async fn accepted(&self, session_name: &str, key: &str) -> Result<Option<u64>, String> {
         // Cleat looks a key up before every guard, so a send whose guard no screen meets only asks.
         let args = ["send", "--paste", "--if", NO_COMPOSER, "--key", key, "--", session_name, ""];
         match self.send(&args, Some(key)).await? {
-            TerminalSubmission::AlreadySubmitted { .. } => Ok(true),
-            TerminalSubmission::Refused(_) => Ok(false),
+            TerminalSubmission::AlreadySubmitted { at_unix_ms } => Ok(Some(at_unix_ms)),
+            TerminalSubmission::Refused(_) => Ok(None),
             TerminalSubmission::Submitted { .. } => Err("cleat accepted a send that no screen allows".into()),
         }
     }
@@ -1177,9 +1177,9 @@ mod tests {
             Ok(refused("connection lost", 2)),
         ]));
         let pool = test_pool(runner.clone(), "cleat");
-        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(true));
-        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(false));
-        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(false));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(Some(1_763_371_622_123)));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(None));
+        assert_eq!(pool.accepted("agent", "turn-k").await, Ok(None));
         assert_eq!(pool.accepted("agent", "turn-k").await, Err("connection lost".into()));
         let asked = ["send", "--paste", "--if", "composer[value='a'][value='b']", "--key", "turn-k", "--", "agent", ""];
         assert!(logical_calls(&runner).iter().all(|call| call.1 == asked));

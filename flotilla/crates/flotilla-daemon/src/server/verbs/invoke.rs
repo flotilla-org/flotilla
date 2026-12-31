@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use flotilla_address::Address;
 use flotilla_protocol::{
     table::Row,
-    verbs::{Invocation, Invoked, Outcome},
+    verbs::{unanswered, Invocation, Invoked, Outcome},
     CommandCaller,
 };
 use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject, VerbDeclaration};
@@ -88,8 +88,10 @@ pub(crate) trait Homes: Send + Sync {
 pub(crate) enum NotRun {
     /// The home answered, refusing it for this reason.
     Refused(String),
-    /// The home gave no answer, for this reason.
+    /// The home was not reached, for this reason.
     Unreached(String),
+    /// The call ended before the home answered, for this reason: it may have run the verb.
+    Lost(String),
 }
 
 /// Where an invocation came from: a client of this host, whose subjects homed elsewhere are
@@ -343,6 +345,9 @@ impl Verbs {
                         .unwrap_or_else(|| Outcome::failed(subject.clone(), "its home answered with no outcome for it".into())),
                     Err(NotRun::Refused(reason)) => Outcome::refused(subject.clone(), reason.clone()),
                     Err(NotRun::Unreached(reason)) => Outcome::failed(subject.clone(), reason.clone()),
+                    Err(NotRun::Lost(reason)) => {
+                        Outcome::failed(subject.clone(), unanswered(run.entry.declaration.name, run.invocation, reason))
+                    }
                 };
                 (subject, outcome)
             })
