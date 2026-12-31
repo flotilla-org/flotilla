@@ -1,6 +1,6 @@
 //! The themes there are, and the one whose shape the settings take their
 //! defaults from. rigging-theme reads them; docs/design/settings.md, "Themes".
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, Hash, Hasher};
 
 use foldhash::fast::FixedState;
 use rigging_theme::{Name, Problem, Resolved, Shape, Themes};
@@ -82,13 +82,25 @@ impl ThemeSet {
     }
 
     /// The theme's side called `name`, with a person's own colors over it.
-    /// None where there is none.
-    pub fn finished(&mut self, name: &str, colors: &[(&str, u32)]) -> Option<&Finished> {
-        let key = FixedState::default().hash_one((self.themes.generation(), name, colors));
+    /// Where there is none, None, or with `instead` the default on the same
+    /// side. One asked for before allocates nothing.
+    pub fn finished<'a>(&mut self, name: &str, colors: impl Iterator<Item = (&'a str, u32)> + Clone, instead: bool) -> Option<&Finished> {
+        let known = self.named(name).is_some();
+        if !known && !instead {
+            return None;
+        }
+        let mut hasher = FixedState::default().build_hasher();
+        (self.themes.generation(), name).hash(&mut hasher);
+        colors.clone().for_each(|color| color.hash(&mut hasher));
+        let key = hasher.finish();
         match self.finished.iter().position(|kept| kept.key == key) {
             Some(at) => self.finished[at..].rotate_left(1),
             None => {
-                let theme = self.themes.resolve(name, colors)?;
+                let colors: Vec<_> = colors.collect();
+                let theme = match known {
+                    true => self.themes.resolve(name, &colors)?,
+                    false => self.themes.resolve(&self.themes.instead_of(name).label, &colors)?,
+                };
                 if self.finished.len() == KEPT {
                     self.finished.remove(0);
                 }

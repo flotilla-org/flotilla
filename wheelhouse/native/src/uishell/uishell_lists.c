@@ -13,8 +13,11 @@ typedef struct UIShell_ThemeFiles UIShell_ThemeFiles;
 struct UIShell_ThemeFiles
 {
   Arena *arena;
+  String8 folder;
   UIShell_ThemeFile *v;
   U64 count;
+  // When a file was last added to the folder, renamed or removed; 0 with no folder.
+  U64 folder_modified;
 };
 global UIShell_ThemeFiles uishell_theme_files;
 
@@ -32,7 +35,10 @@ uishell_themes_read(void)
   UIShell_ThemeFiles *files = &uishell_theme_files;
   if(files->arena == 0) { files->arena = arena_alloc(); }
   arena_clear(files->arena);
-  String8 folder = push_str8f(scratch.arena, "%S/themes", rd_app_data_folder(scratch.arena));
+  String8 folder = push_str8f(files->arena, "%S/themes", rd_app_data_folder(scratch.arena));
+  files->folder = folder;
+  // Before the names are read, so that one added meanwhile is seen next.
+  files->folder_modified = properties_from_file_path(folder).modified;
   String8List names = {0};
   FileIter *it = file_iter_begin(scratch.arena, folder, FileIterFlag_SkipFolders);
   for(FileInfo info = {0}; file_iter_next(scratch.arena, it, &info);)
@@ -58,7 +64,7 @@ internal void
 uishell_themes_frame(void)
 {
   UIShell_ThemeFiles *files = &uishell_theme_files;
-  B32 changed = files->arena == 0;
+  B32 changed = files->arena == 0 || properties_from_file_path(files->folder).modified != files->folder_modified;
   for(U64 i = 0; i < files->count && !changed; i += 1) { changed = !u128_match(uishell_theme_file_hash(files->v[i].path), files->v[i].hash); }
   if(changed) { uishell_themes_read(); }
 }

@@ -321,15 +321,15 @@ pub unsafe extern "C" fn wheelhouse_you_import(
     let h = &mut *h;
     let pairs = slice(settings, setting_count).unwrap_or_default().iter();
     let pairs: Vec<_> = pairs.filter_map(|of| Some((of.name.borrow().ok()?, of.value.borrow().ok()?))).collect();
-    let colors = theme_colors(colors, color_count);
+    let colors: Vec<_> = theme_colors(colors, color_count).collect();
     let shortcuts = slice(shortcuts, shortcut_count).unwrap_or_default().iter();
     let shortcuts: Vec<_> = shortcuts.filter_map(|of| Some((of.command.borrow().ok()?, chord(h, of)?))).collect();
     h.settings.import(&Old { settings: &pairs, colors: &colors, shortcuts: &shortcuts });
 }
 
-unsafe fn theme_colors<'a>(colors: *const WheelhouseThemeColor, count: usize) -> Vec<(&'a str, u32)> {
-    let colors = slice(colors, count).unwrap_or_default().iter();
-    colors.filter_map(|of| Some((of.tags.borrow().ok()?, of.value))).collect()
+unsafe fn theme_colors<'a>(colors: *const WheelhouseThemeColor, count: usize) -> impl Iterator<Item = (&'a str, u32)> + Clone {
+    let colors: &'a [WheelhouseThemeColor] = slice(colors, count).unwrap_or_default();
+    colors.iter().filter_map(|of| Some((unsafe { of.tags.borrow() }.ok()?, of.value)))
 }
 
 /// A theme's side, as lists and saved files name it.
@@ -420,10 +420,8 @@ pub unsafe extern "C" fn wheelhouse_theme(
     out: *mut WheelhouseTheme,
 ) -> u32 {
     let themes = (*h).settings.themes_mut();
-    let colors = theme_colors(colors, color_count);
     let name = name.borrow().unwrap_or("");
-    let other = (instead != 0 && themes.named(name).is_none()).then(|| themes.instead_of(name));
-    let Some(finished) = themes.finished(other.as_deref().unwrap_or(name), &colors) else { return 0 };
+    let Some(finished) = themes.finished(name, theme_colors(colors, color_count), instead != 0) else { return 0 };
     let theme = &finished.theme;
     *out = WheelhouseTheme { key: finished.key, glass: Text::borrowed(&theme.glass), color_count: theme.colors.len() };
     1

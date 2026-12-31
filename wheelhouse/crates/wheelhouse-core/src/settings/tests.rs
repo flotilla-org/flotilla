@@ -79,8 +79,9 @@ const FLUSH: &str =
 #[test]
 fn a_finished_theme_is_kept_until_its_colors_or_a_file_change() {
     let mut settings = Settings::default();
-    let key =
-        |settings: &mut Settings, name: &str, colors: &[(&str, u32)]| settings.themes_mut().finished(name, colors).map(|theme| theme.key);
+    let key = |settings: &mut Settings, name: &str, colors: &[(&str, u32)]| {
+        settings.themes_mut().finished(name, colors.iter().copied(), false).map(|theme| theme.key)
+    };
     let dark = key(&mut settings, "Default (Dark)", &[]);
     assert!(dark.is_some() && dark == key(&mut settings, "Default (Dark)", &[]));
     assert_ne!(dark, key(&mut settings, "Default (Dark)", &[("text", 0xffffffff)]));
@@ -91,7 +92,7 @@ fn a_finished_theme_is_kept_until_its_colors_or_a_file_change() {
     // More themes than are kept, and each still what was asked for.
     for round in 0..3u32 {
         for n in 0..20u32 {
-            let text = settings.themes_mut().finished("Default (Dark)", &[("text", n << 24 | 0xff)]).unwrap();
+            let text = settings.themes_mut().finished("Default (Dark)", [("text", n << 24 | 0xff)].into_iter(), false).unwrap();
             assert_eq!(text.theme.colors[0].linear, rigging_theme::linear(n << 24 | 0xff), "{round}");
         }
     }

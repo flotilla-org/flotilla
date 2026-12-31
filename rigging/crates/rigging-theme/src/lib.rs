@@ -6,7 +6,7 @@
 mod color;
 mod file;
 
-pub use color::{Linear, Rgba, linear, luminance, mix};
+pub use color::{Linear, Rgba, linear, luminance};
 pub use file::Problem;
 use file::{Palette, Theme};
 

@@ -40,7 +40,7 @@ pub fn luminance(color: Linear) -> f32 {
 
 /// `share` of the way from `a` to `b` as the eye sees it: in linear light a
 /// share of black barely moves a light color.
-pub fn mix(a: Linear, b: Linear, share: f32) -> Linear {
+pub(crate) fn mix(a: Linear, b: Linear, share: f32) -> Linear {
     let (a, b) = (seen(a), seen(b));
     let light = |c: f32| if c < 0.040_448_237 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
     let at = |n: usize| a[n] + (b[n] - a[n]) * share;
