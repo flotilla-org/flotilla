@@ -285,6 +285,7 @@ impl DaemonRuntime {
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
+        let link_prefix = daemon_config.web.link_prefix;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
         let blob_store = Arc::new(TieredBlobStore::over(config.state_dir().as_path(), &fleet_stores));
         phase(
@@ -577,6 +578,7 @@ impl DaemonRuntime {
             options.namespace.clone(),
             ntfy,
             push_http,
+            link_prefix,
             config.base_path().as_path(),
             config.state_dir().as_path(),
         )? {

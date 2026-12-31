@@ -21,6 +21,15 @@ row, read by its address, says how it ended, and the `terminal_session` table
 who was in it. It opens no workspaces yet, so any other subject shows its row
 in the table.
 
+Opening a message shows it, whether it still waits, the conversation of whoever
+asked it, and what can be done with it (`crates/wheelhouse-wasm/src/message.rs`,
+`src/message.ts`). A push's link names one. Its acts are the inbox's own, so an
+answer goes to the message; the conversation's box, which writes to the crew, is
+not shown beside it. What acts on the crew instead is under More.
+
+Each thing opened is a page of the browser's history. Up to 700 px wide the page
+shows one thing at a time: the fleet, the inbox or what is open.
+
 Needs Rust with the `wasm32-unknown-unknown` target, `wasm-pack`, Node and pnpm.
 
 ```sh
@@ -36,10 +45,13 @@ port, so the page has it too if it is opened at the same host.
 
 - `/?table=vessels` shows another table, and `&subject=<address>` one row.
 - `/?subject=<address>` shows a convoy's or a session's conversation.
+- `/?subject=<address>` shows a message, too, by its address.
+- `/?inbox` shows the inbox, where a phone would show the fleet.
 - `/?fixture` replays `data/sidebar/fixture.jsonl` through the daily driver's
   templates, as facts at time 0 that never change, with the sidebar alone.
 
 `tests/stream.spec.ts` compares the model the page built from deltas with a
 fresh view of the core. `tests/live.spec.ts` runs the live page against a
-flotillad the test plays, and `tests/conversations.ts` its conversations, from
-Fearnought's recorded ones.
+flotillad the test plays (`tests/flotillad.ts`), and `tests/conversations.ts` its
+conversations, from Fearnought's recorded ones. `tests/message.spec.ts` opens
+messages, at a phone's width and a desktop's.

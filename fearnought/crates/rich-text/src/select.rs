@@ -338,10 +338,11 @@ pub fn rendered(doc: &Tree) -> String {
     plain(doc, &pieces)
 }
 
-/// HTML for Copy as Markdown's output, with no classes or styles (#546):
-/// alerts, code languages, alignments and footnotes lose theirs, math is
+/// `markdown` as HTML with no classes or styles, such as Copy as Markdown's
+/// output (#546). HTML in it is text, and a link that isn't safe to follow is
+/// only its text, so a page can show it as it is. Alerts, code languages, alignments and footnotes lose theirs, math is
 /// code, and an image is a link.
-fn html(markdown: &str) -> String {
+pub fn html(markdown: &str) -> String {
     let events = Parser::new_ext(markdown, options()).flat_map(|event| match event {
         Event::FootnoteReference(label) => {
             vec![Event::Start(Tag::Superscript), Event::Text(format!("[^{label}]").into()), Event::End(TagEnd::Superscript)]

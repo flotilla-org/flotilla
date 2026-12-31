@@ -43,7 +43,9 @@ pub use states::{Convoy, CrewRead, StateRead};
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
-pub use subjects::{has_crew, Crew, Member, Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE};
+pub use subjects::{
+    conversation_of, has_crew, Crew, Member, Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE,
+};
 pub use summary::Line;
 
 use std::borrow::Cow;
@@ -980,6 +982,16 @@ impl Table {
             (Axis::Rows, _) => {
                 let _ = write!(out, "{}", key.0);
             }
+        }
+    }
+}
+
+impl Table {
+    /// Every slot it has asked in, for a host that leaves it to close.
+    pub fn slots(&self) -> Vec<Slot> {
+        match &self.kind {
+            Kind::Described(d) => d.feed.slots().collect(),
+            _ => Vec::new(),
         }
     }
 }

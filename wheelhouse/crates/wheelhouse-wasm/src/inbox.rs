@@ -1,12 +1,12 @@
 //! The reader's inbox as a page draws it: wheelhouse-tables' list, with a
-//! Grid that nothing draws but which keeps its focus and its view.
+//! Grid that nothing draws but which keeps its view.
 use std::time::Duration;
 
 use binnacle_core::{Axis, Grid, Key, Viewport};
 use binnacle_format::Timestamp;
 use serde::Serialize;
 use tsify::Tsify;
-use wheelhouse_tables::{Act, Acting, FieldKind, Item, Link, Metrics, Random, Table};
+use wheelhouse_tables::{Act, FieldKind, Link, Metrics, Random, Table};
 
 /// The most rows a page draws; the rest it counts.
 const MOST: u64 = 200;
@@ -15,8 +15,9 @@ const SHOWN: f32 = 400.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Tsify)]
 pub struct InboxRow {
-    /// Names it to choose it.
     pub key: String,
+    /// What opens it.
+    pub address: String,
     pub title: String,
     /// Its badges and its place.
     pub line: String,
@@ -36,7 +37,9 @@ pub struct ActField {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Tsify)]
 pub struct InboxAct {
-    /// Names it among its item's.
+    /// What runs it.
+    pub index: usize,
+    /// Names it among its message's.
     pub verb: String,
     pub label: String,
     pub help: String,
@@ -45,21 +48,6 @@ pub struct InboxAct {
     /// Why it can't run; empty when it can.
     pub unavailable: String,
     pub fields: Vec<ActField>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Tsify)]
-pub struct InboxItem {
-    pub key: String,
-    pub title: String,
-    /// Markdown.
-    pub text: String,
-    /// The addresses of the subjects it is about.
-    pub about: Vec<String>,
-    pub acts: Vec<InboxAct>,
-    /// The last act run on it hasn't been answered.
-    pub pending: bool,
-    /// Why the last act run on it failed; empty when none did.
-    pub failed: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Tsify)]
@@ -73,7 +61,6 @@ pub struct InboxView {
     pub rows: Vec<InboxRow>,
     /// How many rows there are past those.
     pub more: usize,
-    pub item: Option<InboxItem>,
 }
 
 pub struct Inbox {
@@ -85,8 +72,8 @@ pub struct Inbox {
     read: Option<u64>,
 }
 
-impl From<&Act> for InboxAct {
-    fn from(act: &Act) -> InboxAct {
+impl InboxAct {
+    pub fn of(index: usize, act: &Act) -> InboxAct {
         let fields = (act.fields.iter()).map(|field| ActField {
             name: field.name.clone(),
             label: field.label.clone(),
@@ -101,6 +88,7 @@ impl From<&Act> for InboxAct {
             options: field.options.clone(),
         });
         InboxAct {
+            index,
             verb: act.verb.clone(),
             label: act.label.clone(),
             help: act.help.clone(),
@@ -111,9 +99,30 @@ impl From<&Act> for InboxAct {
     }
 }
 
+pub(crate) fn open(link: &Link, utc_offset: i32, random: Random) -> (Table, Grid) {
+    Table::open_described(link, Metrics { line: 20.0, digit: 8.0 }, utc_offset, random)
+}
+
+/// Takes in what came for `table`, whose rows nothing draws.
+pub(crate) fn draw(table: &mut Table, grid: &mut Grid, now: Duration, date: Timestamp) {
+    table.pump(grid, |_| {});
+    table.tick(grid, now, date);
+    table.pump(grid, |_| {});
+    table.fill(grid, Viewport::new(SHOWN, SHOWN));
+    table.pump(grid, |_| {});
+    table.poll_selection(grid);
+}
+
+/// Row `row`'s badges and place, and its time.
+pub(crate) fn line(table: &Table, row: Key) -> (String, String) {
+    let line = table.header(Axis::Rows, row, 0);
+    let (place, time) = line.split_once('\t').unwrap_or((&line, ""));
+    (place.to_owned(), time.to_owned())
+}
+
 impl Inbox {
     pub fn open(link: &Link, utc_offset: i32, random: Random) -> Inbox {
-        let (table, grid) = Table::open_described(link, Metrics { line: 20.0, digit: 8.0 }, utc_offset, random);
+        let (table, grid) = open(link, utc_offset, random);
         Inbox { table, grid, view: InboxView::default(), read: None }
     }
 
@@ -121,12 +130,7 @@ impl Inbox {
     /// otherwise than the last did.
     pub fn frame(&mut self, now: Duration, date: Timestamp) -> Option<InboxView> {
         let (table, grid) = (&mut self.table, &mut self.grid);
-        table.pump(grid, |_| {});
-        table.tick(grid, now, date);
-        table.pump(grid, |_| {});
-        table.fill(grid, Viewport::new(SHOWN, SHOWN));
-        table.pump(grid, |_| {});
-        table.poll_selection(grid);
+        draw(table, grid, now, date);
         if self.read == Some(table.revision()) {
             return None;
         }
@@ -148,53 +152,22 @@ impl Inbox {
         self.table.set_tab(&mut self.grid, index);
     }
 
-    /// Chooses the row `key` names; nothing for one that has left.
-    pub fn choose(&mut self, key: &str) {
-        self.touch();
-        let Some(row) = key.parse().ok().map(Key) else { return };
-        if self.table.shown(Axis::Rows, 0..MOST).contains(&row) {
-            if let Some(&col) = self.table.shown(Axis::Cols, 0..1).first() {
-                self.grid.set_focus(row, col);
-                self.table.choose();
-            }
-        }
-    }
-
-    /// Runs act `act` of the row chosen, with a text for each of its fields.
-    pub fn run(&mut self, act: usize, given: &[String]) -> Result<(), String> {
-        self.touch();
-        self.table.run_act(&mut self.grid, act, given)
-    }
-
     fn read(&mut self) -> InboxView {
         let (table, grid) = (&mut self.table, &mut self.grid);
         let caption = table.shown(Axis::Cols, 0..1).first().copied();
-        let mut line = String::new();
         let rows: Vec<InboxRow> = (table.shown(Axis::Rows, 0..MOST).iter())
             .map(|&row| {
-                line.clear();
-                table.header_into(Axis::Rows, row, 0, &mut line);
-                let (place, time) = line.split_once('\t').unwrap_or((&line, ""));
+                let (line, time) = line(table, row);
                 InboxRow {
                     key: row.0.to_string(),
+                    address: table.address(row).unwrap_or_default().to_owned(),
                     title: caption.map(|col| table.cell(row, col).text).unwrap_or_default(),
-                    line: place.to_owned(),
-                    time: time.to_owned(),
+                    line,
+                    time,
                 }
             })
             .collect();
         let status = table.status().unwrap_or_default();
-        let item = table.selected_row().zip(table.selected().cloned()).map(|(row, item)| {
-            let Item { title, text, about, .. } = item;
-            let acts = table.acts().acts.iter().map(InboxAct::from).collect();
-            let (pending, failed) = match table.acting(grid) {
-                Acting::Idle => (false, ""),
-                Acting::Pending => (true, ""),
-                Acting::Failed(why) => (false, why),
-            };
-            let about = about.into_iter().map(|(_, address)| address).collect();
-            InboxItem { key: row.0.to_string(), title, text, about, acts, pending, failed: failed.to_owned() }
-        });
         InboxView {
             tabs: table.as_list().map(|list| list.tabs.iter().map(|tab| tab.label.clone()).collect()).unwrap_or_default(),
             tab: table.tab(grid),
@@ -203,7 +176,6 @@ impl Inbox {
             status,
             more: table.shown(Axis::Rows, MOST..u64::MAX).len(),
             rows,
-            item,
         }
     }
 }

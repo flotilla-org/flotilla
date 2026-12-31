@@ -20,6 +20,11 @@ use flotilla_provider_runtime::{ChannelLabel, HttpClient};
 use flotilla_resources::{Message, ResourceObject};
 use serde_json::Value;
 
+use crate::{
+    inbox_view::{invoke, offered},
+    text,
+};
+
 const NTFY: &str = "https://ntfy.test/";
 const TOKEN: &str = "tk_robert";
 
@@ -149,7 +154,7 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
     assert_eq!(push["topic"], "robert-attention");
     assert_eq!(push["title"], name.as_str(), "titled with the conversation's name: {push}");
-    assert_eq!(push["click"], format!("https://flotilla.work/{}", address(&question)), "{push}");
+    assert_eq!(push["click"], format!("https://flotilla.work/lab/{}", address(&question)), "{push}");
     let first_line = question.body.lines().next().expect("a body");
     assert!(push["message"].as_str().is_some_and(|message| message.starts_with(first_line)), "the first lines: {push} of {question:?}");
 
@@ -172,9 +177,11 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     let replacement = waiting_with(&fleet, "the replacing question", "Which branch").await;
     let waiting = person_inbox(&fleet).await;
     assert!(waiting.iter().all(|left| left.message != question.message), "the first waits no more: {waiting:?}");
+    let row = fleet.rows("inbox", &format!("address == {}", serde_json::json!(address(&question)))).await.pop().expect("its row");
+    assert_eq!((text(&row, "state"), text(&row, "ended")), ("over", "replaced"), "{row:?}");
     let pushes = ntfy.wait_for(2).await;
     assert_eq!(pushes[1]["message"], "Which branch should this land on?\nmain or next.");
-    assert_eq!(pushes[1]["click"], format!("https://flotilla.work/{}", address(&replacement)));
+    assert_eq!(pushes[1]["click"], format!("https://flotilla.work/lab/{}", address(&replacement)));
 
     // Acknowledged, the question still waits for its answer: the page still shows it, and nothing is
     // pushed again.
@@ -357,6 +364,35 @@ async fn a_sender_not_answered_is_told_that_its_message_may_have_been_accepted()
     let message = again.outcomes[0].result.as_ref().expect("sent")["message"].as_str().expect("the message's address").to_owned();
     assert!(message.ends_with(&format!("/message:{}", accepted.metadata.name)), "{message}");
     assert_eq!(fleet.list::<Message>().await.iter().filter(|message| is_it(message)).count(), 1);
+}
+
+// Behaviour (#4961): a crew's question found by its address alone, as Wheelhouse's page opens it, is
+// offered `message.answer`; the answer reaches the crew once, as the person's, however often it is
+// sent, and the question then says it was answered.
+#[tokio::test(start_paused = true)]
+async fn a_question_opened_by_its_address_is_answered_once_as_the_person() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "opened-by-its-address").await;
+    let question = address(&waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await);
+    let its = format!("address == {}", serde_json::json!(question));
+    let row = || async { fleet.rows("inbox", &its).await.pop().expect("the question's row") };
+    let asked = row().await;
+    assert_eq!((text(&asked, "state"), text(&asked, "subject")), ("waiting", coder(&name).as_str()), "it names who asked");
+    assert!(offered(&fleet, &asked).await.contains(&"message.answer".to_owned()));
+
+    let turns = fleet.counts().turns_received;
+    let params = serde_json::json!({ "text": "Land it on main." });
+    let answered = invoke(&fleet, "message.answer", &question, params.clone()).await;
+    assert_eq!(answered["status"], "done", "{answered}");
+    fleet.wait("the answer delivered to the crew", |_: &ResourceObject<Message>| fleet.counts().turns_received > turns).await;
+    assert_eq!(invoke(&fleet, "message.answer", &question, params).await["result"], answered["result"], "sent again, it is the same one");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(fleet.counts().turns_received, turns + 1, "the crew hears it once");
+
+    assert_eq!((text(&row().await, "state"), text(&row().await, "ended")), ("over", "answered"));
+    let replies = fleet.rows("inbox", &format!("in_reply_to == {}", serde_json::json!(question))).await;
+    let [reply] = replies.as_slice() else { panic!("one answer: {replies:?}") };
+    assert_eq!(["from", "to", "body"].map(|field| text(reply, field)), ["operator", coder(&name).as_str(), "Land it on main."]);
 }
 
 /// `verb` on `subject` with `params`, invoked on the main socket at `socket` as the CLI invokes it.
