@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use flotilla_config::RelayConfig;
 use flotilla_discovery_api::EnvironmentBag;
-use flotilla_environment::environment::runner::{CredentialDeliveryPaths, HARNESS_AUTH_FILES};
+use flotilla_environment::environment::runner::CredentialDeliveryPaths;
 use flotilla_environment::environment::{
     registry_auth::{RegistryAuthMaterial, RegistryConfig},
     PreparedEnvironmentAuth, RegistryAuth,
@@ -36,8 +36,8 @@ use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
 use crate::capture::{self, CapturedCredential, CapturedEgress, HeaderForm, InjectedHeader, PLACEHOLDER};
+use crate::codex_login;
 use crate::crew_identity::{default_gitconfig_fragments, CrewIdentity, BOT_QUERY};
-use crate::vessel_config::agent_environment_fragment;
 use crate::vessel_config::compose;
 use crate::vessel_config::Fragment;
 use crate::vessel_config::GitConfigKey;
@@ -1105,51 +1105,6 @@ impl CredentialStore {
         self.captured_egress.get().filter(|egress| egress.captured(environment))
     }
 
-    pub fn vessel_config_fragments<'a>(
-        &'a self,
-        credential_refs: &'a BTreeSet<String>,
-        environment: &'a BTreeMap<String, String>,
-    ) -> BoxFuture<'a, Result<Vec<Fragment>, String>> {
-        Box::pin(async move {
-            let mut fragments = Vec::new();
-            for name in credential_refs {
-                let spec = self.spec(name).await?;
-                match spec.consumer {
-                    CredentialConsumer::Codex if !environment.contains_key("CODEX_HOME") => {
-                        fragments.push(codex_home_fragment(name, format!("credential-delivery-pending:{name}")))
-                    }
-                    _ => {}
-                }
-            }
-            Ok(fragments)
-        })
-    }
-
-    pub fn vessel_config_fragments_for_runner<'a>(
-        &'a self,
-        credential_refs: &'a BTreeSet<String>,
-        environment: &'a BTreeMap<String, String>,
-        runner: &'a dyn CommandRunner,
-    ) -> BoxFuture<'a, Result<Vec<Fragment>, String>> {
-        Box::pin(async move {
-            let mut codex_credentials = Vec::new();
-            for name in credential_refs {
-                let spec = self.spec(name).await?;
-                if matches!(spec.consumer, CredentialConsumer::Codex) && !environment.contains_key("CODEX_HOME") {
-                    codex_credentials.push(name);
-                }
-            }
-            if codex_credentials.is_empty() {
-                return Ok(Vec::new());
-            }
-            let paths = self.delivery_paths(runner).await?;
-            Ok(codex_credentials
-                .into_iter()
-                .map(|name| codex_home_fragment(name, paths.harness_home(name, "codex").to_string_lossy()))
-                .collect())
-        })
-    }
-
     pub fn held_credentials(&self) -> BoxFuture<'_, Result<BTreeSet<String>, String>> {
         Box::pin(async move {
             let specs = self
@@ -1284,7 +1239,13 @@ impl CredentialStore {
             if never_session_delivered(&spec.consumer) {
                 // Recorded as an intentional absence so it cannot be confused with a
                 // reconstruction gap.
-                if matches!(spec.consumer, CredentialConsumer::ClaudeOauth { .. } | CredentialConsumer::AgentServiceKey { .. }) {
+                if matches!(
+                    spec.consumer,
+                    CredentialConsumer::ClaudeOauth { .. }
+                        | CredentialConsumer::AgentServiceKey { .. }
+                        | CredentialConsumer::Codex
+                        | CredentialConsumer::CodexOauth { .. }
+                ) {
                     tracing::debug!(environment = environment_ref, credential = %name, "account credential reaches requesters only through bindings");
                 }
                 self.record_host_only_reference(environment_ref, name).await;
@@ -1338,7 +1299,6 @@ impl CredentialStore {
                     | CredentialConsumer::GithubApp { .. }
                     | CredentialConsumer::Forgejo { .. }
                     | CredentialConsumer::GitHttpToken { .. }
-                    | CredentialConsumer::Codex
                     | CredentialConsumer::ReviewBundleStore { .. }
             )
         }) {
@@ -2401,10 +2361,46 @@ impl CredentialStore {
 
     /// A bound credential's current declaration and material, for its account binding's delivery
     /// (#3907). The material goes only to the plan's delivery; it is never logged or stored.
+    /// Codex reads either of its credentials as an `auth.json`: a login's comes without its refresh
+    /// token, which only this host's refresher holds.
     pub async fn account_material(&self, name: &str) -> Result<(CredentialSpecSpec, String), String> {
         let spec = self.spec(name).await?;
+        if matches!(spec.consumer, CredentialConsumer::CodexOauth { .. }) {
+            let path = self.codex_login_file(&spec).map_err(|error| bounded_adapter_error(name, "codex-oauth", &error))?;
+            let copy = codex_login::crew_copy(&path, self.clock.now()).await?;
+            return Ok((spec, copy));
+        }
         let material = self.resolve(name, &spec).await?;
-        Ok((spec, material.trim().to_string()))
+        let material = match spec.consumer {
+            CredentialConsumer::Codex => codex_login::api_key_login(material.trim()),
+            _ => material.trim().to_string(),
+        };
+        Ok((spec, material))
+    }
+
+    /// The file `spec` keeps its Codex login in.
+    fn codex_login_file(&self, spec: &CredentialSpecSpec) -> Result<PathBuf, String> {
+        match (&spec.source, spec.lifecycle) {
+            (CredentialSource::File { path }, CredentialLifecycle::Refreshable) => Ok(self.expand_path(path)),
+            _ => Err("a Codex login must be a file and use the refreshable lifecycle".to_string()),
+        }
+    }
+
+    /// The file of each Codex login declared, by its credential's name. A declaration that names
+    /// none is left out, with a warning.
+    pub async fn codex_login_files(&self) -> Result<BTreeMap<String, PathBuf>, String> {
+        let specs = self.reads.credential_specs.definitions(&self.namespace).await;
+        let specs = specs.map_err(|error| format!("list credential declarations: {error}"))?;
+        let logins = specs.into_iter().filter(|spec| matches!(spec.spec.consumer, CredentialConsumer::CodexOauth { .. }));
+        Ok(logins
+            .filter_map(|login| match self.codex_login_file(&login.spec) {
+                Ok(path) => Some((login.metadata.name, path)),
+                Err(error) => {
+                    tracing::warn!(credential = %login.metadata.name, %error, "a Codex login's declaration cannot be used");
+                    None
+                }
+            })
+            .collect())
     }
 
     /// The writable base a runner's deliveries live under. It prefers `$XDG_RUNTIME_DIR`, so
@@ -2430,6 +2426,12 @@ impl CredentialStore {
     }
 
     async fn source_is_available(&self, spec: &CredentialSpecSpec) -> bool {
+        if matches!(spec.consumer, CredentialConsumer::CodexOauth { .. }) {
+            return match self.codex_login_file(spec) {
+                Ok(path) => codex_login::is_live(&path, self.clock.now()).await,
+                Err(_) => false,
+            };
+        }
         // `placement.binaries` is not checked here: it is about where the agent runs, which
         // placement checks against that side's observed facts (the image's for a Docker crew).
         match &spec.source {
@@ -2845,42 +2847,6 @@ impl CredentialStore {
                 }
                 env.insert("ANTHROPIC_API_KEY".to_string(), material.to_string());
             }
-            CredentialConsumer::Codex => {
-                let delivery_paths = delivery_paths.expect("Codex adapter resolves delivery paths");
-                let codex_home = delivery_paths.credential_dir(name).join("codex").to_string_lossy().into_owned();
-                if !already_prepared {
-                    runner
-                        .run("mkdir", &["-p", &codex_home], Path::new("/"), &ChannelLabel::Default)
-                        .await
-                        .map_err(|error| format!("create writable login cache: {error}"))?;
-                    runner
-                        .run_with_input(
-                            "sh",
-                            &["-c", "CODEX_HOME=\"$1\" codex login --with-api-key", "flotilla-codex-login", &codex_home],
-                            Path::new("/"),
-                            &ChannelLabel::Default,
-                            material.as_bytes(),
-                        )
-                        .await
-                        .map_err(|error| format!("login transformation failed: {error}"))?;
-                    runner
-                        .run(
-                            "sh",
-                            &["-c", "CODEX_HOME=\"$1\" codex login status", "flotilla-codex-status", &codex_home],
-                            Path::new("/"),
-                            &ChannelLabel::Default,
-                        )
-                        .await
-                        .map_err(|error| format!("login preflight failed: {error}"))?;
-                    api_key_preflight(
-                        &*runner,
-                        "https://api.openai.com/v1/models?limit=1",
-                        &[("Authorization", &format!("Bearer {material}"))],
-                    )
-                    .await?;
-                }
-                env.insert("CODEX_HOME".to_string(), prepare_harness_home(delivery_paths, name, "codex", &*runner).await?);
-            }
             CredentialConsumer::ReviewBundleStore { endpoint, bucket, region, public_base_url, allow_http, virtual_hosted_style } => {
                 let delivery_paths = delivery_paths.expect("review bundle store adapter resolves delivery paths");
                 serde_json::from_str::<flotilla_resources::ReviewBundleWriteCredential>(material)
@@ -2903,7 +2869,9 @@ impl CredentialStore {
             }
             CredentialConsumer::DockerRegistry { .. }
             | CredentialConsumer::ClaudeOauth { .. }
-            | CredentialConsumer::AgentServiceKey { .. } => {}
+            | CredentialConsumer::AgentServiceKey { .. }
+            | CredentialConsumer::Codex
+            | CredentialConsumer::CodexOauth { .. } => {}
         }
         Ok(AdapterDelivery { env, git_credential })
     }
@@ -2969,67 +2937,18 @@ impl CredentialStore {
     }
 }
 
-// Keep pre-roll session scratch, but import neither login files nor crew auth
-// links. Same-filesystem staging lets physical hard links publish copied files
-// without replacing existing state. Expected collisions succeed; other IO errors
-// fail the batched find command before the import marker or auth links publish.
 /// Credentials a session's delivery never carries. Registry auth serves host image actions. A
-/// Claude subscription or an agent service's key reaches a requester only through its account
+/// Claude subscription, a Codex login or an agent service's key reaches a requester only through its account
 /// binding (#3907); a vessel-wide reference to one, from a workflow admitted before bindings, is left alone.
 fn never_session_delivered(consumer: &CredentialConsumer) -> bool {
     matches!(
         consumer,
-        CredentialConsumer::DockerRegistry { .. } | CredentialConsumer::ClaudeOauth { .. } | CredentialConsumer::AgentServiceKey { .. }
+        CredentialConsumer::DockerRegistry { .. }
+            | CredentialConsumer::ClaudeOauth { .. }
+            | CredentialConsumer::AgentServiceKey { .. }
+            | CredentialConsumer::Codex
+            | CredentialConsumer::CodexOauth { .. }
     )
-}
-
-async fn prepare_harness_home(
-    paths: &CredentialDeliveryPaths,
-    name: &str,
-    harness: &str,
-    runner: &dyn CommandRunner,
-) -> Result<String, String> {
-    let delivered = paths.credential_dir(name).join(harness);
-    let home = paths.harness_home(name, harness);
-    let excludes = HARNESS_AUTH_FILES.iter().map(|name| format!("--exclude={name}")).collect::<Vec<_>>().join(" ");
-    let auth_files = HARNESS_AUTH_FILES.join(" ");
-    let script = format!(
-        r#"set -eu
-mkdir -p "$2"
-chmod 700 "$2"
-if [ -d "$1" ] && [ ! -e "$2/.flotilla-home-imported" ]; then
-  archive=$(mktemp) || exit 1
-  staging=$(mktemp -d "$2/.flotilla-import.XXXXXXXX") || {{ rm -f -- "$archive"; exit 1; }}
-  trap 'rm -f -- "$archive"; rm -rf -- "$staging"' EXIT
-  tar {excludes} -C "$1" -cf "$archive" .
-  tar -C "$staging" -xf "$archive"
-  find "$staging" -type d -exec sh -c '
-    root=$1; destination=$2; shift 2
-    for source do mkdir -p "$destination${{source#"$root"}}" || exit 1; done
-  ' import-directories "$staging" "$2" {{}} +
-  find "$staging" ! -type d -exec sh -c '
-    root=$1; destination=$2; shift 2
-    for source do
-      target="$destination${{source#"$root"}}"
-      if [ -e "$target" ] || [ -L "$target" ]; then continue; fi
-      ln -P "$source" "$target" || {{ [ -e "$target" ] || [ -L "$target" ]; }} || exit 1
-    done
-  ' import-files "$staging" "$2" {{}} +
-  touch "$2/.flotilla-home-imported"
-fi
-for file in {auth_files}; do
-  if [ -f "$1/$file" ]; then ln -sf "$1/$file" "$2/$file"; fi
-done"#
-    );
-    runner
-        .run(
-            "sh",
-            &["-c", &script, "flotilla-harness-home", &delivered.to_string_lossy(), &home.to_string_lossy()],
-            Path::new("/"),
-            &ChannelLabel::Default,
-        )
-        .await?;
-    Ok(home.to_string_lossy().into_owned())
 }
 
 fn canonical_git_http_host(host: &str) -> Result<String, String> {
@@ -3076,10 +2995,6 @@ fn git_credential_fragment(credential_name: &str, adapter: &str, credential_url:
         .merge(Merge::Append)
         .provenance(Provenance::new(format!("credential/{adapter} {credential_name}")))
         .build()
-}
-
-fn codex_home_fragment(credential_name: &str, path: impl Into<String>) -> Fragment {
-    agent_environment_fragment("CODEX_HOME", path, format!("credential/codex {credential_name}"))
 }
 
 fn github_app_token_file(paths: &CredentialDeliveryPaths, credential_name: &str) -> PathBuf {
@@ -5866,143 +5781,35 @@ interactions:
         assert_eq!(store.github_repository_names(&scope).await.expect("partition mixed scope"), ["ghostty"]);
     }
 
+    // Behaviour: an API key reaches a crew as the `auth.json` Codex reads, through its binding
+    // alone: a vessel-wide reference to it delivers nothing.
     #[tokio::test]
-    async fn codex_material_is_transformed_by_stdin_login_and_never_passed_through_as_env() {
+    async fn a_codex_api_key_is_delivered_as_its_login_file_through_a_binding_alone() {
         let engine = EngineReads::open("root-a");
-        engine
-            .keyed::<CredentialSpec>()
-            .create(
-                "flotilla",
-                &InputMeta::builder().name("model-api".to_string()).build(),
-                CredentialSpecSpec {
-                    consumer: CredentialConsumer::Codex,
-                    source: CredentialSource::Env { name: "TEST_OPENAI_KEY".into() },
-                    lifecycle: CredentialLifecycle::Static,
-                    placement: CredentialPlacementRequirements::default(),
-                    authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
-                },
-            )
-            .await
-            .expect("create credential declaration");
-        let secret = "test-secret-never-in-argv";
-        let env = Arc::new(TestEnv(BTreeMap::from([("TEST_OPENAI_KEY".to_string(), secret.to_string())])));
+        let declared = CredentialSpecSpec::builder()
+            .consumer(CredentialConsumer::Codex)
+            .source(CredentialSource::Env { name: "TEST_OPENAI_KEY".into() })
+            .lifecycle(CredentialLifecycle::Static)
+            .build();
+        let meta = InputMeta::builder().name("model-api".to_string()).build();
+        engine.keyed::<CredentialSpec>().create("flotilla", &meta, declared).await.expect("create credential declaration");
+        let env = Arc::new(TestEnv(BTreeMap::from([("TEST_OPENAI_KEY".to_string(), "placeholder-key\n".to_string())])));
         let runner = Arc::new(RecordingRunner::default());
-        let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("codex", "/usr/bin/codex"));
-        let store = CredentialStore::new(reads(&engine), "flotilla", env, bag, runner.clone(), PathBuf::from("/tmp/flotilla-test-state"));
-        let credential_refs = BTreeSet::from(["model-api".to_string()]);
+        let store = CredentialStore::new(
+            reads(&engine),
+            "flotilla",
+            env,
+            EnvironmentBag::new(),
+            runner.clone(),
+            PathBuf::from("/tmp/flotilla-test-state"),
+        );
 
-        assert_eq!(store.vessel_config_fragments(&credential_refs, &BTreeMap::new()).await.expect("Codex fragment").len(), 1);
-        assert!(store
-            .vessel_config_fragments(&credential_refs, &BTreeMap::from([("CODEX_HOME".to_string(), "/image/codex".to_string())]),)
-            .await
-            .expect("explicit Codex home")
-            .is_empty());
+        let (_, material) = store.account_material("model-api").await.expect("material");
+        let login: serde_json::Value = serde_json::from_str(&material).expect("auth.json");
+        assert_eq!(login, serde_json::json!({ "OPENAI_API_KEY": "placeholder-key" }));
 
-        let delivered = store.prepare("env-a", &credential_refs, runner.clone()).await.expect("prepare codex credential");
-
-        assert_eq!(delivered.len(), 1);
-        assert_eq!(delivered[0].0, "CODEX_HOME");
-        assert_eq!(delivered[0].1, "/tmp/flotilla-test-state/agent-homes/model-api/codex");
-        assert!(!delivered.iter().any(|(name, value)| name == "OPENAI_API_KEY" || value == secret));
-        let calls = runner.calls.lock().expect("calls lock");
-        assert!(calls.iter().any(|(cmd, args, input)| {
-            cmd == "sh" && args.iter().any(|arg| arg == "CODEX_HOME=\"$1\" codex login --with-api-key") && input == secret.as_bytes()
-        }));
-        assert!(calls.iter().any(|(cmd, args, _)| cmd == "sh" && args.iter().any(|arg| arg.contains("codex login status"))));
-        assert!(calls.iter().flat_map(|(_, args, _)| args).all(|arg| !arg.starts_with("/run/flotilla")));
-        assert!(calls.iter().flat_map(|(_, args, _)| args).all(|arg| !arg.contains(secret)));
-    }
-
-    // Host runners use the platform's tar. Import must work on GNU/BSD tar,
-    // preserve newer destination files on the first import, and link live auth.
-    #[tokio::test]
-    async fn harness_home_import_preserves_existing_sessions() {
-        use flotilla_provider_runtime::ProcessCommandRunner;
-        struct HostTarRunner {
-            tar: String,
-            commands: Option<PathBuf>,
-        }
-        // Substitute only the executable at the host process boundary, running
-        // the actual migration against native tar and an optional BSD tar binary.
-        #[async_trait]
-        impl CommandRunner for HostTarRunner {
-            async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-                let path = self
-                    .commands
-                    .as_ref()
-                    .map(|path| format!("PATH={}:$PATH; export PATH;\n", shell_quote(path.to_str().unwrap())))
-                    .unwrap_or_default();
-                let script = format!("{path}tar() {{ command {} \"$@\"; }}\n{}", shell_quote(&self.tar), args[1]);
-                let mut args = args.to_vec();
-                args[1] = &script;
-                ProcessCommandRunner.run_output(cmd, &args, cwd, label).await
-            }
-            async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-                let output = self.run_output(cmd, args, cwd, label).await?;
-                if output.success() {
-                    Ok(output.stdout)
-                } else {
-                    Err(output.stderr)
-                }
-            }
-            async fn exists(&self, _: &str, _: &[&str]) -> bool {
-                false
-            }
-        }
-        // macOS exercises BSD tar natively. Linux can also exercise a real
-        // libarchive binary without mutating the process-wide PATH.
-        for binary in std::iter::once("tar".to_string()).chain(std::env::var("FLOTILLA_TEST_BSDTAR")) {
-            let runner = HostTarRunner { tar: binary, commands: None };
-            let directory = tempfile::tempdir().unwrap();
-            let paths = CredentialDeliveryPaths::new(directory.path().join("config ' quoted"));
-            for harness in ["codex", "claude"] {
-                let source = paths.credential_dir("login").join(harness);
-                let home = paths.harness_home("login", harness);
-                std::fs::create_dir_all(source.join("crews/coder/sessions")).unwrap();
-                std::fs::write(source.join("crews/coder/sessions/legacy"), "old session").unwrap();
-                std::os::unix::fs::symlink("legacy", source.join("crews/coder/sessions/link")).unwrap();
-                std::os::unix::fs::symlink("absent", source.join("crews/coder/sessions/dangling")).unwrap();
-                for name in HARNESS_AUTH_FILES {
-                    std::fs::write(source.join(name), "live credential").unwrap();
-                    std::fs::write(source.join("crews/coder").join(name), "old crew credential").unwrap();
-                }
-                if harness == "claude" {
-                    std::fs::create_dir_all(home.join("crews/coder/sessions")).unwrap();
-                    std::fs::write(home.join("crews/coder/sessions/legacy"), "new session").unwrap();
-                }
-                let selected = prepare_harness_home(&paths, "login", harness, &runner).await.unwrap();
-                assert_eq!(Path::new(&selected), home);
-                assert!(home.join(".flotilla-home-imported").is_file());
-                assert_eq!(std::fs::read_link(home.join("crews/coder/sessions/link")).unwrap(), Path::new("legacy"));
-                assert_eq!(std::fs::read_link(home.join("crews/coder/sessions/dangling")).unwrap(), Path::new("absent"));
-                assert_eq!(
-                    std::fs::read_to_string(home.join("crews/coder/sessions/legacy")).unwrap(),
-                    if harness == "claude" { "new session" } else { "old session" }
-                );
-                for name in HARNESS_AUTH_FILES {
-                    assert!(home.join(name).is_symlink(), "login must remain linked to private delivery");
-                    assert!(!home.join("crews/coder").join(name).exists(), "legacy crew auth must not be copied");
-                    std::fs::write(source.join(name), "rotated credential").unwrap();
-                    assert_eq!(std::fs::read_to_string(home.join(name)).unwrap(), "rotated credential");
-                }
-            }
-            // A genuine publication failure must not be mistaken for a skip.
-            // Inject only the failing link executable, leaving migration real.
-            let commands = directory.path().join("commands");
-            std::fs::create_dir(&commands).unwrap();
-            let link = commands.join("ln");
-            write_test_executable(&link, "#!/bin/sh\nprintf 'injected import link failure\\n' >&2\nexit 73\n");
-            let source = paths.credential_dir("broken").join("codex");
-            std::fs::create_dir_all(&source).unwrap();
-            std::fs::write(source.join("session"), "recoverable state").unwrap();
-            std::fs::write(source.join("auth.json"), "private credential").unwrap();
-            let runner = HostTarRunner { tar: runner.tar, commands: Some(commands) };
-            let failure = prepare_harness_home(&paths, "broken", "codex", &runner).await.unwrap_err();
-            assert!(failure.contains("injected import link failure"));
-            let home = paths.harness_home("broken", "codex");
-            assert!(!home.join(".flotilla-home-imported").exists());
-            assert!(!home.join("auth.json").exists());
-        }
+        let delivered = store.prepare("env-a", &BTreeSet::from(["model-api".to_string()]), runner.clone()).await.expect("prepare");
+        assert!(delivered.is_empty() && runner.calls.lock().expect("calls lock").is_empty());
     }
 
     #[tokio::test]

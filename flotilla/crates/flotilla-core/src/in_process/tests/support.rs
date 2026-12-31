@@ -948,3 +948,24 @@ pub(super) fn account_access(reads: &ResourceReads) -> flotilla_admission::accou
         hosts: reads.listed(),
     }
 }
+
+/// Declares the Codex login `codex-a` and grants it to `project`.
+pub(in crate::in_process) async fn grant_codex_login(resources: &ResourceReads, project: &str) {
+    use flotilla_resources::{
+        CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
+        CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec,
+    };
+    let login = CredentialSpecSpec {
+        consumer: CredentialConsumer::CodexOauth { account_email: "codex-a@example.com".into() },
+        source: CredentialSource::File { path: "/logins/codex-a.json".into() },
+        lifecycle: CredentialLifecycle::Refreshable,
+        placement: CredentialPlacementRequirements::default(),
+        authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+    };
+    resources.keyed::<CredentialSpec>().create("flotilla", &test_meta("codex-a"), login).await.expect("Codex login");
+    let grant = CredentialGrantSpec::builder()
+        .selector(CredentialGrantSelector::builder().projects([project.to_owned()].into()).build())
+        .credentials(["codex-a".to_owned()].into())
+        .build();
+    resources.keyed::<CredentialGrant>().create("flotilla", &test_meta("codex-a"), grant).await.expect("grant");
+}

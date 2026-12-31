@@ -267,10 +267,8 @@ fn registry_with_required_flags() -> flotilla_schema::KindRegistry {
     for set in host_kinds::registry().expect("registry").iter() {
         let mut set = set.clone();
         for table in &mut set.tables {
-            for column in table
-                .columns
-                .iter_mut()
-                .filter(|column| ["below_free_space_floor", "crew_pool_missing"].contains(&column.name.as_str()))
+            for column in
+                table.columns.iter_mut().filter(|column| ["below_free_space_floor", "crew_pool_missing"].contains(&column.name.as_str()))
             {
                 column.nullable = false;
             }

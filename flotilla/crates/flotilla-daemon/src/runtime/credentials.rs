@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_capability_contract::CredentialCapability;
 use flotilla_capability_contract::SessionCapabilitySource;
-use flotilla_credentials::{compose_agent_environment, AgentMaterialRegistry, CredentialRefreshError, GithubAppScope};
+use flotilla_credentials::{CredentialRefreshError, GithubAppScope};
 use flotilla_crew::ports::WorkCredentialReconciler;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::attentions::{Attention, Attentions, Sender, Subject};
@@ -20,32 +20,9 @@ use flotilla_resources::{
     unreadable::{self, UnreadableRecord},
     vessel_reads, RepositoryTrust,
 };
-use tracing::{info, warn};
 
 use super::credential_delivery::Delivery;
 use super::state::ControllerRuntimeState;
-
-/// Staging and launch resolve the same adapter defaults, delivered values, and
-/// explicit home overrides. Selection metadata is carried only for staging.
-pub(super) fn agent_material_environment(
-    material: &AgentMaterialRegistry,
-    required_adapters: &BTreeSet<String>,
-    declared: &BTreeMap<String, String>,
-    delivered: impl IntoIterator<Item = (String, String)>,
-) -> Result<Vec<(String, String)>, String> {
-    let mut environment = compose_agent_environment(material.fragments(required_adapters, declared))?.environment;
-    for (key, value) in delivered {
-        environment.retain(|(existing, _)| existing != &key);
-        environment.push((key, value));
-    }
-    for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] {
-        if let Some(value) = declared.get(key) {
-            environment.retain(|(existing, _)| existing != key);
-            environment.push((key.into(), value.clone()));
-        }
-    }
-    Ok(environment)
-}
 
 pub(super) async fn stage_agent_environment(runner: &dyn CommandRunner, fallback: &Path, contents: &str) -> Result<PathBuf, String> {
     let config_base =
@@ -283,60 +260,4 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
         attentions.raise(namespace, &Attention::credential_refresh(&convoy, &vessel, told, began_at)).await?;
     }
     Ok(())
-}
-
-/// Copies the central Codex login into every ready Docker environment whose crews read it
-/// from a delivered `auth.json`: a vessel can outlive the access token it was provisioned with,
-/// and a crew holding a read-only copy cannot refresh for itself (flotilla-org/flotilla#1906).
-/// Runs after each rotation; fails when any environment's copy could not be replaced, so the
-/// caller retries.
-pub(super) async fn redeliver_codex_credentials(state: &ControllerRuntimeState) -> Result<(), String> {
-    let Some(registry) = state.agent_material.as_deref() else {
-        return Ok(());
-    };
-    let mut failed = Vec::new();
-    // One this build cannot read keeps the copy it has: what it takes is not known.
-    for environment in state.readable_environments().await?.0 {
-        let Some(spec) = environment.spec.docker.as_ref() else {
-            continue;
-        };
-        if !spec.required_agent_adapters.contains("codex") || spec.env.contains_key("CODEX_HOME") || !environment.reading.is_ready() {
-            continue;
-        }
-        // A redelivery failure is never fatal to the environment: the crew keeps
-        // the copy it already has until the retry replaces it.
-        let mounts = state
-            .daemon
-            .environment_manager()
-            .provisioned_mounts(&flotilla_protocol::EnvironmentId::new(environment.name.as_str()))
-            .unwrap_or_else(|| {
-                tracing::warn!(environment = %environment.name,
-                    "provisioned environment mounts unavailable; falling back to pushed Codex credential delivery");
-                Vec::new()
-            });
-        // The fallback writes only auth.json through the guest runner. If the
-        // home is actually Shared, this reaches the same RW host mount and
-        // preserves its session files while rotating the credential.
-        let result = if registry.codex_home_is_shared(&environment.name, &mounts) {
-            registry.refresh_delivered_credentials(&environment.name).await
-        } else {
-            match state.daemon.command_runner_for_environment_ref(&environment.name) {
-                Some(runner) => registry.refresh_delivered_credentials_through(&environment.name, runner.as_ref()).await,
-                None => Err("agent runner unavailable for Codex auth rotation".into()),
-            }
-        };
-        match result {
-            Ok(true) => info!(environment = %environment.name, "redelivered the central Codex credential"),
-            Ok(false) => {}
-            Err(error) => {
-                warn!(environment = %environment.name, %error, "failed to redeliver the central Codex credential");
-                failed.push(format!("{}: {error}", environment.name));
-            }
-        }
-    }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(failed.join("; "))
-    }
 }

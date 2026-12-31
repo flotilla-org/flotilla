@@ -6,6 +6,7 @@ mod branch_lookup;
 mod charter_git_credential;
 mod clone_refusals;
 mod closed_hosts;
+mod codex_accounts;
 mod codex_conversations;
 mod composed_vessels;
 mod conversations;
