@@ -377,6 +377,33 @@ fn lost_and_back(at_start: bool) {
 }
 
 #[test]
+fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
+    let mut served = Served::start(&[test_feeder("--thread t1 --prompt uneven")], &[]);
+    let mut viewer = Viewer::open(&served, 60, 20);
+    viewer.shows("idle");
+    viewer.shows("xxxx");
+    while viewer.row("line 38 ").is_none() {
+        viewer.key(KeyCode::PageUp);
+    }
+    let body = |shown: &str| unbarred(shown).into_iter().skip(1).take(16).collect::<Vec<_>>();
+    let before = viewer.draw();
+    served.kill();
+    viewer.shows("lost its server");
+    served.restart();
+    assert_eq!(body(&viewer.shows("idle")), body(&before));
+}
+
+#[test]
+fn a_command_the_harness_runs_itself_does_not_come_back() {
+    let served = served("--thread t1");
+    let mut viewer = Viewer::open(&served, 60, 24);
+    viewer.shows("idle");
+    viewer.sends("/compact");
+    viewer.until("it settled", |shown| shown.contains("compact") && !shown.contains("sending") && shown.contains("idle"));
+    assert_eq!(viewer.composer(), ">");
+}
+
+#[test]
 fn a_prompt_queued_on_a_server_that_is_lost_comes_back() {
     let mut served = served("--thread t1");
     let mut viewer = Viewer::open(&served, 60, 24);

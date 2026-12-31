@@ -15,7 +15,8 @@
 //! thousands of events; `late` and `late no`, taken and refused only as the
 //! next control comes; `show`, a turn of one of each thing a harness reports,
 //! which ends waiting on a call's approval; `form`, which asks for more than a
-//! choice; `stream`, which writes a long answer in small pieces; and `exit`,
+//! choice; `stream`, which writes a long answer in small pieces; `uneven`, one of short
+//! and long lines; `/compact`, which it runs as its own command and never echoes; and `exit`,
 //! which exits mid-run with 3. An answer of `slow` is refused after a second, and
 //! task `cut`'s output fails after its first part.
 use std::collections::{HashMap, HashSet};
@@ -255,6 +256,12 @@ impl Feeder {
             self.queued.push((thread.to_owned(), prompt["id"].as_str().unwrap_or_default().to_owned()));
             return Reply::ok(id, json!({}));
         }
+        if text == "/compact" {
+            emit(thread, "Custom", json!({"name": "command", "value": {"name": "compact"}}));
+            status(thread, "running");
+            status(thread, "idle");
+            return Reply::ok(id, json!({}));
+        }
         let run = self.run_id();
         emit(thread, "RunStarted", json!({"runId": run}));
         status(thread, "running");
@@ -301,6 +308,13 @@ impl Feeder {
                     emit(thread, "TextMessageContent", json!({"messageId": id, "delta": format!("piece {n} 漢字{end}")}));
                 }
                 emit(thread, "TextMessageEnd", json!({"messageId": id}));
+                emit(thread, "RunFinished", json!({"runId": run}));
+                status(thread, "idle");
+            }
+            // One Block whose lines are of very uneven length.
+            "uneven" => {
+                let lines = (1..=60).map(|n| if n <= 40 { format!("line {n}\n") } else { format!("line {n} {}\n", "x".repeat(300)) });
+                message(thread, &format!("{run}-a"), "assistant", &format!("```\n{}```\n", lines.collect::<String>()));
                 emit(thread, "RunFinished", json!({"runId": run}));
                 status(thread, "idle");
             }

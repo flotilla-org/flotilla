@@ -11,8 +11,8 @@ use fearnought_client::{
 };
 use ratatui::layout::Rect;
 use rich_text::{
-    Anchor, CopyAction, Detail, FindOptions, Input, Key, Kind, Metrics, Part, Pending, RichText, Role, SubscriptionId, SurfaceKind, Tree,
-    Typed, View, Window,
+    Anchor, CopyAction, Detail, FindOptions, Input, Key, Kind, Metrics, Part, Pending, Position, RichText, Role, SubscriptionId,
+    SurfaceKind, Tree, Typed, View, Window,
 };
 use serde_json::{from_slice, json, Value};
 use surface::Item;
@@ -125,6 +125,8 @@ struct Sent {
     accepted: bool,
     /// The thread has gone idle since, without having shown it.
     idled: bool,
+    /// The harness ran it as a command of its own, which shows instead of it.
+    ran: bool,
     withdrawing: bool,
 }
 
@@ -159,6 +161,9 @@ pub struct Talk {
     /// The newer snapshot, until it has reached where the reader is.
     next: Option<Read>,
     kept: Option<Kept>,
+    /// Where a snapshot was scrolled to, until its Block is laid out: till
+    /// then the View can only guess where in it the line is.
+    settle: Option<Anchor>,
     toggled: HashMap<Key, bool>,
     started: bool,
     asking: bool,
@@ -173,9 +178,9 @@ pub struct Talk {
     /// How far back in the prompts the draft is, and the text it brought.
     recalled: Option<(usize, String)>,
     sent: Vec<Sent>,
-    /// The prompt last given back as not sent, which may have arrived for all
-    /// that: under the same id the server takes it once.
-    unsure: Option<(String, String)>,
+    /// The prompts given back as not sent, which may have arrived for all
+    /// that: under the same id the server takes one once.
+    unsure: Vec<(String, String)>,
     answering: Vec<Key>,
     pub control: Option<Control>,
     /// The control is yet to be scrolled to.
@@ -202,6 +207,7 @@ impl Talk {
             read,
             next: None,
             kept: None,
+            settle: None,
             toggled: HashMap::new(),
             started: false,
             asking: false,
@@ -215,7 +221,7 @@ impl Talk {
             search: None,
             recalled: None,
             sent: vec![],
-            unsure: None,
+            unsure: vec![],
             answering: vec![],
             control: None,
             to_control: false,
@@ -313,6 +319,13 @@ impl Talk {
         match event {
             Event::ToolCallStart(call) => self.threads_stale |= call.kind == Some(ToolKind::Agent),
             Event::RunFinished(_) => self.threads_stale = true,
+            Event::Custom(custom) if custom.name == "command" => {
+                let named = |sent: &&mut Sent| {
+                    let first = sent.text.split_whitespace().next().and_then(|word| word.strip_prefix('/'));
+                    !sent.ran && first.is_some() && first == custom.value["name"].as_str()
+                };
+                self.sent.iter_mut().find(named).into_iter().for_each(|sent| sent.ran = true);
+            }
             // An idle thread holds nothing it was given.
             Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS && snapshot == STATUS_IDLE => {
                 self.sent.iter_mut().for_each(|sent| sent.idled = true);
@@ -340,12 +353,8 @@ impl Talk {
         (self.asking, self.page_failures) = (false, 0);
         let (width, height) = (self.shown().metrics().width as usize, self.shown().viewport() as usize);
         if self.next.is_none() {
-            let forms = self.read.open_surfaces().into_iter().filter_map(|key| Some((key, items(self.doc(), key)?.to_vec()))).collect();
             let anchor = self.kept.take().and_then(|kept| kept.anchor).or_else(|| self.place());
-            self.kept = Some(Kept { anchor, moved: false, folds: vec![], forms });
-        }
-        if let Some(kept) = &mut self.kept {
-            kept.folds = self.toggled.iter().map(|(&key, &folded)| (key, folded)).collect();
+            self.kept = Some(Kept { anchor, moved: false, folds: vec![], forms: vec![] });
         }
         let mut next = Read::new();
         next.set_size(width.max(1), height.max(1));
@@ -374,6 +383,9 @@ impl Talk {
                 self.kept = Some(kept);
                 return;
             }
+            kept.folds = self.toggled.iter().map(|(&key, &folded)| (key, folded)).collect();
+            let open = self.read.open_surfaces().into_iter();
+            kept.forms = open.filter_map(|key| Some((key, items(self.doc(), key)?.to_vec()))).collect();
             self.read = self.next.take().expect("it is there");
             self.page = Page::default();
             self.view().1.scroll_to_end();
@@ -391,6 +403,7 @@ impl Talk {
             if let Some(anchor) = kept.anchor.take() {
                 let (doc, view) = self.view();
                 let _ = view.scroll_to(doc, anchor);
+                self.settle = Some(anchor);
             }
         }
         kept.forms.retain(|(key, was)| !self.refill(*key, was));
@@ -435,6 +448,9 @@ impl Talk {
         let Rect { width, height, .. } = canvas.area;
         self.read.set_size(usize::from(width), usize::from(height));
         self.place_rows(usize::from(width));
+        if let Some(anchor) = self.settle.take() {
+            self.settle_at(anchor, usize::from(width));
+        }
         if std::mem::take(&mut self.to_control) {
             if let Some(rows) = self.control_off_screen(usize::from(width)) {
                 self.scroll(rows);
@@ -454,6 +470,17 @@ impl Talk {
         let (doc, view) = self.read.rich.view_mut(self.read.view).expect("the View is this one's own");
         let placed = view.place(doc, width as f32, &mut self.page.measure(doc, width), &mut self.window);
         debug_assert_eq!(placed, Ok(()));
+    }
+
+    fn settle_at(&mut self, mut anchor: Anchor, width: usize) {
+        let Position::Text { byte, .. } = &mut anchor.position else { return };
+        let Some(line) = self.page.line(anchor.key, *byte) else { return };
+        *byte = line.start;
+        let (doc, view) = self.view();
+        if view.scroll_to(doc, anchor).is_ok() {
+            view.relayout_anchor(line.top);
+            self.place_rows(width);
+        }
     }
 
     /// How far to scroll for the control to be in view.
@@ -482,6 +509,7 @@ impl Talk {
 
     /// The reader has moved, so where they were no longer matters.
     fn moves(&mut self) {
+        self.settle = None;
         if let Some(kept) = &mut self.kept {
             kept.anchor = None;
             kept.moved = self.next.is_some();
@@ -831,14 +859,14 @@ impl Talk {
             _ => (None, Pending::Sent),
         };
         let text = self.draft.text().to_owned();
-        let again = self.unsure.take().filter(|(_, was)| *was == text);
+        let again = self.unsure.iter().position(|(_, was)| *was == text).map(|at| self.unsure.remove(at));
         // The Claude SDK's log keeps only a UUID.
         let id = again.map_or_else(|| Uuid::new_v4().to_string(), |(id, _)| id);
         let post = self.endpoint.prompt(&self.thread, &id, &text, mode);
         let prompt = id.clone();
         self.settling.run(&self.thread, move || What::Prompt(prompt, post.wait().map(drop).map_err(refusal)));
         self.read.rich.pend_user_message(&id, &text, how);
-        self.sent.push(Sent { id, text, how, accepted: false, idled: false, withdrawing: false });
+        self.sent.push(Sent { id, text, how, accepted: false, idled: false, ran: false, withdrawing: false });
         self.draft = Editor::default();
         self.recalled = None;
         self.go_to_end();
@@ -864,7 +892,7 @@ impl Talk {
     fn back_to_draft(&mut self, id: &str) {
         let Some(at) = self.sent.iter().position(|sent| sent.id == id) else { return };
         let Sent { text, .. } = self.sent.remove(at);
-        self.unsure = Some((id.to_owned(), text.clone()));
+        self.unsure.push((id.to_owned(), text.clone()));
         self.read.rich.withdraw_user_message(id);
         let kept = self.draft.text();
         let text = if kept.is_empty() { text } else { format!("{text}\n\n{kept}") };
@@ -876,11 +904,16 @@ impl Talk {
     /// read anew.
     fn settle_sent(&mut self) {
         let rich = &mut self.read.rich;
-        self.sent.retain(|sent| !rich.has_user_message(&sent.id));
+        self.sent.iter().filter(|sent| sent.ran && sent.accepted).for_each(|sent| rich.withdraw_user_message(&sent.id));
+        self.sent.retain(|sent| !(sent.ran && sent.accepted || rich.has_user_message(&sent.id)));
         self.sent.iter().for_each(|sent| rich.pend_user_message(&sent.id, &sent.text, sent.how));
-        if let Some((_, text)) = self.unsure.take_if(|(id, _)| rich.has_user_message(id)) {
-            if self.draft.text() == text {
-                self.draft.set("");
+        let (arrived, unsure) = std::mem::take(&mut self.unsure).into_iter().partition(|(id, _)| rich.has_user_message(id));
+        self.unsure = unsure;
+        for (_, text) in arrived {
+            let rest = self.draft.text().strip_prefix(text.as_str());
+            if let Some(rest) = rest.and_then(|rest| if rest.is_empty() { Some(rest) } else { rest.strip_prefix("\n\n") }) {
+                let rest = rest.to_owned();
+                self.draft.set(&rest);
                 self.notice = None;
             }
         }
@@ -919,7 +952,7 @@ impl Talk {
             }
             What::Withdrawn(id, Ok(true)) => {
                 self.back_to_draft(&id);
-                self.unsure = None;
+                self.unsure.retain(|(unsure, _)| *unsure != id);
             }
             What::Withdrawn(id, taken) => {
                 self.pump();

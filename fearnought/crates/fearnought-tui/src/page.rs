@@ -267,6 +267,12 @@ impl Page {
         wide.saturating_sub(1 + Lead::of(doc, id).width + marked)
     }
 
+    /// The line `byte` is in, of a Block that is laid out.
+    pub fn line(&self, key: Key, byte: u32) -> Option<Line> {
+        let lines = &self.laid.get(&(key, Part::Block))?.lines;
+        lines.iter().rev().find(|line| line.start <= byte).or(lines.first()).copied()
+    }
+
     /// The rows of a surface's Item, from the top of the surface's entry.
     pub fn control(&self, doc: &Tree, surface: Key, item: usize, wide: usize) -> Option<Range<usize>> {
         let gap = self.laid.get(&(surface, Part::Block))?.gap;
