@@ -85,6 +85,12 @@ def events(text):
     return [json.loads(line) for line in text.splitlines()]
 
 
+def written(path):
+    """The whole lines of a file that is being written: a line is whole once its newline is there."""
+    text = path.read_text(encoding='utf-8')
+    return text[:text.rfind('\n') + 1]
+
+
 def by_thread(items):
     threads = collections.defaultdict(list)
     for event in items:
@@ -281,7 +287,7 @@ class FollowTests(unittest.TestCase):
                         handle.write(line[len(line) // 2:])
                     with contextlib.chdir(tmp):
                         expected = by_thread(events(translate(relative, final=False)))
-                    self.assertTrue(wait_for(lambda: by_thread(events(out.read_text(encoding='utf-8'))) == expected),
+                    self.assertTrue(wait_for(lambda: by_thread(events(written(out))) == expected),
                                     f'follow output lagged after {path.name} line {index + 1}')
                     current = out.read_text(encoding='utf-8')
                     self.assertTrue(current.startswith(seen), 'follow rewrote earlier output')
