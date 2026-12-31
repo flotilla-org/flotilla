@@ -39,7 +39,7 @@ $ flotilla fleet list
 ```
 
 - **One fleet:** commands use it, with nothing set. This machine's own flotillad is used first, then
-  any home that can be reached.
+  any home of the fleet that can be reached.
 - **Several:** `--fleet <name>` chooses for one command, and `flotilla fleet use <name>` sets the
   default (`fleet` in `config.toml`). With neither, a command lists the fleets and does nothing. A
   default that cannot be reached is an error; no other fleet is used in its place. Each command says
@@ -48,9 +48,11 @@ $ flotilla fleet list
   Tender calls a home of each. A door joins a fleet only on the word of a home already known to be in it:
   - Where this machine runs a flotillad, that is its own: its designation lists the homes of its fleet.
     Until it holds one it is joining, and every door of its fleet's name is of its fleet.
-  - Where none runs here, two homes are of one fleet when each one's designation lists the other.
+  - Where none runs here, two homes are of one fleet when each one's designation lists the other, and a
+    third joins when it and either of them list each other.
 - **When a home that would say is not answering**, this machine's own flotillad included, a command
-  says it can't tell whether the fleets of that name are one, and `--fleet` chooses.
+  says it can't tell whether the fleets of that name are one, and does nothing. Choose one by its full
+  label (`--fleet lab@kiwi`); `lab` alone may be either.
 
 A daemon named outright wins over all of this, and nothing is looked up. It is the first of:
 

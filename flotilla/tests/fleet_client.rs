@@ -28,7 +28,10 @@ use flotilla_resources::{
     FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation, Project, ProjectSpec, FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
 };
 use serde_json::Value;
-use tender_types::api::Instance;
+use tender_types::{
+    api::{Instance, PublishEndpoint},
+    BindingState, Label, PublicationId, Scope,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A person's machine: a home directory, Tender when it runs one, and `FLOTILLA_DAEMON` when it is
@@ -367,10 +370,59 @@ async fn a_command_does_not_go_to_another_fleet_because_this_machines_is_down() 
     }
     machine.json(&["convoy", "list", "--fleet", "lab@kiwi"]).await;
 
-    // A `daemon.toml` that does not read may name any fleet.
-    std::fs::write(config.join("daemon.toml"), "fleet = 1\n").expect("daemon.toml");
+    // A default set while the two were one fleet is no reason to use the other now.
+    std::fs::write(config.join("config.toml"), "fleet = \"lab\"\n").expect("config.toml");
     let refused = machine.refusal(&["convoy", "list"]).await;
-    assert!(refused.contains("here (not reachable)") && refused.contains("lab: kiwi"), "{refused}");
+    assert!(refused.contains("can't tell"), "{refused}");
+    // A `daemon.toml` that does not read may name any fleet, that default's too.
+    std::fs::write(config.join("daemon.toml"), "fleet = 1\n").expect("daemon.toml");
+    for args in [&["convoy", "list"][..], &["convoy", "list", "--fleet", "lab"]] {
+        let refused = machine.refusal(args).await;
+        for said in ["can't tell", "daemon.toml", "--daemon"] {
+            assert!(refused.contains(said), "{args:?}: {said}: {refused}");
+        }
+    }
+}
+
+// Behaviour (#5893): where one account runs a flotillad in each of two fleets, `--fleet` chooses, and
+// each command goes to that fleet's own: the one `daemon.toml` names at its socket, the other through
+// this machine's Tender, whether or not the first is up.
+#[tokio::test(start_paused = true)]
+async fn an_account_with_a_home_in_each_of_two_fleets_uses_the_one_named() {
+    let (lab, other) = (TestDaemon::builder().tender(true).start().await, TestDaemon::builder().tender(true).start().await);
+    for (daemon, project) in [(&lab, "held-by-lab"), (&other, "held-by-changedirection")] {
+        daemon.apply::<Project>(project, ProjectSpec::builder().display_name(project.to_owned()).repositories(vec![]).build()).await;
+    }
+    let machine = Machine::with_tender();
+    let id = PublicationId {
+        scope: Scope::instance(&machine.tender().identity().await.fingerprint),
+        name: front_door_publication_name("changedirection", &other.home()),
+    };
+    let publish = PublishEndpoint {
+        id: id.clone(),
+        label: Label("http".into()),
+        display: String::new(),
+        endpoint: other.main_socket(),
+        audience: None,
+        needs_caller: false,
+    };
+    machine.tender().publish(&publish).await;
+    machine.tender().until_bound(&id, |state| matches!(state, Some(BindingState::Available { .. }))).await;
+    let config = machine.home.path().join(".config/flotilla");
+    std::fs::create_dir_all(config.join("run")).expect("run directory");
+    std::fs::write(config.join("daemon.toml"), "fleet = \"lab\"\n").expect("daemon.toml");
+    let socket = config.join("run/flotilla.sock");
+    std::os::unix::fs::symlink(lab.main_socket(), &socket).expect("its socket");
+
+    let refused = machine.refusal(&["project", "list"]).await;
+    assert!(refused.contains("several fleets") && refused.contains("changedirection") && refused.contains("lab"), "{refused}");
+    for (fleet, project) in [("lab", "held-by-lab"), ("changedirection", "held-by-changedirection")] {
+        let read = machine.json(&["project", "list", "--fleet", fleet]).await.to_string();
+        assert!(read.contains(project), "{fleet}: {read}");
+    }
+    std::fs::remove_file(socket).expect("its socket goes");
+    let read = machine.json(&["project", "list", "--fleet", "changedirection"]).await.to_string();
+    assert!(read.contains("held-by-changedirection"), "{read}");
 }
 
 // Behaviour: a fleet's two homes, each listing the other, are one fleet: nothing needs choosing. When

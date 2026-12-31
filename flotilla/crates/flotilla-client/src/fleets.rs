@@ -32,7 +32,7 @@ const UNNAMED: &str = "here";
 pub struct Fleets {
     pub fleets: Vec<Fleet>,
     pub default: Option<String>,
-    /// The fleet of the flotillad at this machine's own socket, where its `daemon.toml` names one.
+    /// The fleet of the flotillad at this machine's own socket; `None` when none runs here.
     here: Option<String>,
 }
 
@@ -74,18 +74,11 @@ impl Fleets {
         // must not go to another fleet because the one here is down.
         let socket = daemon_socket_path(config_dir);
         let answers = local::connect(&socket).await.is_ok();
-        let configured = config.load_daemon_config().map(|daemon| daemon.fleet);
-        // One that does not read may name any fleet.
-        let runs_here = answers || !matches!(configured, Ok(None));
-        let here = configured.unwrap_or_else(|error| {
-            tracing::warn!(%error, "which fleet this machine's own flotillad is of is not known");
-            None
-        });
+        let here = here(config.load_daemon_config().map(|daemon| daemon.fleet), answers, &found)?;
         for (_, door) in found.iter_mut().filter(|(_, door)| at_socket(door, here.as_deref())) {
             door.reachable = answers;
         }
-        if runs_here && !found.iter().any(|(_, door)| at_socket(door, here.as_deref())) {
-            let fleet = here.clone().unwrap_or_else(|| UNNAMED.to_owned());
+        if let Some(fleet) = here.clone().filter(|_| !found.iter().any(|(_, door)| at_socket(door, here.as_deref()))) {
             let publication = PublicationId { scope: Scope::instance(&this), name: front_door_publication_name(&fleet, UNNAMED) };
             let own = Door { publication, instance: this, machine: UNNAMED.to_owned(), own: true, reachable: answers };
             found.push((fleet, own));
@@ -174,10 +167,28 @@ pub async fn find(asked: Option<&str>, config_dir: &Path, env: &dyn EnvVars) -> 
     Ok(Found { endpoint: endpoint(door, known.here.as_deref(), config_dir, env)?, among_several })
 }
 
+/// The fleet of the flotillad at this machine's own socket, which `answers` or not: as `configured`
+/// in its `daemon.toml`, else as the one of `doors` that is this machine's names it. `None` when none
+/// runs here, and an error where that would be a guess between fleets.
+fn here(configured: Result<Option<String>, String>, answers: bool, doors: &[(String, Door)]) -> Result<Option<String>, String> {
+    let unread = match configured {
+        Ok(Some(fleet)) => return Ok(Some(fleet)),
+        Ok(None) if !answers => return Ok(None),
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
+    let own: BTreeSet<_> = doors.iter().filter(|(_, door)| door.own).map(|(fleet, _)| fleet).collect();
+    if own.len() > 1 || (unread.is_some() && doors.iter().any(|(_, door)| !door.own)) {
+        let why = unread.unwrap_or_else(|| "its daemon.toml names none".to_owned());
+        return Err(format!("can't tell which fleet this machine's own flotillad is of: {why}. Mend that, or name a daemon with --daemon"));
+    }
+    Ok(Some(own.first().map_or_else(|| UNNAMED.to_owned(), |fleet| (*fleet).clone())))
+}
+
 /// Whether `door` is that of the flotillad at this machine's own socket, whose fleet is `here`.
 /// Another of this account's, in another fleet, has a door of this machine's too.
 fn at_socket(door: &Door, here: Option<&str>) -> bool {
-    door.own && here.is_none_or(|here| front_door(&door.publication.name).is_some_and(|(fleet, _)| fleet == here))
+    door.own && front_door(&door.publication.name).is_some_and(|(fleet, _)| Some(fleet) == here)
 }
 
 /// This machine's own home is used at its socket, as it always was.
