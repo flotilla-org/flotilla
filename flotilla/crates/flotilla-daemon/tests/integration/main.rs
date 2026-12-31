@@ -9,6 +9,7 @@ mod closed_hosts;
 mod codex_accounts;
 mod codex_conversations;
 mod composed_vessels;
+mod conversation_prompts;
 mod conversations;
 mod convoy_create_cli;
 mod convoy_titles;

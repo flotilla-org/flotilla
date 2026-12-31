@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::seat_place::PlaceReads;
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_agent::adapter::{adapter_enabling_env, required_agent_adapters, CrewBriefTemplateResolver};
 use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
@@ -83,6 +84,7 @@ pub struct VesselPlanningReads {
     pub artifacts: Arc<dyn KindKeyed<Artifact>>,
     /// A seated agent's brief carries its crew's address book, which names each project's roles.
     pub cascade: CascadeCatalog,
+    pub place: PlaceReads,
 }
 
 pub struct VesselPlanning {
@@ -1908,6 +1910,7 @@ mod tests {
                 designations: engine.keyed(),
                 crew_defaults: engine.listed(),
             },
+            place: super::PlaceReads { credentials: engine.keyed(), forges: Arc::clone(&engine.ports.forges) },
         };
         VesselPlanning::new(
             reads,
