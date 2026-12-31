@@ -965,6 +965,27 @@ impl DescribedSource {
         })
     }
 
+    /// What `read` makes of each verb row `row` offers of what else it is
+    /// about, with what the verb runs on.
+    fn about_verbs<T>(
+        &self,
+        row: Key,
+        read: impl Fn(&rigging_verbs::Verb, &VerbTarget) -> Option<T>,
+    ) -> Vec<T> {
+        let verbs = self.verbs.as_ref().and_then(|verbs| {
+            verbs.read(|catalogue, _| {
+                (self.schema.iter().flat_map(|schema| &schema.about))
+                    .flat_map(|about| catalogue.verbs_for(&about.kind))
+                    .filter_map(|verb| {
+                        let target = self.target(catalogue, verb, row)?;
+                        target.about.then(|| read(verb, &target))?
+                    })
+                    .collect()
+            })
+        });
+        verbs.unwrap_or_default()
+    }
+
     /// Runs verb `action` on what `rows` give it
     /// ([`DescribedSource::verb_target`]) with `values`, as
     /// `ActionInvoked` asks: an `InvokeVerb` request for the host, one for
@@ -2298,18 +2319,10 @@ impl PumpSource for DescribedSource {
             });
             actions.extend(verbs.unwrap_or_default());
         }
-        let about = self.verbs.as_ref().and_then(|verbs| {
-            verbs.read(|catalogue, _| {
-                (self.schema.iter().flat_map(|schema| &schema.about))
-                    .flat_map(|about| catalogue.verbs_for(&about.kind))
-                    .filter(|verb| (self.target(catalogue, verb, row)).is_some_and(|on| on.about))
-                    .map(|verb| (verb.name.clone(), Availability::Available))
-                    .collect::<Vec<_>>()
-            })
-        });
-        for (name, availability) in about.unwrap_or_default() {
+        let about = self.about_verbs(row, |verb, _| Some(verb.name.clone()));
+        for name in about {
             if !actions.iter().any(|(id, _)| *id == name) {
-                actions.push((name, availability));
+                actions.push((name, Availability::Available));
             }
         }
         actions
@@ -2318,19 +2331,9 @@ impl PumpSource for DescribedSource {
     /// What each verb of what else the row is about asks: the row's own
     /// cells can't fill its template.
     fn row_questions(&mut self, row: Key) -> Vec<(String, String)> {
-        let questions = self.verbs.as_ref().and_then(|verbs| {
-            verbs.read(|catalogue, _| {
-                (self.schema.iter().flat_map(|schema| &schema.about))
-                    .flat_map(|about| catalogue.verbs_for(&about.kind))
-                    .filter_map(|verb| {
-                        let target = self.target(catalogue, verb, row)?;
-                        let question = target.about.then(|| target.about_question(verb))??;
-                        Some((verb.name.clone(), question))
-                    })
-                    .collect()
-            })
-        });
-        questions.unwrap_or_default()
+        self.about_verbs(row, |verb, target| {
+            Some((verb.name.clone(), target.about_question(verb)?))
+        })
     }
 
     /// Each reachable presentation's first reachable route.
