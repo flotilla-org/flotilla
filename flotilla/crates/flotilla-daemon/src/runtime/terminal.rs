@@ -14,6 +14,7 @@ use flotilla_agent::adapter::AgentAdapter;
 use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_agent::adapter::AgentLaunchRequest;
 use flotilla_agent::adapter::AgentRequirement;
+use flotilla_agent::adapter::BriefShape;
 use flotilla_agent::{attachable::terminal_hook_id, CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
 use flotilla_agent_connector::TUI_SHAPE;
 use flotilla_credentials::crew_git_identity_environment;
@@ -540,11 +541,13 @@ impl TerminalControllerRuntime {
                 bound_material.extend(accessed.iter().cloned());
                 credential_env.extend(accessed);
                 let holder = self.holder(launch)?;
+                let shape = BriefShape::of_seat(&vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &holder.name)?, &launch.role);
                 let briefed = BriefedCrew {
                     session: name,
                     vessel: &holder,
                     seat: CardSeat { role: &launch.role, cwd: &launch.cwd, env_ref: &launch.environment },
                     credential_refs: &credential_refs,
+                    shape,
                 };
                 let assigned = materialized_brief.content.clone();
                 complete_brief(&self.state, &briefed, &credential_env, &mut materialized_brief.content).await;
@@ -604,6 +607,7 @@ impl TerminalControllerRuntime {
                     role: launch.role.clone(),
                     model: requirement.model.clone(),
                     brief: materialized_brief,
+                    shape,
                     environment: credential_env.clone(),
                     fulfilment_grants,
                     project: rebuilt.project(),

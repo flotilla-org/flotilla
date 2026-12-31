@@ -28,7 +28,7 @@ use flotilla_resources::{
 };
 use flotilla_store::Followed;
 
-use crate::{crew_capabilities::CardRecords, crew_ops::CrewReads, leaf_engine::LeafReads};
+use crate::{crew_capabilities::CardRecords, crew_ops::CrewReads, leaf_engine::LeafReads, seat_place::PlaceReads};
 
 /// One home's engine, as a crew test's daemon would hold it.
 pub(crate) struct EngineHome {
@@ -92,6 +92,7 @@ impl EngineHome {
             change_requests: reads.queried(),
             artifacts: reads.queried(),
             fulfilment_kinds: reads.keyed(),
+            place: PlaceReads { credentials: reads.keyed(), forges: Arc::clone(&self.engine.ports.forges) },
             attentions: self.attentions(),
         }
     }

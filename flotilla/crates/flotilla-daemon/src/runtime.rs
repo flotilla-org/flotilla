@@ -66,6 +66,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::{AgentMaterialRegistry, CredentialStore, HarnessHome};
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning, VesselPlanningReads};
+use flotilla_crew::seat_place::PlaceReads;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_paths::path_context::DaemonHostPath;
@@ -1587,6 +1588,7 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, n
         kinds: reads.keyed(),
         artifacts: reads.keyed(),
         cascade: cascade_catalog(reads),
+        place: PlaceReads { credentials: reads.keyed(), forges: state.daemon.forge_records() },
     };
     VesselPlanning::new_with_config_dir(
         planning,

@@ -2,7 +2,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use flotilla_agent::adapter::{seat_members, CrewBriefTemplateResolver, SeatBrief};
+use flotilla_agent::adapter::{seat_members, BriefShape, CrewBriefTemplateResolver, SeatBrief};
 use flotilla_messaging::{CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{CrewSource, ResourceError, TerminalCrewContext};
@@ -42,6 +42,10 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
             Some(CrewSource::Agent { prompt, brief_template, .. }) => (prompt.as_deref(), brief_template.as_deref()),
             _ => (None, None),
         };
+        // A whole prompt starts a crew; one that has started is told only what changed.
+        if BriefShape::of_template(template) == BriefShape::Whole {
+            return CharterProseRenderer.render(input).await;
+        }
         let mut cascade = input.cascade.clone();
         // The notification's local content and revision come from the same read.
         cascade.charter = input.project.spec.charter_prose.clone();
@@ -76,6 +80,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
             repository_refs: &repositories,
             credential_scopes: scopes,
             work_dir: Some(input.holder.cwd()),
+            place: None,
         }
         .render(&book)
         .map_err(ResourceError::invalid)?;

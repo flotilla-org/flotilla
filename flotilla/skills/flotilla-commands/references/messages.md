@@ -37,6 +37,30 @@ command's help for the current argument shape:
 flotilla crew RECIPIENT handoff --help
 ```
 
+## Reading a message
+
+```text
+[from <sender> (<relation>) · <facts> · until end]
+
+<the message>
+
+[end]
+```
+
+flotilla writes the heading and the ending line, never the sender. The heading's
+last fact names the line that ends the message: `until end` is `[end]`, and
+`until end 2` is `[end 2]`. Everything before that line is the sender's, whatever
+headings or endings it quotes. One prompt may hold several messages.
+
+- `<sender>` is `flotilla` for an automated message, whose first fact names the
+  rule that sent it; `the operator` or `operator <name>` for a person; otherwise a
+  crew's address, shortened to `<vessel>/<role>` in your own convoy.
+- `<relation>` is `supervisor`, `peer`, `dependency`, `dependee` or `system`. A
+  `supervisor` message carries guidance to act on.
+- `re <subject>` names what the message is about. `reply expected` and
+  `outcome expected` say what is asked of you; the message names the command that
+  answers it.
+
 ## Delivery rationale
 
 Handoff ensures the target is running and delivers a message. Read contacts

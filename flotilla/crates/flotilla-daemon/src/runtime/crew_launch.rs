@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
-use flotilla_agent::adapter::{AgentAdapter, AgentAdapterRegistry, CAPABILITIES_HEADING, FLOTILLA_ENVIRONMENT_ID_ENV};
+use flotilla_agent::adapter::{AgentAdapter, AgentAdapterRegistry, BriefShape, CAPABILITIES_HEADING, FLOTILLA_ENVIRONMENT_ID_ENV};
 use flotilla_capability_contract::SessionCapabilitySource as _;
 use flotilla_crew::crew_capabilities::{kept_promises, lost_vessels, seat_card, CardSeat};
 use flotilla_resources::{vessel_records::VesselRecord, TerminalBrief};
@@ -169,6 +169,7 @@ pub(super) struct BriefedCrew<'a> {
     pub vessel: &'a VesselRecord,
     pub seat: CardSeat<'a>,
     pub credential_refs: &'a BTreeSet<String>,
+    pub shape: BriefShape,
 }
 
 /// What [`complete_brief`] added to the brief `assigned`, making it `complete`: what a crew that holds
@@ -178,7 +179,7 @@ pub(super) fn added<'a>(assigned: &str, complete: &'a str) -> &'a str {
 }
 
 /// Adds to a brief what its crew's launch knows: the crew's capabilities, read with the endpoints
-/// `env` names, why the vessel it replaces was lost, and what its role already delivered, so a crew
+/// `env` names, but for a whole prompt's, why the vessel it replaces was lost, and what its role already delivered, so a crew
 /// launched again does not repeat either.
 pub(super) async fn complete_brief(
     state: &Arc<ControllerRuntimeState>,
@@ -209,8 +210,10 @@ pub(super) async fn complete_brief(
         if let Err(error) = state.daemon.observe_launch_capability_card(namespace, name, &card).await {
             warn!(session = %name, %error, "failed to persist launch capability observation");
         }
-        brief.push_str("\n\n");
-        brief.push_str(&card);
+        if crew.shape == BriefShape::Sectioned {
+            brief.push_str("\n\n");
+            brief.push_str(&card);
+        }
     }
     let (engine, reads) = (state.daemon.convoy_engine_path(), state.daemon.lifecycle_reads());
     match lost_vessels(reads.as_ref(), crew.vessel) {

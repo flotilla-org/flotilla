@@ -20,14 +20,13 @@ use std::{
 use async_trait::async_trait;
 use conversation_events::{Capabilities, Event, Hello, Page, RunError, Snapshot, StateSnapshot, CONTRACT, STATUS, STATUS_IDLE};
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_agent::adapter::crew_brief_path;
 use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
 use flotilla_core::{
     conversations::{Conversations, Unserved, Watched, UNKNOWN_SESSION},
     in_process::InProcessDaemon,
 };
 use flotilla_engine_store::{follow::Followed as Change, watch::EngineWatch};
-use flotilla_resources::{crew_sessions, feeder_records::FeederRecord, outside_session};
+use flotilla_resources::{crew_sessions, feeder_records::FeederRecord, lifecycle_reads::TerminalsOnly, outside_session, TerminalBrief};
 use flotilla_schema::{reads::carry, Kind};
 use flotilla_session_log_shipper::{ByteSource, Followed, Shipped, SourceFile, VesselFiles, VesselTranscript};
 use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
@@ -78,6 +77,7 @@ struct Seat {
     thread: ThreadId,
     ended: bool,
     launch: Option<crew_sessions::CrewLaunch>,
+    brief: Option<TerminalBrief>,
     conversation: &'static dyn Conversation,
 }
 
@@ -272,7 +272,7 @@ impl Reader {
 
     async fn passed_on(&self, address: &Address, fed: Fed, watch: EngineWatch, after: Option<u64>) -> Result<Watched, Unserved> {
         let socket = self.server(&fed).await?;
-        let (hello, read, events) = passed_on::watch(&socket, &fed.thread, &fed.feeder.brief.path, after).await.map_err(unread)?;
+        let (hello, read, events) = passed_on::watch(&socket, &fed.thread, &fed.feeder.brief, after).await.map_err(unread)?;
         let feed = Feed {
             reader: self.clone(),
             address: address.clone(),
@@ -390,6 +390,15 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
             false => format!("{crew} has not started its conversation yet."),
         }));
     };
+    let brief = match launch.as_ref().map(|launch| (launch.feeder(), launch.terminal())) {
+        Some((Some(feeder), _)) => Some(feeder.brief.clone()),
+        Some((None, Some(terminal))) => {
+            let reads = daemon.lifecycle_reads();
+            let terminals = reads.terminals(TerminalsOnly::LAUNCH).map_err(unread)?;
+            terminals.start(&terminal.name, Some(&terminal.home)).map_err(unread)?.and_then(|start| start.brief)
+        }
+        _ => None,
+    };
     Ok(Told::Transcript(Seat {
         name: name.to_owned(),
         crew,
@@ -398,6 +407,7 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
         thread: ThreadId::new(thread).map_err(unread)?,
         ended,
         launch,
+        brief,
         conversation,
     }))
 }
@@ -447,7 +457,7 @@ impl Conversations for Reader {
             Told::Transcript(seat) => seat,
             Told::Fearnought(fed) => {
                 let socket = self.server(&fed).await?;
-                let page = passed_on::page(&socket, &fed.thread, &fed.feeder.brief.path, before, limit).await.map_err(unread)?;
+                let page = passed_on::page(&socket, &fed.thread, &fed.feeder.brief, before, limit).await.map_err(unread)?;
                 return Ok(Page { events: self.named(page.events).await, ..page });
             }
         };
@@ -793,8 +803,7 @@ fn hello(seat: &Seat, snapshot: Option<Snapshot>) -> Hello {
 
 fn translate(seat: &Seat) -> Box<dyn Translate> {
     let byte = seat.conversation.seq_at(1) - seat.conversation.seq_at(0);
-    let brief = seat.launch.as_ref().map(|launch| crew_brief_path(launch.role()));
-    Box::new(Delivered { reading: seat.conversation.translate(&seat.thread), byte, brief })
+    Box::new(Delivered { reading: seat.conversation.translate(&seat.thread), byte, brief: seat.brief.clone() })
 }
 
 /// Where the line holding byte `at` of `file` ends; `at` itself where a line starts there.

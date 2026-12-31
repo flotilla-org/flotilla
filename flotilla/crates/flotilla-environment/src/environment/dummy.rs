@@ -1658,6 +1658,8 @@ impl DummyCommandRunner {
                 }
                 #[cfg(unix)]
                 ["-c", script, "fearnought", dir, _program] => self.fearnought(script, Path::new(dir)),
+                // What a forge credential's delivery asks once its Git helper is written.
+                ["-c", script, ..] if script.trim_end().ends_with("| git credential fill >/dev/null") => succeeded(""),
                 ["-c", _, REMOVE_CHECKOUT_TREE, path] => {
                     self.change(DummyFileChange::Removed { path: (*path).into() });
                     succeeded("")
@@ -1670,6 +1672,8 @@ impl DummyCommandRunner {
                 ["-c", script, positional @ ..] => Self::script(script, positional),
                 _ => failed_with(2, format!("{cmd}: only `-c` scripts run in a dummy environment")),
             },
+            // A forge's answer to who a delivered token is.
+            "curl" if args == ["--config", "-"] => succeeded(""),
             // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY | DUMMY_CREW_PATH if args == ["--version"] => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
             program => absent(program),

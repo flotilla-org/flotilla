@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use flotilla_agent::adapter::{seat_members, AgentRequirement, CrewBriefMember, SeatBrief};
+use flotilla_agent::adapter::{seat_members, AgentRequirement, BriefShape, CrewBriefMember, SeatBrief};
 use flotilla_protocol::{agent_choice::fed_shape, LifecycleReading};
 use flotilla_resources::{
     address::artifact_slot_record_name,
@@ -239,7 +239,7 @@ impl VesselPlanning {
     }
 
     /// The brief of crew `role` aboard `obj`: its brief artifact's, once replicated, else one
-    /// rendered here. `Err` is what seating it waits for or why it cannot be seated.
+    /// rendered here, as a whole prompt always is: it says where the crew was placed. `Err` is what seating it waits for or why it cannot be seated.
     async fn agent_brief(
         &self,
         obj: &VesselRead,
@@ -263,7 +263,9 @@ impl VesselPlanning {
         );
         render_options.apply_cascade(convoy.workflow().cascade.as_deref(), role);
         render_options.has_credential_scope = !requirement.credential_scopes.is_empty();
-        let brief = if convoy.launch.admission.as_ref().is_some_and(|admission| admission.brief_artifacts) {
+        let shape = BriefShape::of_template(brief_template);
+        let artifacts = convoy.launch.admission.as_ref().is_some_and(|admission| admission.brief_artifacts);
+        let brief = if artifacts && shape == BriefShape::Sectioned {
             let name = artifact_slot_record_name(&context.convoy, role, "brief", &context.convoy).map_err(ResourceError::invalid)?;
             let artifact = match self.reads.artifacts.get_read(&self.namespace, &name).await {
                 Ok(artifact) => artifact.object,
@@ -282,6 +284,17 @@ impl VesselPlanning {
             let address = flotilla_resources::crew_role_address(&convoy.launch.project, convoy.name(), obj.work(), role);
             let book = flotilla_messaging::crew_address_book(self.lifecycle_reads.as_ref(), &self.reads.cascade, &self.namespace, &address)
                 .await?;
+            let place = match shape {
+                BriefShape::Sectioned => None,
+                BriefShape::Whole => {
+                    let name = &seating.environment;
+                    let environment = self.environment(name)?;
+                    let environment = environment.ok_or_else(|| ResourceError::other(format!("environment {name} is no longer held")))?;
+                    let repositories = self.reads.repositories.as_ref();
+                    let place = self.reads.place.place(&self.namespace, &environment, requirement, repositories, &seating.repository_refs);
+                    Some(place.await.map_err(ResourceError::other)?)
+                }
+            };
             let brief = SeatBrief {
                 convoy: &convoy.launch,
                 context: &context,
@@ -293,6 +306,7 @@ impl VesselPlanning {
                 repository_refs: &seating.repository_refs,
                 credential_scopes: &requirement.credential_scopes,
                 work_dir: Some(&seating.terminal_cwd),
+                place: place.as_ref(),
             }
             .render(&book);
             match brief {
