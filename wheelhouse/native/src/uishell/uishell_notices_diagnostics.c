@@ -182,8 +182,18 @@ uishell_notices_diag_pictures(UIShell_NoticesDiagnostic *d, RD_PanelAddress pane
     uishell_notices_diag_fleet(d, 0);
     uishell_notices_diag_wait(d, 6*1000000);
     uishell_notices_diag_picture(d, "4-fleet-lost");
+    B32 in_sidebar = uishell_notices_diag_in(d, ws->ui->root, "###notices_failure_menu")->rect.x1 <= ws->sidebar->rect.x1;
+    NoticesCheck(in_sidebar == (w == 1), "a wide sidebar has it within its width, and a narrow one doesn't");
+    uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
+    uishell_notices_diag_picture(d, "4-fleet-lost-and-another");
+    uishell_notices_diag_click(d, uishell_notices_diag_text(d, ws->ui->root, str8_lit("Details")));
+    uishell_notices_diag_picture(d, "4-fleet-lost-details");
+    uishell_notices_diag_click(d, uishell_notices_diag_root(d, "###notices_count"));
     uishell_notices_diag_sidebar(d, 0);
     uishell_notices_diag_picture(d, "6-hidden-fleet-lost");
+    uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
+    uishell_notices_diag_picture(d, "6-hidden-fleet-lost-and-another");
+    uishell_notices_dismiss_all();
     uishell_notices_diag_sidebar(d, 1);
     uishell_notices_diag_fleet(d, 1);
 
@@ -345,8 +355,8 @@ uishell_notices_diagnostics(void)
     uishell_notices_dismiss_all();
     uishell_notices_diag_sidebar(d, !hidden);
     char *where = hidden ? "sidebar hidden" : "sidebar shown";
-#define Failure() uishell_notices_diag_root(d, "###notices_failure")
-    F32 panel_top = uishell_arrange_diag_panel(&d->a, panel)->rect.y0;
+#define Failure() uishell_notices_diag_in(d, ws->ui->root, "###notices_failure_menu")
+    F32 footer_top = uishell_notices_diag_footer(d)->rect.y0, panel_top = uishell_arrange_diag_panel(&d->a, panel)->rect.y0;
     uishell_notices_diag_fleet(d, 1);
     uishell_notices_diag_fleet(d, 0);
     String8 row = str8_lit("Example workspace");
@@ -356,15 +366,17 @@ uishell_notices_diagnostics(void)
     uishell_arrange_diag_command(&d->a, "toggle_dock", panel, text);
     UI_Box *failure = Failure(), *popup = uishell_notices_diag_in(d, ws->ui->root, "###notices_popup_menu");
     String8 said = uishell_notices_diag_words(scratch.arena, failure);
-    NoticesCheck(str8_find_needle(said, 0, str8_lit("Not following the fleet since 14:0"), 0) < said.size && str8_find_needle(said, 0, str8_lit(": flotillad refused its convoys table (HTTP 400: no column started_by_name). What you see may be out of date."), 0) < said.size,
-                 "then it is said in words, with why (%s: %.*s)", where, str8_varg(said));
+    NoticesCheck(str8_find_needle(said, 0, str8_lit("Not following the fleet since 14:0"), 0) < said.size && str8_find_needle(said, 0, str8_lit(". What you see may be out of date. Try again Details"), 0) < said.size,
+                 "then it is said in words (%s: %.*s)", where, str8_varg(said));
+    NoticesCheck(failure->rect.y1 - failure->rect.y0 > 0 && MemoryMatchStruct(&failure->background_color, &popup->background_color) && uishell_arrange_diag_panel(&d->a, panel)->rect.y0 == panel_top,
+                 "it is a pop-up like any other, and moves nothing (%s)", where);
     NoticesCheck(ui_box_is_nil(uishell_notices_diag_text(d, failure, str8_lit("Dismiss"))) && !ui_box_is_nil(popup) && dim_2f32(intersect_2f32(popup->rect, failure->rect)).y <= 0,
                  "it can't be dismissed, and a pop-up doesn't cover it (%s)", where);
     if(hidden)
-    { NoticesCheck(dim_2f32(failure->rect).x > dim_2f32(client).x*0.9f && failure->rect.y1 <= uishell_arrange_diag_panel(&d->a, panel)->rect.y0, "across the window, above the panels"); }
+    { NoticesCheck(failure->rect.y0 >= ui_top_font_size()*3 && failure->rect.y1 <= popup->rect.y0 && failure->rect.x1 > center_2f32(client).x, "under the title bar, at the right"); }
     else
     {
-      NoticesCheck(failure->rect.y1 <= uishell_notices_diag_footer(d)->rect.y0 && contains_2f32(ws->sidebar->rect, center_2f32(failure->rect)), "in the sidebar, above the footer");
+      NoticesCheck(failure->rect.y1 <= uishell_notices_diag_footer(d)->rect.y0 && popup->rect.y1 <= failure->rect.y0 && uishell_notices_diag_footer(d)->rect.y0 == footer_top, "over the footer, with the pop-up over it");
       U32 dimmed = uishell_notices_diag_dimmed(d, row, &rows), own_dimmed = uishell_notices_diag_dimmed(d, str8_lit("Workspace"), &own);
       NoticesCheck(rows != 0 && dimmed == rows && own != 0 && own_dimmed == 0, "the fleet's rows are dimmed (%u of %u), and the person's own aren't (%u of %u)", dimmed, rows, own_dimmed, own);
     }

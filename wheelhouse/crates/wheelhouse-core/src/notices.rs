@@ -1,6 +1,6 @@
 //! What Wheelhouse has to tell the person (docs/design/notices.md): one store,
 //! behind the sidebar footer's count, its list, the pop-up and the failure
-//! said above the footer.
+//! that takes over.
 //!
 //! The host passes the time in with each call and says where a notice is from;
 //! what it passes as `place` comes back untouched, for going there. A frame
@@ -163,7 +163,6 @@ impl Notices {
         }
         if fleet.why != why {
             fleet.why = why.into();
-            self.said = None;
         }
         if connected {
             fleet.had = true;
@@ -269,10 +268,6 @@ impl Notices {
                 text.push_str(" since ");
                 clock(&mut text, since, now.local_s);
             }
-            // Each one's is in the list.
-            if let (1, Some(fleet)) = (gone, self.gone(now).next()) {
-                reason(&mut text, &fleet.why);
-            }
             text.push('.');
             if since.is_some() {
                 // A table that is refused leaves the others followed.
@@ -303,28 +298,6 @@ impl Notice {
             }
             _ => clock(out, self.at.local_s, now.local_s),
         }
-    }
-}
-
-/// The most of a reason said in the failure, which is over the sections; the
-/// list has all of it.
-const REASON: usize = 160;
-
-/// Adds `why` to what is said, on one line and without its own full stop. How
-/// it stands ("waiting: ") is what is being said.
-fn reason(out: &mut String, why: &str) {
-    let why = ["waiting: ", "failed: "].iter().find_map(|stands| why.strip_prefix(stands)).unwrap_or(why);
-    let why = why.trim().trim_end_matches('.');
-    let full = out.len() + REASON;
-    for (i, word) in why.split_whitespace().enumerate() {
-        out.push_str(if i == 0 { ": " } else { " " });
-        let left = full.saturating_sub(out.len());
-        if word.len() > left {
-            out.extend(word.chars().take(left));
-            out.push('…');
-            return;
-        }
-        out.push_str(word);
     }
 }
 
@@ -503,27 +476,14 @@ mod tests {
         n.fleet("s", "kiwi", "refused", false, at(5));
         let shown = n.frame(at(6), false, false);
         assert_eq!((shown.failing, shown.count, shown.due_us), (true, 0, 0));
-        assert_eq!(n.failure(), "Not following the fleet since 14:02: refused. What you see may be out of date.");
-        n.fleet("s", "kiwi", "failed: flotillad refused its\nconvoys table (HTTP 400).", false, at(6));
-        n.frame(at(6), false, false);
-        assert_eq!(
-            n.failure(),
-            "Not following the fleet since 14:02: flotillad refused its convoys table (HTTP 400). What you see may be out of date."
-        );
-        // What is over the sections stays short; the list has the rest.
-        let long = "é ".repeat(4000);
-        n.fleet("s", "kiwi", &long, false, at(6));
-        n.frame(at(6), false, false);
-        assert!(n.failure().len() < 300 && n.failure().contains('…'), "{}", n.failure());
-        assert_eq!(n.lost(0, at(6)).unwrap().why, long);
-        n.fleet("s", "kiwi", "refused", false, at(6));
+        assert_eq!(n.failure(), "Not following the fleet since 14:02. What you see may be out of date.");
         assert_eq!(n.lost(0, at(6)).unwrap().why, "refused");
         // No ID names it, and a notice of its own hides nothing.
         n.post(just_done("no"), at(7));
         n.dismiss(0);
         assert!(n.frame(at(7), false, false).failing);
         assert!(n.frame(at(86_400), false, false).failing);
-        assert_eq!(n.failure(), "Not following the fleet since 30 Dec 14:02: refused. What you see may be out of date.");
+        assert_eq!(n.failure(), "Not following the fleet since 30 Dec 14:02. What you see may be out of date.");
         n.fleet("s", "kiwi", "", true, at(86_401));
         assert!(!n.frame(at(86_401), false, false).failing);
         assert_eq!((n.failure(), n.lost(0, at(86_401)).is_none()), ("", true));
