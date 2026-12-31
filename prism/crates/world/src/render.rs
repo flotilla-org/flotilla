@@ -174,12 +174,14 @@ struct WaterPlane {
     level: f32,
     crest: f32,
     shallow: bool,
+    reach: f32,
 }
 
 impl WaterPlane {
     fn from_mesh(mesh: &Mesh) -> Self {
         match mesh.shallow {
             Some(p) => Self {
+                reach: mesh.reflection_reach,
                 level: p.level,
                 crest: p.crest,
                 shallow: true,
@@ -187,13 +189,19 @@ impl WaterPlane {
             None => Self {
                 level: 0.,
                 crest: mesh.refraction_crest,
+                reach: mesh.reflection_reach,
                 shallow: false,
             },
         }
     }
 
     fn uniform(self) -> [f32; 4] {
-        [self.level, self.crest, u32::from(self.shallow) as f32, 0.]
+        [
+            self.level,
+            self.crest,
+            u32::from(self.shallow) as f32,
+            self.reach,
+        ]
     }
 }
 
@@ -265,6 +273,21 @@ fn ordinary_crests_expand_refraction_without_switching_to_shallow_shading() {
 }
 
 #[test]
+fn reflection_distance_does_not_change_capture_limits() {
+    let mut mesh = Mesh::default();
+    mesh.set_refraction_crest(0.12);
+    mesh.set_reflection_reach(1.8);
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [0., 0.12, 0., 1.8]);
+    mesh.shallow = Some(crate::ShallowWater {
+        level: 0.6,
+        crest: 0.01,
+    });
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [0.6, 0.01, 1., 1.8]);
+    mesh.set_reflection_reach(0.);
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [0.6, 0.01, 1., 0.]);
+}
+
+#[test]
 fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
     let body = Bounds {
         lo: Vec3::new(-1., -0.1, 0.2),
@@ -275,6 +298,7 @@ fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
         shallow: true,
         level: 0.60,
         crest: 0.016,
+        reach: 0.,
     };
     let mirror = WaterPass::for_step(plan::Step::Reflection, plane);
     let bed = WaterPass::for_step(plan::Step::Refraction, plane);
@@ -295,12 +319,10 @@ fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
 
 mod assemblies;
 pub use assemblies::AssemblyPool;
-mod detail;
 mod facing;
 pub(crate) mod parts;
 mod pose;
 mod selection;
-mod visibility;
 use parts::Parts;
 
 struct Resident {
@@ -566,13 +588,10 @@ struct Sampling {
 }
 
 pub struct Renderer {
-    geometry: crate::GeometryPolicy,
     trace_geometry: bool,
     single_device_models: bool,
     meter_only: Option<crate::MeterScope>,
     trace_budget: bool,
-    raw_splats: bool,
-    topology_limit: usize,
     depth: depth::Policy,
     trace_depth: [bool; 2],
     builtins: layer::Builtins,
@@ -608,7 +627,6 @@ pub struct Renderer {
     assembly_pool_hits: u64,
     vertex_count: usize,
     topology: Vec<u32>,
-    partial_indices: bool,
     first_lens_pending: bool,
     prepared: Option<Prepared>,
     audience: Option<Views>,
@@ -619,9 +637,10 @@ pub struct Renderer {
     host_halo: bool,
     composite: Option<composite::Composite>,
     water_filter: bool,
+    receiver_plane_shadows: bool,
     visible_water: bool,
     contour: bool,
-    visibility: visibility::Visibility,
+    selection: Option<selection::Selection>,
     submitted: [u64; 2],
     control_calls: u32,
     resident: Option<Resident>,
@@ -1009,7 +1028,6 @@ impl Renderer {
                 d,
                 &lights,
                 self.depth != depth::Policy::Forward,
-                self.raw_splats,
             ));
         }
     }
@@ -1295,14 +1313,10 @@ impl Renderer {
             surfels: None,
             vertex_count: 0,
             topology: Vec::new(),
-            partial_indices: options.partial_indices,
-            geometry: options.geometry,
             trace_geometry: options.trace_geometry,
             single_device_models: options.single_device_models,
             meter_only: options.meter_only,
             trace_budget: options.trace_budget,
-            raw_splats: options.raw_splats,
-            topology_limit: options.topology_limit.unwrap_or(512 * 1024),
             depth,
             trace_depth: [options.trace_depth; 2],
             first_lens_pending: false,
@@ -1395,8 +1409,9 @@ impl Renderer {
             composite: None,
             contour: options.contour,
             water_filter: options.water_filter,
+            receiver_plane_shadows: options.receiver_plane_shadows,
             visible_water: false,
-            visibility: Default::default(),
+            selection: None,
             submitted: [0; 2],
             control_calls: 0,
             resident: None,
@@ -1754,13 +1769,8 @@ impl Renderer {
         }
         // Water changes vertex positions each tick but usually keeps its triangles.
         // Compare exact indices and keep the shadow bounded even for large imports.
-        let index_offset = topology::dirty_start(
-            &mut self.topology,
-            &mesh.indices,
-            self.indices.size(),
-            self.partial_indices,
-            self.topology_limit,
-        );
+        let index_offset =
+            topology::dirty_start(&mut self.topology, &mesh.indices, self.indices.size());
         let indices = &mesh.indices[index_offset..];
         let index_offset = (index_offset * size_of::<u32>()) as u64;
         for (buf, data, offset) in [
@@ -1821,7 +1831,10 @@ impl Renderer {
                     self.trace_geometry,
                     self.single_device_models,
                 ));
-                self.visibility = visibility::Visibility::upload(d, source, self.geometry);
+                self.selection = source
+                    .articulation
+                    .as_deref()
+                    .map(selection::Selection::new);
             }
             self.placements
                 .extend(mesh.placements.iter().copied().map(Vec3::from));
@@ -1833,7 +1846,7 @@ impl Renderer {
                     e,
                     &mesh.palette,
                     bounds,
-                    self.visibility.selection.as_mut(),
+                    self.selection.as_mut(),
                 );
             }
             if mesh.posed.is_empty() || !mesh.posed_vertices.is_empty() {
@@ -2245,6 +2258,7 @@ impl Renderer {
             motion: [lighting.time, lighting.speed, 1. / w as f32, 1. / h as f32],
             sun: sun.extend(1. / shadow_size as f32).to_array(),
         };
+        uniform.light_colors[0][3] = u8::from(self.receiver_plane_shadows) as f32;
         uniform.detail[0][2] = u8::from(self.water_filter) as f32;
         uniform.detail[1][2] = u8::from(self.dither) as f32;
         uniform.detail[1][3] = u8::from(self.host_halo) as f32;
@@ -2752,12 +2766,7 @@ impl Renderer {
             let count_indices = !secondary && (mirror || world);
             if let Some(rig) = self.resident.as_ref().filter(|_| !range.is_empty()) {
                 r.set_vertex_buffer(0, rig.geometry.vertices.slice(..));
-                let indices = self
-                    .visibility
-                    .shell
-                    .as_ref()
-                    .filter(|_| mirror)
-                    .unwrap_or(&rig.geometry.indices);
+                let indices = &rig.geometry.indices;
                 r.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
                 r.draw_indexed(0..(indices.size() / 4) as u32, 0, range.clone());
                 if count_indices {
@@ -2831,19 +2840,11 @@ impl Renderer {
                     if let Some(controls) =
                         self.resident.as_ref().and_then(|rig| rig.controls.as_ref())
                     {
-                        let (drawn, calls) = if let Some(indices) =
-                            self.visibility.controls.as_ref().filter(|_| mirror)
-                        {
-                            controls.bind(&mut r, Some(indices));
-                            let count = (indices.size() / 4) as u32;
-                            r.draw_indexed(0..count, 0, range.clone());
-                            (count, 1)
-                        } else if let Some((selection, view)) =
-                            self.visibility.selection.as_ref().zip(clip).filter(|_| {
+                        let (drawn, calls) = if let Some((selection, view)) =
+                            self.selection.as_ref().zip(clip).filter(|_| {
                                 world && range.len() == 1 && lighting.bend.is_straight()
-                            })
-                        {
-                            controls.bind(&mut r, None);
+                            }) {
+                            controls.bind(&mut r);
                             selection.draw(
                                 &mut r,
                                 range.clone(),

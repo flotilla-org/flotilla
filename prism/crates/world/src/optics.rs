@@ -1,8 +1,9 @@
 //! Run `buck2 run -c flotilla.release=true //prism:prism-world-unittest -- metal_studies --ignored --nocapture`
 //! on macOS. Set PRISM_OPTICS_DIR to save 576×1024 RGBA comparisons.
 use super::block_on;
-use crate::{clay, Camera, LightColors, Mesh, Renderer, Sun};
+use crate::{Camera, LightColors, Mesh, Renderer, Sun};
 use wgpu::*;
+#[cfg(feature = "performance")]
 fn reference(name: &str) -> std::io::Result<Vec<u8>> {
     let dir = std::env::var_os("PRISM_REFERENCE_DIR").ok_or_else(|| {
         std::io::Error::other(
@@ -16,6 +17,7 @@ fn reference(name: &str) -> std::io::Result<Vec<u8>> {
 
 type Check<T> = Result<T, Box<dyn std::error::Error>>;
 type CaptureResult = Check<Vec<u8>>;
+#[cfg(feature = "performance")]
 fn capture(
     width: u32,
     height: u32,
@@ -32,6 +34,15 @@ fn capture_lit(
     height: u32,
     coverage: bool,
 ) -> Check<impl FnMut(&Mesh, Camera, Sun, bool, LightColors) -> CaptureResult> {
+    capture_shadow(width, height, coverage, Default::default())
+}
+
+fn capture_shadow(
+    width: u32,
+    height: u32,
+    coverage: bool,
+    options: crate::RendererOptions,
+) -> Check<impl FnMut(&Mesh, Camera, Sun, bool, LightColors) -> CaptureResult> {
     let adapter = block_on(
         Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
             .request_adapter(&Default::default()),
@@ -39,7 +50,7 @@ fn capture_lit(
     let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
 
-    let mut renderer = Renderer::new(&device, format);
+    let mut renderer = Renderer::with_options(&device, format, options);
     renderer.check_facing_targets(0);
     renderer.study_coverage_alpha = coverage;
     let size = Extent3d {
@@ -104,6 +115,7 @@ fn capture_lit(
         Ok(bytes)
     })
 }
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal and external RGBA references"]
 fn metal_studies() -> Result<(), Box<dyn std::error::Error>> {
@@ -119,8 +131,8 @@ fn metal_studies() -> Result<(), Box<dyn std::error::Error>> {
             state[4] = 0.65;
             state[5] = 0.24;
             let mut mesh = Mesh::default();
-            clay::study(&mut mesh, state, lattice);
-            let mut camera = clay::camera(state, lattice);
+            crate::clay::study(&mut mesh, state, lattice);
+            let mut camera = crate::clay::camera(state, lattice);
             // Two extra pairs at beat 8.25 with a green plane crossing the middle.
             if i >= 9 {
                 if i >= 11 {
@@ -179,6 +191,7 @@ fn metal_studies() -> Result<(), Box<dyn std::error::Error>> {
 
 // Hold the cars, water and camera still and sweep only the light field.
 // The fixture housings stay in the same place in this diagnostic.
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal"]
 fn strip_sweep() -> Result<(), Box<dyn std::error::Error>> {
@@ -230,6 +243,7 @@ fn strip_sweep() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires a Metal device"]
 fn offscreen_foam_lights_a_downward_facing_panel() -> Check<()> {
@@ -277,6 +291,7 @@ fn offscreen_foam_lights_a_downward_facing_panel() -> Check<()> {
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires a Metal device"]
 fn an_offscreen_launch_changes_the_pane_until_a_crest_intervenes() -> Check<()> {
@@ -362,6 +377,7 @@ fn an_offscreen_launch_changes_the_pane_until_a_crest_intervenes() -> Check<()> 
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal"]
 fn named_strip_lights_survive_growth_reorder_and_removal() -> Check<()> {
@@ -431,6 +447,7 @@ fn named_strip_lights_survive_growth_reorder_and_removal() -> Check<()> {
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal"]
 fn independent_car_materials_match_local_placement() -> Check<()> {
@@ -469,6 +486,7 @@ fn independent_car_materials_match_local_placement() -> Check<()> {
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal"]
 fn independent_facing_cameras_follow_their_own_geometry() -> Check<()> {
@@ -526,6 +544,7 @@ fn independent_facing_cameras_follow_their_own_geometry() -> Check<()> {
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal"]
 fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
@@ -591,6 +610,7 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
     Ok(())
 }
 
+#[cfg(feature = "performance")]
 #[test]
 #[ignore = "requires Metal"]
 fn loaded_finish_matches_baked_contact_on_metal() -> Check<()> {
@@ -687,7 +707,10 @@ fn point_strip_and_sun_share_stock_surface() -> Check<()> {
     };
     let sun = Sun {
         direction: vec3(0., 1., 1.).normalize(),
-        ..Sun::performance([0.; 8])
+        time: 0.,
+        speed: 0.,
+        bend: Default::default(),
+        shaft: [0.; 4],
     };
     let strip = LocalLight::new(vec3(0., 1.2, 1.), 0., [3., 0.6], vec3(0., 0., 4.))?;
     let point = |x| LocalLight::point(vec3(x, -0.6, 0.7), 0.12, vec3(1.8, 0., 0.));
@@ -738,5 +761,116 @@ fn point_strip_and_sun_share_stock_surface() -> Check<()> {
     }
     eprintln!("{common} pixels received all three sources, {moved:?} followed the lamp");
     assert!(common > 1000 && moved.iter().all(|&n| n > 1000));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn receiver_plane_rejects_self_shadow_and_keeps_a_cast_shadow() -> Check<()> {
+    use crate::{Material, Vertex};
+    use glam::{vec3, Vec3};
+    let camera = Camera {
+        eye: Vec3::Z * 3.,
+        target: Vec3::ZERO,
+        fov_y: 0.72,
+    };
+    let sun = Sun {
+        direction: vec3(0.37, 1., 0.44).normalize(),
+        time: 0.,
+        speed: 0.,
+        bend: Default::default(),
+        shaft: [0.; 4],
+    };
+    let mut mesh = Mesh::default();
+    let panel = |mesh: &mut Mesh, p: Vec3, r: f32| {
+        let first = mesh.vertices.len() as u32;
+        for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
+            mesh.push_vertex(Vertex::world(
+                p + vec3(x, y, 0.) * r,
+                Vec3::Z,
+                Vec3::splat(0.48),
+                0.82,
+                0.,
+                Material::Opaque,
+            ));
+        }
+        mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + first));
+    };
+    panel(&mut mesh, Vec3::ZERO, 2.5);
+    // At 2048 the ordinary wall is already smooth for many angles.
+    // A coarser map makes the change across one filter footprint measurable.
+    let renderer = |receiver_plane_shadows| {
+        capture_shadow(
+            512,
+            256,
+            false,
+            crate::RendererOptions {
+                shadow_size: Some(1024),
+                receiver_plane_shadows,
+                ..Default::default()
+            },
+        )
+    };
+    let mut stock = renderer(false)?;
+    let mut adjusted = renderer(true)?;
+    let colors = LightColors {
+        direct: [3.; 3],
+        ground: [0.; 3],
+        sky: [0.; 3],
+        rim: [0.; 3],
+    };
+    // A grazing light should leave a uniform matte wall. Measure the
+    // second difference along the steep axis away from silhouette edges.
+    let variation = |v: &[u8]| -> i64 {
+        (32..224)
+            .flat_map(|y| (96..416).map(move |x| (y * 512 + x) * 4))
+            .map(|i| (v[i - 2048] as i64 - 2 * v[i] as i64 + v[i + 2048] as i64).abs())
+            .sum()
+    };
+    let mut total = [0; 2];
+    for angle in [0.14, 0.18, 0.24, 0.3, 0.37, 0.44, 0.58, 0.85] {
+        let sun = Sun {
+            direction: vec3(angle, 1., angle).normalize(),
+            ..sun
+        };
+        let a = stock(&mesh, camera, sun, true, colors)?;
+        let b = adjusted(&mesh, camera, sun, true, colors)?;
+        assert!(variation(&b) <= variation(&a));
+        total[0] += variation(&a);
+        total[1] += variation(&b);
+        eprintln!(
+            "wall at {angle} variation {} -> {}",
+            variation(&a),
+            variation(&b)
+        );
+    }
+    // A thin backlit sheet has no direct diffuse light here. Ambient
+    // illumination still depends on visibility from the sun.
+    let back = Sun {
+        direction: vec3(0.3, 1., -0.3).normalize(),
+        ..sun
+    };
+    let ambient = LightColors {
+        ground: [0.45; 3],
+        sky: [0.45; 3],
+        ..colors
+    };
+    let before = stock(&mesh, camera, back, true, ambient)?;
+    let after = adjusted(&mesh, camera, back, true, ambient)?;
+    eprintln!(
+        "backlit variation {} -> {}",
+        variation(&before),
+        variation(&after)
+    );
+    assert!(variation(&after) * 2 < variation(&before));
+    let b = adjusted(&mesh, camera, sun, true, colors)?;
+    // The blocker sits above the centre of the image. Its projected
+    // shadow crosses the centre, clear of the blocker's own silhouette.
+    panel(&mut mesh, sun.direction * 0.54, 0.14);
+    let c = adjusted(&mesh, camera, sun, true, colors)?;
+    let i = 4 * (128 * 512 + 256);
+    eprintln!("wall centre {} -> {}", b[i], c[i]);
+    assert!(total[1] * 2 < total[0]);
+    assert!(c[i].saturating_add(30) < b[i]);
     Ok(())
 }

@@ -252,7 +252,7 @@ impl Controls {
         pass.set_bind_group(0, &self.group, &[]);
         pass.dispatch_workgroups(self.count.div_ceil(128), 1, 1);
         // Shared selection already enclosed both possible vertex sources.
-        if let Some(b) = selection.and_then(|s| s.prepare(poses)) {
+        if let Some(b) = selection.map(|s| s.prepare(poses)) {
             bounds.lo = bounds.lo.min(b.lo);
             bounds.hi = bounds.hi.max(b.hi);
             return bounds;
@@ -271,16 +271,13 @@ impl Controls {
         bounds
     }
 
-    pub(super) fn bind(&self, r: &mut RenderPass<'_>, indices: Option<&Buffer>) {
+    pub(super) fn bind(&self, r: &mut RenderPass<'_>) {
         r.set_vertex_buffer(0, self.vertices.slice(..));
-        r.set_index_buffer(
-            indices.unwrap_or(&self.indices).slice(..),
-            IndexFormat::Uint32,
-        );
+        r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
     }
 
     pub(super) fn draw(&self, r: &mut RenderPass<'_>, range: std::ops::Range<u32>) -> u32 {
-        self.bind(r, None);
+        self.bind(r);
         let count = (self.indices.size() / 4) as u32;
         r.draw_indexed(0..count, 0, range);
         count

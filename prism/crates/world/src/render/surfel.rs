@@ -32,20 +32,16 @@ impl Resolver {
         });
     }
 
-    pub fn new(device: &Device, lights: &[BindGroupEntry], paired: bool, raw: bool) -> Self {
+    pub fn new(device: &Device, lights: &[BindGroupEntry], paired: bool) -> Self {
         let code = device.create_shader_module(include_wgsl!("surfel.wgsl"));
 
-        let flags = [("raw", if raw { 1. } else { 0. })];
         let kernels = ["depth", "owner", "reconstruct"].map(|entry| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
                 module: &code,
                 entry_point: Some(entry),
-                compilation_options: PipelineCompilationOptions {
-                    constants: &flags,
-                    ..Default::default()
-                },
+                compilation_options: Default::default(),
                 cache: None,
             })
         });
