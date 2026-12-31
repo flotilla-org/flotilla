@@ -1,7 +1,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use flotilla_resources::{
-    CrewSource, CrewSpec, ExitDeclaration, InputDefinition, InputMeta, ObjectMeta, Project, ProjectRepositorySpec, ProjectSpec, Repository,
-    RepositoryKey, RepositorySpec, Selector, VesselRequirement, WorkflowTemplateSpec,
+    CredentialGrant, CredentialSpec, CrewSource, CrewSpec, ExitDeclaration, InputDefinition, InputMeta, ObjectMeta, Project,
+    ProjectRepositorySpec, ProjectSpec, Repository, RepositoryKey, RepositorySpec, Selector, VesselRequirement, WorkflowTemplateSpec,
 };
 use flotilla_store::kind_ports::KindKeyed;
 
@@ -9,6 +9,24 @@ use flotilla_store::kind_ports::KindKeyed;
 pub async fn project(projects: &dyn KindKeyed<Project>, namespace: &str, project: &str) {
     let spec = ProjectSpec::builder().display_name(project.to_string()).build();
     projects.create(namespace, &InputMeta::builder().name(project.to_string()).build(), spec).await.expect("project");
+}
+
+/// The Codex login `codex-a`, granted to `project`, for its Codex crews to run on. A host holds it
+/// once its record says so.
+pub async fn codex_login(
+    (credentials, grants): (&dyn KindKeyed<CredentialSpec>, &dyn KindKeyed<CredentialGrant>),
+    namespace: &str,
+    project: &str,
+) {
+    let meta = InputMeta::builder().name("codex-a".to_string()).build();
+    let login = serde_json::json!({
+        "consumer": { "adapter": "codex-oauth", "account_email": "codex-a@example.invalid" },
+        "source": { "kind": "file", "path": "/logins/codex-a.json" },
+        "lifecycle": "refreshable",
+    });
+    credentials.create(namespace, &meta, serde_json::from_value(login).expect("credential")).await.expect("Codex login");
+    let grant = serde_json::json!({ "credentials": ["codex-a"], "selector": { "projects": [project] } });
+    grants.create(namespace, &meta, serde_json::from_value(grant).expect("grant")).await.expect("grant");
 }
 
 /// The project `project` on `repository` alone, whose default branch is

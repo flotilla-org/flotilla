@@ -118,7 +118,6 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
             capabilities: BTreeMap::from([
                 ("environment_providers".to_owned(), json!([provider("docker")])),
                 ("image_digests".to_owned(), json!({"docker": ["sha256:a"]})),
-                ("codex_central_login".to_owned(), json!(true)),
             ]),
             fulfilment_facts: serde_json::from_value(json!({"docker-on-kiwi": {
                 "gui_session_logged_in": false, "observed_at": "2026-10-29T00:00:00Z", "free_vessel_slots": 2, "image_present": true,
@@ -132,7 +131,6 @@ fn the_observation_keeps_the_facts_admission_and_health_read() {
         assert_eq!(observation.below_free_space_floor, below, "{free:?} {floor:?}");
         assert_eq!(observation.architecture.as_deref(), Some("arm64"));
         assert_eq!(observation.daemon_generation.as_deref(), Some("g7"));
-        assert_eq!(observation.codex_central_login, Some(true));
         assert_eq!(
             observation.conditions.keys().collect::<Vec<_>>(),
             ["FileDescriptors", "ResourceStore/DecodeQuarantine", "Transport/SSH"]
@@ -176,14 +174,6 @@ fn a_kinds_crew_pool_is_missing_only_as_the_probe_says() {
             }
         }
     }
-}
-
-// Behaviour: a host that does not say whether its owning daemon keeps a Codex login has no
-// recorded login, neither one nor none.
-#[test]
-fn an_unreported_codex_login_stays_absent() {
-    let (_, observation) = observed(HostSpec::default(), HostStatus::default());
-    assert_eq!(observation.expect("observed").codex_central_login, None);
 }
 
 // Behaviour (ADR 0047): an SSH host's markers are dropped as the connection carries them; a
@@ -277,10 +267,8 @@ fn registry_with_required_flags() -> flotilla_schema::KindRegistry {
     for set in host_kinds::registry().expect("registry").iter() {
         let mut set = set.clone();
         for table in &mut set.tables {
-            for column in table
-                .columns
-                .iter_mut()
-                .filter(|column| ["below_free_space_floor", "codex_central_login", "crew_pool_missing"].contains(&column.name.as_str()))
+            for column in
+                table.columns.iter_mut().filter(|column| ["below_free_space_floor", "crew_pool_missing"].contains(&column.name.as_str()))
             {
                 column.nullable = false;
             }
@@ -313,7 +301,6 @@ fn stored_required_flags_read_as_known_and_unknown_ones_are_then_written() {
     let mut old = Store::in_memory("home", registry_with_required_flags()).expect("old store");
     let known = |below: bool| host_kinds::HostObservation {
         below_free_space_floor: Some(below),
-        codex_central_login: Some(below),
         facts: BTreeMap::from([(
             "kind".into(),
             host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts { crew_pool_missing: Some(below), ..Default::default() }),
