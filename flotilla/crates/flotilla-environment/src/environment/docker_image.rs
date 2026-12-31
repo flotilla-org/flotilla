@@ -9,6 +9,8 @@ use std::{
 };
 
 use async_trait::async_trait;
+use tokio::sync::Mutex;
+
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_resources::{
     image_identity, is_image_digest, HostImageAction, ImageBuildFailure, ImageBuildFailureClass, ImageLayerProbe, ImageProbeOutcome,
@@ -20,6 +22,7 @@ use super::{
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageBuildService, ImageDeliveryTarget, OwnedBuilderSettings},
     image_dockerfile::{generate_build, GeneratedBuild},
     image_failure::{is_transient, MAX_REASON_CHARS},
+    runner::DockerEngine,
     LocalImageCache, RegistryAuth,
 };
 
@@ -51,11 +54,33 @@ async fn run(runner: &dyn CommandRunner, args: &[&str], auth: Option<&RegistryAu
 /// The Docker CLI's local image store, reached through one command runner.
 pub struct DockerImageCache {
     runner: Arc<dyn CommandRunner>,
+    engine: Option<DockerEngine>,
 }
 
 impl DockerImageCache {
+    /// The image store of the engine `runner`'s own Docker commands reach.
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
-        Self { runner }
+        Self { runner, engine: None }
+    }
+
+    pub fn on(engine: DockerEngine, runner: Arc<dyn CommandRunner>) -> Self {
+        Self { runner: engine.reached_by(runner), engine: Some(engine) }
+    }
+
+    fn explain(&self, error: String) -> String {
+        explain(self.engine.as_ref(), error)
+    }
+
+    async fn run(&self, args: &[&str], auth: Option<&RegistryAuth>) -> Result<String, String> {
+        run(self.runner.as_ref(), args, auth).await.map_err(|error| self.explain(error))
+    }
+}
+
+/// `error`, naming `engine` where it did not answer.
+fn explain(engine: Option<&DockerEngine>, error: String) -> String {
+    match engine {
+        Some(engine) => engine.explain(error),
+        None => error,
     }
 }
 
@@ -78,10 +103,19 @@ impl HostImages {
     /// `None` without the Docker CLI, and no builder without Buildx.
     pub fn of(facts: &EnvironmentBag, runner: Arc<dyn CommandRunner>, builder: OwnedBuilderSettings) -> Option<Self> {
         facts.find_binary("docker")?;
-        let builder = facts
-            .find_binary(BUILDX)
-            .map(|_| Arc::new(OwnedBuildKitService::new(Arc::clone(&runner), builder)) as Arc<dyn ImageBuildService>);
-        Some(Self { instance: DOCKER_IMAGE_STORE.into(), cache: Arc::new(DockerImageCache::new(runner)), builder })
+        // None where the CLI could not say which engine its context names.
+        let engine = DockerEngine::of(facts);
+        let builder = facts.find_binary(BUILDX).map(|_| {
+            Arc::new(match &engine {
+                Some(engine) => OwnedBuildKitService::on(engine.clone(), Arc::clone(&runner), builder),
+                None => OwnedBuildKitService::new(Arc::clone(&runner), builder),
+            }) as Arc<dyn ImageBuildService>
+        });
+        let cache = Arc::new(match engine {
+            Some(engine) => DockerImageCache::on(engine, runner),
+            None => DockerImageCache::new(runner),
+        });
+        Some(Self { instance: DOCKER_IMAGE_STORE.into(), cache, builder })
     }
 }
 
@@ -94,9 +128,7 @@ impl LocalImageCache for DockerImageCache {
             // Shared content and archive loads do not attest a repository.
             // Query exact RepoDigests before inspect so these are absence, while
             // transport errors remain errors.
-            let references =
-                run(self.runner.as_ref(), &["image", "ls", "--no-trunc", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], None)
-                    .await?;
+            let references = self.run(&["image", "ls", "--no-trunc", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], None).await?;
             references.lines().any(|held| held.trim() == reference)
         } else {
             self.inventory().await?.contains(reference)
@@ -104,7 +136,7 @@ impl LocalImageCache for DockerImageCache {
         if !present {
             return Ok(None);
         }
-        let output = run(self.runner.as_ref(), &["image", "inspect", "--format", "{{json .}}", reference], None).await?;
+        let output = self.run(&["image", "inspect", "--format", "{{json .}}", reference], None).await?;
         let value: serde_json::Value = serde_json::from_str(&output).map_err(|e| e.to_string())?;
         let local_image_id =
             value["Id"].as_str().filter(|id| is_image_digest(id)).ok_or("Docker inspect has no valid image ID")?.to_string();
@@ -129,7 +161,11 @@ impl LocalImageCache for DockerImageCache {
         Ok(Some(PlacedImageIdentity { local_image_id, registry_digest }))
     }
     async fn inspect_reference(&self, reference: &str) -> Result<Option<PlacedImageIdentity>, String> {
-        let output = self.runner.run_output("docker", &["image", "inspect", reference], Path::new("/"), &ChannelLabel::Default).await?;
+        let output = self
+            .runner
+            .run_output("docker", &["image", "inspect", reference], Path::new("/"), &ChannelLabel::Default)
+            .await
+            .map_err(|error| self.explain(error))?;
         if !output.success() {
             return Ok(None);
         }
@@ -145,7 +181,11 @@ impl LocalImageCache for DockerImageCache {
         }))
     }
     async fn registry_available(&self, reference: &str) -> Result<(), String> {
-        self.runner.run("docker", &["manifest", "inspect", reference], Path::new("/"), &ChannelLabel::Default).await.map(|_| ())
+        self.runner
+            .run("docker", &["manifest", "inspect", reference], Path::new("/"), &ChannelLabel::Default)
+            .await
+            .map(|_| ())
+            .map_err(|error| self.explain(error))
     }
     async fn pull(&self, reference: &str, auth: Option<&RegistryAuth>) -> Result<(), String> {
         validate_digest(reference)?;
@@ -155,17 +195,15 @@ impl LocalImageCache for DockerImageCache {
         if let Some(auth) = auth {
             auth.validate(reference, HostImageAction::ImagePull)?;
         }
-        run(self.runner.as_ref(), &["pull", reference], auth).await.map(|_| ())
+        self.run(&["pull", reference], auth).await.map(|_| ())
     }
     async fn inventory(&self) -> Result<BTreeSet<String>, String> {
-        let output =
-            run(self.runner.as_ref(), &["image", "ls", "--all", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None)
-                .await?;
+        let output = self.run(&["image", "ls", "--all", "--no-trunc", "--digests", "--format", "{{.ID}} {{.Digest}}"], None).await?;
         Ok(output.split_whitespace().filter(|s| is_image_digest(s)).map(String::from).collect())
     }
     async fn remove(&self, digest: &str) -> Result<(), String> {
         validate_digest(digest)?;
-        run(self.runner.as_ref(), &["image", "rm", digest], None).await.map(|_| ())
+        self.run(&["image", "rm", digest], None).await.map(|_| ())
     }
 }
 
@@ -176,11 +214,20 @@ impl LocalImageCache for DockerImageCache {
 pub struct OwnedBuildKitService {
     runner: Arc<dyn CommandRunner>,
     settings: OwnedBuilderSettings,
+    engine: Option<DockerEngine>,
+    /// Held while the owned builder is looked for and made, so that builds side by side make one;
+    /// whether it is known to be on `engine`, so none remakes it under another's build.
+    builder_checked: Mutex<bool>,
 }
 
 impl OwnedBuildKitService {
+    /// Builds on the engine `runner`'s own Docker commands reach.
     pub fn new(runner: Arc<dyn CommandRunner>, settings: OwnedBuilderSettings) -> Self {
-        Self { runner, settings }
+        Self { runner, settings, engine: None, builder_checked: Mutex::default() }
+    }
+
+    pub fn on(engine: DockerEngine, runner: Arc<dyn CommandRunner>, settings: OwnedBuilderSettings) -> Self {
+        Self { runner: engine.reached_by(runner), settings, engine: Some(engine), builder_checked: Mutex::default() }
     }
 }
 
@@ -571,25 +618,39 @@ impl OwnedBuildKitService {
 }
 
 impl OwnedBuildKitService {
-    /// Bootstrap the owned builder instance when it is absent: `buildx inspect
-    /// <name>` through the private configuration, and on failure `buildx create
-    /// --name <name> --driver docker-container --bootstrap`. The instance lives
-    /// in the injected state directory, so every later build reaches it through
-    /// the same configuration link, and other Buildx users never see it.
+    /// Bootstrap the owned builder instance when it is absent, or was made on another engine:
+    /// `buildx inspect <name>` through the private configuration, and otherwise `buildx create
+    /// --name <name> --driver docker-container --bootstrap`. The instance lives in the injected
+    /// state directory, so every later build reaches it through the same configuration link, and
+    /// other Buildx users never see it.
     async fn ensure_builder(&self, config: &str, log: &mut String) -> Result<(), ImageBuildFailure> {
+        let mut checked = self.builder_checked.lock().await;
         let builder = self.settings.builder.as_str();
         let inspect = ["--config", config, "buildx", "inspect", builder].map(str::to_owned);
         match self.docker(&inspect, CLI_TIMEOUT).await {
-            Ok(Ok(output)) if output.success() => return Ok(()),
+            Ok(Ok(output)) if output.success() => match self.engine.as_ref().filter(|_| !*checked) {
+                Some(engine) if !made_on(&output.stdout, &engine.endpoint) => {
+                    self.remove_builder(config, engine, &output.stdout, log).await
+                }
+                _ => {
+                    *checked = true;
+                    return Ok(());
+                }
+            },
             Ok(Ok(_)) => {}
             Ok(Err(error)) => return Err(infrastructure(format!("inspecting the owned builder: {error}"))),
             Err(()) => return Err(infrastructure("inspecting the owned builder exceeded its deadline")),
         }
         log.push_str(&format!("### create owned builder {builder}\n"));
-        let create =
-            ["--config", config, "buildx", "create", "--name", builder, "--driver", "docker-container", "--bootstrap"].map(str::to_owned);
+        let mut create = ["--config", config, "buildx", "create", "--name", builder, "--driver", "docker-container", "--bootstrap"]
+            .map(str::to_owned)
+            .to_vec();
+        create.extend(self.engine.iter().map(|engine| engine.endpoint.clone()));
         match self.docker(&create, BUILDER_BOOTSTRAP_TIMEOUT).await {
-            Ok(Ok(output)) if output.success() => Ok(()),
+            Ok(Ok(output)) if output.success() => {
+                *checked = true;
+                Ok(())
+            }
             Ok(Ok(output)) => {
                 log.push_str(&output.stderr);
                 Err(infrastructure(format!(
@@ -601,6 +662,33 @@ impl OwnedBuildKitService {
             Err(()) => Err(infrastructure(format!("creating the owned builder `{builder}` exceeded its deadline"))),
         }
     }
+
+    /// Remove the owned builder, whose `inspected` state is on an engine other than `engine`.
+    async fn remove_builder(&self, config: &str, engine: &DockerEngine, inspected: &str, log: &mut String) {
+        let builder = self.settings.builder.as_str();
+        let made_on = builder_endpoints(inspected).collect::<Vec<_>>().join(", ");
+        tracing::warn!(builder, %made_on, endpoint = %engine.endpoint, "the owned builder was made on another engine, and is made again");
+        log.push_str(&format!("### owned builder {builder} was made on {made_on}, not {}: make it again\n", engine.endpoint));
+        let remove = ["--config", config, "buildx", "rm", builder].map(str::to_owned);
+        // Buildx forgets the builder, and fails, where the engine it was made on is gone. One it
+        // still holds makes the creation that follows fail, saying so.
+        let left = match self.docker(&remove, CLI_TIMEOUT).await {
+            Ok(Ok(output)) if output.success() => return,
+            Ok(Ok(output)) => failure_summary(&output.stderr, output.exit_code),
+            Ok(Err(error)) => error,
+            Err(()) => "removal exceeded its deadline".into(),
+        };
+        log.push_str(&format!("### its container may be left on {made_on}: {left}\n"));
+    }
+}
+
+/// The engines the nodes of a builder are on, as `buildx inspect` prints them.
+fn builder_endpoints(inspected: &str) -> impl Iterator<Item = &str> {
+    inspected.lines().filter_map(|line| line.trim().strip_prefix("Endpoint:")).map(str::trim)
+}
+
+fn made_on(inspected: &str, endpoint: &str) -> bool {
+    builder_endpoints(inspected).any(|made_on| made_on == endpoint)
 }
 
 /// The layer whose build step failed, read from BuildKit's error summary
@@ -652,7 +740,11 @@ impl ImageBuildService for OwnedBuildKitService {
         let mut failed_step = None;
         match self.execute(&request, &mut probes, &mut failed_step, log).await {
             Ok(digest) => Ok(BuiltImage { digest, probes }),
-            Err(failure) => {
+            Err(mut failure) => {
+                // A recipe's own step may talk to a Docker of its own.
+                if failure.class == ImageBuildFailureClass::Infrastructure {
+                    failure = infrastructure(explain(self.engine.as_ref(), failure.reason));
+                }
                 log.push_str(&format!("\n{}\n", failure.reason));
                 Err(FailedImageBuild { failure, probes, failed_step })
             }
