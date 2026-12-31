@@ -59,9 +59,8 @@ use tracing::warn;
 use crate::resource_explain::{checkout_provenance, explain_judgement, explained_provenance, observed_freshness};
 use crate::{
     fleet::{
-        fleet_observation_agreement, format_resource_replication_failures, host_credential_attention,
-        join_replica_errors, message_controller_failure, replica_sync_is_fresh, replicated_host_reports, FleetService,
-        ResourceReplicationFailure,
+        fleet_observation_agreement, format_resource_replication_failures, host_credential_attention, join_replica_errors,
+        message_controller_failure, replica_sync_is_fresh, replicated_host_reports, FleetService, ResourceReplicationFailure,
     },
     host_registry::HostCounts,
 };

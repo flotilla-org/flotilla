@@ -15,8 +15,8 @@ use crate::{
     convoy::view::ConvoyReading,
     convoy_compose::joined,
     convoy_records::{
-        ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyPlacement, ConvoyRecord, Ending, Over, PlacementListing, UnreadableLaunch,
-        WorkFacts,
+        ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyPlacement, ConvoyRecord, Ending, Over, PlacementListing,
+        UnreadableLaunch, WorkFacts,
     },
     lifecycle_reads::LifecycleReads,
     promises::Promise,

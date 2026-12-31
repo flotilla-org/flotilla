@@ -90,13 +90,12 @@ use flotilla_change_request::ChangeRequestTracker;
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
     CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
-    FleetHealthResponse, FleetListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse,
-    HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
-    RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
+    FleetHealthResponse, FleetHostRow, FleetListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse,
+    HostStatusResponse, HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo,
+    RepoProvidersResponse, RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
     TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
-    ReadResourceObject,
     convoy::engine::standing_name,
     convoy_notes::NotePatch,
     convoy_reads::{self, ConvoyRead},
@@ -104,8 +103,8 @@ use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyRepositorySpec, CredentialConsumer, CredentialGrant, CredentialSource,
     CredentialSpec, DeclaredRole, Forge, ForgeKind, Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable,
-    LandingCredentialScope, ObservedChangeRequestState, Project, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec,
-    ResourceError, ResourceObject, ResourceProvenance, StandingAdmission, SystemClock, TurnDeliveryRung, WorkflowTemplate,
+    LandingCredentialScope, ObservedChangeRequestState, Project, ReadResourceObject, Repository, RepositoryIdentity, RepositoryKey,
+    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, StandingAdmission, SystemClock, TurnDeliveryRung, WorkflowTemplate,
     WorkflowTemplateSpec,
 };
 #[cfg(test)]
@@ -4855,9 +4854,15 @@ impl InProcessDaemon {
             row.daemon_version = reading.daemon_version;
             row.daemon_uptime_seconds =
                 reading.daemon_started_at.map(|started_at| now.signed_duration_since(started_at).num_seconds().max(0) as u64);
+            row.daemon_started_at = reading.daemon_started_at;
             row.blob_sync = reading.blob_sync;
         }
         Ok(response)
+    }
+
+    /// The fleet's health as a view follows it: rows that differ only when a host does.
+    pub async fn settled_fleet_hosts(&self) -> Result<Vec<FleetHostRow>, String> {
+        Ok(self.fleet_health_internal().await?.hosts.into_iter().map(FleetHostRow::settled).collect())
     }
 
     /// Raw bound fleet manifests at the current source head, for candidate-side

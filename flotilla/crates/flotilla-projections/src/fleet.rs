@@ -67,7 +67,8 @@ pub async fn replicated_host_reports<'a>(
         let Some(host) = host_registry.host_name_for_node(origin_root).await else { continue };
         let followed_at = streams.get(origin_root).and_then(|stream| stream.followed_at);
         if reports.get(&host).is_some_and(|existing| {
-            existing.followed_at > followed_at || (existing.followed_at == followed_at && existing.host_id <= source.object.metadata.name.as_str())
+            existing.followed_at > followed_at
+                || (existing.followed_at == followed_at && existing.host_id <= source.object.metadata.name.as_str())
         }) {
             continue;
         }
@@ -273,7 +274,8 @@ impl FleetService {
         lifecycles: &dyn crate::ports::LifecycleReads,
     ) -> Result<HashMap<HostName, HostWork>, String> {
         let sessions = crew_sessions::listed(lifecycles)?;
-        let environments = environment_hosts(lifecycles, self.canonical_local_host_id.as_ref(), sessions.iter().map(|session| session.environment()))?;
+        let environments =
+            environment_hosts(lifecycles, self.canonical_local_host_id.as_ref(), sessions.iter().map(|session| session.environment()))?;
         let mut crewed = Vec::with_capacity(sessions.len());
         for session in &sessions {
             if let Some(host) = self.session_host(session, &environments, hosts, host_registry).await {
@@ -333,16 +335,15 @@ impl FleetService {
             .map(|convoy| ((convoy.resource.namespace.clone(), convoy.resource.name.clone()), convoy.surface_state))
             .collect::<HashMap<_, _>>();
         // The hosts the sessions' environments run on, from the engine's records.
-        let environment_map = environment_hosts(lifecycles, self.canonical_local_host_id.as_ref(), sessions.iter().map(|session| session.environment()))?;
+        let environment_map =
+            environment_hosts(lifecycles, self.canonical_local_host_id.as_ref(), sessions.iter().map(|session| session.environment()))?;
         // The Aggregator maintains this catalog from watch events. Health polls
         // consume projected rows, never stored Convoy bodies or frozen workflows.
         let convoy_addresses = result_sets
             .iter()
             .filter_map(|set| set.rows.as_convoys())
             .flatten()
-            .map(|convoy| {
-                (convoy.resource.name.clone(), convoy_label(convoy.address_role.as_deref().unwrap_or(&convoy.name), convoy))
-            })
+            .map(|convoy| (convoy.resource.name.clone(), convoy_label(convoy.address_role.as_deref().unwrap_or(&convoy.name), convoy)))
             .collect::<HashMap<_, _>>();
         // A crewed convoy's checkout authority, from the checkouts the engine holds for it: adopted
         // when it holds an adopted one, else managed (#3108).

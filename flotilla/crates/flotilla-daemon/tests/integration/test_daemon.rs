@@ -11,7 +11,7 @@ use flotilla_dummy_fleet::{
 use flotilla_protocol::{
     commands::{CommandValue, CrewSupervisionAction},
     table::{Message, Row},
-    AgentActivity, AgentSessionReading, CommandAction, EnvironmentInfo, EnvironmentStatus, QueryId, ResultSet,
+    AgentActivity, AgentSessionReading, CommandAction, EnvironmentInfo, EnvironmentStatus, QueryId, ResultSet, Rows,
 };
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
@@ -821,6 +821,31 @@ async fn fleet_check_and_host_list_ask_no_provider_about_the_running_vessels() {
 
     let running = |environment: &EnvironmentInfo| matches!(environment, EnvironmentInfo::Provisioned { status, .. } if *status == EnvironmentStatus::Running);
     assert_eq!(status.visible_environments.iter().filter(|environment| running(environment)).count(), 3, "{status:?}");
+}
+
+// A client that subscribes to the fleet's hosts is sent them as they change, with no command asked
+// again: a crew that starts work, and one that ends. What every reading of them would move is left
+// out, so an unchanged fleet sends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_view_of_the_fleets_hosts_follows_their_crews() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
+    let crews = |count| {
+        move |set: &ResultSet| {
+            let Rows::FleetHosts { rows } = &set.rows else { panic!("not the fleet's hosts: {set:?}") };
+            rows.iter().any(|row| {
+                row.is_local
+                    && row.crew_count == count
+                    && row.daemon_started_at.is_some()
+                    && row.disk_free_bytes.is_some()
+                    && (row.daemon_uptime_seconds, row.heartbeat_at, row.replica_last_sync) == (None, None, None)
+            })
+        }
+    };
+    daemon.wait_query(QueryId::FleetHosts, crews(0)).await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    daemon.wait_query(QueryId::FleetHosts, crews(1)).await;
+    daemon.wait_convoy_named(&convoy, "Landed", in_phase(ConvoyPhase::Landed)).await;
+    daemon.wait_query(QueryId::FleetHosts, crews(0)).await;
 }
 
 // A host's status states the version ranges its daemon speaks, as `--version` prints them, and

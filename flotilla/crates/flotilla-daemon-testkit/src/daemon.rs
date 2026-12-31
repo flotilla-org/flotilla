@@ -743,7 +743,8 @@ impl TestDaemon {
         } else {
             fleet.stop();
         }
-        let ended = fleet.snapshot();
+        // Observations change nothing at the vendor, so its state file does not count them.
+        let ended = DummyFleetSnapshot { environments_observed: 0, ..fleet.snapshot() };
         let store = daemon.decided_store();
         drop(daemon);
         process.end();

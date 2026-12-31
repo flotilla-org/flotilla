@@ -22,7 +22,9 @@ use flotilla_resources::lifecycle_reads::RecordChange;
 use super::local_host::{LocalHost, LocalHostReads};
 use super::vessel_requests_controller::VesselRequestsPolicy;
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_projections::aggregator_projection::AggregatorProjectionState;
+use flotilla_protocol::{DaemonEvent, QueryId};
 use flotilla_provisioning::checkout_runtime::sweep_host_empty_convoy_directories;
 
 use flotilla_credentials::CredentialStore;
@@ -978,6 +980,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
                     warn!(%err, "failed to publish host heartbeat");
                 }
             }
+            runtime_health.heartbeats.send_replace(());
         }
     }))
 }
@@ -1026,25 +1029,127 @@ pub(super) async fn pass_on_changes<T, Pass: Future<Output = Result<(), String>>
     }
 }
 
-/// Projects the host descriptions on each change of a Host record, as [`pass_on_changes`] does. The
-/// watch ends only with its store; one it cannot make stops it, with the reason.
+/// Projects the host descriptions on each change of a Host record, or of the environments this host
+/// describes itself with, as [`pass_on_changes`] does. The watch ends only with its store; one it
+/// cannot make stops it, with the reason.
 pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("host description projection"), async move {
         // Subscribe before listing so an update during projection cannot be lost.
-        let watch = match daemon.resource_reads().keyed::<Host>().changes().await {
-            // Drain ready bursts together so replicated heartbeat fan-in
-            // causes one projection pass per batch, not one scan per event.
-            Ok(watch) => watch.ready_chunks(64),
+        let hosts = match daemon.resource_reads().keyed::<Host>().changes().await {
+            Ok(watch) => watch.map(drop),
             Err(error) => {
                 error!(%error, "watch host descriptions failed; they are not projected until the daemon restarts");
                 return;
             }
         };
+        let environments = match daemon.lifecycle_reads().environments() {
+            Ok(environments) => told(environments.changes(), |_| true),
+            Err(error) => {
+                error!(%error, "watch environments failed; host descriptions follow the Host records alone");
+                futures::stream::empty().boxed()
+            }
+        };
+        // Drain ready bursts together so replicated heartbeat fan-in
+        // causes one projection pass per batch, not one scan per event.
+        let watch = futures::stream::select(hosts, environments).ready_chunks(64);
         pass_on_changes("project host descriptions", watch, || {
             let daemon = Arc::clone(&daemon);
             async move { daemon.refresh_resource_host_summaries().await }
         })
         .await;
+    }))
+}
+
+/// One item for each message of `messages` that `counts`, and for each gap in them, which may have
+/// held one.
+fn told<T: Clone + Send + 'static>(
+    messages: broadcast::Receiver<T>,
+    counts: impl Fn(&T) -> bool + Send + 'static,
+) -> BoxStream<'static, ()> {
+    futures::stream::unfold((messages, counts), |(mut messages, counts)| async move {
+        loop {
+            match messages.recv().await {
+                Ok(message) if !counts(&message) => {}
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => return Some(((), (messages, counts))),
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+    .boxed()
+}
+
+/// Whether `event` may change a row of the fleet's hosts: their convoys and sessions, as the
+/// Aggregator holds them, and the hosts themselves.
+fn moves_fleet_hosts(event: &DaemonEvent) -> bool {
+    let query = match event {
+        DaemonEvent::HostSnapshot(_) | DaemonEvent::HostRemoved { .. } => return true,
+        DaemonEvent::ResultSet(set) => set.query(),
+        DaemonEvent::ResultDelta(delta) => delta.query(),
+        _ => return false,
+    };
+    matches!(query, QueryId::Convoys { scope: None } | QueryId::Independents { scope: None })
+}
+
+/// Everything the fleet's hosts are read from, as it changes. What nothing announces (the free disk,
+/// a host no longer heard from) is read again with this host's own heartbeat.
+async fn fleet_hosts_changes(
+    daemon: &Arc<InProcessDaemon>,
+    runtime_health: &RuntimeHealth,
+) -> Result<BoxStream<'static, ()>, ResourceError> {
+    let mut heartbeats = runtime_health.heartbeats.subscribe();
+    heartbeats.mark_unchanged();
+    let heartbeats = futures::stream::unfold(heartbeats, |mut heartbeats| async move {
+        heartbeats.changed().await.ok()?;
+        Some(((), heartbeats))
+    });
+    let reads = daemon.resource_reads();
+    Ok(futures::stream::select_all([
+        heartbeats.boxed(),
+        told(DaemonHandle::subscribe(&**daemon), moves_fleet_hosts),
+        reads.keyed::<Host>().changes().await?.map(drop).boxed(),
+        reads.keyed::<FulfilmentKind>().changes().await?.map(drop).boxed(),
+    ])
+    .boxed())
+}
+
+/// Keeps the rows of [`QueryId::FleetHosts`] while a client subscribes to them, reading them after
+/// each change as [`pass_on_changes`] does, and nothing while none does.
+pub(super) fn spawn_fleet_hosts_task(
+    daemon: Arc<InProcessDaemon>,
+    state: AggregatorProjectionState,
+    runtime_health: RuntimeHealth,
+) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("fleet hosts"), async move {
+        let mut demand = state.subscribe_demand();
+        let demanded = |demand: &std::collections::HashMap<QueryId, u64>| demand.get(&QueryId::FleetHosts).copied();
+        loop {
+            let Ok(Some(generation)) = demand.wait_for(|demand| demanded(demand).is_some()).await.map(|demand| demanded(&demand)) else {
+                return;
+            };
+            // Subscribed before the first read, so a change during it is read again.
+            let changes = match fleet_hosts_changes(&daemon, &runtime_health).await {
+                Ok(changes) => changes.ready_chunks(64),
+                Err(error) => {
+                    error!(%error, "watch the fleet's hosts failed; views of them stay empty until the daemon restarts");
+                    return;
+                }
+            };
+            let passes = pass_on_changes("read the fleet's hosts", changes, || async {
+                let rows = daemon.settled_fleet_hosts().await?;
+                if let Some(set) = state.replace_fleet_hosts(generation, rows) {
+                    daemon.event_sink().emit(DaemonEvent::ResultSet(Box::new(set)));
+                }
+                Ok(())
+            });
+            tokio::select! {
+                () = passes => return,
+                left = demand.wait_for(|demand| demanded(demand) != Some(generation)) => {
+                    if left.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
     }))
 }
 

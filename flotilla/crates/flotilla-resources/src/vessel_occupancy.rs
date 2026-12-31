@@ -61,11 +61,9 @@ impl HostOccupancy {
                 continue;
             }
             let created = created.get(name).cloned().unwrap_or_default();
-            admitted += convoy
-                .works
-                .iter()
-                .filter(|work| !created.contains(work.name.as_str()) && targets(work.host.as_ref(), host))
-                .count() as u32;
+            admitted +=
+                convoy.works.iter().filter(|work| !created.contains(work.name.as_str()) && targets(work.host.as_ref(), host)).count()
+                    as u32;
         }
         Self { placed, admitted }
     }

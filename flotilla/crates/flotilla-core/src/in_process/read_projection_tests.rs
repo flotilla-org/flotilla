@@ -7,9 +7,9 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
-use flotilla_protocol::{FleetHealthResponse, HostListResponse, 
-    commands::ExplainedSubjectObservation, EnvironmentId, FleetHostStaleness, FleetListRow, FleetStaleness, HostName, NodeId, Subject,
-    SubjectKind,
+use flotilla_protocol::{
+    commands::ExplainedSubjectObservation, EnvironmentId, FleetHealthResponse, FleetHostStaleness, FleetListRow, FleetStaleness,
+    HostListResponse, HostName, NodeId, Subject, SubjectKind,
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -712,10 +712,8 @@ mod tests {
         let fixture = ProjectionFixture::new();
         std::fs::write(fixture.temp.path().join("daemon.toml"), "credentials = \"not a table\"\n").expect("daemon config");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let error = fixture
-            .fleet_health(host_list, None, flotilla_resources::clock::now())
-            .await
-            .expect_err("the configuration does not read");
+        let error =
+            fixture.fleet_health(host_list, None, flotilla_resources::clock::now()).await.expect_err("the configuration does not read");
         assert!(error.contains("read daemon config"), "{error}");
     }
 
@@ -763,10 +761,7 @@ mod tests {
             .await
             .expect("host status");
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let response = fixture
-            .fleet_health(host_list, Some(host_id), flotilla_resources::clock::now())
-            .await
-            .expect("fleet health");
+        let response = fixture.fleet_health(host_list, Some(host_id), flotilla_resources::clock::now()).await.expect("fleet health");
         let local = response.hosts.iter().find(|host| host.host == HostName::new("local")).expect("local host");
         // Local fleet health uses the fingerprint from its own persisted heartbeat.
         assert_eq!(local.interface_versions.as_deref(), Some("local-wire"));
@@ -957,10 +952,7 @@ mod tests {
         assert!(free.reachable);
 
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let health = fixture
-            .fleet_health(host_list, Some("local-id".to_string()), now)
-            .await
-            .expect("fleet health");
+        let health = fixture.fleet_health(host_list, Some("local-id".to_string()), now).await.expect("fleet health");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote health");
         assert_eq!(remote.daemon_generation.as_deref(), Some("trusted"));
         // Remote wire identity follows the selected self-report, not a third-party observation.
@@ -990,10 +982,7 @@ mod tests {
         assert_eq!(remote.generation.as_deref(), Some("newer-sync"));
         assert!(remote.reachable);
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
-        let health = fixture
-            .fleet_health(host_list, Some("local-id".to_string()), now)
-            .await
-            .expect("fleet health with mirror");
+        let health = fixture.fleet_health(host_list, Some("local-id".to_string()), now).await.expect("fleet health with mirror");
         let remote = health.hosts.iter().find(|row| row.host == HostName::new("remote")).expect("remote mirror health");
         assert_eq!(remote.daemon_generation.as_deref(), Some("newer-sync"));
         assert_eq!(remote.interface_versions.as_deref(), Some("newer-sync-wire"));

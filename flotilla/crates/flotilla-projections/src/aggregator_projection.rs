@@ -15,7 +15,7 @@ use flotilla_protocol::{
         AwarenessGrouping, AwarenessLimit, CheckoutRow, ConvoyPhase, ConvoyRow, IndependentRow, IssueRow, ProjectRepositoriesRow, QueryId,
         QueryScope, ResultDelta, ResultSet, ResultSetState, Rows,
     },
-    HostName, IssueRef, QueryCursor, RepositoryKey, ResourceRef,
+    FleetHostRow, HostName, IssueRef, QueryCursor, RepositoryKey, ResourceRef,
 };
 use tokio::sync::{broadcast, watch, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use uuid::Uuid;
@@ -315,6 +315,11 @@ impl AggregatorProjectionState {
         self.demand_backed.replace_issues(query, generation, rows, state)
     }
 
+    /// Replaces the live fleet hosts; none when nothing changed, or no one asks any more.
+    pub fn replace_fleet_hosts(&self, generation: u64, rows: Vec<FleetHostRow>) -> Option<ResultSet> {
+        self.demand_backed.replace_fleet_hosts(generation, rows)
+    }
+
     pub fn apply_issue_changes(
         &self,
         query: &QueryId,
@@ -346,7 +351,7 @@ impl AggregatorProjectionState {
         let result_set = match query {
             QueryId::Convoys { scope } => Some(self.convoy_result_set(scope).await),
             QueryId::Independents { scope } => Some(self.independents_result_set(scope).await),
-            QueryId::Issues { .. } => self.demand_backed.result_set(query),
+            QueryId::Issues { .. } | QueryId::FleetHosts => self.demand_backed.result_set(query),
             QueryId::Checkouts { scope } => Some(self.checkouts.write().await.result_set(scope)),
             QueryId::Awareness { scope, grouping, limit } => Some(self.awareness_result_set(scope, *grouping, *limit).await),
             QueryId::ProjectRepositories { scope } => Some(self.project_repositories.write().await.result_set(scope)),
