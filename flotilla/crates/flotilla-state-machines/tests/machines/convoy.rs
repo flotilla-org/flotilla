@@ -140,7 +140,7 @@ fn the_declaration_is_valid() {
 
 // State and edge codes are stable: renames never change them. Every label
 // until Retired carries the retired duties; Delivered also carries its
-// disposition, and Abandoned its cause and reason. Retired has room for the cause.
+// disposition, and Abandoned its cause and reason. Retired keeps the cause.
 // Codes kept from the earlier machine stay (`ke`, `rt`, `de`, `ab`).
 #[test]
 fn codes_are_pinned() {
@@ -515,6 +515,21 @@ fn an_ended_convoy_retires_once_nothing_holds_it() {
     assert_eq!(home.newest_launch("c", None).expect("the log reads").expect("exists").state(), &ConvoyState::Retired { cause: None });
     assert_eq!(retire(&mut home, "free"), refused(ConvoyRefusal::NotOpen));
     assert_eq!(apply(&mut home, merged()), refused(ConvoyRefusal::NotOpen));
+}
+
+// Behaviour: a convoy that failed is told of from its record alone once it has retired.
+#[test]
+fn a_retired_convoy_keeps_why_it_was_abandoned() {
+    let mut home = convoy(request(&[(0, PromiseSource::Template)]));
+    let mut world = world();
+    world.holds.put(&Ref::new("free"), BTreeSet::new());
+    let abandon = Abandon { by: None, cause: AbandonCause::Failed, reason: "failed".into(), authority: Ref::new(YES) };
+    apply(&mut home, abandon).expect("abandoned");
+    let launch = home.newest_launch("c", None).expect("the log reads").expect("admitted").name().to_owned();
+    home.apply(&launch, Retire { holds: Ref::new("free") }, &world, at()).expect("retired");
+    let retired = home.newest_launch("c", None).expect("the log reads").expect("exists");
+    assert_eq!(retired.state(), &ConvoyState::Retired { cause: Some(AbandonCause::Failed) });
+    assert_eq!(retired.state().cause(), Some(AbandonCause::Failed));
 }
 
 // An abandoned convoy's submitted promise still resolves by the world (#3108
