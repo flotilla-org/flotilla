@@ -31,13 +31,12 @@ mod unix {
     use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
     use flotilla_daemon::load_only::{self, LoadOnly};
     use flotilla_daemon::store_inspection::{rehearse_move, RecordName, StoreInspection};
+    use flotilla_daemon::threads;
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
     use rigging_alloc::held;
     use rigging_sqlite::file;
 
     use crate::validate::{self, ValidateArgs};
-
-    const WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
     /// Flotilla daemon
     #[derive(Parser)]
@@ -179,18 +178,6 @@ mod unix {
         }
     }
 
-    fn daemon_runtime() -> Result<tokio::runtime::Runtime, String> {
-        tokio::runtime::Builder::new_multi_thread()
-            // Debug builds retain large async frames during peer reconnect and resource
-            // replication. Tokio's 2 MiB default worker stack overflows in the compose
-            // transport-recovery suite; reserve 8 MiB (4x the default) for daemon
-            // workers in every profile. The extra address space is committed as used.
-            .thread_stack_size(WORKER_STACK_SIZE)
-            .enable_all()
-            .build()
-            .map_err(|error| format!("build daemon runtime: {error}"))
-    }
-
     pub(super) fn run() -> Result<(), String> {
         let cli = Cli::parse();
         // Before the runtime, so that nothing the daemon goes on to hold is missed.
@@ -198,8 +185,8 @@ mod unix {
             flotilla_tracing::pprof::start(every, chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
         }
         // Its threads, timer and I/O driver; not its tasks.
-        let (runtime, _held) = held::made("async runtime", daemon_runtime);
-        runtime?.block_on(async_main(cli))
+        let (runtime, _held) = held::made("async runtime", threads::runtime);
+        runtime.map_err(|error| format!("build daemon runtime: {error}"))?.block_on(async_main(cli))
     }
 
     /// Reports a refusal as `flotilla` reports its errors, whole and over several lines: a roll's
@@ -258,36 +245,5 @@ mod unix {
             return flotilla_daemon::cli::check_config(&config_dir, &state_dir, cli.http_listen.as_deref()).await;
         }
         flotilla_daemon::cli::run(&socket_path, &config_dir, &state_dir, cli.timeout, cli.http_listen.as_deref()).await
-    }
-
-    #[cfg(all(test, target_os = "linux"))]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn daemon_workers_have_room_for_debug_futures() {
-            let runtime = daemon_runtime().expect("build daemon runtime");
-            let stack_size = runtime.block_on(async {
-                tokio::spawn(async {
-                    let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
-                    // SAFETY: pthread_getattr_np initializes attributes for the current thread, and
-                    // pthread_attr_getstack only reads the initialized value. We destroy it below.
-                    unsafe {
-                        assert_eq!(libc::pthread_getattr_np(libc::pthread_self(), attributes.as_mut_ptr()), 0);
-                        let mut attributes = attributes.assume_init();
-                        let mut stack_address = std::ptr::null_mut();
-                        let mut stack_size = 0;
-                        let stack_status = libc::pthread_attr_getstack(&attributes, &mut stack_address, &mut stack_size);
-                        let destroy_status = libc::pthread_attr_destroy(&mut attributes);
-                        assert_eq!(stack_status, 0);
-                        assert_eq!(destroy_status, 0);
-                        stack_size
-                    }
-                })
-                .await
-                .expect("worker should return its stack size")
-            });
-            assert!(stack_size >= WORKER_STACK_SIZE, "daemon worker stack is {stack_size} bytes; expected {WORKER_STACK_SIZE}");
-        }
     }
 }
