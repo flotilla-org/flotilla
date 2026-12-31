@@ -287,6 +287,19 @@ async fn a_repeat_carry_is_the_same_instance_and_a_different_body_is_refused() {
     assert!(reason.starts_with(&format!("provider {PARENT} is configured")), "{reason}");
 }
 
+// #5988: a carried instance has no configuration to set how a device's memory
+// is held, so its offer states the defaults.
+#[tokio::test]
+async fn a_carried_instance_counts_its_devices_memory() {
+    let h = Harness::start().await;
+    let mut carry = h.carry();
+    carry.settings.insert("devices".into(), serde_json::json!(["card"]));
+    h.api.put_provider("inner", &carry).await.unwrap();
+    let choices = h.api.provider("inner").await.unwrap().device_choices.unwrap();
+    assert_eq!(choices.hold, Some(HoldChoice { default: Hold::Count, allow: vec![] }));
+    assert_eq!(choices.overcommit, Some(OvercommitChoice::default()));
+}
+
 // An instance holding environments is not removed, and the refusal names
 // them. Without them, DELETE stops the recipe's service and forgets it.
 #[tokio::test]
