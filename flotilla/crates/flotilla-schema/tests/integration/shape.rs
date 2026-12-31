@@ -230,6 +230,23 @@ fn text_is_borrowed_until_a_type_keeps_it() {
     assert_eq!(String::build(Cell::Text(Cow::Borrowed(&flat))), Ok(flat.clone()));
 }
 
+// Contract: what serde's derive leaves out when empty is left out, whatever it is made of.
+#[test]
+fn an_empty_field_is_left_out() {
+    #[derive(Shaped)]
+    #[shape(serde)]
+    struct Role {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        workflow: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        overrides: Vec<String>,
+        title: String,
+    }
+    let role = |workflow: &str| Role { workflow: workflow.into(), overrides: Vec::new(), title: String::new() };
+    assert_eq!(serde_json::to_value(role("")).expect("writes"), json!({"title": ""}));
+    assert_eq!(serde_json::to_value(role("govern")).expect("writes"), json!({"workflow": "govern", "title": ""}));
+}
+
 #[test]
 fn a_refusal_says_where() {
     let mut value = written();
