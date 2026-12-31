@@ -416,6 +416,7 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
         // when it is in the image cache, and none when it is elsewhere.
         for (literal, in_cache) in [(image.clone(), true), (format!("other.example/crew@sha256:{}", "d".repeat(64)), false)] {
             let cloud = flotilla_resources::CloudSandboxEnvironmentSpec {
+                devices: Vec::new(),
                 probe_needs: BTreeSet::new(),
                 image: literal.clone(),
                 image_build_ref: None,

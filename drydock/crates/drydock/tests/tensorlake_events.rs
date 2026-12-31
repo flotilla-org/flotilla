@@ -55,6 +55,7 @@ fn listed(provider: &str) -> Environment {
         vendor: Some(VendorState { state: "pending".into(), reason: None, tags: None }),
         mounts: None,
         image_user: None,
+        devices: vec![],
     }
 }
 /// drydockd with the `tensorlake` instance reading the relay at `url`, its
@@ -209,6 +210,8 @@ async fn a_resume_is_reported_with_every_option_off() {
         egress: EgressRequest::Open,
         ssh_public_key: None,
         mounts: vec![],
+        devices: vec![],
+        overcommit: None,
     };
     ProviderApi::provision(&*daemon, "tensorlake", &request).await.unwrap();
     relay.publish(frames.len());

@@ -180,6 +180,8 @@ impl Harness {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
+            devices: vec![],
+            overcommit: None,
         };
         self.api.provision(name, &request).await.unwrap().into_inner()
     }

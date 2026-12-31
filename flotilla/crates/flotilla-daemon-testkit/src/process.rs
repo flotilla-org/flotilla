@@ -228,6 +228,10 @@ impl EnvironmentProvider for Vendor {
         self.0.receives_host_tools()
     }
 
+    fn offered_devices(&self) -> Option<Vec<String>> {
+        self.0.offered_devices()
+    }
+
     fn detection(&self) -> Option<&dyn EnvironmentDetection> {
         self.0.detection()
     }

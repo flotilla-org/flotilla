@@ -47,6 +47,8 @@ async fn reference_binary_passes_conformance() {
                 egress: EgressRequest::Open,
                 ssh_public_key: None,
                 mounts: vec![],
+                devices: vec![],
+                overcommit: None,
             },
         )
         .await
@@ -76,6 +78,8 @@ async fn reference_binary_passes_conformance() {
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
+            devices: vec![],
+            overcommit: None,
         },
         // Policy scenarios run on the server-owned endpoint; TCP adapter
         // authentication is checked separately on the actual private listener.
@@ -208,6 +212,8 @@ async fn python_report_selection(
             egress: EgressRequest::Open,
             ssh_public_key: None,
             mounts: vec![],
+            devices: vec![],
+            overcommit: None,
         },
         scenarios,
         fixture_configuration: Some(fixture_configuration()),
