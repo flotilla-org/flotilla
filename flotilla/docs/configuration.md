@@ -1266,6 +1266,7 @@ stops them at the next read. Removing the grant returns the project to the host
 login. `flotillad` closes, merges and edits change requests only as the host login,
 so those commands are refused for a granted project; its crews do them with their
 own tokens. The host needs the `gh` command, but not a login, for a granted project.
+`flotilla fleet check` names `gh` where it is not installed.
 
 ## Where links open
 

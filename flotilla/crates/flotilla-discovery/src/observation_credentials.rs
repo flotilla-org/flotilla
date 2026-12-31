@@ -36,6 +36,15 @@ pub trait ObservationCredentialProbe: Send + Sync {
     async fn check(&self, runner: &dyn CommandRunner, host: &str) -> HostLogin;
 }
 
+/// Why `program` cannot be run on `host`, where it is not installed there. A start that did not
+/// finish, or failed otherwise, is no evidence of that.
+pub async fn missing_program(host: &dyn CommandRunner, program: &str) -> Option<String> {
+    let label = default_channel_label();
+    let started = host.run_output(program, &["--version"], Path::new("/"), &label);
+    let error = tokio::time::timeout(PROBE_TIMEOUT, started).await.ok()?.err()?;
+    is_program_missing(program, &error).then_some(error)
+}
+
 struct GhAuthProbe;
 #[async_trait]
 impl ObservationCredentialProbe for GhAuthProbe {
@@ -47,7 +56,7 @@ impl ObservationCredentialProbe for GhAuthProbe {
                 HostLogin::Unchecked
             }
             Ok(_) => HostLogin::Unavailable,
-            Err(error) if is_program_missing(&error) => HostLogin::NoGh,
+            Err(error) if is_program_missing("gh", &error) => HostLogin::NoGh,
             Err(_) => HostLogin::Unchecked,
         }
     }
@@ -164,6 +173,8 @@ pub struct ObservationCredentials {
     readers: OnceLock<Arc<dyn GithubReaders>>,
     checked: Mutex<BTreeMap<CheckedKey, CheckedCredential>>,
     flight: tokio::sync::Mutex<()>,
+    /// When this host's `gh` was last seen by [`Self::require_gh`].
+    gh_seen: Mutex<Option<Instant>>,
 }
 
 impl Default for ObservationCredentials {
@@ -174,7 +185,13 @@ impl Default for ObservationCredentials {
 
 impl ObservationCredentials {
     pub fn new(probe: Arc<dyn ObservationCredentialProbe>) -> Self {
-        Self { probe, readers: OnceLock::new(), checked: Mutex::new(BTreeMap::new()), flight: tokio::sync::Mutex::new(()) }
+        Self {
+            probe,
+            readers: OnceLock::new(),
+            checked: Mutex::new(BTreeMap::new()),
+            flight: tokio::sync::Mutex::new(()),
+            gh_seen: Mutex::new(None),
+        }
     }
 
     /// Set by the composition root, which holds the records the rule reads. Without it there are
@@ -282,6 +299,20 @@ impl ObservationCredentials {
         result
     }
 
+    /// Refuses, as [`Self::require`] does, a read with the host's login where the host has no `gh`
+    /// to hold one. Whether there is a login is not asked: that would ask GitHub.
+    pub async fn require_gh(&self, host: &dyn CommandRunner, service: &str) -> Result<(), String> {
+        let seen = *self.gh_seen.lock().expect("gh seen");
+        if seen.is_some_and(|at| at.elapsed() < MAX_AGE) {
+            return Ok(());
+        }
+        if missing_program(host, "gh").await.is_some() {
+            return Self::host_login(service.trim_end_matches('/'), HostLogin::NoGh).admits();
+        }
+        *self.gh_seen.lock().expect("gh seen") = Some(Instant::now());
+        Ok(())
+    }
+
     async fn check_host_login(&self, runner: &dyn CommandRunner, service: &str) -> Found {
         let host = service.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or("");
         let login = if host.is_empty() {
@@ -289,6 +320,10 @@ impl ObservationCredentials {
         } else {
             tokio::time::timeout(PROBE_TIMEOUT, self.probe.check(runner, host)).await.unwrap_or(HostLogin::Unchecked)
         };
+        Self::host_login(service, login)
+    }
+
+    fn host_login(service: &str, login: HostLogin) -> Found {
         let missing = |what: &str| {
             Found::Refused(format!(
                 "GitHub observation credential unavailable for {service}: {what}; configure or repair the controller's GitHub observation credential"
@@ -377,7 +412,7 @@ mod tests {
                 Gh::SignedOut => ended(1),
                 Gh::Stalls => std::future::pending().await,
                 Gh::CannotStart => Err("Resource temporarily unavailable (os error 11)".into()),
-                Gh::Absent => Err(std::io::Error::from_raw_os_error(2).to_string()),
+                Gh::Absent => Err(flotilla_provider_runtime::program_missing("gh")),
             }
         }
 

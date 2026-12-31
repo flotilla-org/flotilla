@@ -52,8 +52,8 @@ use flotilla_resources::{
     ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialGrant, CredentialSpec, CrewSource, CrewSpec, Forge, FulfilmentGrant,
     FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, InputValue, IssueSnapshot, IssueSourceResolution,
     IssueSourceUnavailable, ObservedChangeRequestState, Platform, Project, ProjectSpec, Repository, RepositoryKey, RepositoryTrust,
-    ResourceError, ResourceObject, RoleHandoff, StandingAdmission, SupervisionTarget, TerminalCrewContext, VesselRequirement,
-    WorkflowTemplate, WorkflowTemplateSpec, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
+    ResourceError, ResourceObject, ResourceProvenance, RoleHandoff, StandingAdmission, SupervisionTarget, TerminalCrewContext,
+    VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
 };
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -358,6 +358,43 @@ impl ConvoyAdmission {
 
     async fn provisioning_namespace(&self) -> String {
         self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone()
+    }
+
+    /// The programs the projects held here need on this host, and the projects that need each: Git
+    /// for any repository, and `gh` for one on GitHub, or issues there.
+    pub async fn needed_programs(&self, namespace: &str) -> Result<BTreeMap<&'static str, BTreeSet<String>>, String> {
+        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+        let overrides = self.config.load_daemon_config()?.forge_overrides;
+        let mut needed = BTreeMap::<_, BTreeSet<_>>::new();
+        let projects = self.kinds.projects.listed(namespace).await.map_err(|error| error.to_string())?;
+        for project in projects.into_iter().filter(|project| matches!(project.provenance, ResourceProvenance::Local)) {
+            let ProjectSpec { repositories, .. } = &project.object.spec;
+            if repositories.is_empty() {
+                continue;
+            }
+            let name = &project.object.metadata.name;
+            needed.entry("git").or_default().insert(name.clone());
+            let names = StoreQuery::names(repositories.iter().map(|repository| repository.repo.to_string()), true);
+            let repositories = self.kinds.repositories.query(namespace, &names).await.map_err(|error| error.to_string())?;
+            let mut services = BTreeSet::new();
+            for repository in &repositories {
+                // A repository of a forge not held here says nothing of what it needs.
+                services.extend(ObservationCredentials::repository_services([&repository.object.spec], &forges).unwrap_or_default());
+            }
+            if let IssueSourceResolution::Available { bindings } =
+                resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.object.spec).await
+            {
+                services.extend(bindings.into_iter().map(|binding| binding.source.service));
+            }
+            let by_gh = |service: &String| {
+                !overrides.contains_key(service.trim_end_matches('/')) && ObservationCredentials::github_service(service, &forges)
+            };
+            if services.iter().any(by_gh) {
+                needed.entry("gh").or_default().insert(name.clone());
+            }
+        }
+        Ok(needed)
     }
 
     /// The repositories a convoy of project `project_ref` is admitted with, as they stand now.
@@ -3746,7 +3783,6 @@ impl AdmissionReadContext<'_> {
         let overrides = self.runtime.config.load_daemon_config()?.forge_overrides;
         if self.previewing() && !services.is_empty() {
             self.unchecked("the forge credentials are checked at start");
-            services.clear();
         }
         for service in services {
             if !overrides.contains_key(service.trim_end_matches('/')) && ObservationCredentials::github_service(&service, &forges) {
@@ -3773,8 +3809,13 @@ impl AdmissionReadContext<'_> {
                 if let Some(host) = readers.get_mut(&None) {
                     host.truncate(1);
                 }
+                let host = self.runtime.discovery.runner.as_ref();
                 for reader in readers.into_values().flatten() {
-                    credentials.require(self.runtime.discovery.runner.as_ref(), service, &reader).await?;
+                    match (&reader, self.previewing()) {
+                        (_, false) => credentials.require(host, service, &reader).await?,
+                        (GithubReader::HostLogin, true) => credentials.require_gh(host, service).await?,
+                        (GithubReader::Credential(_), true) => {}
+                    }
                 }
             }
         }

@@ -466,6 +466,11 @@ pub struct FleetHostRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub charters_not_fetched: Vec<String>,
+    /// Each program the projects held at the answering host need that is not there, with the
+    /// projects that need it; among its `degraded_conditions` too. Other hosts' rows name none.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_programs: Vec<String>,
     /// Expired or near-expiry credential material on this host, one entry per
     /// affected scope ("ambient claude login expired on 2026-07-30").
     #[builder(default)]

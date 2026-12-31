@@ -16,7 +16,6 @@ pub use rigging_http_client::{HttpClient, ReqwestHttpClient, StreamingBody};
 pub use rigging_process::atomic_write;
 pub use rigging_process::busy;
 pub use rigging_process::check_working_directory;
-pub use rigging_process::is_program_missing;
 pub use rigging_process::run;
 pub use rigging_process::{
     available_space, command_channel_label, command_channel_label_with, command_timeout_message, default_channel_label, http_channel_label,
@@ -24,6 +23,7 @@ pub use rigging_process::{
     CommandLines, CommandOutput, CommandRewrite, CommandRunner, DefaultLabeler, EnvVars, ProcessEnvVars, RefusableCall, TaskId,
     REPLAY_LABELS_ENABLED,
 };
+pub use rigging_process::{is_program_missing, program_missing};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 /// Flotilla's process policy: its scratch namespace. Commands are not inspected;
