@@ -532,8 +532,7 @@ pub struct TerminalFollower<P: ?Sized> {
 pub enum Taken {
     /// Nothing is left to do until the next.
     Settled,
-    /// The session is not seen, and may end so, or its launch is found to have ended and still reads
-    /// running: it is to be looked at again.
+    /// The session is not seen, and may end so: its launch is to be looked at again.
     Again,
     /// The controller has stopped.
     Stopped,
@@ -588,8 +587,7 @@ where
     async fn push(&self, record: &TerminalRecord, observed: Backing) -> Taken {
         self.records.observations().forget(&record.name);
         match self.backings.send(BackingEvent { name: record.name.clone(), observed }).await {
-            // The controller may be unable to record it now: it is found again until the launch ends.
-            Ok(()) => Taken::Again,
+            Ok(()) => Taken::Settled,
             Err(_) => Taken::Stopped,
         }
     }

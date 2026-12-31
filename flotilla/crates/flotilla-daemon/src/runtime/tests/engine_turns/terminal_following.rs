@@ -185,8 +185,6 @@ async fn no_end_is_lost() {
     followed.leaves_receipt(3);
     followed.pool.remove_session("agent").await;
     exited(followed.end().await, "code 3");
-    // The controller may not have been able to record it: it is told until the launch reads ended.
-    exited(followed.end().await, "code 3");
 
     let mut followed = Followed::start("codex").await;
     followed.pool.shown.show("agent", SessionSight::of(AgentSight::Idle));

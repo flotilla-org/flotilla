@@ -519,7 +519,7 @@ async fn an_exited_agent_ends_awaiting_its_resume() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
     world.provider.asked().exit_code = Some(0);
-    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Again);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
     world.until("ended", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
     assert!(world.terminals.record(&launch).exited());
     assert!(world.terminals.terminals.observations().get(&launch).is_none());
@@ -535,7 +535,7 @@ async fn a_harness_failure_on_exit_fails_the_launch() {
         asked.exit_code = Some(1);
         asked.exit_failure = Some("credential refused".into());
     }
-    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Again);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
     world.until("failed", |world| matches!(world.reading(&launch), LifecycleReading::Failed { .. })).await;
 }
 
@@ -546,7 +546,7 @@ async fn a_refused_credential_on_screen_fails_a_running_agent() {
     let world = World::start(RecordingProvider::default(), true);
     let (launch, _lease) = world.running_agent("v1").await;
     let refused = ScreenReading { failure: Some("credential `anthropic` was refused".into()), ..blank() };
-    assert_eq!(world.sees(&launch, TerminalSight::Seen(refused)).await, Taken::Again);
+    assert_eq!(world.sees(&launch, TerminalSight::Seen(refused)).await, Taken::Settled);
     world.until("failed", |world| matches!(world.reading(&launch), LifecycleReading::Failed { .. })).await;
 }
 
@@ -564,7 +564,7 @@ async fn an_unanswering_pool_holds_and_a_gone_session_is_lost() {
     assert!(world.provider.asked().forgotten.is_empty(), "it may still report");
     assert_eq!(world.provider.asked().launches.len(), 1);
     world.provider.asked().liveness = Some(TerminalLiveness::Lost("session gone from the pool".into()));
-    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Again);
+    assert_eq!(world.sees(&launch, TerminalSight::Unseen).await, Taken::Settled);
     world.until("lost", |world| matches!(world.reading(&launch), LifecycleReading::Lost { .. })).await;
     assert!(!world.terminals.record(&launch).exited());
     world.until("its hook state dropped", |world| world.provider.asked().forgotten == [launch.clone()]).await;

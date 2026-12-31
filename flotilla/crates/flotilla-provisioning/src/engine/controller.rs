@@ -1126,7 +1126,8 @@ where
             }
             _ => {}
         }
-        if observed {
+        // One whose finding was not recorded is looked at again, and counts as failed.
+        if observed && !self.requeued.contains_key(name) {
             self.flight_failures.remove(name);
         }
         match (again, waits) {
@@ -1149,8 +1150,12 @@ where
             }
             Ok(false) => {
                 // Told before this controller starts anything after `name`, so nothing newer is dropped.
-                if self.write(runner, name, Step::Vanished { cause }).await.is_none() {
-                    self.actuator.vanished(name);
+                match self.write(runner, name, Step::Vanished { cause }).await {
+                    None => self.actuator.vanished(name),
+                    // It has ended already.
+                    Some(EngineError::Refused(_) | EngineError::Unknown) => {}
+                    // Observed again: the finding is found again.
+                    Some(_) => self.flight_failed(runner, name, Trigger::Start),
                 }
                 false
             }
