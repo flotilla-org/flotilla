@@ -102,12 +102,12 @@ use self::ports::{
 use self::seed::{own_kinds, own_unreadable, past_unreadable, register_startup_resources};
 use self::state::ControllerRuntimeState;
 use self::tasks::{
-    run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
-    spawn_environment_orphan_sweep_task, spawn_fleet_hosts_task, spawn_heartbeat_task_with_credentials,
+    run_artifact_gc, run_checkout_archive_gc, spawn_agent_link_attentions, spawn_aggregator_task, spawn_charter_head_observer_task,
+    spawn_charter_reconciliation_task, spawn_environment_orphan_sweep_task, spawn_fleet_hosts_task, spawn_heartbeat_task_with_credentials,
     spawn_host_description_projection_task, spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller,
     spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
-    spawn_standing_convoys_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep,
-    MANIFEST_RECONCILE_INTERVAL,
+    spawn_standing_convoys_task, spawn_startup_restoration, spawn_vessel_requests, spawn_vessel_resource_samples, CheckoutArchiveRoot,
+    CheckoutArchiveSweep, MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
@@ -815,8 +815,11 @@ impl StartupRestoration {
             controller_tasks.push(AbortOnDropHandle::new(spawn_provisioned_environment_reconciliation_task(
                 Arc::clone(state),
                 options.namespace.clone(),
-                options.controller_resync_interval,
             )));
+            let samples = spawn_vessel_resource_samples(Arc::clone(state), options.controller_resync_interval);
+            controller_tasks.push(AbortOnDropHandle::new(samples));
+            let attentions = spawn_agent_link_attentions(Arc::clone(state), options.namespace.clone());
+            controller_tasks.push(AbortOnDropHandle::new(attentions));
             self.restore_credentials(state).await;
         }
         let observation_daemon = Arc::clone(daemon);
@@ -1478,7 +1481,7 @@ fn spawn_terminal_controller(
                 Some(_) => debug!(%error, "terminal orphans are not swept while a launch does not read"),
                 None => warn!(%error, "terminal orphan sweep failed; will retry"),
             };
-            let taken_up = tasks::environments_told([state.environments_taken_up.subscribe(), state.agents_returned.subscribe()]);
+            let taken_up = tasks::environments_named([state.environments_taken_up.subscribe(), state.agents_returned.subscribe()]);
             tasks.push(tokio::spawn(attributed(
                 caller("terminal orphan sweep"),
                 reclaim_terminal_orphans(Arc::clone(&records), Arc::clone(&provider), taken_up, failed),

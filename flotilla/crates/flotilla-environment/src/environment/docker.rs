@@ -3,6 +3,9 @@
 //! Shells out to the `docker` CLI via `CommandRunner`, consistent with how every
 //! other provider interacts with external tools.
 
+#[cfg(unix)]
+use flotilla_resources::RetryBackoff;
+use flotilla_resources::LOCAL_RETRY_BACKOFF;
 use std::{borrow::Cow, collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 #[cfg(unix)]
@@ -210,9 +213,38 @@ pub struct DockerAgentSettings {
     pub runtime_root: PathBuf,
     pub executable: PathBuf,
 }
-/// Readiness signals a receiver has not taken yet; one that falls further behind is told it lagged.
+/// Changes a receiver has not taken yet; one that falls further behind is told it lagged.
+const CHANGES_CAPACITY: usize = 64;
+/// How a container's agent that is not restored is tried again.
 #[cfg(unix)]
-const AGENT_READINESS_CAPACITY: usize = 64;
+const AGENT_RESTORE_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::from_secs(2), maximum: Duration::from_secs(60) };
+/// The engine's events that end one of this provider's containers, or a process in it for memory,
+/// each named by its environment. Reaching back covers what happens before the engine takes the
+/// request.
+const CONTAINER_EVENTS: &[&str] = &[
+    "events",
+    "--since",
+    "10s",
+    "--filter",
+    "type=container",
+    "--filter",
+    "label=flotilla.environment",
+    "--filter",
+    "event=die",
+    "--filter",
+    "event=oom",
+    "--filter",
+    "event=destroy",
+    "--format",
+    "{{index .Actor.Attributes \"flotilla.environment\"}}",
+];
+/// A task that ends with what holds it.
+struct Following(tokio::task::JoinHandle<()>);
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 /// Repository of the tags naming local crew images for the drydock layer build.
 #[cfg(unix)]
 const AGENT_IMAGE_BASE_REPOSITORY: &str = "flotilla-agent-base";
@@ -355,8 +387,10 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
     }
 
     #[cfg(unix)]
-    fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
-        Some(self.inner.readiness.subscribe())
+    fn changes(&self) -> Option<super::EnvironmentChanges> {
+        let changes = self.inner.changes.subscribe();
+        self.inner.follow_containers();
+        Some(changes)
     }
 
     fn legacy_input(&self) -> Option<super::EnvironmentInput> {
@@ -600,9 +634,10 @@ pub(super) struct DockerEnvironmentProviderInner {
     agent_bytes: Arc<tokio::sync::OnceCell<Vec<u8>>>,
     #[cfg(unix)]
     agents: tokio::sync::Mutex<HashMap<String, AgentCell>>,
-    /// Each environment whose agent supervision restored its agent.
-    #[cfg(unix)]
-    readiness: tokio::sync::broadcast::Sender<EnvironmentId>,
+    /// See [`EnvironmentProvider::changes`].
+    changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
+    /// Tells `changes` of its containers', once anyone asks for them.
+    containers: std::sync::OnceLock<Following>,
 }
 
 impl DockerEnvironmentProviderInner {
@@ -625,8 +660,8 @@ impl DockerEnvironmentProviderInner {
             agents: Default::default(),
             #[cfg(unix)]
             agent_bytes: Default::default(),
-            #[cfg(unix)]
-            readiness: tokio::sync::broadcast::channel(AGENT_READINESS_CAPACITY).0,
+            changes: tokio::sync::broadcast::Sender::new(CHANGES_CAPACITY),
+            containers: Default::default(),
         }
     }
 
@@ -778,6 +813,39 @@ impl DockerEnvironmentProviderInner {
         Ok(environment)
     }
 
+    /// Tells of the engine's container events for as long as this lives. Once they are followed
+    /// anew, or cannot be, any environment may have changed untold.
+    fn follow_containers(&self) {
+        self.containers.get_or_init(|| {
+            let (runner, changes) = (Arc::clone(&self.runner), self.changes.clone());
+            Following(tokio::spawn(async move {
+                let mut failures = 0;
+                loop {
+                    let begun = tokio::time::Instant::now();
+                    let followed = runner.stream_lines("docker", CONTAINER_EVENTS, Path::new("/"), &ChannelLabel::Default).await;
+                    if failures > 0 {
+                        // No receiver is no one to tell.
+                        let _ = changes.send(None);
+                    }
+                    let ended = match followed {
+                        Ok(mut lines) => loop {
+                            match lines.next_line().await {
+                                Ok(Some(environment)) => drop(changes.send(Some(EnvironmentId::new(environment.trim())))),
+                                Ok(None) => break "the engine ended them".to_owned(),
+                                Err(error) => break error,
+                            }
+                        },
+                        Err(error) => error,
+                    };
+                    tracing::warn!(error = %ended, "the engine's container events cannot be followed; will retry");
+                    // One followed for a while was refused by no one.
+                    failures = if begun.elapsed() > LOCAL_RETRY_BACKOFF.maximum { 1 } else { failures + 1 };
+                    tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)).await;
+                }
+            }))
+        });
+    }
+
     async fn destroy(&self, container_name: &str) -> Result<(), String> {
         self.runner.run("docker", &["rm", "-f", container_name], Path::new("/"), &ChannelLabel::Default).await?;
         #[cfg(unix)]
@@ -848,6 +916,10 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
 
     fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
         self.provisioned_mounts.clone()
+    }
+
+    async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
+        provider_observation(self.inner.runner.as_ref(), &self.backing_id).await.ok()?.runtime
     }
 
     async fn observe(&self) -> super::ProviderObservation {
@@ -1657,12 +1729,16 @@ impl DockerEnvironmentProviderInner {
                 agent.configure_environment(self.env_vars(container).await?.into_iter().collect()).await?;
                 let (inner, backing, watched, environment) =
                     (Arc::downgrade(self), container.to_string(), agent.clone(), environment.clone());
+                let mut ended = super::VesselAgent::ended(&agent).ok_or("the vessel agent's connections are not told of")?;
                 let supervisor = tokio::spawn(async move {
-                    let mut delay = Duration::from_secs(2);
+                    let mut failures = 0;
                     loop {
-                        tokio::time::sleep(delay).await;
+                        if failures == 0 && ended.changed().await.is_err() {
+                            break;
+                        }
+                        // One a caller connected to again meanwhile is up.
                         let Err(unhealthy) = watched.healthy().await else {
-                            delay = Duration::from_secs(2);
+                            failures = 0;
                             continue;
                         };
                         let Some(inner) = inner.upgrade() else { break };
@@ -1688,8 +1764,12 @@ impl DockerEnvironmentProviderInner {
                                     Err(error) => Err(format!("restart the vessel agent: {error}").into()),
                                 };
                                 match restored {
-                                    // No receiver is no one to tell.
-                                    Ok(()) => drop(inner.readiness.send(environment.clone())),
+                                    Ok(()) => {
+                                        failures = 0;
+                                        // No receiver is no one to tell.
+                                        let _ = inner.changes.send(Some(environment.clone()));
+                                        continue;
+                                    }
                                     Err(error) => tracing::warn!(%backing, %unhealthy, %error, "vessel agent unhealthy and not restored"),
                                 }
                             }
@@ -1697,7 +1777,9 @@ impl DockerEnvironmentProviderInner {
                                 tracing::warn!(%backing, %unhealthy, %error, "vessel agent unhealthy; its container could not be listed")
                             }
                         }
-                        delay = (delay * 2).min(Duration::from_secs(60));
+                        drop(inner);
+                        failures += 1;
+                        tokio::time::sleep(AGENT_RESTORE_BACKOFF.delay(failures)).await;
                     }
                 });
                 Ok::<_, String>(Arc::new(AgentLease { runner: agent, supervisor }))
@@ -2254,8 +2336,7 @@ mod adoption_tests {
 
     // One failed agent cannot erase healthy inventory. Healthy monitoring uses
     // the existing client; out-of-band removal retires the watcher/cache even
-    // while a caller retains the old handle. Paused time runs the supervisor's
-    // two-second liveness cadence virtually.
+    // while a caller retains the old handle.
     #[tokio::test(start_paused = true)]
     async fn unavailable_agent_keeps_inventory_and_removed_container_retires_supervision() {
         let root = tempfile::tempdir().unwrap();
@@ -2300,7 +2381,7 @@ mod adoption_tests {
         assert!(healthy.reach_agent().await.is_ok());
         assert!(connected.lock().unwrap().iter().all(|socket| socket.starts_with(root.path())), "{connected:?}");
         let starts = engine.starts.load(Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(2200)).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
         assert_eq!(engine.starts.load(Ordering::SeqCst), starts, "healthy agents need no repeated Docker exec");
         engine.rows.lock().unwrap().retain(|(id, _)| id != "healthy");
         memory.stop();
@@ -2363,15 +2444,78 @@ mod adoption_tests {
         let provider = DockerEnvironmentProvider::new(engine.clone())
             .with_agent_settings(DockerAgentSettings { runtime_root: root.path().into(), executable: root.path().join("agent") })
             .with_agent_connector(Arc::new(move |_| shared.clone()));
-        let mut readiness = provider.agent_readiness().expect("Docker supervises its agents");
+        let mut changes = provider.changes().expect("Docker supervises its agents");
         let handles = provider.list().await.unwrap();
         assert!(handles[0].reach_agent().await.is_ok());
         memory.stop();
         tokio::time::sleep(Duration::from_secs(10)).await;
-        assert!(readiness.try_recv().is_err(), "an agent down is not ready");
+        while let Ok(change) = changes.try_recv() {
+            assert_eq!(change, None, "an agent down is not ready");
+        }
         memory.restart();
-        let ready = tokio::time::timeout(Duration::from_secs(120), readiness.recv()).await.expect("signalled").unwrap();
-        assert_eq!(ready, EnvironmentId::new("vessel"));
+        let restored = async { while changes.recv().await.expect("told") != Some(EnvironmentId::new("vessel")) {} };
+        tokio::time::timeout(Duration::from_secs(120), restored).await.expect("signalled");
+    }
+
+    /// An engine whose event stream ends after telling of one container, and is then followed anew.
+    struct EventfulEngine(std::sync::atomic::AtomicU64);
+    /// Its first stream, which ends after one line; a later one stays open and says nothing.
+    enum Deaths {
+        One(Option<&'static str>),
+        Open,
+    }
+    #[async_trait]
+    impl flotilla_provider_runtime::CommandLines for Deaths {
+        async fn next_line(&mut self) -> Result<Option<String>, String> {
+            match self {
+                Self::One(death) => Ok(death.take().map(str::to_owned)),
+                Self::Open => std::future::pending().await,
+            }
+        }
+    }
+    #[async_trait]
+    impl CommandRunner for EventfulEngine {
+        async fn run(&self, _: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
+            panic!("only the engine's events are followed: {args:?}")
+        }
+        async fn run_output(
+            &self,
+            _: &str,
+            args: &[&str],
+            _: &Path,
+            _: &ChannelLabel,
+        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+            panic!("only the engine's events are followed: {args:?}")
+        }
+        async fn exists(&self, _: &str, _: &[&str]) -> bool {
+            true
+        }
+        async fn stream_lines(
+            &self,
+            cmd: &str,
+            args: &[&str],
+            _: &Path,
+            _: &ChannelLabel,
+        ) -> Result<Box<dyn flotilla_provider_runtime::CommandLines>, String> {
+            assert_eq!((cmd, args[0]), ("docker", "events"));
+            Ok(Box::new(match self.0.fetch_add(1, Ordering::SeqCst) {
+                0 => Deaths::One(Some("env-one")),
+                _ => Deaths::Open,
+            }))
+        }
+    }
+
+    // A container's end is told as the engine tells of it, and any may have ended untold once its
+    // events are followed anew. Nothing is followed for a provider no one listens to.
+    #[tokio::test(start_paused = true)]
+    async fn a_containers_end_is_told_as_the_engine_tells_of_it() {
+        let engine = Arc::new(EventfulEngine(Default::default()));
+        let provider = DockerEnvironmentProvider::new(engine.clone());
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(engine.0.load(Ordering::SeqCst), 0);
+        let mut changes = provider.changes().expect("it tells of its containers");
+        assert_eq!(changes.recv().await, Ok(Some(EnvironmentId::new("env-one"))));
+        assert_eq!(changes.recv().await, Ok(None), "its events ended");
     }
 
     struct GatedConnector {

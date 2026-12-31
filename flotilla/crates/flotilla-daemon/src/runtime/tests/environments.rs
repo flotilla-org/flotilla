@@ -605,8 +605,8 @@ async fn a_tool_that_had_not_answered_is_added_by_the_pass_after_it_does() {
     assert_eq!(held(), (1, 1, false), "git beside its sessions");
 }
 
-// An agent its provider's supervision restores is reconciled at once: its environment is taken up
-// on the signal, long before the liveness poll's next pass.
+// An environment its provider tells of, as one whose agent its supervision restored, is looked at on
+// the signal.
 #[tokio::test(start_paused = true)]
 async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
     let temp = TempDir::new().expect("tempdir");
@@ -630,23 +630,22 @@ async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
         env_vars: HashMap::new(),
         destroyed: Arc::new(AtomicBool::new(false)),
     }) as EnvironmentHandle;
-    let (readiness, _) = tokio::sync::broadcast::channel(4);
+    let (changes, _) = tokio::sync::broadcast::channel(4);
     let state = Arc::new(ControllerRuntimeState::new(
         Arc::clone(&daemon),
         config,
-        supervising_registry(vec![handle], readiness.clone()),
+        supervising_registry(vec![handle], changes.clone()),
         None,
         daemon.local_host_id().expect("local host identity").to_string(),
         "host-direct-test".to_string(),
     ));
-    let poll = Duration::from_secs(3600);
     let mut registered = state.environment_registered.subscribe();
-    let task = super::super::tasks::spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into(), poll);
+    let task = super::super::tasks::spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into());
     tokio::task::yield_now().await;
-    readiness.send(env_id.clone()).expect("the task listens");
+    changes.send(Some(env_id.clone())).expect("the task listens");
     let started = tokio::time::Instant::now();
     registered.changed().await.expect("registered");
-    assert!(started.elapsed() < poll, "the environment waited for the poll");
+    assert!(started.elapsed() < Duration::from_secs(1), "the environment waited for a retry");
     assert!(daemon.environment_registry_for_environment(&env_id).is_some());
     task.abort();
 }

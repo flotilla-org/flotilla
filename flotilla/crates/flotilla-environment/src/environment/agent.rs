@@ -20,6 +20,7 @@ use flotilla_provider_runtime::{carry, ChannelLabel, CommandOutput, CommandRunne
 use flotilla_resources::PinUnpack;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use tokio::{
     io::AsyncRead,
     net::{UnixListener, UnixStream},
@@ -74,6 +75,8 @@ impl AgentConnector for UnixAgentConnector {
 
 struct Connection {
     client: Option<Arc<dyn AgentClient>>,
+    /// See [`VesselAgent::ended`].
+    ended: watch::Sender<u64>,
     /// What the vessel's commands run with; none until this handle first connects or sets it.
     configuration: Option<Configuration>,
     /// The tag the agent gave `configuration`. It changes when the agent
@@ -95,6 +98,7 @@ impl Connection {
     fn abandon(&mut self) {
         if let Some(client) = self.client.take() {
             client.retire();
+            self.ended.send_modify(|ended| *ended += 1);
         }
     }
 
@@ -174,7 +178,8 @@ pub enum WritableBases {
 /// a guest. Host endpoints registered with drydock stay exclusively claimed.
 pub struct AgentRunner {
     connector: Arc<dyn AgentConnector>,
-    state: Mutex<Connection>,
+    state: Arc<Mutex<Connection>>,
+    ended: watch::Receiver<u64>,
     forwards: Mutex<BTreeMap<PathBuf, ForwardListener>>,
     host_directory: PathBuf,
     bases: WritableBases,
@@ -224,15 +229,18 @@ impl Drop for ForwardListener {
 }
 impl AgentRunner {
     pub fn new(connector: Arc<dyn AgentConnector>, host_directory: PathBuf) -> Self {
+        let (ends, ended) = watch::channel(0);
         Self {
             connector,
-            state: Mutex::new(Connection {
+            ended,
+            state: Arc::new(Mutex::new(Connection {
                 client: None,
+                ended: ends,
                 configuration: None,
                 etag: None,
                 targets: BTreeMap::new(),
                 outward_forwards: BTreeMap::new(),
-            }),
+            })),
             forwards: Mutex::default(),
             host_directory,
             bases: WritableBases::Contained,
@@ -295,11 +303,30 @@ impl AgentRunner {
         let client = self.connector.connect().await?;
         state.push(client.as_ref()).await?;
         state.client = Some(client.clone());
+        self.abandon_as_it_ends(&client);
         // Numbered across runners: one made anew for the same agent is on another connection.
         static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let number = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.connection.store(number, std::sync::atomic::Ordering::Relaxed);
         Ok(client)
+    }
+
+    /// Lets `client` go once its connection has ended, so its end is counted whether or not anything
+    /// uses it.
+    fn abandon_as_it_ends(&self, client: &Arc<dyn AgentClient>) {
+        let (state, client, mut ended) = (Arc::downgrade(&self.state), Arc::clone(client), self.ended.clone());
+        ended.mark_unchanged();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = client.closed() => {}
+                _ = ended.changed() => return,
+            }
+            let Some(state) = state.upgrade() else { return };
+            let mut state = state.lock().await;
+            if state.client.as_ref().is_some_and(|held| Arc::ptr_eq(held, &client)) {
+                state.abandon();
+            }
+        });
     }
 
     /// Explicit health boundary, used by readiness and the supervisor watcher.
@@ -702,6 +729,9 @@ impl VesselAgent for Arc<AgentRunner> {
     }
     async fn has_artifact(&self, sha256: &str) -> Result<bool, VesselError> {
         self.client().await?.has_artifact(sha256).await.map_err(failed(format_args!("look up artifact {sha256}")))
+    }
+    fn ended(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.ended.clone())
     }
     fn connection(&self) -> u64 {
         self.connection.load(std::sync::atomic::Ordering::Relaxed)

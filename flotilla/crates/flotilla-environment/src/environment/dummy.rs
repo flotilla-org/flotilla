@@ -246,6 +246,7 @@ pub struct DummyEnvironmentProvider {
     destroyed_counter: Arc<AtomicU64>,
     observed_counter: Arc<AtomicU64>,
     vanished: AtomicU64,
+    changes: tokio::sync::broadcast::Sender<Option<EnvironmentId>>,
 }
 
 impl DummyEnvironmentProvider {
@@ -267,6 +268,7 @@ impl DummyEnvironmentProvider {
             destroyed_counter: Arc::default(),
             observed_counter: Arc::default(),
             vanished: AtomicU64::new(0),
+            changes: tokio::sync::broadcast::Sender::new(64),
         }
     }
 
@@ -310,7 +312,7 @@ impl DummyEnvironmentProvider {
         let made = mounts.iter().map(|mount| mount.environment_path.as_path()).chain(workspace.as_deref());
         let directories = made.chain(IMAGE_DIRECTORIES.iter().map(Path::new)).flat_map(Path::ancestors).map(Path::to_path_buf).collect();
         let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
-        let breaks = Arc::<AtomicU64>::default();
+        let breaks = Arc::<tokio::sync::watch::Sender<u64>>::default();
         let losing =
             Arc::new(LostAnswers { losing: Arc::clone(&self.losing_answer), link: Arc::clone(&link), breaks: Arc::clone(&breaks) });
         let runner = Arc::new_cyclic(|this| DummyCommandRunner {
@@ -477,6 +479,7 @@ impl DummyEnvironmentProvider {
             return false;
         }
         handle.agent.link.send_replace(Link::Gone);
+        handle.agent.end_connection();
         self.vanished.fetch_add(1, Ordering::Relaxed);
         #[cfg(unix)]
         {
@@ -488,7 +491,13 @@ impl DummyEnvironmentProvider {
         if let Some(cleanup) = &self.cleanup {
             cleanup(handle.id.as_str());
         }
+        self.changed(&handle.id);
         true
+    }
+
+    fn changed(&self, id: &EnvironmentId) {
+        // No receiver is no one to tell.
+        let _ = self.changes.send(Some(id.clone()));
     }
 
     /// The devices `environment`'s backing was given; empty when the vendor holds no such backing.
@@ -516,6 +525,7 @@ impl DummyEnvironmentProvider {
         let ended = handle.vendor.compare_exchange(RUNNING, state, Ordering::AcqRel, Ordering::Acquire).is_ok();
         if ended {
             self.record(change(handle.id.to_string()));
+            self.changed(&handle.id);
         }
         ended
     }
@@ -544,7 +554,10 @@ impl DummyEnvironmentProvider {
     /// there to ask anything of. False when the vendor holds no such backing.
     pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        handle.agent.silent.send_replace(silent);
+        // An agent that answers no ping has its connection ended.
+        if !handle.agent.silent.send_replace(silent) && silent {
+            handle.agent.end_connection();
+        }
         true
     }
 
@@ -566,7 +579,7 @@ impl DummyEnvironmentProvider {
         let Some(handle) = self.backing(environment) else { return false };
         let link = if dropped { Link::Dropped } else { Link::Up };
         if handle.agent.link.send_replace(link) == Link::Up && dropped {
-            handle.agent.breaks.fetch_add(1, Ordering::Relaxed);
+            handle.agent.end_connection();
         }
         true
     }
@@ -661,6 +674,9 @@ fn dummy_image_id(image: &str) -> String {
 impl EnvironmentProvider for DummyEnvironmentProvider {
     async fn detect_readiness(&self) -> super::ProviderReadiness {
         super::ProviderReadiness::Ready
+    }
+    fn changes(&self) -> Option<super::EnvironmentChanges> {
+        Some(self.changes.subscribe())
     }
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(dummy_drydock)
@@ -967,7 +983,7 @@ pub enum LaunchAnswer {
 struct LostAnswers {
     losing: Arc<Mutex<Option<LaunchAnswer>>>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
-    breaks: Arc<AtomicU64>,
+    breaks: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 impl LostAnswers {
@@ -975,7 +991,7 @@ impl LostAnswers {
         let lost = self.losing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take_if(|losing| *losing == answer).is_some();
         if lost {
             self.link.send_replace(Link::Dropped);
-            self.breaks.fetch_add(1, Ordering::Relaxed);
+            self.breaks.send_modify(|breaks| *breaks += 1);
         }
         lost
     }
@@ -1056,7 +1072,7 @@ struct DummyAgentState {
     silent: tokio::sync::watch::Sender<bool>,
     link: Arc<tokio::sync::watch::Sender<Link>>,
     /// How often the link broke, each time ending the connection it carried.
-    breaks: Arc<AtomicU64>,
+    breaks: Arc<tokio::sync::watch::Sender<u64>>,
     losing: Arc<LostAnswers>,
     /// Its vendor's [hold](DummyEnvironmentProvider::hold_directories) on making directories.
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
@@ -1072,6 +1088,11 @@ impl DummyAgentState {
             Ok(()) => self.reach(),
             Err(_) => Err(format!("no hello from the vessel agent within {AGENT_HELLO:?}")),
         }
+    }
+
+    /// The connection it is reached by ends.
+    fn end_connection(&self) {
+        self.breaks.send_modify(|breaks| *breaks += 1);
     }
 
     /// Refuses an operation while the link does not carry it.
@@ -1094,7 +1115,10 @@ struct DummyVesselAgent {
 #[async_trait]
 impl super::VesselAgent for DummyVesselAgent {
     fn connection(&self) -> u64 {
-        self.state.breaks.load(Ordering::Relaxed)
+        *self.state.breaks.borrow()
+    }
+    fn ended(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.state.breaks.subscribe())
     }
     async fn ready(&self) -> Result<(), VesselError> {
         Ok(self.state.hello().await?)
@@ -1323,7 +1347,7 @@ impl DummyEnvironment {
     /// What the vendor reports of the backing's memory, in the vendor's own form: a Docker engine
     /// states both limits and a full account of an exit; a drydockd states what its engine does,
     /// here no swap limit, and a memory kill beside the exit code.
-    fn resources(&self, vendor: u8) -> flotilla_protocol::EnvironmentRuntimeObservation {
+    fn used(&self, vendor: u8) -> flotilla_protocol::EnvironmentRuntimeObservation {
         use flotilla_protocol::{EnvironmentExitCause, EnvironmentMemoryLimits, EnvironmentTermination};
         let killed = vendor == KILLED_FOR_MEMORY;
         let running = vendor == RUNNING;
@@ -1396,6 +1420,9 @@ impl ProvisionedEnvironment for DummyEnvironment {
     fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
         self.mounts.clone()
     }
+    async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
+        self.held().then(|| self.used(self.vendor.load(Ordering::Acquire)))
+    }
     async fn observe(&self) -> super::ProviderObservation {
         self.observed_count.fetch_add(1, Ordering::Relaxed);
         let vendor = self.vendor.load(Ordering::Acquire);
@@ -1419,7 +1446,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
                 _ => super::ObservationState::Running,
             }
         };
-        super::ProviderObservation { runtime: self.held().then(|| self.resources(vendor)), ..super::ProviderObservation::new(state) }
+        super::ProviderObservation { runtime: self.held().then(|| self.used(vendor)), ..super::ProviderObservation::new(state) }
     }
 
     async fn detect_readiness(&self) -> super::ProviderReadiness {

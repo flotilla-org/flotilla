@@ -15,6 +15,7 @@ use std::{
 use chrono::Utc;
 use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
+use flotilla_protocol::{EnvironmentId, LifecycleReading};
 use flotilla_provisioning::engine::controller::Runner;
 use flotilla_provisioning::environment_orphans::EnvironmentOrphanSweep;
 use flotilla_resources::environment_records::EnvironmentRecords;
@@ -53,7 +54,7 @@ use tracing::{debug, error, info, warn, Instrument};
 use super::capability_images::{CapabilityImages, ImageFetches};
 use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings};
 use super::docker::{DockerControllerRuntime, SweptProvider};
-use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
+use super::environments::{look_at_environments, sample_vessel_resources, Looked};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
 use flotilla_provisioning::stored::launch_facts::EnvironmentLaunchFacts;
 use flotilla_resources::{
@@ -1059,9 +1060,21 @@ where
     }
 }
 
+/// What `changes` name, and none for each gap in them.
+fn named<T: Clone + Send + 'static>(changes: broadcast::Receiver<Option<T>>) -> BoxStream<'static, Option<T>> {
+    futures::stream::unfold(changes, |mut changes| async move {
+        match changes.recv().await {
+            Ok(change) => Some((change, changes)),
+            Err(broadcast::error::RecvError::Lagged(_)) => Some((None, changes)),
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    })
+    .boxed()
+}
+
 /// The environments `messages` name, and none for each gap in them.
-pub(super) fn environments_told(
-    messages: impl IntoIterator<Item = broadcast::Receiver<flotilla_protocol::EnvironmentId>>,
+pub(super) fn environments_named(
+    messages: impl IntoIterator<Item = broadcast::Receiver<EnvironmentId>>,
 ) -> BoxStream<'static, Option<String>> {
     let named = messages.into_iter().map(|messages| {
         futures::stream::unfold(messages, |mut messages| async move {
@@ -1285,98 +1298,206 @@ pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
     (task, ready_rx)
 }
 
-/// The provider-edge liveness poll of this home's provisioned environments, at once, which takes up
-/// those a daemon that starts finds running, and then every `interval`; and one environment's
-/// reconcile each time its provider's supervision restores its agent, which waits for no pass. A
-/// readiness signal missed by lagging runs the whole pass. One pass runs at a time.
-type ReadinessSignals = futures::stream::BoxStream<'static, Option<flotilla_protocol::EnvironmentId>>;
+/// How a look at a vessel that failed is made again.
+const VESSEL_LOOK_BACKOFF: RetryBackoff = RetryBackoff { initial: Duration::from_secs(2), maximum: Duration::from_secs(60) };
 
-/// Adds to `readiness` the signals of this host's providers not among `heard`.
-fn hear_new_providers(
-    state: &ControllerRuntimeState,
-    heard: &mut Vec<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>,
-    readiness: &mut futures::stream::SelectAll<ReadinessSignals>,
-) {
-    for (_, provider) in state.current_local_registry().environment_providers.iter() {
-        if heard.iter().any(|held| Arc::ptr_eq(held, provider)) {
-            continue;
+/// What tells of the environments this host's providers run: their providers, and the end of each
+/// connection to a vessel's agent. Each names the environment that changed, or none where any may
+/// have.
+#[derive(Default)]
+struct EnvironmentSignals {
+    told: futures::stream::SelectAll<BoxStream<'static, Option<EnvironmentId>>>,
+    providers: Vec<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>,
+    /// The backings whose agent's connections are followed.
+    agents: std::collections::HashSet<String>,
+}
+
+impl EnvironmentSignals {
+    /// Hears the providers found since the last call.
+    fn hear_providers(&mut self, state: &ControllerRuntimeState) {
+        for (_, provider) in state.current_local_registry().environment_providers.iter() {
+            if self.providers.iter().any(|held| Arc::ptr_eq(held, provider)) {
+                continue;
+            }
+            self.providers.push(Arc::clone(provider));
+            if let Some(changes) = provider.changes() {
+                self.told.push(named(changes));
+            }
         }
-        heard.push(Arc::clone(provider));
-        let Some(receiver) = provider.agent_readiness() else { continue };
-        readiness.push(
-            futures::stream::unfold(receiver, |mut receiver| async move {
-                match receiver.recv().await {
-                    Ok(environment) => Some((Some(environment), receiver)),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((None, receiver)),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-                }
-            })
-            .boxed(),
-        );
+    }
+
+    /// Hears the agents connected to since the last call.
+    async fn hear_agents(&mut self, state: &ControllerRuntimeState) {
+        let held = state.provisioned_environments.lock().await;
+        self.agents.retain(|backing| held.contains_key(backing));
+        for (backing, active) in held.iter().filter(|(backing, _)| !self.agents.contains(*backing)).collect::<Vec<_>>() {
+            let Some(ended) = active.handle.agent().ended() else { continue };
+            self.agents.insert(backing.clone());
+            let id = active.handle.id().clone();
+            let ends = futures::stream::unfold(ended, |mut ended| async move { ended.changed().await.ok().map(|()| ((), ended)) });
+            self.told.push(ends.map(move |()| Some(id.clone())).boxed());
+        }
     }
 }
 
-pub(super) fn spawn_provisioned_environment_reconciliation_task(
-    state: Arc<ControllerRuntimeState>,
-    namespace: String,
-    interval: Duration,
-) -> JoinHandle<()> {
-    let mut changes = state.host_changes();
-    let mut readiness = futures::stream::SelectAll::new();
-    let mut heard = Vec::new();
-    hear_new_providers(&state, &mut heard, &mut readiness);
+/// Keeps each environment this host's providers run as its record says: looked at at the start, as
+/// its provider or the end of its agent's connection tells that it changed, and as its record says
+/// something no look has acted on. Any may have changed as a provider is found. A look that failed
+/// is made again on [`VESSEL_LOOK_BACKOFF`], at that environment alone.
+pub(super) fn spawn_provisioned_environment_reconciliation_task(state: Arc<ControllerRuntimeState>, namespace: String) -> JoinHandle<()> {
+    let mut providers = state.host_changes();
+    let mut signals = EnvironmentSignals::default();
+    signals.hear_providers(&state);
     tokio::spawn(attributed(caller("provisioned environments"), async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let pass = || {
-            reconcile_provisioned_environments(&state, &namespace)
-                .instrument(tracing::info_span!("periodic", task = "provisioned environments"))
+        let reads = state.daemon.lifecycle_reads();
+        let mut records = match reads.environments() {
+            Ok(environments) => environments.changes(),
+            Err(error) => {
+                error!(%error, "this host's environments cannot be read; none is taken up");
+                return;
+            }
         };
-        let restored = |environment: flotilla_protocol::EnvironmentId| {
-            let span = tracing::info_span!("agent_ready", environment = %environment);
+        let mut registered = state.environment_registered.subscribe();
+        let look = |only: Option<EnvironmentId>| {
+            let span = match &only {
+                Some(environment) => tracing::info_span!("vessel_look", %environment),
+                None => tracing::info_span!("periodic", task = "provisioned environments"),
+            };
             let (state, namespace) = (&state, &namespace);
-            async move { reconcile_agent_ready_environment(state, namespace, &environment).await }.instrument(span)
+            async move {
+                let looked = look_at_environments(state, namespace, only.as_ref()).await;
+                (only, looked)
+            }
+            .instrument(span)
         };
-        let mut passing = futures::stream::FuturesUnordered::new();
+        // One look at a time at everything, and at each environment.
         let mut looking = futures::stream::FuturesUnordered::new();
-        // Signals missed by lagging, which the next pass covers.
-        let mut missed = false;
+        let mut busy = BTreeMap::<Option<EnvironmentId>, bool>::from([(None, false)]);
+        looking.push(look(None));
+        // Those whose last look failed: how often in a row, and when the next is due.
+        let mut failures = BTreeMap::<Option<EnvironmentId>, (u32, Option<tokio::time::Instant>)>::new();
+        signals.hear_agents(&state).await;
         loop {
-            let reconciled = tokio::select! {
-                _ = ticker.tick(), if passing.is_empty() => {
-                    passing.push(pass());
+            let due = failures.iter().filter_map(|(key, (_, due))| Some(((*due)?, key.clone()))).min();
+            let retry = async {
+                let Some((due, key)) = due else { return std::future::pending().await };
+                tokio::time::sleep_until(due).await;
+                key
+            };
+            let wanted = tokio::select! {
+                Some(()) = providers.next() => {
+                    signals.hear_providers(&state);
+                    None
+                }
+                Some(told) = signals.told.next() => told,
+                Ok(()) = registered.changed() => {
+                    signals.hear_agents(&state).await;
                     continue;
                 }
-                // A provider found since the start may have environments to take up.
-                Some(()) = changes.next() => {
-                    hear_new_providers(&state, &mut heard, &mut readiness);
-                    match passing.is_empty() {
-                        true => passing.push(pass()),
-                        false => missed = true,
+                change = records.recv() => match change {
+                    Ok(RecordChange::Changed { name, .. }) => match unheeded(&state, &name) {
+                        // The barrier waits for a look at everything.
+                        true if *state.local_backing_observed.borrow() => Some(EnvironmentId::new(name)),
+                        true => None,
+                        false => continue,
+                    },
+                    Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+                retried = retry => retried,
+                Some((only, Looked { result, again })) = looking.next() => {
+                    if only.is_none() {
+                        state.daemon.finish_environment_adoption();
                     }
-                    continue;
-                }
-                Some(ready) = readiness.next() => {
-                    match ready {
-                        Some(environment) => looking.push(restored(environment)),
-                        None if passing.is_empty() => passing.push(pass()),
-                        None => missed = true,
+                    if let Err(error) = &result {
+                        warn!(%error, "failed to reconcile provisioned environment registrations");
                     }
-                    continue;
-                }
-                Some(looked) = looking.next() => looked,
-                Some(passed) = passing.next() => {
-                    state.daemon.finish_environment_adoption();
-                    if std::mem::take(&mut missed) {
-                        passing.push(pass());
+                    signals.hear_agents(&state).await;
+                    let mut failed = again.into_iter().map(|name| Some(EnvironmentId::new(name))).collect::<Vec<_>>();
+                    if only.is_none() && result.is_err() && (failed.is_empty() || !*state.local_backing_observed.borrow()) {
+                        failed.push(None);
                     }
-                    passed
+                    match &only {
+                        Some(_) => failures.retain(|key, _| *key != only || failed.contains(key)),
+                        None => failures.retain(|key, _| failed.contains(key)),
+                    }
+                    for key in failed {
+                        let (failed, due) = failures.entry(key).or_default();
+                        *failed += 1;
+                        *due = Some(tokio::time::Instant::now() + VESSEL_LOOK_BACKOFF.delay(*failed));
+                    }
+                    if !busy.remove(&only).unwrap_or(false) {
+                        continue;
+                    }
+                    only
                 }
             };
-            if let Err(error) = reconciled {
-                warn!(%error, "failed to reconcile provisioned environment registrations");
+            if let Some((_, due)) = failures.get_mut(&wanted) {
+                *due = None;
+            }
+            match busy.get_mut(&wanted) {
+                Some(asked) => *asked = true,
+                None => {
+                    busy.insert(wanted.clone(), false);
+                    looking.push(look(wanted));
+                }
             }
         }
+    }))
+}
+
+/// Whether the record of environment `name`, held here, says something nothing but a look acts on:
+/// that it runs, while it is not registered here, or that this host's own environment failed.
+fn unheeded(state: &ControllerRuntimeState, name: &str) -> bool {
+    let reads = state.daemon.lifecycle_reads();
+    match reads.environments().and_then(|environments| environments.get(name, None)) {
+        Ok(Some(held)) if held.spec.host_direct.is_some() => matches!(held.reading, LifecycleReading::Exhausted { .. }),
+        Ok(Some(held)) => {
+            super::environments::environment_readiness(&held).is_ready()
+                && state.daemon.environment_registry_for_environment(&EnvironmentId::new(name)).is_none()
+        }
+        Ok(None) => false,
+        Err(_) => !*state.local_backing_observed.borrow(),
+    }
+}
+
+/// Samples what the vessels here use of their memory every `interval`.
+pub(super) fn spawn_vessel_resource_samples(state: Arc<ControllerRuntimeState>, interval: Duration) -> JoinHandle<()> {
+    spawn_periodic_task("vessel resources", interval, PeriodicTaskStart::Immediate, move || {
+        let state = Arc::clone(&state);
+        async move { sample_vessel_resources(&state).await }
+    })
+}
+
+/// Tells a person of the vessels whose agents have not answered for a while, as each look at one
+/// fails, and withdraws it as it answers again or its vessel ends.
+pub(super) fn spawn_agent_link_attentions(state: Arc<ControllerRuntimeState>, namespace: String) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("vessel agent attentions"), async move {
+        let reads = state.daemon.lifecycle_reads();
+        let vessels = match reads.vessels() {
+            Ok(vessels) => vessels.changes(),
+            Err(error) => {
+                error!(%error, "this host's vessels cannot be read; no one is told of one whose agent is silent");
+                return;
+            }
+        };
+        let ended = futures::stream::unfold(vessels, |mut vessels| async move {
+            match vessels.recv().await {
+                Ok(RecordChange::Changed { name, .. }) => Some((Some(name), vessels)),
+                Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => Some((None, vessels)),
+                Err(broadcast::error::RecvError::Closed) => None,
+            }
+        });
+        let changed = futures::stream::unfold((), |()| async {
+            state.agent_links.changed().await;
+            Some(((), ()))
+        });
+        // An SSH host's vessel is torn down with no look that says so.
+        let ended = ended.filter(|name| std::future::ready(name.as_deref().is_none_or(|name| state.agent_links.is_down(name)))).map(drop);
+        pass_on_changes("vessel agent attentions", std::pin::pin!(futures::stream::select(changed, ended)), || async {
+            state.agent_links.tell(state.daemon.attentions().as_ref(), reads.as_ref(), &namespace).await
+        })
+        .await;
     }))
 }
 

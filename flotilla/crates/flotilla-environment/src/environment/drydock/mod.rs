@@ -198,6 +198,7 @@ impl DrydockEnvironmentProvider {
             agent.clone(),
         )
         .map(Arc::new);
+        let watched = id.clone();
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
             instance: self.instance.clone(),
@@ -215,7 +216,7 @@ impl DrydockEnvironmentProvider {
             watch: self
                 .observations
                 .get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()))
-                .watch(environment.id.clone()),
+                .watch(environment.id.clone(), watched),
             backing: environment.id,
             image: ImageId::new(image),
             env: RwLock::new(env),
@@ -616,6 +617,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     fn inventory_is_shared(&self) -> bool {
         true
     }
+    fn changes(&self) -> Option<super::EnvironmentChanges> {
+        let hub = self.observations.get_or_init(|| observations::Hub::start(self.api.clone(), self.instance.clone()));
+        Some(hub.changes())
+    }
     async fn list_backings(&self) -> Result<Vec<EnvironmentBacking>, String> {
         Ok(self
             .api
@@ -775,6 +780,16 @@ impl ProvisionedEnvironment for DrydockEnvironment {
     fn provider_descriptor(&self) -> Option<flotilla_resources::EnvironmentProviderDescriptor> {
         let agent_connection = self.report.lock().expect("agent report").clone();
         Some(flotilla_resources::EnvironmentProviderDescriptor { agent_connection, ..self.descriptor.clone() })
+    }
+
+    async fn resources(&self) -> Option<flotilla_protocol::EnvironmentRuntimeObservation> {
+        use std::sync::atomic::Ordering;
+        if !self.states_resources.load(Ordering::Acquire) {
+            return None;
+        }
+        let environment = self.api.inspect(&self.instance, &self.backing).await.ok()?;
+        let resources = environment.resources.as_ref()?;
+        Some(resource_observation(&self.backing, resources, environment.timestamp.as_deref()))
     }
 
     /// Its state as last reported, and what its engine states of its resources. The events that
