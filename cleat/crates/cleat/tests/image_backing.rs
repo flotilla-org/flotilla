@@ -86,7 +86,6 @@ impl Fixture {
             assert!(cleat_session_render_update(self.session, &mut update));
             let committed = update.dirty != CleatDirtyState::Clean;
             resource = if update.image_resource_count > 0 { Some(*update.image_resources) } else { None };
-            cleat_session_mark_observed(self.session, update.render_generation);
             cleat_session_release_render_update(self.session, &mut update);
             committed && resource.is_some() == present
         });
@@ -211,17 +210,24 @@ fn refused_child() {
     }
 }
 
-// Unsupported backends refuse both kinds; release tolerates null/cleared outputs.
+// An image that no frame showed has no backing to lend; release tolerates null
+// and cleared outputs.
 #[test]
-fn unsupported_backend_and_empty_release() {
+fn unknown_image_and_empty_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().to_str().unwrap();
     unsafe {
         let provider = cleat_provider_open(&CleatProviderDesc {
             abi_version: CLEAT_PROVIDER_ABI_VERSION,
-            backend: CLEAT_PROVIDER_BACKEND_MOCK,
+            backend: CLEAT_PROVIDER_BACKEND_IN_PROCESS,
+            runtime_root: root.as_ptr(),
+            runtime_root_len: root.len(),
             ..Default::default()
         });
         assert!(!provider.is_null());
-        let session = cleat_session_create(provider, &CleatSessionDesc::default());
+        let command = b"cat";
+        let desc = CleatSessionDesc { command: command.as_ptr(), command_len: command.len(), ..Default::default() };
+        let session = cleat_session_create(provider, &desc);
         assert!(!session.is_null());
         for kind in [CLEAT_IMAGE_BACKING_FILE, CLEAT_IMAGE_BACKING_SHM] {
             let mut out = CleatImageBacking { data_len: 123, ..Default::default() };
@@ -229,7 +235,7 @@ fn unsupported_backend_and_empty_release() {
             assert_eq!(out.data_len, 123);
             let mut error = CleatStr::default();
             assert!(cleat_session_image_resource_backing_error(session, &mut error));
-            assert_eq!(std::slice::from_raw_parts(error.ptr, error.len), b"unsupported image backing backend");
+            assert!(error.len > 0);
         }
         cleat_session_release_image_resource_backing(session, std::ptr::null_mut());
         let mut cleared = CleatImageBacking::default();

@@ -16,7 +16,7 @@ buck2 test //cleat:
 
 ## Rust toolchain
 
-The tree's root `rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Buck2 runs rustup's
+The tree's root `rust-toolchain.toml` pins Rust 1.101.0 with Clippy and rustfmt. Buck2 runs rustup's
 toolchain of that name. GitHub and Forgejo CI use the same file. When updating it, run the
 commands above and require the platform CI jobs to pass.
 

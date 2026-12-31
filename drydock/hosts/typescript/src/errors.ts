@@ -3,6 +3,7 @@ const status: Record<Types["ProtocolError"]["kind"], number> = {
   not_found: 404,
   method_not_allowed: 405,
   conflict: 409,
+  storage_full: 507,
   refused: 422,
   image_refused: 422,
   unavailable: 503,

@@ -273,7 +273,7 @@ impl GhosttyVtEngine {
         Ok(TerminalRenderRow {
             row,
             col_count: cols,
-            cells: render_cells,
+            cells: render_cells.into(),
             wrap: ghostty_ffi::row_get_bool(raw_row, GhosttyRowData::Wrap, "ghostty_row_get(Wrap)")?,
             wrap_continuation: ghostty_ffi::row_get_bool(raw_row, GhosttyRowData::WrapContinuation, "ghostty_row_get(WrapContinuation)")?,
             has_graphemes: ghostty_ffi::row_get_bool(raw_row, GhosttyRowData::Grapheme, "ghostty_row_get(Grapheme)")?,

@@ -52,22 +52,6 @@ impl CharterSource {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Transport glue: local repositories are supported, external helpers are not.
-    #[test]
-    fn repository_transports_exclude_external_helpers() {
-        for repo in ["ext::sh -c command", "custom::destination", " ext::x"] {
-            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: Text::default() }.validate().is_err());
-        }
-        for repo in ["/tmp/source", "file:///tmp/source", "https://github.com/example/source", "ssh://[::1]/source"] {
-            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: Text::default() }.validate().is_ok());
-        }
-    }
-}
-
 /// Opt-in registration pointer. Inline inputs travel with their registration;
 /// repository inputs are fetched at one immutable branch head on the fleet home.
 /// Contents use ordinary resource documents or existing ops Markdown entries.
@@ -103,6 +87,22 @@ impl CharterPointer {
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Transport glue: local repositories are supported, external helpers are not.
+    #[test]
+    fn repository_transports_exclude_external_helpers() {
+        for repo in ["ext::sh -c command", "custom::destination", " ext::x"] {
+            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: Text::default() }.validate().is_err());
+        }
+        for repo in ["/tmp/source", "file:///tmp/source", "https://github.com/example/source", "ssh://[::1]/source"] {
+            assert!(CharterSource::Repository { repo: repo.into(), branch: "main".into(), path: Text::default() }.validate().is_ok());
         }
     }
 }

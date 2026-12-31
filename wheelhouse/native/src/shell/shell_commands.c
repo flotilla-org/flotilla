@@ -753,6 +753,30 @@ uishell_drop_view(RD_ViewAddress view, RD_PanelAddress destination, Dir2 dir, RD
   return drop;
 }
 
+// Puts a copy of `tab` after it and focuses it. Nil when its panel takes none.
+internal RD_ViewAddress
+rd_tab_duplicate(RD_ViewAddress tab)
+{
+  CFG_Node *src = rd_cfg_from_view(tab);
+  RD_PanelAddress panel = rd_panel_from_cfg(src);
+  if(!rd_dock_command_allowed("duplicate", src->string, rd_dock_creation(src->string, rd_dock_host_from_panel(panel, RD_DOCK_UNMEASURED_WIDTH)))) { return (RD_ViewAddress){0}; }
+  // The copy is a View of its own, with a key of its own.
+  CFG_Node *dst = cfg_node_deep_copy(rd_state->cfg, src);
+  cfg_node_insert_child(rd_state->cfg, src->parent, src, dst);
+  rd_view_key_assign(dst, 1);
+  RD_ViewAddress copy = rd_view_address_from_cfg(dst);
+  WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_MOVE_TAB, panel.owner);
+  intent.panel = panel.id;
+  rd_arrangement_intent_tab(&intent, copy);
+  rd_arrangement_intent_after(&intent, tab);
+  if(!rd_arrangement_apply_intent(intent).applied) { cfg_node_release(rd_state->cfg, dst); return (RD_ViewAddress){0}; }
+  UIShell_RegsScope(.tab = copy)
+  {
+    uishell_push_cmd_current(str8_lit("focus_tab"));
+  }
+  return copy;
+}
+
 internal B32
 uishell_dispatch_tab_command(String8 name)
 {
@@ -873,25 +897,7 @@ uishell_dispatch_tab_command(String8 name)
   }
   else if(str8_match(name, str8_lit("duplicate_tab"), 0))
   {
-    CFG_Node *src = rd_cfg_from_view(uishell_regs()->tab);
-    RD_PanelAddress panel = rd_panel_from_cfg(src);
-    if(!rd_dock_command_allowed("duplicate", src->string, rd_dock_creation(src->string, rd_dock_host_from_panel(panel, RD_DOCK_UNMEASURED_WIDTH)))) { return 1; }
-    Temp scratch = scratch_begin(0, 0);
-    // The copy is a View of its own, with a key of its own.
-    CFG_Node *dst = cfg_node_deep_copy(rd_state->cfg, src);
-    cfg_node_insert_child(rd_state->cfg, src->parent, src, dst);
-    rd_view_key_assign(dst, 1);
-    RD_ViewAddress copy = rd_view_address_from_cfg(dst);
-    WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_MOVE_TAB, panel.owner);
-    intent.panel = panel.id;
-    rd_arrangement_intent_tab(&intent, copy);
-    rd_arrangement_intent_after(&intent, uishell_regs()->tab);
-    if(!rd_arrangement_apply_intent(intent).applied) { cfg_node_release(rd_state->cfg, dst); }
-    UIShell_RegsScope(.tab = copy)
-    {
-      uishell_push_cmd_current(str8_lit("focus_tab"));
-    }
-    scratch_end(scratch);
+    rd_tab_duplicate(uishell_regs()->tab);
   }
   else if(str8_match(name, str8_lit("close_tab"), 0))
   {

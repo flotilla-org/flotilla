@@ -246,6 +246,11 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     fn release_blockers(&self, _read: &Reading, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, ReadError> {
         Ok(Vec::new())
     }
+    /// Whether `name`'s release waits for a live record that went with its backing, and so would wait
+    /// for ever once the backing is gone.
+    fn holds_its_blockers(&self, _read: &Reading, _name: &str) -> Result<bool, ReadError> {
+        Ok(false)
+    }
     /// The resources of this kind at this home whose holding resource `changed`, one of this
     /// kind's, may have changed beyond its own: a checkout a newer one of its holder supersedes is
     /// looked at again when that one is requested.
@@ -1138,11 +1143,13 @@ where
 
     /// Ends realised `name` vanished for `cause`, unless its holder has ended: then a release is
     /// due, running, or failed and to be tried again, and a backing gone or broken is what
-    /// releasing it does, not a loss. Read from the store, not from what this controller holds in
+    /// releasing it does, not a loss. One whose release waits for what its backing held is lost all
+    /// the same: only its end says that those are gone too. Read from the store, not from what this controller holds in
     /// memory, so a failed release try does not hand the ending back to the next finding. True
     /// when the ending was left to the release.
     async fn vanish(&mut self, runner: &mut Runner<Done>, name: &str, request: &K::Request, cause: VanishCause) -> bool {
-        match self.reads.read(|read| Ok(self.actuator.holder(read, name, request)?.ended)) {
+        match self.reads.read(|read| Ok(self.actuator.holder(read, name, request)?.ended && !self.actuator.holds_its_blockers(read, name)?))
+        {
             Ok(true) => {
                 debug!(kind = K::NAME, name, ?cause, "backing gone after its holder ended: the release ends it");
                 true

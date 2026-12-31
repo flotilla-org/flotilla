@@ -2,7 +2,12 @@
 //! attachment and keeps its default view; each `cleat_view` is another view
 //! with its own role, size, history position and render updates. Live views
 //! share the attachment's one render stream.
-use std::{collections::HashMap, ffi::c_void, ptr, slice, sync::Arc};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    ptr, slice,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use cleat_protocol::{
     image_delivery::Image,
@@ -16,7 +21,7 @@ use cleat_protocol::{
 use super::{
     input::input_event,
     provider::Wake,
-    session::{Backend, CleatSession},
+    session::CleatSession,
     text::{copy_whole, str_to_ffi},
     types::*,
 };
@@ -32,10 +37,31 @@ fn create_shm(_: &[u8]) -> Result<Vec<u8>, String> {
     Err("unsupported image backing: this build has no shared memory".into())
 }
 
+/// Where an attachment is: its channel on a connection. The session's handle
+/// and its views share one, so they move together when the session does.
+pub(super) struct Place(Mutex<(Arc<Connection>, u32)>);
+
+impl Place {
+    pub(super) fn new(connection: Arc<Connection>, channel: u32) -> Arc<Self> {
+        Arc::new(Self(Mutex::new((connection, channel))))
+    }
+
+    pub(super) fn get(&self) -> (Arc<Connection>, u32) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Take the attachment, with its views, to `connection`.
+    pub(super) fn carry_to(&self, connection: Arc<Connection>) {
+        let (left, channel) = self.get();
+        let Some(attachment) = left.update(|client| client.release(channel)) else { return };
+        let channel = connection.update(|client| client.carry(attachment));
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = (connection, channel);
+    }
+}
+
 /// One view of an attachment and the images of the frame it last presented.
 pub(super) struct AttachedView {
-    pub(super) connection: Arc<Connection>,
-    pub(super) channel: u32,
+    pub(super) place: Arc<Place>,
     pub(super) view: u32,
     images: Vec<Image>,
     image_resources: Vec<TerminalImageResource>,
@@ -43,21 +69,24 @@ pub(super) struct AttachedView {
 }
 
 impl AttachedView {
-    pub(super) fn new(connection: Arc<Connection>, channel: u32, view: u32) -> Self {
-        Self { connection, channel, view, images: Vec::new(), image_resources: Vec::new(), links: Vec::new() }
+    pub(super) fn new(place: Arc<Place>, view: u32) -> Self {
+        Self { place, view, images: Vec::new(), image_resources: Vec::new(), links: Vec::new() }
     }
 
     /// Look at the client, which `read` is given with this channel and view.
     pub(super) fn read<R>(&self, read: impl FnOnce(&Client, u32, u32) -> R) -> R {
-        self.connection.read(|client| read(client, self.channel, self.view))
+        let (connection, channel) = self.place.get();
+        connection.read(|client| read(client, channel, self.view))
     }
 
     pub(super) fn update<R>(&self, update: impl FnOnce(&mut Client, u32, u32) -> R) -> R {
-        self.connection.update(|client| update(client, self.channel, self.view))
+        let (connection, channel) = self.place.get();
+        connection.update(|client| update(client, channel, self.view))
     }
 
-    fn act<R>(&self, act: impl FnOnce(&mut Client, u32, u32) -> Result<R, String>) -> Result<R, String> {
-        self.connection.act(|client| act(client, self.channel, self.view))
+    pub(super) fn act<R>(&self, act: impl FnOnce(&mut Client, u32, u32) -> Result<R, String>) -> Result<R, String> {
+        let (connection, channel) = self.place.get();
+        connection.act(|client| act(client, channel, self.view))
     }
 
     pub(super) fn role(&self) -> u32 {
@@ -95,8 +124,8 @@ impl AttachedView {
         self.update(|client, channel, view| client.set_cell_size(channel, view, width as f32, height as f32))
     }
 
-    pub(super) fn input(&self, event: TerminalInputEvent) -> Option<usize> {
-        self.act(|client, channel, view| client.input(channel, view, event)).ok().map(|()| 1)
+    pub(super) fn input(&self, event: TerminalInputEvent) -> bool {
+        self.act(|client, channel, view| client.input(channel, view, event)).is_ok()
     }
 
     pub(super) fn dirty(&self) -> DirtyState {
@@ -214,20 +243,15 @@ impl Lent {
         }
     }
 
-    /// Lend an image of `view`'s frame. Without a view, only say what cannot be.
+    /// Lend an image of `view`'s frame.
     pub(super) fn lend_backing(
         &mut self,
-        view: Option<&AttachedView>,
+        view: &AttachedView,
         (image_id, generation, kind): (u32, u64, u32),
         out: &mut CleatImageBacking,
     ) -> bool {
         self.backing_error.clear();
-        let backing = match view {
-            Some(view) => view.image_backing(image_id, generation, kind),
-            None if matches!(kind, CLEAT_IMAGE_BACKING_FILE | CLEAT_IMAGE_BACKING_SHM) => Err("unsupported image backing backend".into()),
-            None => Err("unsupported image backing kind".into()),
-        };
-        match backing {
+        match view.image_backing(image_id, generation, kind) {
             Ok((value, owned)) => {
                 self.backings.insert(value.name as usize, owned);
                 *out = value;
@@ -271,7 +295,7 @@ impl InputSequence {
         events: *const CleatInputEvent,
         event_count: usize,
         out: *mut CleatInputResult,
-        mut send: impl FnMut(TerminalInputEvent) -> Option<usize>,
+        mut send: impl FnMut(TerminalInputEvent) -> bool,
     ) -> bool {
         if event_count > 0 && events.is_null() {
             return false;
@@ -279,15 +303,16 @@ impl InputSequence {
         let events = if event_count > 0 { unsafe { slice::from_raw_parts(events, event_count) } } else { &[] };
         let mut count = 0usize;
         for event in events {
-            let accepted = match unsafe { input_event(event) } {
-                Ok(Some(event)) => send(event),
-                Ok(None) => Some(0),
-                Err(_) => None,
-            };
-            let Some(accepted) = accepted else {
-                return false;
-            };
-            count = count.saturating_add(accepted);
+            match unsafe { input_event(event) } {
+                Ok(Some(event)) => {
+                    if !send(event) {
+                        return false;
+                    }
+                    count += 1;
+                }
+                Ok(None) => {}
+                Err(_) => return false,
+            }
         }
         let first_sequence = self.0;
         self.0 = first_sequence.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
@@ -354,8 +379,8 @@ impl Drop for CleatView {
     }
 }
 
-/// Open another view on a daemon session's attachment. Null for in-process
-/// and mock sessions, for an invalid desc, and once the attachment is closed.
+/// Open another view on a session's attachment. Null for an invalid desc, and
+/// once the attachment is closed. It moves with the session.
 /// On a daemon that predates views the view reports CLEAT_SESSION_CLOSED;
 /// `cleat_view_close_reason` says why.
 /// # Safety
@@ -365,9 +390,7 @@ pub unsafe extern "C" fn cleat_session_open_view(session: *mut CleatSession, des
     let Some(session) = (unsafe { session.as_ref() }) else {
         return ptr::null_mut();
     };
-    let Backend::Attached(attached) = &session.backend else {
-        return ptr::null_mut();
-    };
+    let attached = session.attached();
     let desc = unsafe { desc.as_ref() }.copied().unwrap_or(CleatViewDesc { cols: 80, rows: 24, ..Default::default() });
     let Ok(role) = channel_role(desc.role) else {
         return ptr::null_mut();
@@ -377,7 +400,7 @@ pub unsafe extern "C" fn cleat_session_open_view(session: *mut CleatSession, des
         return ptr::null_mut();
     };
     Box::into_raw(Box::new(CleatView {
-        view: AttachedView::new(Arc::clone(&attached.view.connection), attached.view.channel, view),
+        view: AttachedView::new(Arc::clone(&attached.view.place), view),
         geometry,
         inputs: InputSequence::new(),
         wake: session.wake.clone(),
@@ -399,10 +422,7 @@ pub unsafe extern "C" fn cleat_session_close_default_view(session: *mut CleatSes
     let Some(session) = (unsafe { session.as_ref() }) else {
         return false;
     };
-    let Backend::Attached(attached) = &session.backend else {
-        return false;
-    };
-    attached.view.act(|client, channel, _| client.close_view(channel, DEFAULT_VIEW)).is_ok()
+    session.attached().view.act(|client, channel, _| client.close_view(channel, DEFAULT_VIEW)).is_ok()
 }
 
 /// Close the view. Its attachment, other views and session handle stay open.
@@ -534,7 +554,7 @@ pub unsafe extern "C" fn cleat_view_write_bytes(view: *mut CleatView, bytes: *co
     let (Some(view), Some(bytes)) = (unsafe { view.as_ref() }, unsafe { raw_bytes(bytes, size) }) else {
         return false;
     };
-    view.view.input(bytes).is_some()
+    view.view.input(bytes)
 }
 
 /// Known dirty state of this view.
@@ -680,7 +700,7 @@ pub unsafe extern "C" fn cleat_view_image_resource_backing(
     let (Some(view), Some(out)) = (unsafe { view.as_mut() }, unsafe { out.as_mut() }) else {
         return false;
     };
-    view.lent.lend_backing(Some(&view.view), (image_id, generation, kind), out)
+    view.lent.lend_backing(&view.view, (image_id, generation, kind), out)
 }
 
 /// # Safety

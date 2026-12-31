@@ -1,4 +1,4 @@
-//! A provider: one connection to a daemon, its state and its directory.
+//! A provider: one connection to a host, its state and its directory.
 use std::{
     any::Any,
     ffi::c_void,
@@ -142,7 +142,7 @@ impl Wake {
 }
 
 pub struct CleatProvider {
-    connection: Option<Arc<Connection>>,
+    connection: Arc<Connection>,
     wake: Wake,
     last_directory: Option<Box<OwnedDirectory>>,
     host: Option<Box<dyn Any>>,
@@ -150,18 +150,18 @@ pub struct CleatProvider {
 
 impl CleatProvider {
     /// `host` is what whoever made the provider keeps with it.
-    pub fn new(connection: Option<Arc<Connection>>, wake: Wake, host: Option<Box<dyn Any>>) -> Self {
+    pub fn new(connection: Arc<Connection>, wake: Wake, host: Option<Box<dyn Any>>) -> Self {
         Self { connection, wake, last_directory: None, host }
     }
 
     /// Open a connection that wakes the provider's caller.
     pub fn connect(opener: Box<dyn Open>, selectors: Vec<String>, host: Option<Box<dyn Any>>) -> Self {
         let wake = Wake::default();
-        Self::new(Some(Connection::open(opener, selectors, wake.callback())), wake, host)
+        Self::new(Connection::open(opener, selectors, wake.callback()), wake, host)
     }
 
-    pub fn connection(&self) -> Option<&Arc<Connection>> {
-        self.connection.as_ref()
+    pub fn connection(&self) -> &Arc<Connection> {
+        &self.connection
     }
 
     pub fn wake(&self) -> &Wake {
@@ -217,12 +217,13 @@ fn opener_from_ffi(transport: &CleatProviderTransport) -> Option<Box<dyn Open>> 
     }
 }
 
-/// Copy the daemon transport's state as UTF-8 JSON (no NUL):
+/// Copy the connection's state as UTF-8 JSON (no NUL):
 /// `{"kind","connected","error","warning","retrying"}`. `error` says why the
 /// transport is down (a command transport's own last stderr line when it
 /// exits); `warning` is the daemon's output-admission warning; `retrying` is
-/// false once a command transport has failed. A null buffer queries the
-/// size. False for non-daemon providers.
+/// false once a command transport has failed. A provider that runs terminals
+/// in this process is of kind `in_process` and connected until it closes. A
+/// null buffer queries the size.
 ///
 /// # Safety
 ///
@@ -244,18 +245,16 @@ pub unsafe extern "C" fn cleat_provider_transport_state_json(
     let (Some(provider), Some(out_len)) = (unsafe { provider.as_ref() }, unsafe { out_len.as_mut() }) else {
         return false;
     };
-    let Some(connection) = &provider.connection else {
-        return false;
-    };
-    let state = connection.read(|client| serde_json::to_vec(&State { kind: connection.opener().kind(), status: client.status() }));
+    let connection = &provider.connection;
+    let state = connection.read(|client| serde_json::to_vec(&State { kind: connection.kind(), status: client.status() }));
     state.is_ok_and(|bytes| unsafe { copy_whole(&bytes, buffer, capacity, out_len) })
 }
 
-/// Fill `state` with the daemon transport's state: whether it is connected,
+/// Fill `state` with the connection's state: whether it is connected,
 /// whether it is still retrying (false once a command transport has failed),
 /// why it is down, and the daemon's output-admission warning. The texts are
 /// copied into the caller's buffers, cut at a character boundary to fit.
-/// False for non-daemon providers or a `state.size` too small for this ABI.
+/// False for a `state.size` too small for this ABI.
 ///
 /// # Safety
 ///
@@ -269,10 +268,7 @@ pub unsafe extern "C" fn cleat_provider_transport_state(provider: *const CleatPr
     if state.size < std::mem::size_of::<CleatTransportState>() {
         return false;
     }
-    let Some(connection) = &provider.connection else {
-        return false;
-    };
-    let status = connection.read(|client| client.status().clone());
+    let status = provider.connection.read(|client| client.status().clone());
     state.connected = status.connected;
     state.retrying = status.retrying;
     state.error_len = unsafe { copy_text(status.error.as_deref().unwrap_or_default(), state.error, state.error_capacity) };
@@ -280,22 +276,19 @@ pub unsafe extern "C" fn cleat_provider_transport_state(provider: *const CleatPr
     true
 }
 
-/// Generation counter of the daemon directory subscription. Starts at 0
+/// Generation counter of the directory of sessions. Starts at 0
 /// before the first snapshot arrives and bumps on every snapshot or delta;
-/// callers poll it and re-read the directory when it changes. Always 0 for
-/// non-daemon providers.
+/// callers poll it and re-read the directory when it changes.
 ///
 /// # Safety
 ///
 /// `provider` must be a valid provider pointer.
 #[no_mangle]
 pub unsafe extern "C" fn cleat_provider_directory_generation(provider: *const CleatProvider) -> u64 {
-    unsafe { provider.as_ref() }
-        .and_then(|provider| provider.connection.as_ref())
-        .map_or(0, |connection| connection.read(|client| client.directory().generation))
+    unsafe { provider.as_ref() }.map_or(0, |provider| provider.connection.read(|client| client.directory().generation))
 }
 
-/// Copy the current daemon directory (session ids, opaque tags, state,
+/// Copy the current directory (session ids, opaque tags, state,
 /// controller/watcher counts, sizes) into caller-visible storage. Entries are
 /// sorted by session id. Only one directory may be live per provider; release
 /// the previous one first.
@@ -318,10 +311,7 @@ pub unsafe extern "C" fn cleat_provider_directory_snapshot(provider: *mut CleatP
         Some(out) => out,
         None => return false,
     };
-    let Some(connection) = provider.connection.as_ref() else {
-        return false;
-    };
-    let (generation, sessions) = connection.read(|client| {
+    let (generation, sessions) = provider.connection.read(|client| {
         let directory = client.directory();
         (directory.generation, directory.entries.values().cloned().collect())
     });
@@ -369,9 +359,7 @@ pub unsafe extern "C" fn cleat_provider_set_wake_callback(provider: *mut CleatPr
 pub unsafe extern "C" fn cleat_provider_close(provider: *mut CleatProvider) {
     if !provider.is_null() {
         let provider = unsafe { Box::from_raw(provider) };
-        if let Some(connection) = &provider.connection {
-            connection.shutdown();
-        }
+        provider.connection.shutdown();
         drop(provider);
     }
 }

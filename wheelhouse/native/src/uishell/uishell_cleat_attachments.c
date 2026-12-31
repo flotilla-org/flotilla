@@ -4,18 +4,18 @@
 ////////////////////////////////
 //~ uishell: Cleat connections and attachments (#417)
 //
-// A Connection is one link to a Cleat daemon over a route (the local socket,
-// or ssh to `cleat proxy` on a host): one provider, carrying many sessions.
+// A Connection is one link to a Cleat host over a route (a daemon's local
+// socket, ssh to `cleat proxy` on a host, or the terminals this process runs
+// itself): one provider, carrying many sessions.
 // An Attachment is Wheelhouse's subscription to one session over a
-// connection: one update stream. A terminal View showing a directly attached
-// session (a `cleat_session` endpoint, #104) holds a reference to the
-// session's attachment and opens its own Cleat view on it, with its own role,
-// size and history position (Cleat ADR 0009). Views of one session share its
-// attachment; attachments on one daemon share its connection.
+// connection: one update stream. Every terminal View holds a reference to its
+// session's attachment, whoever hosts the session, and opens its own Cleat
+// view on it, with its own role, size and history position (Cleat ADR 0009).
+// Views of one session share its attachment; attachments on one host share its
+// connection.
 //
-// - Connections are keyed by route and daemon and counted by their users:
-//   attachments, and daemon-backed Views that keep their own session handle.
-//   One with no users lingers (uishell_cleat_connection_linger_us) and then
+// - Connections are keyed by route and daemon and counted by the attachments
+//   on them. One with no users lingers (uishell_cleat_connection_linger_us) and then
 //   closes. A command transport isn't respawned by Cleat: when one that has
 //   streamed fails, the connection is reopened and its attachments
 //   re-attached; one that fails before streaming gives up until the user
@@ -24,7 +24,10 @@
 //   count reaches zero (uishell_cleat_attachments_end_frame), so a View
 //   released and another acquired in one frame keeps the stream. Each attaches
 //   with no default view (CLEAT_ROLE_NO_VIEW); a daemon that predates views
-//   fails the attach, and its Views say so.
+//   fails the attach, and its Views say so. One whose session is
+//   Wheelhouse's own, started here or reattached to on a local daemon, can hand
+//   the session to a daemon and take it back, its Views moving along; while
+//   this process hosts the session, closing the attachment ends the program.
 // - The role policy maps an attachment's Views to Cleat roles.
 //
 // Everything here runs on the UI thread. Providers only wake it.
@@ -47,6 +50,7 @@ uishell_terminal_provider_wake(void *user_data)
 typedef struct UIShell_CleatRoute UIShell_CleatRoute;
 struct UIShell_CleatRoute
 {
+  B32 in_process; // no daemon: this process runs the sessions
   B32 ssh;
   B32 binding;
   String8 socket;
@@ -84,6 +88,10 @@ struct UIShell_CleatAttachment
   Arena *arena;
   UIShell_CleatConnection *connection;
   String8 session_id;
+  // How a View names the session: the route it was attached or started over,
+  // then the daemon it was last handed to. An adopted session keeps that
+  // daemon, as the Views that saved it there do.
+  UIShell_CleatRoute route;
   cleat_session *session;
   // Times it has attached: once, and again with each reopen of its connection.
   U64 attaches;
@@ -124,11 +132,18 @@ global Arena *uishell_cleat_ref_arena = 0;
 global UIShell_CleatViewRef *uishell_cleat_free_refs = 0;
 global U64 uishell_cleat_touch_seq = 0;
 
+internal String8
+uishell_cleat_route_daemon(UIShell_CleatRoute route)
+{
+  B32 local = !route.in_process && !route.ssh && !route.binding;
+  return local && route.daemon.size == 0 ? str8_lit("default") : route.daemon;
+}
+
 internal B32
 uishell_cleat_route_match(UIShell_CleatRoute a, UIShell_CleatRoute b)
 {
-  return a.ssh == b.ssh && a.binding == b.binding && str8_match(a.socket, b.socket, 0) && str8_match(a.host, b.host, 0) && str8_match(a.command, b.command, 0) &&
-    str8_match(a.runtime_root, b.runtime_root, 0) && str8_match(a.daemon, b.daemon, 0);
+  return a.in_process == b.in_process && a.ssh == b.ssh && a.binding == b.binding && str8_match(a.socket, b.socket, 0) && str8_match(a.host, b.host, 0) && str8_match(a.command, b.command, 0) &&
+    str8_match(a.runtime_root, b.runtime_root, 0) && str8_match(uishell_cleat_route_daemon(a), uishell_cleat_route_daemon(b), 0);
 }
 
 ////////////////////////////////
@@ -191,7 +206,7 @@ uishell_cleat_route_open(UIShell_CleatRoute route)
     {
       .abi_version = CLEAT_PROVIDER_ABI_VERSION,
       .requested_features = UISHELL_CLEAT_PROVIDER_FEATURES,
-      .backend = CLEAT_PROVIDER_BACKEND_DAEMON,
+      .backend = route.in_process ? CLEAT_PROVIDER_BACKEND_IN_PROCESS : CLEAT_PROVIDER_BACKEND_DAEMON,
       .runtime_root = route.runtime_root.size != 0 ? route.runtime_root.str : 0,
       .runtime_root_len = route.runtime_root.size,
       .daemon_name = route.daemon.size != 0 ? route.daemon.str : 0,
@@ -251,6 +266,7 @@ uishell_cleat_connection_from_route(UIShell_CleatRoute route)
   Arena *arena = arena_alloc();
   UIShell_CleatConnection *connection = push_array(arena, UIShell_CleatConnection, 1);
   connection->arena = arena;
+  connection->route.in_process = route.in_process;
   connection->route.ssh = route.ssh;
   connection->route.binding = route.binding;
   connection->route.socket = push_str8_copy(arena, route.socket);
@@ -437,28 +453,76 @@ uishell_cleat_attachment_detach(UIShell_CleatAttachment *attachment)
   }
 }
 
-// A View's reference to `session_id` over `route`, with its own Cleat view
-// of `cols`x`rows` cells. The attachment and connection are shared with every
-// other View of the session.
-internal UIShell_CleatViewRef *
-uishell_cleat_view_acquire(UIShell_CleatRoute route, String8 session_id,
-                           U16 cols, U16 rows, F32 cell_width_px, F32 cell_height_px)
+internal UIShell_CleatAttachment *
+uishell_cleat_attachment_from_session(UIShell_CleatRoute route, String8 session_id)
 {
-  UIShell_CleatAttachment *attachment = 0;
   for(UIShell_CleatAttachment *a = uishell_cleat_attachments; a != 0; a = a->next)
   {
-    if(str8_match(a->session_id, session_id, 0) && uishell_cleat_route_match(a->connection->route, route)) { attachment = a; break; }
+    if(str8_match(a->session_id, session_id, 0) && uishell_cleat_route_match(a->route, route)) { return a; }
   }
-  if(attachment == 0)
+  return 0;
+}
+
+// Takes over the caller's use of `connection`.
+internal UIShell_CleatAttachment *
+uishell_cleat_attachment_alloc(UIShell_CleatConnection *connection, String8 session_id)
+{
+  Arena *arena = arena_alloc();
+  UIShell_CleatAttachment *attachment = push_array(arena, UIShell_CleatAttachment, 1);
+  attachment->arena = arena;
+  attachment->session_id = push_str8_copy(arena, session_id);
+  attachment->connection = connection;
+  attachment->route = connection->route;
+  attachment->next = uishell_cleat_attachments;
+  uishell_cleat_attachments = attachment;
+  return attachment;
+}
+
+// The attachment to a session a host already runs, made if there is none.
+internal UIShell_CleatAttachment *
+uishell_cleat_attachment_acquire(UIShell_CleatRoute route, String8 session_id)
+{
+  UIShell_CleatAttachment *attachment = uishell_cleat_attachment_from_session(route, session_id);
+  return attachment != 0 ? attachment : uishell_cleat_attachment_alloc(uishell_cleat_connection_acquire(route), session_id);
+}
+
+// Starts a session in this process, or on `route`'s daemon, for a View to
+// acquire: with none by the end of the frame its attachment closes. 0 when
+// Cleat couldn't start it.
+internal UIShell_CleatAttachment *
+uishell_cleat_session_start(UIShell_CleatRoute route, cleat_session_desc desc)
+{
+  UIShell_CleatConnection *connection = uishell_cleat_connection_acquire(route);
+  desc.role = CLEAT_ROLE_NO_VIEW;
+  cleat_session *session = connection->provider != 0 ? cleat_session_create(connection->provider, &desc) : 0;
+  cleat_str id = {0};
+  if(session == 0 || !cleat_session_id(session, &id))
   {
-    Arena *arena = arena_alloc();
-    attachment = push_array(arena, UIShell_CleatAttachment, 1);
-    attachment->arena = arena;
-    attachment->session_id = push_str8_copy(arena, session_id);
-    attachment->connection = uishell_cleat_connection_acquire(route);
-    attachment->next = uishell_cleat_attachments;
-    uishell_cleat_attachments = attachment;
+    if(session != 0) { cleat_session_destroy(session); }
+    uishell_cleat_connection_release(connection);
+    return 0;
   }
+  UIShell_CleatAttachment *attachment = uishell_cleat_attachment_alloc(connection, str8((U8 *)id.ptr, id.len));
+  attachment->session = session;
+  attachment->attaches = 1;
+  uishell_terminal_automation_touch();
+  return attachment;
+}
+
+// `attachment`'s session was handed to `daemon`, where Views now name it.
+internal void
+uishell_cleat_attachment_handed(UIShell_CleatAttachment *attachment, String8 daemon)
+{
+  attachment->route = (UIShell_CleatRoute){.daemon = push_str8_copy(attachment->arena, daemon)};
+}
+
+// A View's reference to `attachment`, with its own Cleat view of `cols`x`rows`
+// cells. The attachment and connection are shared with every other View of
+// the session.
+internal UIShell_CleatViewRef *
+uishell_cleat_view_acquire(UIShell_CleatAttachment *attachment,
+                           U16 cols, U16 rows, F32 cell_width_px, F32 cell_height_px)
+{
   if(uishell_cleat_ref_arena == 0) { uishell_cleat_ref_arena = arena_alloc(); }
   UIShell_CleatViewRef *ref = uishell_cleat_free_refs;
   if(ref != 0) { SLLStackPop(uishell_cleat_free_refs); MemoryZeroStruct(ref); }

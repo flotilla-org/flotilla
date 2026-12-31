@@ -182,7 +182,6 @@ pub const Content = struct {
         defer session.release(&update);
         try self.applyImages(session, update);
         try self.apply(update);
-        _ = c.cleat_session_mark_observed(session.handle, update.render_generation);
         return true;
     }
     fn applyImages(self: *Content, session: cleat.Session, update: c.cleat_render_update) !void {
