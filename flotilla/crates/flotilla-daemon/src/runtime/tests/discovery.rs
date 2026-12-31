@@ -528,7 +528,7 @@ async fn tools_whose_probes_answer_late_are_activated_without_a_restart() {
     let state = || async {
         let status = hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
         let regressed = status.conditions.iter().any(|condition| condition.condition_type == "CapabilityRegression");
-        let summary = daemon.local_host_description().await;
+        let summary = daemon.local_host_summary().await;
         let reported = ["cleat", "claude"].map(|tool| summary.providers.iter().any(|provider| provider.implementation == tool));
         (status.agent_adapters().expect("adapters"), kinds.get(NAMESPACE, &kind).await.is_ok(), reported, regressed)
     };

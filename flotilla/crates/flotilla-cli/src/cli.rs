@@ -78,6 +78,7 @@ fn environment_status_label(status: &EnvironmentStatus) -> String {
         EnvironmentStatus::Running => "running".to_string(),
         EnvironmentStatus::Stopped => "stopped".to_string(),
         EnvironmentStatus::Failed(message) => format!("failed: {message}"),
+        EnvironmentStatus::Unknown(reason) => format!("unknown: {reason}"),
     }
 }
 

@@ -485,16 +485,15 @@ mod tests {
         receivers: super::super::projection_ports::MessageReceivers,
     }
 
-    #[async_trait]
     impl EnvironmentSummaries for ProjectionFixture {
         fn local_inventory(&self) -> flotilla_protocol::ToolInventory {
             crate::convert::inventory_from_bag(&self.environments.local_environment_bag())
         }
-        async fn host_summary_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
-            self.environments.host_summary_environments().await
+        fn host_summary_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
+            self.environments.host_summary_environments(&|_| flotilla_protocol::EnvironmentStatus::Running)
         }
-        async fn visible_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
-            self.environments.visible_environments().await
+        fn visible_environments(&self) -> Vec<flotilla_protocol::EnvironmentInfo> {
+            self.environments.visible_environments(&|_| flotilla_protocol::EnvironmentStatus::Running)
         }
     }
     impl ProjectionFixture {

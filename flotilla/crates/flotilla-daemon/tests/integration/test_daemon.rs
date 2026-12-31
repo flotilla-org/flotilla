@@ -11,7 +11,7 @@ use flotilla_dummy_fleet::{
 use flotilla_protocol::{
     commands::{CommandValue, CrewSupervisionAction},
     table::{Message, Row},
-    AgentActivity, AgentSessionReading, CommandAction, QueryId, ResultSet,
+    AgentActivity, AgentSessionReading, CommandAction, EnvironmentInfo, EnvironmentStatus, QueryId, ResultSet,
 };
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
@@ -795,6 +795,31 @@ async fn fleet_health_counts_a_capped_hosts_free_slots_from_its_engine_vessels()
         .find(|kind| kind.name == DUMMY_FULFILMENT_KIND)
         .unwrap_or_else(|| panic!("the dummy fulfilment kind: {health:?}"));
     assert_eq!((kind.max_vessels, kind.free_vessel_slots), (Some(4), Some(3)), "{kind:?}");
+}
+
+// What a host answers of its vessels is what it holds: neither command asks a vessel's provider how
+// it is, however many run.
+#[tokio::test(start_paused = true)]
+async fn fleet_check_and_host_list_ask_no_provider_about_the_running_vessels() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 6000000").start().await;
+    for kind in [DUMMY_FULFILMENT_KIND, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND] {
+        let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
+        let runs = |row: &Row| text(row, "convoy") == convoy && text(row, "state") == "Realised";
+        daemon.wait_row("its crew running", "terminal_session", "", runs).await;
+    }
+
+    let before = daemon.counts().environments_observed;
+    let health = daemon.execute(CommandAction::QueryFleetHealth {}).await;
+    assert!(matches!(&health, CommandValue::FleetHealth(health) if health.hosts.iter().any(|row| row.crew_count == 3)), "{health:?}");
+    let hosts = daemon.execute(CommandAction::QueryHostList {}).await;
+    let CommandValue::HostList(hosts) = hosts else { panic!("the hosts: {hosts:?}") };
+    let target_environment_id = hosts.hosts.iter().find(|host| host.is_local).and_then(|host| host.environment_id.clone()).expect("this host");
+    let status = daemon.execute(CommandAction::QueryHostStatus { target_environment_id }).await;
+    let CommandValue::HostStatus(status) = status else { panic!("this host's status: {status:?}") };
+    assert_eq!(daemon.counts().environments_observed, before, "no vendor was asked about a vessel");
+
+    let running = |environment: &EnvironmentInfo| matches!(environment, EnvironmentInfo::Provisioned { status, .. } if *status == EnvironmentStatus::Running);
+    assert_eq!(status.visible_environments.iter().filter(|environment| running(environment)).count(), 3, "{status:?}");
 }
 
 // A host's status states the version ranges its daemon speaks, as `--version` prints them, and

@@ -113,11 +113,13 @@ mod tests {
             &NodeId::new("test-node"),
             &host_name,
             EnvironmentId::host(HostId::new("test-local-host-id")),
-            &super::super::projection_ports::ProjectionEnvironmentSummaries(&manager),
+            &super::super::projection_ports::ProjectionEnvironmentSummaries {
+                manager: &manager,
+                lifecycles: &flotilla_resources::lifecycle_reads::NoLifecycleReads,
+            },
             vec![],
             &env,
-        )
-        .await;
+        );
 
         assert_eq!(summary.inventory.binaries.len(), 1);
         assert_eq!(summary.inventory.binaries[0].name, "git");
@@ -151,11 +153,13 @@ mod tests {
             &NodeId::new("test-node"),
             &host_name,
             EnvironmentId::host(HostId::new("test-local-host-id")),
-            &super::super::projection_ports::ProjectionEnvironmentSummaries(&manager),
+            &super::super::projection_ports::ProjectionEnvironmentSummaries {
+                manager: &manager,
+                lifecycles: &flotilla_resources::lifecycle_reads::NoLifecycleReads,
+            },
             vec![],
             &env,
-        )
-        .await;
+        );
 
         assert_eq!(summary.environments.len(), 1);
 
@@ -169,7 +173,7 @@ mod tests {
             .expect("provisioned environment should be visible");
         assert_eq!(provisioned.0, &EnvironmentId::new("env-1"));
         assert_eq!(provisioned.1, &ImageId::new("test-image:latest"));
-        assert_eq!(provisioned.2, &EnvironmentStatus::Running);
+        assert!(matches!(provisioned.2, EnvironmentStatus::Unknown(_)), "no record of it is held: {:?}", provisioned.2);
     }
 
     #[tokio::test]
@@ -209,18 +213,20 @@ mod tests {
             &NodeId::new("test-node"),
             &host_name,
             EnvironmentId::host(HostId::new("test-local-host-id")),
-            &super::super::projection_ports::ProjectionEnvironmentSummaries(&manager),
+            &super::super::projection_ports::ProjectionEnvironmentSummaries {
+                manager: &manager,
+                lifecycles: &flotilla_resources::lifecycle_reads::NoLifecycleReads,
+            },
             vec![],
             &env,
-        )
-        .await;
+        );
 
         assert_eq!(summary.environments.len(), 1);
         match &summary.environments[0] {
             flotilla_protocol::EnvironmentInfo::Provisioned { id, image, status, .. } => {
                 assert_eq!(id, &EnvironmentId::new("env-1"));
                 assert_eq!(image, &ImageId::new("test-image:latest"));
-                assert_eq!(status, &EnvironmentStatus::Running);
+                assert!(matches!(status, EnvironmentStatus::Unknown(_)), "no record of it is held: {status:?}");
             }
             other => panic!("expected only provisioned environment in summary, got {other:?}"),
         }

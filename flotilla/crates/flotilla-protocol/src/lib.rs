@@ -30,6 +30,9 @@ pub mod snapshot;
 pub mod step;
 pub mod subject;
 pub mod versions;
+
+/// How a daemon's refusal of a request that outlived its deadline begins; what it was follows.
+pub const OUT_OF_TIME_PREFIX: &str = "ran out of time: ";
 pub mod view_address;
 
 use std::fmt;

@@ -458,7 +458,7 @@ async fn beat(
         // Every adapter expected here is back: a probe answered late, or the tool was installed.
         runtime_health.clear_capability_regression();
     }
-    let summary = daemon.local_host_description().await;
+    let summary = daemon.local_host_summary().await;
     let (held_credentials, credential_expiry) = match credential_store {
         Some(store) => (store.held_credentials().await?, store.credential_expiry().await),
         None => (BTreeSet::new(), BTreeMap::new()),

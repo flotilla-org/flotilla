@@ -198,12 +198,57 @@ impl fmt::Display for ImageId {
 
 /// Lifecycle status of a sandbox environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "WrittenStatus", into = "WrittenStatus")]
 pub enum EnvironmentStatus {
     Building,
     Starting,
     Running,
     Stopped,
     Failed(String),
+    /// What the daemon holds does not say, and why. Written as a `Failed` whose reason begins
+    /// [`UNKNOWN_STATUS`], so the written form is the one every reader knows.
+    Unknown(String),
+}
+
+const UNKNOWN_STATUS: &str = "unknown: ";
+
+/// An [`EnvironmentStatus`] as it is sent and stored.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "EnvironmentStatus")]
+enum WrittenStatus {
+    Building,
+    Starting,
+    Running,
+    Stopped,
+    Failed(String),
+}
+
+impl From<EnvironmentStatus> for WrittenStatus {
+    fn from(status: EnvironmentStatus) -> Self {
+        match status {
+            EnvironmentStatus::Building => Self::Building,
+            EnvironmentStatus::Starting => Self::Starting,
+            EnvironmentStatus::Running => Self::Running,
+            EnvironmentStatus::Stopped => Self::Stopped,
+            EnvironmentStatus::Failed(reason) => Self::Failed(reason),
+            EnvironmentStatus::Unknown(reason) => Self::Failed(format!("{UNKNOWN_STATUS}{reason}")),
+        }
+    }
+}
+
+impl From<WrittenStatus> for EnvironmentStatus {
+    fn from(status: WrittenStatus) -> Self {
+        match status {
+            WrittenStatus::Building => Self::Building,
+            WrittenStatus::Starting => Self::Starting,
+            WrittenStatus::Running => Self::Running,
+            WrittenStatus::Stopped => Self::Stopped,
+            WrittenStatus::Failed(reason) => match reason.strip_prefix(UNKNOWN_STATUS) {
+                Some(unknown) => Self::Unknown(unknown.to_owned()),
+                None => Self::Failed(reason),
+            },
+        }
+    }
 }
 
 /// Kind of managed environment visible in protocol summaries.
@@ -308,6 +353,14 @@ token_env_vars:
         let spec: EnvironmentSpec = serde_yml::from_str(yaml).expect("should parse dockerfile variant");
         assert_eq!(spec.image, ImageSource::Dockerfile(PathBuf::from(".flotilla/Dockerfile")));
         assert_eq!(spec.token_env_vars, vec!["GITHUB_TOKEN"]);
+    }
+
+    #[test]
+    fn an_unknown_status_is_written_as_every_reader_knows_it() {
+        let status = EnvironmentStatus::Unknown("its record does not read".into());
+        assert_roundtrip(&status);
+        let written = serde_json::to_value(&status).expect("serialize");
+        assert_eq!(written, serde_json::json!({"Failed": "unknown: its record does not read"}));
     }
 
     #[test]

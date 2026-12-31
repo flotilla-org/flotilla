@@ -1643,16 +1643,16 @@ impl InProcessDaemon {
             repos.get_mut(&identity).expect("inserted repository presentation").repository_key = repository_key;
         }
 
+        let lifecycle_reads = Arc::new(flotilla_resources::lifecycle_reads::LateLifecycleReads::default());
         let local_provider_statuses = local_host_discovery.provider_statuses();
         let local_host_summary = flotilla_projections::host_summary::build_local_host_summary(
             &local_node_id,
             &host_name,
             EnvironmentId::host(environment_manager.local_host_id().clone()),
-            &projection_ports::ProjectionEnvironmentSummaries(&environment_manager),
+            &projection_ports::ProjectionEnvironmentSummaries { manager: &environment_manager, lifecycles: lifecycle_reads.as_ref() },
             local_provider_statuses.clone(),
             &*discovery.env,
-        )
-        .await;
+        );
 
         let repos = Arc::new(RwLock::new(repos));
         // One per host: every provider this daemon builds shares its forge read cache.
@@ -1660,7 +1660,6 @@ impl InProcessDaemon {
         let forge_reads =
             flotilla_observation::forge_observation::ForgeReads::new(ownership.clone(), DEFAULT_PROVISIONING_NAMESPACE.into())
                 .with_clock(Arc::clone(&clock));
-        let lifecycle_reads = Arc::new(flotilla_resources::lifecycle_reads::LateLifecycleReads::default());
         let checkout_providers = Arc::new(
             CheckoutProviders::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
@@ -2086,19 +2085,6 @@ impl InProcessDaemon {
     /// Generated once at startup via `Uuid::new_v4()`; the daemon's Hello states it.
     pub fn session_id(&self) -> uuid::Uuid {
         self.session_id
-    }
-
-    pub async fn local_host_summary(&self) -> HostSummary {
-        self.refresh_local_host_summary().await
-    }
-
-    /// Full descriptive heartbeat observation. Summary surfaces retain their
-    /// provisioned-only environment list through HostStatus::host_summary().
-    pub async fn local_host_description(&self) -> HostSummary {
-        let mut description = self.refresh_local_host_summary().await;
-        // Host queries include direct environments; legacy summaries remain provisioned-only.
-        description.environments = self.environment_manager.visible_environments().await;
-        description
     }
 
     pub async fn set_local_placement_capabilities(&self, agent_adapters: &BTreeSet<String>, terminal_pools: &[String]) {
@@ -3204,12 +3190,9 @@ impl InProcessDaemon {
             .filter_map(|status| status.host_summary())
             .map(|summary| (summary.environment_id.clone(), summary))
             .collect();
-        // Embedded InProcessDaemon callers can query before runtime registers a
-        // Host/heartbeat. Bootstrap only until resource-backed observations exist.
-        if !summaries.contains_key(&self.local_environment_id) {
-            let local = self.refresh_local_host_summary().await;
-            summaries.insert(local.environment_id.clone(), local);
-        }
+        // This daemon describes its own host, whether or not a Host record of it is held yet.
+        let local = self.local_host_summary().await;
+        summaries.insert(local.environment_id.clone(), local);
         self.host_registry
             .sync_resource_summaries(summaries, &|event| {
                 self.event_sink.emit(event);
@@ -5075,7 +5058,7 @@ impl InProcessDaemon {
 
     pub async fn get_host_status_internal(&self, environment_id: &EnvironmentId) -> Result<HostStatusResponse, String> {
         self.refresh_resource_host_summaries().await?;
-        let local_summary = self.refresh_local_host_summary().await;
+        let local_summary = self.local_host_summary().await;
         let mut response = self.read_projections().get_host_status(environment_id, &self.local_host_counts().await, &local_summary).await?;
         // Blob sync is read in memory for the host answering; other hosts' is in their metrics.
         if response.is_local {
@@ -5086,7 +5069,7 @@ impl InProcessDaemon {
 
     pub async fn get_host_providers_internal(&self, environment_id: &EnvironmentId) -> Result<HostProvidersResponse, String> {
         self.refresh_resource_host_summaries().await?;
-        let local_summary = self.refresh_local_host_summary().await;
+        let local_summary = self.local_host_summary().await;
         self.read_projections().get_host_providers(environment_id, &self.local_host_counts().await, &local_summary).await
     }
 
@@ -5620,7 +5603,9 @@ impl InProcessDaemon {
         self.local_host_id().map(|host_id| CanonicalHostId::resolved(host_id.as_str()))
     }
 
-    async fn refresh_local_host_summary(&self) -> HostSummary {
+    /// This host as its daemon describes it, from memory and the records here. Its Host record
+    /// keeps only the architecture of a description.
+    pub async fn local_host_summary(&self) -> HostSummary {
         let mut providers = self.local_provider_statuses.read().await.clone();
         for advertised in self.local_placement_provider_statuses.read().await.iter() {
             if !providers
@@ -5631,16 +5616,14 @@ impl InProcessDaemon {
             }
         }
         providers.sort_by(|left, right| (&left.category, &left.name).cmp(&(&right.category, &right.name)));
-        let summary = flotilla_projections::host_summary::build_local_host_summary(
+        flotilla_projections::host_summary::build_local_host_summary(
             &self.node_id,
             &self.host_name,
             EnvironmentId::host(self.environment_manager.local_host_id().clone()),
-            &projection_ports::ProjectionEnvironmentSummaries(&self.environment_manager),
+            &self.environment_summaries(),
             providers,
             &*self.discovery.env,
         )
-        .await;
-        summary
     }
 
     async fn get_issue_provider_for_repository(
