@@ -431,8 +431,9 @@ impl Recognizer for Unavailable {
     }
 }
 /// The screen a recognizer reads, and when it must read it again: after output that
-/// damaged rows or shows the cursor elsewhere, and whenever it changed otherwise. Live sessions and
-/// [`check_fixture`] share it, so a recording is recognized as its session was.
+/// damaged rows or shows the cursor elsewhere, and whenever it changed otherwise. Live
+/// sessions and [`check_fixture`] share the decision; a session may join reads that a
+/// recording keeps apart. While the cursor is only hidden, the last reading stands.
 #[derive(Default)]
 pub(crate) struct RecognizedScreen {
     generation: u64,
@@ -455,6 +456,9 @@ impl RecognizedScreen {
         if change.damaged || (change.cursor.visible && self.cursor != Some(change.cursor)) {
             self.changed();
             self.cursor = Some(change.cursor);
+        } else if !change.cursor.visible && self.tree.is_none() {
+            // The tree will be read without the cursor, so showing it again is a change.
+            self.cursor = None;
         }
         Ok(change.damaged)
     }
@@ -909,8 +913,25 @@ mod tests {
             }
         }
     }
-    // The composer's rows are not output while the cursor is in them. A frame may arrive in
-    // two reads, the cursor hidden in the first and shown in the second.
+    // The session may first read the screen after the cursor was hidden, as when a recognizer
+    // is set then. Showing the cursor where it was must still bring it into the tree.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_cursor_hidden_before_the_first_reading_is_read_when_shown() {
+        use crate::vt::VtEngine;
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(20, 5);
+        let mut screen = RecognizedScreen::default();
+        for output in ["draft", "\x1b[?25l"] {
+            vt.feed(output.as_bytes()).unwrap();
+            screen.output_fed(&mut vt).unwrap();
+        }
+        assert!(screen.tree(&mut vt).unwrap().select("cursor").unwrap().is_empty());
+        vt.feed(b"\x1b[?25h").unwrap();
+        screen.output_fed(&mut vt).unwrap();
+        assert_eq!(screen.tree(&mut vt).unwrap().select("cursor").unwrap().len(), 1);
+    }
+    // The composer's rows are not output while the cursor is in them. Neither hiding the
+    // cursor in a read of its own nor showing it in one makes its draft output.
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn a_cursor_that_comes_or_goes_is_not_output() {
