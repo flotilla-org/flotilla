@@ -72,6 +72,22 @@ uishell_theme_follow(String8 name)
   if(missing.len != 0) { UIShell_NoticesFrom(str8_lit("Settings"), str8_zero()) { log_user_error(str8((U8 *)missing.data, missing.len)); } }
 }
 
+// For checks: draws this device in a theme whose panels meet, square, with a line between
+// them, as none of the built-in ones' do.
+internal void
+uishell_flush_theme_use(void)
+{
+  uishell_themes_read();
+  String8 theme = str8_lit("theme \"Flush\" based-on=\"Default\" {\n"
+                           "    shape ground=false corner=0 gap=0 border=1 rounding=0 row-padding=0 section-padding=0\n"
+                           "    tabs \"body\"\n"
+                           "}\n");
+  WheelhouseThemeFile file = {rd_setting_text(str8_lit("flush.kdl")), rd_setting_text(theme)};
+  wheelhouse_theme_files(rd_state->settings, &file, 1);
+  rd_device_setting_write(rd_user_cfg(), str8_lit("theme"), str8_lit("Flush (Dark)"));
+  uishell_theme_follow(str8_lit("Flush (Dark)"));
+}
+
 internal String8Array
 uishell_theme_names(Arena *arena)
 {

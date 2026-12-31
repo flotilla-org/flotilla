@@ -72,5 +72,6 @@ internal String8 uishell_theme_code_from_name(Arena *arena, String8 name);
 internal String8 uishell_theme_name_from_code(Arena *arena, String8 code);
 internal void uishell_themes_frame(void);
 internal void uishell_theme_follow(String8 name);
+internal void uishell_flush_theme_use(void);
 
 #endif // UISHELL_LISTS_H

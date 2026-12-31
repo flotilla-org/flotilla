@@ -378,7 +378,9 @@ pub unsafe extern "C" fn wheelhouse_theme_files(h: *mut WheelhouseSettings, file
     let h = &mut *h;
     let files = slice(files, count).unwrap_or_default().iter();
     // Bytes that aren't text are read, as a mistake.
-    let files: Vec<_> = files.filter_map(|file| Some((file.name.borrow().ok()?, file.text.borrow().unwrap_or("\u{fffd}")))).collect();
+    let mut files: Vec<_> = files.filter_map(|file| Some((file.name.borrow().ok()?, file.text.borrow().unwrap_or("\u{fffd}")))).collect();
+    // A folder lists its files in no order of its own.
+    files.sort_unstable();
     h.report = h.settings.themes_mut().set_files(&files).unwrap_or_default();
     Text::borrowed(&h.report)
 }
