@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use common::{test_feeder, Served, SERVER, WITHIN};
 use fearnought_tui::{run, Choice, Source};
-use libc::{ioctl, openpty, setsid, tcgetattr, termios, winsize, TIOCSCTTY};
+use libc::{fcntl, ioctl, openpty, setsid, tcgetattr, termios, winsize, FD_CLOEXEC, F_SETFD, TIOCSCTTY};
 
 /// A program in a terminal of its own.
 struct InTerminal {
@@ -38,6 +38,13 @@ fn modes(terminal: &File) -> termios {
     }
 }
 
+impl Drop for InTerminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl InTerminal {
     fn run(command: &mut Command) -> InTerminal {
         let (mut master, mut slave) = (0, 0);
@@ -45,6 +52,8 @@ impl InTerminal {
         // SAFETY: openpty fills in the two descriptors, which these files own.
         let (master, terminal) = unsafe {
             assert_eq!(openpty(&mut master, &mut slave, null_mut(), null_mut(), &raw mut size), 0);
+            // The program would hold its own terminal open.
+            assert!([master, slave].iter().all(|&end| fcntl(end, F_SETFD, FD_CLOEXEC) == 0));
             (File::from_raw_fd(master), File::from_raw_fd(slave))
         };
         let before = modes(&terminal);
@@ -122,10 +131,13 @@ fn it_reports_its_state_and_leaves_the_terminal_as_it_was() {
 #[test]
 fn told_to_end_it_leaves_the_terminal_as_it_was() {
     let served = Served::start(&[test_feeder("--thread t1")], &[]);
-    let mut open = InTerminal::run(Command::new(SERVER).args(["open", "--thread", "t1"]).arg(&served.socket));
-    open.until("state=idle");
-    assert!(Command::new("kill").arg(open.child.id().to_string()).status().unwrap().success());
-    open.ends_as_it_began();
+    // As a closed terminal does, too.
+    for signal in ["-TERM", "-HUP"] {
+        let mut open = InTerminal::run(Command::new(SERVER).args(["open", "--thread", "t1"]).arg(&served.socket));
+        open.until("state=idle");
+        assert!(Command::new("kill").arg(signal).arg(open.child.id().to_string()).status().unwrap().success());
+        open.ends_as_it_began();
+    }
 }
 
 #[test]
