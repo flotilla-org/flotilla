@@ -1126,6 +1126,34 @@ mod flows {
         ThiefAndRename { keeper, robert, james, mallory, lab, thiefs, honest }
     }
 
+    /// james's first code was used twice, and so was the code of the recovery that robert takes to be
+    /// right. The tablet came by the wrong recovery both times, so each of the two choices rules out one
+    /// of its approvals. Together they show it was never james's, and close what it did.
+    #[test]
+    fn a_device_from_the_wrong_side_of_two_disputes_is_settled() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let first = recover(&keeper, &james, "studio code", "second code", &["phone"]).expect("a draft");
+        let rival = recover(&keeper, &james, "studio code", "thief code", &["tablet"]).expect("a draft");
+        keep(&mut keeper, first);
+        let right = recover(&keeper, &james, "second code", "third code", &["laptop"]).expect("a draft");
+        let wrong = recover(&keeper, &james, "second code", "thief code 2", &["tablet"]).expect("a draft");
+        for change in [&rival, &wrong, &right] {
+            keep(&mut keeper, change.clone());
+        }
+        let rename = RosterAction::RenamePerson { person: robert.clone(), name: name("bob") };
+        let tablets = keep(&mut keeper, raw_roster(&lab, &[&joined], &james, "tablet", rename));
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+
+        settle_keeping(&mut late, &lab, (&robert, "kiwi"), &james, Some(&right.id()), &[joined]);
+        sync(&late, &mut keeper, &lab);
+        for keeper in [&keeper, &late] {
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+            assert_eq!(standing(keeper, &lab, &tablets), Standing::Ended);
+            assert_eq!(fleet_labels(keeper, &lab, &james), ["laptop"]);
+        }
+    }
+
     /// robert added james on two keepers at once, both times agreed to by james's phone. On one, whoever
     /// had the phone then removed james, and robert settled james's list after that, with the phone still
     /// on it. On the other, james settled it from his laptop. Then the laptop removed the phone.
