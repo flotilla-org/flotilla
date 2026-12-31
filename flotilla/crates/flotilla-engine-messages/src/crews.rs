@@ -35,7 +35,7 @@ use flotilla_state_machines::{
     Ref, Resource, Source, Transport, WriteError,
 };
 
-use super::MessagePrimitives;
+use super::{sweep::ended_seat, MessagePrimitives};
 
 /// One session of a crew.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,7 +277,7 @@ impl MessagePrimitives {
     /// `unsettled` may have: until then this one is given only what this home admitted after it
     /// started, which reached the other home behind its start, and none of that ahead of an earlier
     /// message while the other home is followed, as its session's end is on the way. One that a newer
-    /// session replaced is given nothing. Those `rules` only note are received here, and those `held`
+    /// session replaced is given nothing, nor is a seat whose convoy has ended. Those `rules` only note are received here, and those `held`
     /// are only named.
     pub async fn waiting_for(
         &self,
@@ -300,7 +300,13 @@ impl MessagePrimitives {
         if others.iter().any(|session| session.created_at > began) {
             return Ok(due);
         }
-        let (pending, typed) = pending_for(&read.in_place(), &self.home, inboxes, &crew, held).map_err(unread)?;
+        let open = {
+            let state = read.in_place();
+            let open = |inbox: &&Address| ended_seat(&state, inbox).map(|ended| ended.is_none());
+            let open = inboxes.iter().map(|inbox| Ok(open(&inbox)?.then(|| inbox.clone())));
+            open.filter_map(Result::transpose).collect::<Result<BTreeSet<_>, _>>().map_err(unread)?
+        };
+        let (pending, typed) = pending_for(&read.in_place(), &self.home, &open, &crew, held).map_err(unread)?;
         due.held = typed;
         let (service, receipts, views) = (Arc::clone(&self.service), self.receipts.clone(), read.clone());
         // SQLite reads: off the async workers.
