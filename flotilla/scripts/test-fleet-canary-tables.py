@@ -25,6 +25,12 @@ HOST = 'canary-tables-test'
 NO_TENDER_HOME = '0' * 64
 
 
+def local_image(facts):
+    """The dummy fleet's images are in no registry, so its crews are told apart by their local IDs."""
+    assert 'registry_digest' in facts, facts
+    return facts['local_image_id']
+
+
 def wait(what, probe, seconds=60):
     deadline = time.monotonic() + seconds
     last = 'no evidence'
@@ -51,12 +57,12 @@ def main():
         config = home / '.config/flotilla'
         config.mkdir(parents=True)
         (config / 'daemon.toml').write_text(
-            f'fleet = "lab"\nhost_name = "{HOST}"\nmachine_id = "{HOST}"\n\n'
-            '[docker_vessels]\nslice = "flotilla-crews.slice"\nmemory_ceiling_gib = 4\n\n[dummy_fleet]\n')
+            f'fleet = "lab"\nhost_name = "{HOST}"\nmachine_id = "{HOST}"\n\n[dummy_fleet]\n')
         environment = {'HOME': str(home), 'PATH': f'{binaries}:/usr/local/bin:/usr/bin:/bin',
                        'CLEAT_RUNTIME_DIR': str(root / 'cleat'), 'TENDER_ROOT': str(root / 'tender')}
         with (root / 'daemon.log').open('w') as output, (root / 'commands.log').open('w') as log, \
-                patch.dict(os.environ, environment, clear=True):
+                patch.dict(os.environ, environment, clear=True), \
+                patch.object(canary, 'vessel_image', local_image), patch.object(canary, 'canary_image', lambda image: image):
             commands = canary.Commands(environment, log)
 
             def cli(*args):

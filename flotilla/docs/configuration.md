@@ -632,10 +632,11 @@ drydock module does not report the declared user; `docker_engine` does.
 Admission places a drydock kind on the host whose flotillad advertises its
 drydockd. A kind whose drydockd or provider no host advertises is refused with
 that reason and never selected. When the provider declares `host_path` storage
-and its `storage_host`, written as the flotilla host name, is the host of a
-vessel's adopted worktree, the vessel mounts that worktree and its main
-repository's `.git`, each at its own path, and runs its processes as the
-worktree's owner; otherwise it clones in the vessel. The vessel's status records which, as `storage`.
+and its `storage_host` is the id of the host of a vessel's adopted worktree, the
+vessel mounts that worktree and its main repository's `.git`, each at its own
+path, and runs its processes as the worktree's owner; otherwise it clones in the
+vessel. The id is what the `host-id` file under that host's state directory holds,
+not the host's name. The vessel's status records which, as `storage`.
 
 A metered drydock kind may set `idle_suspend_grace_seconds`. A crew of the kind
 that is between turns, waiting for a delivery with no message on its way, and
@@ -752,8 +753,11 @@ reboot clears and the next launch fills again (#4012):
   ```
 
   A launch without a binding is refused: no OpenCode login or key already on the
-  host is used. A cloud sandbox takes no OpenCode crew. Every host needs a build
-  that knows `agent-service-key` before one is declared.
+  host is used. Every host needs a build that knows `agent-service-key` before
+  one is declared.
+- In a captured vessel neither harness's file holds the account's credential, only
+  a placeholder. Purser writes the credential on the vessel's requests to
+  `api.anthropic.com` for Claude Code, and to `opencode.ai` for OpenCode.
 - Codex uses `<base>/agent-homes/<environment>/codex`, or a delivered Codex key's
   home. Workspace trust is seeded in that home's `config.toml`, and the host's
   existing Codex login (`auth.json`) is linked into it.

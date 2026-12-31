@@ -426,7 +426,7 @@ async fn daemon_reports_recent_abnormal_restart_frequency_in_fleet_health() {
     runtime.shutdown().await;
 }
 
-// Losing an agent adapter blocks placement, while the same live daemon can
+// Losing an agent adapter closes the host to crews run directly on it, while the same live daemon can
 // still observe forges and finish the work already admitted.
 #[tokio::test(start_paused = true)]
 async fn capability_regression_keeps_live_forge_observer() {
@@ -436,8 +436,9 @@ async fn capability_regression_keeps_live_forge_observer() {
     let host_id = daemon.local_host_id().expect("local host").to_string();
     let health = RuntimeHealth::default();
     let previous = HostStatus { agent_adapter_baseline: Some(["codex".to_string()].into()), ..Default::default() };
-    let regression =
-        assess_agent_adapter_capabilities(Some(&previous), &BTreeSet::new(), &test_health_identity()).regression.expect("regression");
+    let regression = assess_agent_adapter_capabilities(Some(&previous), &BTreeSet::new(), &test_health_identity(), "kiwi")
+        .regression
+        .expect("regression");
     health.report_capability_regression(regression);
     apply_host_heartbeat_with_credentials(&daemon, NAMESPACE, &manual_profile(&host_id, false), None, &test_health_identity(), &health)
         .await
@@ -445,7 +446,7 @@ async fn capability_regression_keeps_live_forge_observer() {
     let surface = daemon.resource_reads();
     let status = surface.keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
     let ownership = daemon.forge_ownership();
-    assert!(!status.ready);
+    assert!(status.missing_agents(&flotilla_resources::FulfilmentRealisation::HostDirect).is_some());
     assert!(status.heartbeat_is_fresh(flotilla_resources::clock::now()));
     let source = flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "test/repo".into() };
     assert_eq!(
