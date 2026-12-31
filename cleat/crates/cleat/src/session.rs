@@ -2791,7 +2791,6 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
                         exited_session = Some((session_id, should_keep_session_dir));
                         break;
                     }
-                    broadcast_exit(hosted, &mut packet_clients)?;
                     hosted.exit_finalized = true;
                     hosted.should_keep_session_dir = should_keep_session_dir;
                     hosted.active_client = None;
@@ -2820,8 +2819,11 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
 
         if let Some((session_id, should_keep_session_dir)) = exited_session.take() {
             cleanup_exited_session(&layout, &session_id, should_keep_session_dir);
-            if let Some(hosted) = sessions.get(&session_id).filter(|hosted| !hosted.exit_finalized) {
-                broadcast_exit(hosted, &mut packet_clients)?;
+            if let Some(hosted) = sessions.get(&session_id) {
+                for client in packet_clients.iter_mut().filter(|client| client.observations) {
+                    client.tell_exit(hosted)?;
+                    client.told_exits.remove(&session_id);
+                }
             }
             broadcast_directory_remove(&session_id, &mut packet_clients)?;
             let exit = sessions.remove(&session_id).and_then(|hosted| hosted.actor.observation().exit());
@@ -3293,7 +3295,11 @@ fn service_observations(
     let stable_ms =
         client.screen_activity_stable_ms.unwrap_or(crate::screen_activity::JSON_SCREEN_ACTIVITY_STABLE_AFTER.as_millis() as u64);
     let mut selected = matching_activity_sessions(sessions, &client.selectors, stable_ms);
-    selected.retain(|session| !sessions[&session.session_id].exit_finalized);
+    client.told_exits.retain(|id| sessions.contains_key(id));
+    // A session kept after its program ended: a client that connected since has yet to hear.
+    for session in selected.extract_if(.., |session| sessions[&session.session_id].exit_finalized) {
+        client.tell_exit(&sessions[&session.session_id])?;
+    }
     let Some(admitted) = client.admit_activity(layout, &selected) else { return Ok(()) };
     if let Err(message) = admitted {
         client.observations = false;
@@ -3341,18 +3347,6 @@ fn service_observations(
             .known_observations
             .insert(session.session_id, KnownObservation { generation, sent: observation.clone(), sent_at: Instant::now() });
         client.enqueue_control(MSG_CONTROL_OBSERVATION, &ObservationEvent::Observed(observation))?;
-    }
-    Ok(())
-}
-
-/// Tell observing clients that a session's program ended, before the directory drops it.
-fn broadcast_exit(hosted: &HostedSession, packet_clients: &mut Vec<PacketClient>) -> Result<(), String> {
-    let Some(exit) = hosted.actor.observation().exit() else { return Ok(()) };
-    let event = ObservationEvent::Exited { session_id: hosted.metadata.id.clone(), exit_code: exit.code() };
-    for client in packet_clients {
-        if client.observations && client.selectors.iter().all(|selector| hosted.metadata.tags.contains(selector)) {
-            client.enqueue_control(MSG_CONTROL_OBSERVATION, &event)?;
-        }
     }
     Ok(())
 }
@@ -5300,6 +5294,8 @@ struct PacketClient {
     views: bool,
     observations: bool,
     known_observations: HashMap<String, KnownObservation>,
+    /// Sessions still held whose program this observing client knows has ended.
+    told_exits: HashSet<String>,
     recognizer_roles: bool,
     known_roles: HashMap<String, Vec<cleat_protocol::recognizer::Role>>,
     program_status: bool,
@@ -5455,6 +5451,17 @@ impl PacketSessionChannel {
 }
 
 impl PacketClient {
+    /// Tell an observing client, once, that a session's program ended.
+    fn tell_exit(&mut self, hosted: &HostedSession) -> Result<(), String> {
+        let session_id = &hosted.metadata.id;
+        let Some(exit) = hosted.actor.observation().exit() else { return Ok(()) };
+        let selected = self.selectors.iter().all(|selector| hosted.metadata.tags.contains(selector));
+        if !selected || !self.told_exits.insert(session_id.clone()) {
+            return Ok(());
+        }
+        self.enqueue_control(MSG_CONTROL_OBSERVATION, &ObservationEvent::Exited { session_id: session_id.clone(), exit_code: exit.code() })
+    }
+
     fn new(
         id: u64,
         stream: SessionStream,
@@ -5474,6 +5481,7 @@ impl PacketClient {
             views: false,
             observations: false,
             known_observations: HashMap::new(),
+            told_exits: HashSet::new(),
             recognizer_roles: false,
             known_roles: HashMap::new(),
             program_status: false,
