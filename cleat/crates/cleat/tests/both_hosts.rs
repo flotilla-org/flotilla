@@ -298,7 +298,9 @@ fn a_watcher_cannot_type_until_it_takes_control(host: Host) {
 
 // The screen fits every view that controls it.
 fn the_screen_is_the_smallest_controlling_view(host: Host) {
-    let app = App::new(host, "trap 'stty size' WINCH; stty size; while :; do sleep 0.05; done");
+    // It asks for its size: bash drops a SIGWINCH that comes during the trap
+    // of the one before.
+    let app = App::new(host, "while :; do now=$(stty size); [ \"$now\" = \"$was\" ] || echo \"$now\"; was=$now; sleep 0.05; done");
     let mut main = app.main_view();
     app.sees(&mut main, "the size at the start", |main| main.has("24 80"));
     let small = app.view(60, 30, CLEAT_ROLE_CONTROLLER);
