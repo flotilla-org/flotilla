@@ -134,7 +134,7 @@ class Vessel:
 
         said = until(f"{script!r} ends", ended, seconds)
         ask(self.api, "DELETE", f"{self.route}/services/{name}")
-        return said["state"]["exited"]["status"]["code"]
+        return said["status"]["code"]
 
     def crossing(self, low, seconds=60):
         def told():
@@ -160,8 +160,9 @@ def main():
     vessel, launching, fill = None, False, None
     try:
         until("drydockd answers", lambda: ask(api, "GET", "/v1/hello")[0] == 200)
+        until(f"{options.provider} is ready", lambda: ready(api, options.provider))
         launching = True
-        status, row = until("the provider takes a launch", lambda: launched(api, options.provider), 120)
+        status, row = ask(api, "POST", f"/v1/providers/{options.provider}/launch", {})
         assert status == 200, (status, row)
         vessel = Vessel(api, options.provider, row["id"])
         print(f"launched {vessel.id}\n")
@@ -213,7 +214,7 @@ def main():
                     # A `local` vessel's workspace is not removed with it.
                     try:
                         vessel.run('rm -f "$1" "$1-credential"', fill, seconds=60)
-                    except UNANSWERED as error:
+                    except Exception as error:  # the vessel is destroyed all the same
                         print(f"not removed before the vessel was: {fill}: {error}")
                 status, said = ask(api, "DELETE", vessel.route)
                 print(f"\ndestroyed {vessel.id}: {status} {said or ''}")
@@ -235,10 +236,10 @@ def main():
     return step.wrong > 0
 
 
-def launched(api, provider):
-    status, said = ask(api, "POST", f"/v1/providers/{provider}/launch", {})
-    # Not ready yet, right after the start: nothing was made.
-    return None if status == 503 else (status, said)
+def ready(api, provider):
+    status, declared = ask(api, "GET", f"/v1/providers/{provider}")
+    assert status == 200, (status, declared)
+    return declared["readiness"]["status"] == "ready"
 
 
 if __name__ == "__main__":

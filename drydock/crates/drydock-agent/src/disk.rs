@@ -17,10 +17,6 @@ use std::{
 /// [`crate::Agent::with_disk_period`] says otherwise.
 pub const DISK_PERIOD: Duration = Duration::from_secs(5);
 
-/// The agent's own directory in the reserved space, which no other user can
-/// enter. Its clients put files there that only the agent is to read.
-pub const RESERVED_AGENT_DIRECTORY: &str = "agent";
-
 /// One reading of the filesystem at a path.
 #[derive(Clone, Copy)]
 struct Space {
@@ -176,6 +172,7 @@ fn reserved_space(reserved: Result<PathBuf, String>, filesystems: &[(Option<u64>
 }
 
 /// The socket of an agent that has its vessel to itself, so may mount there.
+#[cfg(target_os = "linux")]
 const VESSEL_SOCKET: &str = "/run/drydock/agent.sock";
 
 /// The directory for the system's own writes, on a tmpfs apart from the

@@ -11,7 +11,7 @@ mod devices;
 #[cfg(unix)]
 mod disk;
 #[cfg(unix)]
-pub use disk::{DISK_PERIOD, RESERVED_AGENT_DIRECTORY, StandInDisk, reserve};
+pub use disk::{DISK_PERIOD, StandInDisk, reserve};
 #[cfg(unix)]
 mod durable;
 #[cfg(unix)]
@@ -87,6 +87,9 @@ pub const CA_PATH: &str = "/opt/drydock/ca.pem";
 /// Where the controller puts the upstream's client credential: in the agent's
 /// own socket directory, which only the agent's user can enter.
 pub const AUTHORIZATION_PATH: &str = "/run/drydock/proxy-authorization";
+/// The agent's own directory in the vessel's reserved space, which no other
+/// user can enter. Its clients put files there that only the agent is to read.
+pub const RESERVED_AGENT_DIRECTORY: &str = "agent";
 pub const PROXY_PORT: u16 = 15002;
 /// Fingerprint of the actual executable, including its linked implementation.
 pub fn fingerprint() -> io::Result<String> {
