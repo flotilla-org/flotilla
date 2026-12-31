@@ -64,6 +64,8 @@ pub fn machine_registry() -> Result<MachineRegistry, RegistryError> {
     register!(flotilla_state_machines::machines::service::Service);
     register!(convoy::Convoy);
     register!(AwaitingReply);
+    // Read here, and written by none of this build's commands (#5904).
+    register!(flotilla_state_machines::machines::promise::Promise);
     Ok(MachineRegistry { kinds, diagrams })
 }
 pub fn registry() -> Result<KindRegistry, RegistryError> {
