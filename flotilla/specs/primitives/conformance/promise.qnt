@@ -5,7 +5,7 @@
 // whether an event is taken is `promises`' own rule.
 module promise_conformance {
   import promises(TRIES = Map(1 -> 2, 2 -> 2)) as P from "../machines/promises"
-  type Event = Ask(P::Convoy) | Submit(P::Work) | Answered({ try: int, says: P::Answer }) | Drop | Keep(int -> P::Pr)
+  type Event = Ask(P::Convoy) | Submit(P::Work) | Answered({ try: int, says: P::Answer }) | Drop | Decide | Keep(int -> P::Pr)
   type Refusal = AlreadyAsked | ConvoyClosed | NotAsked | Settled | NotSubmitted | NotLatest | Left
   type Next = Moved(P::Promise) | Refused(Refusal)
   type Record = { id: int, promise: P::Promise }
@@ -21,7 +21,7 @@ module promise_conformance {
     Set(P::Open, P::Closed).map(c => Ask(c))
       .union(works(id).map(w => Submit(w)))
       .union(1.to(3).map(t => Set(P::Accepted, P::SentBack).map(a => Answered({ try: t, says: a }))).flatten())
-      .union(Set(Drop))
+      .union(Set(Drop, Decide))
       .union(seen.map(a => seen.map(b => Keep(Map(1 -> a, 2 -> b)))).flatten())
 
   pure def taken(id: int, p: P::Promise, e: Event): bool = match e {
@@ -29,16 +29,19 @@ module promise_conformance {
     | Submit(_) => P::maySubmit(p)
     | Answered(a) => P::mayAnswer(p, a.try)
     | Drop => P::mayDrop(p)
+    | Decide => P::mayDecide(p)
     | Keep(prs) => P::mayKeep(id, p, prs)
   }
   pure def moved(p: P::Promise, e: Event): P::Promise = match e {
-    | Ask(_) => { progress: P::Pending, tries: [] }
-    | Submit(w) => { progress: P::Submitted, tries: p.tries.append({ work: w, answer: P::Waiting }) }
+    | Ask(_) => { progress: P::Pending, decided: false, tries: [] }
+    | Submit(w) => { ...p, progress: P::Submitted, tries: p.tries.append({ work: w, answer: P::Waiting }) }
     | Answered(a) => {
+        ...p,
         progress: if (a.says == P::SentBack) P::Pending else P::Submitted,
         tries: p.tries.replaceAt(p.tries.length() - 1, { ...P::latest(p), answer: a.says }),
       }
     | Drop => { ...p, progress: P::Dropped }
+    | Decide => { ...p, progress: P::Kept, decided: true }
     | Keep(_) => { ...p, progress: P::Kept }
   }
 
@@ -54,7 +57,7 @@ module promise_conformance {
 
   action init = {
     nondet id = Set(1, 2).oneOf()
-    all { record' = { id: id, promise: { progress: P::NotAsked, tries: [] } }, probe' = Started }
+    all { record' = { id: id, promise: { progress: P::NotAsked, decided: false, tries: [] } }, probe' = Started }
   }
   action step = {
     nondet e = events(record.id).oneOf()

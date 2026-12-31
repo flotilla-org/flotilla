@@ -1,6 +1,6 @@
 --- a/machines/promises.qnt
 +++ b/machines/promises.qnt
-@@ -125,7 +125,7 @@
+@@ -134,7 +134,7 @@
    // Stopping early, by a person or an agent allowed to: what is still owed is dropped in the same step.
    action abandon = all {
      convoy == Open, convoy' = Closed,

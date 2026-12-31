@@ -1,7 +1,8 @@
 // Promises as records of their own, beside a convoy that is only open or closed.
 //
 // Promise 1 is met when the reviewer accepts and the pull request is merged. Promise 2 needs only
-// the reviewer; it may be asked for at any moment, the convoy's closing included.
+// the reviewer; it may be asked for at any moment, the convoy's closing included. Either can also be
+// kept by a person's decision, which rests on no condition and is told apart from the other way.
 //
 // What really happens (`forge`, `approved`) is kept apart from what flotilla has recorded, and
 // the rules read only what is recorded. The checks compare the two.
@@ -13,7 +14,8 @@ module promises {
   type Work = { pr: int, commit: int }
   type Try = { work: Work, answer: Answer }
   type Progress = NotAsked | Pending | Submitted | Kept | Dropped
-  type Promise = { progress: Progress, tries: List[Try] }
+  // `decided` is whether a person's decision kept it, not its conditions.
+  type Promise = { progress: Progress, decided: bool, tries: List[Try] }
   type Convoy = Open | Closed
   type Condition = ReviewerAccepts | IsMerged
 
@@ -53,6 +55,8 @@ module promises {
   // An answer names the try it is about, and only the latest try can be answered.
   pure def mayAnswer(p: Promise, try: int): bool = p.progress == Submitted and try == p.tries.length()
   pure def mayKeep(id: int, p: Promise, prs: int -> Pr): bool = p.progress == Submitted and allMet(id, p, prs)
+  // Whatever was handed in and whichever conditions hold. It needs a reason, as sending back and dropping do.
+  pure def mayDecide(p: Promise): bool = owed(p)
   pure def mayDrop(p: Promise): bool = owed(p)
   // Read in the same step as the close, so nothing can be asked for in between.
   pure def mayClose(c: Convoy, ps: int -> Promise): bool = c == Open and Set(1, 2).forall(i => not(owed(ps.get(i))))
@@ -66,7 +70,7 @@ module promises {
     forge' = Map(1 -> { head: 1, state: OpenPr }, 2 -> { head: 0, state: Unopened }),
     seen' = PRS.mapBy(_ => { head: 0, state: Unopened }),
     approved' = Set(1, 2).mapBy(_ => Set()), reading' = Set(1, 2).mapBy(_ => 0),
-    promises' = Map(1 -> { progress: Pending, tries: [] }, 2 -> { progress: NotAsked, tries: [] }),
+    promises' = Map(1 -> { progress: Pending, decided: false, tries: [] }, 2 -> { progress: NotAsked, decided: false, tries: [] }),
     convoy' = Open,
   }
 
@@ -90,11 +94,11 @@ module promises {
 
   // Members' commands.
   action ask(id: int): bool = all {
-    mayAsk(convoy, promises.get(id)), write(id, { progress: Pending, tries: [] }), keepForge, keepReviewer,
+    mayAsk(convoy, promises.get(id)), write(id, { progress: Pending, decided: false, tries: [] }), keepForge, keepReviewer,
   }
   action submit(id: int, work: Work): bool = all {
     maySubmit(promises.get(id)), promises.get(id).tries.length() < TRIES.get(id),
-    write(id, { progress: Submitted, tries: promises.get(id).tries.append({ work: work, answer: Waiting }) }), keepForge, keepReviewer,
+    write(id, { ...promises.get(id), progress: Submitted, tries: promises.get(id).tries.append({ work: work, answer: Waiting }) }), keepForge, keepReviewer,
   }
   // The reviewer opens the latest try. More may be handed in before they answer.
   action read(id: int): bool = all {
@@ -109,12 +113,17 @@ module promises {
       val work = p.tries[try - 1].work
       approved' = approved.set(id, if (says == Accepted) approved.get(id).union(Set(work)) else approved.get(id).exclude(Set(work))),
       reading' = reading,
-      write(id, { progress: if (says == SentBack) Pending else Submitted, tries: p.tries.replaceAt(p.tries.length() - 1, { ...latest(p), answer: says }) }),
+      write(id, { ...p, progress: if (says == SentBack) Pending else Submitted, tries: p.tries.replaceAt(p.tries.length() - 1, { ...latest(p), answer: says }) }),
       keepForge,
     }
   }
   action drop(id: int): bool = all {
     mayDrop(promises.get(id)), write(id, { ...promises.get(id), progress: Dropped }), keepForge, keepReviewer,
+  }
+
+  // By a person allowed to, giving a reason.
+  action decide(id: int): bool = all {
+    mayDecide(promises.get(id)), write(id, { ...promises.get(id), progress: Kept, decided: true }), keepForge, keepReviewer,
   }
 
   // flotilla's own step, taken from what it has recorded.
@@ -135,19 +144,20 @@ module promises {
     openAnother,
     { nondet pr = PRS.oneOf() nondet commit = 1.to(HEADS).oneOf() all { commit <= forge.get(pr).head, submit(1, { pr: pr, commit: commit }) } },
     submit(2, { pr: 0, commit: 1 }),
-    { nondet id = Set(1, 2).oneOf() any { ask(id), read(id), answer(id, Accepted), answer(id, SentBack), drop(id), keep(id) } },
+    { nondet id = Set(1, 2).oneOf() any { ask(id), read(id), answer(id, Accepted), answer(id, SentBack), drop(id), decide(id), keep(id) } },
     close, abandon,
   }
 
-  // Code that counts as done is code that really merged and that the reviewer really approved.
-  val keptIsReviewedAndMerged = promises.get(1).progress == Kept implies {
+  // Code that counts as done is code that really merged and that the reviewer really approved, or a
+  // person decided it is and the promise says so.
+  val keptIsReviewedAndMerged = (promises.get(1).progress == Kept and not(promises.get(1).decided)) implies {
     val work = latest(promises.get(1)).work
     forge.get(work.pr).state == Merged and approved.get(1).contains({ pr: work.pr, commit: forge.get(work.pr).head })
   }
-  val keptIsReviewed = promises.get(2).progress == Kept implies approved.get(2).contains(latest(promises.get(2)).work)
+  val keptIsReviewed = (promises.get(2).progress == Kept and not(promises.get(2).decided)) implies approved.get(2).contains(latest(promises.get(2)).work)
   val settledIsFinal = promises.keys().forall(i => settled(promises.get(i)) implies not(or {
     maySubmit(promises.get(i)), mayAnswer(promises.get(i), promises.get(i).tries.length()),
-    mayKeep(i, promises.get(i), seen), mayDrop(promises.get(i)), mayAsk(convoy, promises.get(i)),
+    mayKeep(i, promises.get(i), seen), mayDecide(promises.get(i)), mayDrop(promises.get(i)), mayAsk(convoy, promises.get(i)),
   }))
   val closedOwesNothing = convoy == Closed implies promises.keys().forall(i => not(owed(promises.get(i))))
   // Sent back always leaves it with the coder; submitted always has a try nobody has sent back.
@@ -158,16 +168,18 @@ module promises {
       p.progress == Pending implies (p.tries.length() == 0 or latest(p).answer == SentBack),
     }
   })
-  val safety = and { keptIsReviewedAndMerged, keptIsReviewed, settledIsFinal, closedOwesNothing, progressMatchesTries }
+  val decidedIsKept = promises.keys().forall(i => promises.get(i).decided implies promises.get(i).progress == Kept)
+  val safety = and { keptIsReviewedAndMerged, keptIsReviewed, decidedIsKept, settledIsFinal, closedOwesNothing, progressMatchesTries }
 
   // Situations that must be possible. Each is checked by claiming it never happens.
-  val never_kept = promises.get(1).progress != Kept
-  val never_keptAfterSentBack = not(promises.get(1).progress == Kept and promises.get(1).tries.select(t => t.answer == SentBack).length() > 0)
-  val never_keptOnSecondPr = not(promises.get(1).progress == Kept and latest(promises.get(1)).work.pr == 2)
+  val never_kept = not(promises.get(1).progress == Kept and not(promises.get(1).decided))
+  val never_decided = not(promises.get(1).decided and promises.get(1).tries.length() == 0)
+  val never_keptAfterSentBack = not(promises.get(1).progress == Kept and not(promises.get(1).decided) and promises.get(1).tries.select(t => t.answer == SentBack).length() > 0)
+  val never_keptOnSecondPr = not(promises.get(1).progress == Kept and not(promises.get(1).decided) and latest(promises.get(1)).work.pr == 2)
   // Merged before anyone accepted it, then accepted: the late yes still finishes it.
   val never_unreviewedMergeHolds = not(promises.get(1).progress == Submitted and seen.get(1).state == Merged and latest(promises.get(1)).answer == Accepted
     and seen.get(1).head != latest(promises.get(1)).work.commit)
-  val never_closedNormally = not(convoy == Closed and promises.get(1).progress == Kept and promises.get(2).progress == Kept)
+  val never_closedNormally = not(convoy == Closed and Set(1, 2).forall(i => promises.get(i).progress == Kept and not(promises.get(i).decided)))
   // The latest try's pull request was closed without merging, and nobody has been told anything.
   val never_waitsOnClosedPr = not(promises.get(1).progress == Submitted and seen.get(latest(promises.get(1)).work.pr).state == ClosedPr)
 }

@@ -1,6 +1,6 @@
 --- a/machines/promises.qnt
 +++ b/machines/promises.qnt
-@@ -48,7 +48,7 @@
+@@ -50,7 +50,7 @@
      p.tries.length() > 0 and conditions.get(id).forall(c => met(c, latest(p), prs))
  
    // The rules: whether each command is taken, from the records alone.

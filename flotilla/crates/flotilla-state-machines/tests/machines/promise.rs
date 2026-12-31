@@ -8,8 +8,8 @@ use flotilla_state_machines::{
     machines::{
         convoy::ConvoyId,
         promise::{
-            self, Accept, Ask, Drop, Give, Keep, Look, MemoryPromiseWorld, Promise, PromiseEdge, PromiseRefusal, PromiseState, SendBack,
-            Submit, Wanted,
+            self, Accept, Ask, Decide, Drop, Give, Keep, Look, MemoryPromiseWorld, Promise, PromiseEdge, PromiseRefusal, PromiseState,
+            SendBack, Submit, Wanted,
         },
     },
     Home, Resource, Version, WriteError,
@@ -192,6 +192,48 @@ fn a_promise_is_asked_for_once_in_an_open_convoy() {
     asked.world.open.put(&promise::open(&convoy()), false);
     let closed = asked.home.create("other", ask(), &asked.world, Timestamp(2));
     assert!(matches!(closed, Err(WriteError::Refused(PromiseRefusal::ConvoyClosed))), "{closed:?}");
+}
+
+// Behaviour: somebody can decide that an owed promise is kept, whatever was handed in and whichever
+// conditions hold, but only with a reason. It is kept for good, who decided and why is in its log,
+// and it reads apart from one its conditions kept, also when they all held.
+#[test]
+fn a_promise_is_kept_by_a_decision_with_a_reason() {
+    let decide = |reason: &str| Decide { by: role("lead"), reason: reason.into() };
+    let handed_in = |look: bool| {
+        let mut asked = Asked::new();
+        asked.submit("aaa1", 2);
+        asked.apply(accept(FIRST, "reviewer"), 3).expect("accepted");
+        asked.say(true, true, "aaa1");
+        if look {
+            asked.apply(Look, 4).expect("recorded");
+        }
+        asked
+    };
+    for asked in [Asked::new(), handed_in(false), handed_in(true)] {
+        let before = asked.held();
+        for blank in ["", "  "] {
+            assert_eq!(asked.apply(decide(blank), 5), Err(PromiseRefusal::NoReason));
+        }
+        assert_eq!(asked.held(), before, "a refusal writes nothing");
+        assert!(!promise::decided(&before), "still owed");
+
+        asked.apply(decide("good enough"), 6).expect("decided");
+        let kept = asked.held();
+        assert_eq!((kept.state(), kept.since(), promise::decided(&kept)), (&PromiseState::Kept, Timestamp(6), true));
+        assert_eq!((asked.met_since(), &kept.spec().tries), (vec![None, None], &before.spec().tries));
+        let log = asked.home.log().history(&asked.name, Version(0), usize::MAX);
+        let last = &log.last().expect("logged").1.arguments.edge;
+        assert!(matches!(last, PromiseEdge::Decide(said) if *said == decide("good enough")), "{last:?}");
+        for later in [PromiseEdge::from(decide("again")), Keep.into(), Drop { by: role("lead"), reason: "late".into() }.into()] {
+            assert_eq!(asked.apply(later, 7), Err(PromiseRefusal::Settled));
+        }
+    }
+
+    let asked = handed_in(false);
+    asked.apply(Keep, 6).expect("kept by its conditions");
+    assert_eq!((asked.held().state().clone(), asked.met_since()), (PromiseState::Kept, vec![Some(6), Some(6)]));
+    assert!(!promise::decided(&asked.held()));
 }
 
 // Behaviour: sending back and dropping need a reason, a drop's is in the log, and an owed promise can move to another owner.
