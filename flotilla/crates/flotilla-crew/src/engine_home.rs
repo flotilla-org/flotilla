@@ -139,6 +139,7 @@ impl EngineHome {
             change_requests: reads.listed(),
             convoys: self.reads(),
             ownership: self.ownership(),
+            crews: Arc::default(),
         }
     }
 

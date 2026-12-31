@@ -26,19 +26,18 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, CapabilityFinding, ConditionValue, FreeSpace,
-    FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta,
-    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
-    DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND,
-    SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
+    host_direct_environment_name, is_prepared_snapshot, CapabilityFinding, ConditionValue, FreeSpace, FulfilmentFacts, FulfilmentKind,
+    FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState, Platform,
+    ResourceError, ResourceObject, AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX,
+    HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY,
+    TRANSPORT_CAPABILITY,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
-    occupancy::HeldOccupancy,
     Listed,
 };
 use serde_json::json;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tracing::{debug, warn};
 
 use crate::fulfilment_probe::{capability_finding, look, probe_kind, DetectionTarget};
@@ -90,8 +89,6 @@ pub(super) struct SshHostProfile {
     /// The host is declared dedicated and single-tenant (#4002).
     pub(super) single_tenant: bool,
     pub(super) fulfilment_facts: Arc<RwLock<BTreeMap<String, FulfilmentFacts>>>,
-    /// The vessels held against its cap, as its last observation counted them.
-    pub(super) occupancy: Arc<Mutex<HeldOccupancy>>,
     /// How its vessel agents are reached (#3792), or why they cannot be.
     pub(super) vessel_agent: Result<SshAgentReach, String>,
 }
@@ -178,7 +175,6 @@ pub(super) async fn discover_ssh_host_profile(
         accounts: daemon.discovery_runtime().factories.account_variables(),
         single_tenant: direct.single_tenant,
         fulfilment_facts: Arc::new(RwLock::new(BTreeMap::new())),
-        occupancy: Default::default(),
         vessel_agent,
     })
 }
@@ -356,24 +352,6 @@ pub(super) async fn apply_ssh_host_observation(
         true => Some(ssh.fulfilment_facts.read().await.clone()),
         false => None,
     };
-    // The owning daemon is the only placer here, so it alone counts the
-    // vessels held against the host's cap (#3793).
-    let vessel_slots = match profile.limits.max_vessels {
-        Some(cap) => {
-            let occupancy = ssh.occupancy.lock().await.read(daemon.lifecycle_reads().as_ref(), &profile.host_id)?;
-            // A probe that found a kind's terminal pool missing keeps it full.
-            let pool_missing = ssh
-                .fulfilment_facts
-                .read()
-                .await
-                .iter()
-                .filter(|(_, probed)| probed.crew_pool_missing == Some(true))
-                .map(|(kind, _)| kind.clone())
-                .collect();
-            Some(SshVesselSlots { free: occupancy.free_slots(cap), pool_missing })
-        }
-        None => None,
-    };
     let providers = match daemon.environment_registry_for_environment(&ssh.environment_id) {
         Some(registry) => observe_provider_advertisements(&registry).await,
         None => profile
@@ -399,7 +377,6 @@ pub(super) async fn apply_ssh_host_observation(
             (OWNING_DAEMON_CAPABILITY.to_string(), json!(daemon.local_host_id().map(|id| id.to_string()))),
         ]),
         probed_facts,
-        vessel_slots,
         // This timestamp is the owning daemon's last successful SSH probe,
         // never a heartbeat emitted by a daemon on the target host.
         heartbeat_at: probe_succeeded.then(flotilla_resources::clock::now),
@@ -577,13 +554,12 @@ pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) listings: &'a mut ProbeListings,
 }
 
-/// The Hosts and kinds a fulfilment probe reads and what its host holds, kept between its ticks and
+/// The Hosts and kinds a fulfilment probe reads, kept between its ticks and
 /// read again only once their records move.
 #[derive(Default)]
 pub(super) struct ProbeListings {
     hosts: Listed<Host>,
     kinds: Listed<FulfilmentKind>,
-    occupancy: HeldOccupancy,
 }
 
 /// The daemon's own host declares its environment through the daemon
@@ -621,12 +597,11 @@ impl LocalObservation {
 pub(super) struct FulfilmentReads {
     hosts: Arc<dyn KindListed<Host>>,
     kinds: Arc<dyn KindListed<FulfilmentKind>>,
-    lifecycles: Arc<dyn LifecycleReads>,
 }
 
 impl FulfilmentReads {
-    pub(super) fn of(reads: &ResourceReads, lifecycles: Arc<dyn LifecycleReads>) -> Self {
-        Self { hosts: reads.listed(), kinds: reads.listed(), lifecycles }
+    pub(super) fn of(reads: &ResourceReads) -> Self {
+        Self { hosts: reads.listed(), kinds: reads.listed() }
     }
 }
 
@@ -702,15 +677,6 @@ pub(super) async fn observe_fulfilment_facts(
     }
     // The kinds listed above are this store's own records, never replicas, so
     // writing their observed grants stays with the daemon that authors them.
-    // A capped kind's free slots are counted from the vessels placed on the
-    // host, as admission counts them (#4002). An SSH host's are counted
-    // when its observation is published (#3793).
-    let host_spec =
-        hosts.iter().find(|host| host.metadata.name == host_ref).map(|host| &host.spec).filter(|host| host.connection.is_daemon());
-    let occupancy = match host_spec.and_then(|host| host.max_vessels) {
-        Some(_) => Some(listings.occupancy.read(reads.lifecycles.as_ref(), host_ref)?),
-        None => None,
-    };
     let mut facts = BTreeMap::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
     // Rotate the starting kind each pass: a persistently slow kind must not always take
@@ -733,12 +699,6 @@ pub(super) async fn observe_fulfilment_facts(
             provider.and_then(|provider| provider.capabilities()).is_some_and(|capabilities| capabilities.per_vessel),
             provider.is_none_or(|provider| provider.receives_host_tools()),
         );
-        // A missing terminal pool keeps the kind full.
-        let free_vessel_slots = match (pool_available, host_spec.and_then(|host| host.vessel_cap(&kind.spec.realisation)), &occupancy) {
-            (false, _, _) => Some(0),
-            (true, Some(cap), Some(occupancy)) => Some(occupancy.free_slots(cap)),
-            _ => None,
-        };
         let image = match &kind.spec.realisation {
             FulfilmentRealisation::DockerPerVessel { image: Some(image) } => match image.resolve() {
                 Ok(image) => Some(image),
@@ -774,13 +734,7 @@ pub(super) async fn observe_fulfilment_facts(
                 };
                 facts.insert(
                     kind.metadata.name.clone(),
-                    FulfilmentFacts {
-                        observed_at,
-                        free_vessel_slots,
-                        crew_pool_missing: Some(!pool_available),
-                        capabilities,
-                        ..Default::default()
-                    },
+                    FulfilmentFacts { observed_at, crew_pool_missing: Some(!pool_available), capabilities, ..Default::default() },
                 );
                 continue;
             }
@@ -792,7 +746,6 @@ pub(super) async fn observe_fulfilment_facts(
         let unknown_facts = |observed_at| FulfilmentFacts {
             image: image.clone().map(Into::into),
             observed_at,
-            free_vessel_slots,
             crew_pool_missing: Some(!pool_available),
             ..Default::default()
         };
@@ -806,8 +759,6 @@ pub(super) async fn observe_fulfilment_facts(
             continue;
         };
         let name = kind.metadata.name.clone();
-        // Free slots are set afresh below, so a recent probe stays reusable
-        // while vessels come and go.
         let current = previous
             .get(&name)
             .filter(|prior| prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref() && recent(prior.observed_at))
@@ -857,7 +808,6 @@ pub(super) async fn observe_fulfilment_facts(
             for harness in observed.harnesses.values_mut() {
                 harness.models.clear();
             }
-            observed.free_vessel_slots = free_vessel_slots;
             observe_grants(&*reads.kinds, namespace, kind, &observed).await;
             facts.insert(name, observed);
         } else {

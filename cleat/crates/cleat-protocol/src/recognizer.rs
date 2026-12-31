@@ -60,6 +60,9 @@ pub struct Observation {
     pub explanations: Vec<Explanation>,
     /// A matched screen rule (rather than an ambiguous title) establishes idle.
     pub visible: bool,
+    /// First row and height of what rules marked as animation. Only the engine uses it.
+    #[serde(skip)]
+    pub animated: Vec<(u16, u16)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inspect {

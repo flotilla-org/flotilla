@@ -278,7 +278,7 @@ fn program_status_hello_capability_matrix() {
             ControlHello { version: 15, min_supported_version: 12 }
         );
     }
-    // Only a views opt-in sees protocol 16; every other hello is unchanged.
+    // Only an opt-in to views or observations sees the present protocol; every other hello is unchanged.
     for (virtual_placements, program_status, recognizer_roles) in [(false, false, false), (true, true, true)] {
         assert_eq!(hello_for_subscription(virtual_placements, program_status, recognizer_roles, true), ControlHello::current());
     }

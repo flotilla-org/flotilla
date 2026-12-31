@@ -315,7 +315,7 @@ pub(crate) mod tests {
     fn a_daemon_of_another_protocol_is_refused_with_both_versions() {
         let hello = ControlHello { version: 40, min_supported_version: 30 };
         let error = Handshake::new(&subscribe(true)).receive(&[ADMITTED, &frame(MSG_CONTROL_HELLO, &hello)].concat()).unwrap_err();
-        assert_eq!(error.into_reason(), "incompatible packet protocol: daemon supports 30..=40, client speaks 16");
+        assert_eq!(error.into_reason(), "incompatible packet protocol: daemon supports 30..=40, client speaks 17");
     }
 
     #[test]
