@@ -1776,6 +1776,8 @@ impl InProcessDaemon {
             Arc::new(convoy_table::ConvoyTable::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&table_reads), Arc::clone(&crew_changes))),
             Arc::new(vessel_table::VesselTable::new(Arc::clone(&table_reads), Arc::clone(&crew_changes))),
             Arc::new(crew_table::CrewTable::new(table_reads, Arc::clone(&crew_changes))),
+            Arc::new(people_tables::PeopleTable(Arc::clone(&fleet_people))),
+            Arc::new(people_tables::DevicesTable(Arc::clone(&fleet_people))),
         ];
         let admission_free_space_path = config.state_dir().as_path().to_path_buf();
         let aggregator_projection_state = AggregatorProjectionState::new();
@@ -6355,6 +6357,7 @@ impl InProcessDaemon {
         &self.environment_manager
     }
 }
+mod people_tables;
 mod person_inbox;
 mod session_inbox;
 

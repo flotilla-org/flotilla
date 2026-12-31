@@ -30,6 +30,7 @@ mod environment_shell;
 mod fearnought;
 mod fed_conversations;
 mod fleet_people;
+mod fleet_roster;
 mod fleet_publications;
 mod fleets;
 mod github_readers;
