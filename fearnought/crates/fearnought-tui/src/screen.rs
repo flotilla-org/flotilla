@@ -118,10 +118,8 @@ impl Screen {
         while let Ok(Settled { thread, what }) = self.settled.try_recv() {
             if let What::Threads(threads) = what {
                 self.listing = false;
-                match threads {
-                    Ok(threads) => self.threads = threads,
-                    Err(why) => self.talk().notice = Some(format!("Couldn't list its subagents: {}", refusal(why))),
-                }
+                // Asked again once its server is back, or as tasks change.
+                self.threads = threads.unwrap_or(std::mem::take(&mut self.threads));
             } else if let Some(talk) = self.talks.iter_mut().chain(&mut self.left).find(|talk| talk.thread == thread) {
                 talk.settled(what);
             }
@@ -608,10 +606,15 @@ impl Screen {
     }
 
     fn status(&self) -> (String, Style) {
-        let talk = self.shown();
-        if let Some(notice) = &talk.notice {
-            return (notice.clone(), ASKS);
+        let (standing, style) = self.standing();
+        match &self.shown().notice {
+            Some(notice) => (format!("{notice} · {standing}"), ASKS),
+            None => (standing, style),
         }
+    }
+
+    fn standing(&self) -> (String, Style) {
+        let talk = self.shown();
         match &talk.connection {
             None => return ("connecting…".to_owned(), DIM),
             Some(Connection::Retrying { why, .. }) => return (format!("lost its server, trying again: {}", refusal(why.clone())), WRONG),

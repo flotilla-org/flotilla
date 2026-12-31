@@ -121,9 +121,9 @@ fn a_turn_reads_as_blocks_that_fold_and_open() {
     let mut viewer = Viewer::open(&served, 80, 50);
     viewer.shows("idle");
     viewer.sends("show");
+    viewer.shows("Thread t1");
     let shown = viewer.shows("waiting for approval · checklist 2/5 · 1 task · 1 agent");
-    for text in
-        ["Thread t1", "test-model-1", "› show", "▸ Ran 1 command · read 2 files", "1. read the 長さ first", "│ 行", "+1 −1", "250ms"]
+    for text in ["test-model-1", "› show", "▸ Ran 1 command · read 2 files", "1. read the 長さ first", "│ 行", "+1 −1", "250ms"]
     {
         assert!(shown.contains(text), "no {text}:\n{shown}");
     }
@@ -329,8 +329,18 @@ fn commands_and_files_complete() {
 
 #[test]
 fn a_server_lost_and_back_leaves_the_reader_where_they_were() {
+    lost_and_back(false);
+}
+
+// Where older turns are being asked for as it goes.
+#[test]
+fn a_server_lost_and_back_goes_on_to_older_turns() {
+    lost_and_back(true);
+}
+
+fn lost_and_back(at_start: bool) {
     // Its feeder is slower than the server, which refuses the thread until then.
-    let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 300")], &["--page", "3000"]);
+    let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 1000")], &["--page", "3000"]);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("answer 200");
     viewer.types("half a thought");
@@ -341,10 +351,17 @@ fn a_server_lost_and_back_leaves_the_reader_where_they_were() {
         viewer.screen.pump();
     }
     let body = |shown: &str| unbarred(shown).into_iter().skip(1).take(16).collect::<Vec<_>>();
-    let before = viewer.draw();
+    let mut before = viewer.draw();
     served.kill();
     assert!(viewer.shows("lost its server").contains("half a thought"));
+    if at_start {
+        viewer.key(KeyCode::BackTab);
+        viewer.key(KeyCode::Home);
+        before = viewer.draw();
+        viewer.key(KeyCode::Esc);
+    }
     served.restart();
+    viewer.shows("can't read it");
     let after = viewer.shows("idle");
     assert_eq!(body(&after), body(&before));
     viewer.key(KeyCode::BackTab);
@@ -370,10 +387,11 @@ fn a_prompt_queued_on_a_server_that_is_lost_comes_back() {
     viewer.press(KeyCode::Enter, KeyModifiers::ALT);
     served.until("/threads/t1/given", "the queued prompt", |given| given.to_string().contains("later"));
     served.kill();
-    viewer.shows("lost its server");
     served.restart();
-    viewer.shows("back in the com");
-    assert_eq!(viewer.composer(), "> later");
+    // Whether or not the server's answer got out before it went.
+    viewer.shows("> later");
+    let shown = viewer.until("the prompt back", |shown| !shown.contains("queued"));
+    assert!(!shown.contains("› later"), "{shown}");
 }
 
 #[test]

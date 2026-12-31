@@ -25,6 +25,7 @@ use crate::page::{entry as entry_at, folds, items, Focus, Page};
 
 const PAGE_ITEMS: u32 = 50;
 const STOPPING: &str = "Stopping…";
+const BACK: &str = "What had yet to run is back in the composer";
 
 /// What came of something asked of the server, for the thread it was asked of.
 pub struct Settled {
@@ -122,8 +123,8 @@ struct Sent {
     text: String,
     how: Pending,
     accepted: bool,
-    /// The thread went idle without having shown it.
-    dropped: bool,
+    /// The thread has gone idle since, without having shown it.
+    idled: bool,
     withdrawing: bool,
 }
 
@@ -314,7 +315,7 @@ impl Talk {
             Event::RunFinished(_) => self.threads_stale = true,
             // An idle thread holds nothing it was given.
             Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS && snapshot == STATUS_IDLE => {
-                self.sent.iter_mut().for_each(|sent| sent.dropped |= sent.accepted);
+                self.sent.iter_mut().for_each(|sent| sent.idled = true);
             }
             Event::StateSnapshot(StateSnapshot { key: Some(key), .. }) => self.threads_stale |= key == TASKS,
             _ => {}
@@ -469,6 +470,9 @@ impl Talk {
     /// Asks for older items where the reader is near the start of what there
     /// is, or a snapshot has yet to reach the reader's place.
     pub fn page_back(&mut self) {
+        if self.connection != Some(Connection::Open) {
+            return;
+        }
         let newest = self.next.as_ref().unwrap_or(&self.read);
         if let Some(before) = newest.rich.earlier_wanted(newest.view).filter(|_| !self.asking) {
             self.asking = true;
@@ -834,7 +838,7 @@ impl Talk {
         let prompt = id.clone();
         self.settling.run(&self.thread, move || What::Prompt(prompt, post.wait().map(drop).map_err(refusal)));
         self.read.rich.pend_user_message(&id, &text, how);
-        self.sent.push(Sent { id, text, how, accepted: false, dropped: false, withdrawing: false });
+        self.sent.push(Sent { id, text, how, accepted: false, idled: false, withdrawing: false });
         self.draft = Editor::default();
         self.recalled = None;
         self.go_to_end();
@@ -855,10 +859,12 @@ impl Talk {
         self.settling.run(&self.thread, move || What::Withdrawn(id, flag(post, "withdrawn")));
     }
 
-    /// The prompt `id` won't arrive: its text goes back to the draft.
+    /// The prompt `id` isn't to arrive: its text goes back to the draft. Should
+    /// it arrive for all that, the draft lets go of it.
     fn back_to_draft(&mut self, id: &str) {
         let Some(at) = self.sent.iter().position(|sent| sent.id == id) else { return };
         let Sent { text, .. } = self.sent.remove(at);
+        self.unsure = Some((id.to_owned(), text.clone()));
         self.read.rich.withdraw_user_message(id);
         let kept = self.draft.text();
         let text = if kept.is_empty() { text } else { format!("{text}\n\n{kept}") };
@@ -875,14 +881,16 @@ impl Talk {
         if let Some((_, text)) = self.unsure.take_if(|(id, _)| rich.has_user_message(id)) {
             if self.draft.text() == text {
                 self.draft.set("");
+                self.notice = None;
             }
         }
-        if self.next.is_some() {
+        // One the server took only after that idle is about to run, and shows.
+        if self.next.is_some() || !matches!(self.moment(), Moment::Idle | Moment::Failed) {
             return;
         }
-        let dropped: Vec<String> = self.sent.iter().filter(|sent| sent.dropped).map(|sent| sent.id.clone()).collect();
+        let dropped: Vec<String> = self.sent.iter().filter(|s| s.accepted && s.idled).map(|s| s.id.clone()).collect();
         if !dropped.is_empty() {
-            self.notice = Some("What had yet to run is back in the composer".to_owned());
+            self.notice = Some(BACK.to_owned());
         }
         dropped.iter().rev().for_each(|id| self.back_to_draft(id));
     }
@@ -901,22 +909,23 @@ impl Talk {
     pub fn settled(&mut self, what: What) {
         match what {
             What::Prompt(id, Ok(())) => {
-                // An idle that came before is not about this prompt.
-                self.pump();
                 self.sent.iter_mut().filter(|sent| sent.id == id).for_each(|sent| sent.accepted = true);
             }
             What::Prompt(id, Err(why)) => {
-                if let Some(sent) = self.sent.iter().find(|sent| sent.id == id) {
-                    self.unsure = Some((id.clone(), sent.text.clone()));
+                if self.sent.iter().any(|sent| sent.id == id) {
                     self.notice = Some(format!("Couldn't send: {why}"));
                     self.back_to_draft(&id);
                 }
             }
-            What::Withdrawn(id, Ok(true)) => self.back_to_draft(&id),
+            What::Withdrawn(id, Ok(true)) => {
+                self.back_to_draft(&id);
+                self.unsure = None;
+            }
             What::Withdrawn(id, taken) => {
                 self.pump();
                 // Neither queued nor running: it was lost with its server.
                 if taken == Ok(false) && self.moment() == Moment::Idle {
+                    self.notice = Some(BACK.to_owned());
                     return self.back_to_draft(&id);
                 }
                 let why = taken.err().unwrap_or_else(|| "the prompt has started".to_owned());
