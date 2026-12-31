@@ -380,6 +380,9 @@ fn a_person_is_told_whom_it_happened_to() {
     assert_eq!(told(stalled(Some(role())), "idle", &convoy), "coder in Fix the parser stopped and needs you");
     let failed = |convoy: &ConvoyRecord| told(Fact::VesselFailed { convoy: of(), vessel: vessel() }, "why", convoy);
     assert_eq!(failed(&convoy), "Fix the parser failed");
+    convoy.title = Some("Fix the parser ".repeat(20));
+    let long = failed(&convoy);
+    assert!(long.starts_with("Fix the parser Fix") && long.ends_with("… failed") && long.chars().count() < 70, "{long}");
     // A standing role's convoy that has not started: each project may have a governor.
     (convoy.title, convoy.admission, convoy.stored_role) = (None, None, Some("governor".into()));
     assert_eq!(failed(&convoy), "The flotilla governor failed");

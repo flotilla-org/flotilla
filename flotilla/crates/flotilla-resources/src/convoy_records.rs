@@ -42,12 +42,24 @@ pub fn called<'a>(title: Option<&'a str>, role: Option<&'a str>) -> Option<&'a s
     title.into_iter().chain(role).map(str::trim).find(|name| !name.is_empty())
 }
 
+/// How much of a convoy's name a sentence gives: a title may be the first words of its brief, and what
+/// happened, which follows it, is to be read where only the start of a line is shown.
+const NAME_CHARS: usize = 60;
+
 /// What a sentence calls crew member `role` of the convoy it calls `convoy`, which has `seats`.
 pub fn crew_called(convoy: &str, role: &str, seats: usize) -> String {
+    let convoy = in_sentence(convoy);
     if seats > 1 {
         format!("{role} in {convoy}")
     } else {
-        convoy.to_owned()
+        convoy
+    }
+}
+
+fn in_sentence(name: &str) -> String {
+    match name.char_indices().nth(NAME_CHARS) {
+        Some((end, _)) => format!("{}…", name[..end].trim_end()),
+        None => name.to_owned(),
     }
 }
 
@@ -485,7 +497,7 @@ impl ConvoyRecord {
     /// as each project may have that role. Never its record's name.
     pub fn called(&self) -> String {
         match (called(self.title.as_deref(), None), called(None, Some(self.role()))) {
-            (Some(title), _) => title.to_owned(),
+            (Some(title), _) => in_sentence(title),
             (None, Some(role)) if self.standing() => format!("the {} {role}", self.project),
             (None, Some(role)) => role.to_owned(),
             (None, None) => format!("a convoy of {}", self.project),
