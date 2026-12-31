@@ -435,6 +435,68 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     assert!(failure.contains("selected credential"), "the refusal must not guess which account supplied the credential: {failure}");
 }
 
+// Claude Code reports through its hooks, so its screen tells flotilla nothing and is not captured;
+// Codex's is.
+#[tokio::test(start_paused = true)]
+async fn only_a_harness_whose_screen_is_read_has_it_captured() {
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
+    let registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry").0;
+    let profile = build_local_profile(&daemon, &registry).await.expect("local profile");
+    let environment = profile.host_direct_environment_name();
+    engine_environments(&daemon);
+    let runtime = TerminalControllerRuntime {
+        state: Arc::new(ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            registry,
+            None,
+            profile.host_id.clone(),
+            environment.clone(),
+        )),
+    };
+    let session = "terminal-demo-work-coder";
+    pool.add_sessions(vec![flotilla_terminal::TerminalSession {
+        session_name: session.into(),
+        status: TerminalStatus::Running,
+        working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
+        screen_activity: Some(ScreenActivity::Stable),
+        draft_set_aside: false,
+    }])
+    .await;
+    pool.set_captured_screen(session, "› Ask Codex to do anything\n\ngpt-5.6-sol high · /workspace").await;
+    for (harness, captures) in [("claude-code", 0), ("codex", 2)] {
+        let launch = requested(&TerminalLaunchRequest {
+            session: "terminal-demo-implement-coder".into(),
+            environment: environment.clone(),
+            vessel: Some("demo-work".into()),
+            role: "coder".into(),
+            pool: "fake-terminals".into(),
+            cwd: "/workspace".into(),
+            env: Default::default(),
+            source: TerminalLaunchSource::Agent {
+                capability: "coding".into(),
+                adapter: Some(harness.into()),
+                model: None,
+                brief: flotilla_resources::TerminalBrief {
+                    artifact_digest: None,
+                    path: ".flotilla/briefs/coder.md".into(),
+                    content: "Implement the issue.".into(),
+                    copies: Vec::new(),
+                },
+            },
+        });
+        let captured = || pool.captures.load(std::sync::atomic::Ordering::Relaxed);
+        let before = captured();
+        let reading = runtime.observe_attention(session, &launch, &Default::default()).await.expect("read").expect("a session");
+        assert_eq!(reading.attention.expect("attention").state, TerminalAttentionState::Idle, "{harness}");
+        assert_eq!(runtime.observe_failure(session, &launch, &Default::default()).await.expect("read"), None);
+        assert_eq!(captured() - before, captures, "{harness}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn terminal_teardown_skips_a_session_absent_from_the_pool() {
     let temp = TempDir::new().expect("tempdir");

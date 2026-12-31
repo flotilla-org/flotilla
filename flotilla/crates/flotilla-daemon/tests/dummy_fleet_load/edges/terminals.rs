@@ -310,6 +310,10 @@ impl AgentAdapter for CodexScreen {
         self.dummy.launch(request)
     }
 
+    fn reads_screens(&self) -> bool {
+        self.codex.reads_screens()
+    }
+
     fn classify_screen_attention(&self, screen: &str) -> Option<TerminalAttentionState> {
         self.codex.classify_screen_attention(screen)
     }
