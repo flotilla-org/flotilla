@@ -5,16 +5,6 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::cells::{byte_at, caret, rows, Wrap};
 
-/// The most text kept for undoing, over all steps.
-const UNDO_BYTES: usize = 16 << 20;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
-    Typing,
-    Erasing,
-    Alone,
-}
-
 /// A field of several lines, edited as shells and terminals edit one.
 #[derive(Debug, Default)]
 pub struct Editor {
@@ -22,9 +12,6 @@ pub struct Editor {
     cursor: usize,
     /// The column Up and Down keep to.
     goal: Option<usize>,
-    undo: Vec<(String, usize)>,
-    last: Option<Step>,
-    killed: String,
     /// The rows for the width last asked about; None once the text changes.
     laid: Option<(usize, Vec<Range<usize>>)>,
 }
@@ -46,37 +33,29 @@ impl Editor {
         self.text.is_empty()
     }
 
-    /// Replaces everything, as a step that can be undone.
+    /// Replaces everything.
     pub fn set(&mut self, text: &str) {
-        self.replace(0..self.text.len(), text, Step::Alone);
+        self.replace(0..self.text.len(), text);
     }
 
     pub fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text: String = text.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
-        self.replace(self.cursor..self.cursor, &text, Step::Alone);
+        self.replace(self.cursor..self.cursor, &text);
     }
 
     pub fn newline(&mut self) {
-        self.replace(self.cursor..self.cursor, "\n", Step::Alone);
+        self.replace(self.cursor..self.cursor, "\n");
     }
 
     pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
-        self.replace(range, text, Step::Alone);
+        self.replace(range, text);
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, step: Step) {
+    fn replace(&mut self, range: Range<usize>, text: &str) {
         if range.is_empty() && text.is_empty() {
             return;
         }
-        if step == Step::Alone || self.last != Some(step) {
-            self.undo.push((self.text.clone(), self.cursor));
-            let mut held: usize = self.undo.iter().map(|(text, _)| text.len()).sum();
-            while held > UNDO_BYTES && self.undo.len() > 1 {
-                held -= self.undo.remove(0).0.len();
-            }
-        }
-        self.last = Some(step);
         self.cursor = range.start + text.len();
         self.text.replace_range(range, text);
         (self.goal, self.laid) = (None, None);
@@ -100,7 +79,7 @@ impl Editor {
     }
 
     fn go(&mut self, to: usize) {
-        (self.cursor, self.goal, self.last) = (to, None, None);
+        (self.cursor, self.goal) = (to, None);
     }
 
     fn vertical(&mut self, down: bool) {
@@ -152,13 +131,6 @@ impl Editor {
         start..end
     }
 
-    fn kill(&mut self, range: Range<usize>) {
-        if !range.is_empty() {
-            self.killed = self.text[range.clone()].to_owned();
-            self.replace(range, "", Step::Alone);
-        }
-    }
-
     /// Whether the key was the field's.
     pub fn key(&mut self, key: KeyEvent) -> bool {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -173,29 +145,19 @@ impl Editor {
             KeyCode::Down => self.vertical(true),
             KeyCode::Home => self.go(line.start),
             KeyCode::End => self.go(line.end),
-            KeyCode::Backspace if control || alt => self.kill(self.word_before()..cursor),
-            KeyCode::Backspace => self.replace(self.before()..cursor, "", Step::Erasing),
-            KeyCode::Delete if control || alt => self.kill(cursor..self.word_after()),
-            KeyCode::Delete => self.replace(cursor..self.after(), "", Step::Erasing),
+            KeyCode::Backspace if control || alt => self.replace(self.word_before()..cursor, ""),
+            KeyCode::Backspace => self.replace(self.before()..cursor, ""),
+            KeyCode::Delete if control || alt => self.replace(cursor..self.word_after(), ""),
+            KeyCode::Delete => self.replace(cursor..self.after(), ""),
             // AltGr comes as both, with the character it makes.
             KeyCode::Char(c) if control == alt => {
-                self.replace(cursor..cursor, c.encode_utf8(&mut [0; 4]), Step::Typing);
+                self.replace(cursor..cursor, c.encode_utf8(&mut [0; 4]));
             }
             KeyCode::Char('a') if control => self.go(line.start),
             KeyCode::Char('e') if control => self.go(line.end),
-            KeyCode::Char('w') if control => self.kill(self.word_before()..cursor),
-            KeyCode::Char('u') if control => self.kill(line.start..cursor),
-            KeyCode::Char('k') if control => self.kill(cursor..if cursor == line.end { self.after() } else { line.end }),
-            KeyCode::Char('y') if control => self.replace(cursor..cursor, &self.killed.clone(), Step::Alone),
-            KeyCode::Char('z') if control => {
-                if let Some((text, cursor)) = self.undo.pop() {
-                    (self.text, self.laid) = (text, None);
-                    self.go(cursor);
-                }
-            }
-            KeyCode::Char('b') if alt => self.go(self.word_before()),
-            KeyCode::Char('f') if alt => self.go(self.word_after()),
-            KeyCode::Char('d') if alt => self.kill(cursor..self.word_after()),
+            KeyCode::Char('w') if control => self.replace(self.word_before()..cursor, ""),
+            KeyCode::Char('u') if control => self.replace(line.start..cursor, ""),
+            KeyCode::Char('k') if control => self.replace(cursor..if cursor == line.end { self.after() } else { line.end }, ""),
             _ => return false,
         }
         true

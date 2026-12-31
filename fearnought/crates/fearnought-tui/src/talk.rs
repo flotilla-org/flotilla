@@ -14,7 +14,7 @@ use rich_text::{
     Anchor, CopyAction, Detail, FindOptions, Input, Key, Kind, Metrics, Part, Pending, Position, RichText, Role, SubscriptionId,
     SurfaceKind, Tree, Typed, View, Window,
 };
-use serde_json::{from_slice, json, Value};
+use serde_json::{from_slice, Value};
 use surface::Item;
 use uuid::Uuid;
 
@@ -39,8 +39,6 @@ pub enum What {
     Answer(Key, Result<(), String>),
     Stop(Result<bool, String>),
     Threads(Result<Vec<Thread>, String>),
-    /// Time to open the watch again.
-    Reopen,
 }
 
 /// Where requests settle: in the queue, and the wake that has it read.
@@ -155,8 +153,6 @@ pub struct Talk {
     settling: Settling,
     watch: Watch,
     pub connection: Option<Connection>,
-    /// Times the watch was refused in a row.
-    refused: u32,
     read: Read,
     /// The newer snapshot, until it has reached where the reader is.
     next: Option<Read>,
@@ -203,7 +199,6 @@ impl Talk {
             settling,
             watch,
             connection: None,
-            refused: 0,
             read,
             next: None,
             kept: None,
@@ -264,7 +259,7 @@ impl Talk {
                         self.receive(&mut events);
                         self.restart();
                     }
-                    (self.started, self.refused) = (true, 0);
+                    self.started = true;
                     events.push(Event::Hello(hello));
                 }
                 Update::Event(event) => {
@@ -300,16 +295,6 @@ impl Talk {
 
     fn connected(&mut self, connection: Connection) {
         self.threads_stale |= connection == Connection::Open;
-        // Refused for good, the client says, but a server that has just started
-        // refuses a thread its feeder has yet to declare.
-        if matches!(connection, Connection::Failed(_)) {
-            self.refused += 1;
-            let delay = retry_after(self.refused);
-            self.settling.run(&self.thread, move || {
-                thread::sleep(delay);
-                What::Reopen
-            });
-        }
         self.connection = Some(connection);
     }
 
@@ -754,7 +739,7 @@ impl Talk {
         }
         let Some(body) = self.read.rich.conversation_surface_input(key, &control.id, input) else { return };
         self.answering.push(key);
-        let post = self.endpoint.post(&format!("/threads/{}/run", encoded(&self.thread)), body.into_bytes());
+        let post = self.endpoint.run(&self.thread, body.into_bytes());
         self.settling.run(&self.thread, move || What::Answer(key, post.wait().map(drop).map_err(refusal)));
     }
 
@@ -882,8 +867,7 @@ impl Talk {
         };
         sent.withdrawing = true;
         let id = sent.id.clone();
-        let body = json!({"threadId": self.thread, "messageId": id}).to_string().into_bytes();
-        let post = self.endpoint.post(&format!("/threads/{}/withdraw", encoded(&self.thread)), body);
+        let post = self.endpoint.withdraw(&self.thread, &id);
         self.settling.run(&self.thread, move || What::Withdrawn(id, flag(post, "withdrawn")));
     }
 
@@ -975,11 +959,6 @@ impl Talk {
             What::Stop(Ok(true)) | What::Threads(_) => {}
             What::Stop(Ok(false)) => self.notice = Some("No turn was running".to_owned()),
             What::Stop(Err(why)) => self.notice = Some(format!("Couldn't stop it: {why}")),
-            What::Reopen => {
-                // A page asked for before would have come to the watch given up.
-                (self.asking, self.stale_pages) = (false, 0);
-                self.watch = self.endpoint.watch(&self.thread, self.settling.wake.clone());
-            }
         }
     }
 
@@ -992,10 +971,4 @@ impl Talk {
     pub fn running_since(&self) -> Option<u64> {
         self.read.rich.conversation_run_started().filter(|_| self.moment() == Moment::Running)
     }
-}
-
-/// A thread's id as one segment of a path.
-fn encoded(id: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
-    id.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }

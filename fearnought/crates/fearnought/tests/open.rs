@@ -111,8 +111,12 @@ fn unbarred(shown: &str) -> Vec<String> {
 
 fn served(feeder: &str) -> Served {
     let served = Served::start(&[test_feeder(feeder)], &[]);
-    served.until("/threads/t1/events?before=9000000000000000", "its status", |v| v.to_string().contains("\"idle\""));
+    declared(&served);
     served
+}
+
+fn declared(served: &Served) {
+    served.until("/threads/t1/events?before=9000000000000000", "its status", |v| v.to_string().contains("\"status\""));
 }
 
 #[test]
@@ -341,6 +345,7 @@ fn a_server_lost_and_back_goes_on_to_older_turns() {
 /// `viewer` once it shows what the server now says, not what it kept: that
 /// another client has started a turn.
 fn read_anew(served: &Served, viewer: &mut Viewer) -> String {
+    declared(served);
     let mut other = Viewer::open(served, 60, 20);
     other.shows("idle");
     other.sends("hang");
@@ -349,9 +354,13 @@ fn read_anew(served: &Served, viewer: &mut Viewer) -> String {
 
 fn lost_and_back(at_start: bool) {
     // Its feeder is slower than the server, which refuses the thread until then.
+    // It has seen more than the new server will hold, so it reads anew.
     let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 1000")], &["--page", "3000"]);
+    declared(&served);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("answer 200");
+    viewer.sends("hello");
+    viewer.shows("echo: hello");
     viewer.types("half a thought");
     let deadline = Instant::now() + WITHIN;
     while !viewer.draw().contains("question 120") {
@@ -370,7 +379,6 @@ fn lost_and_back(at_start: bool) {
         viewer.key(KeyCode::Esc);
     }
     served.restart();
-    viewer.shows("can't read it");
     assert_eq!(body(&read_anew(&served, &mut viewer)), body(&before));
     viewer.key(KeyCode::BackTab);
     let deadline = Instant::now() + WITHIN;
@@ -387,9 +395,12 @@ fn lost_and_back(at_start: bool) {
 #[test]
 fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
     let mut served = Served::start(&[test_feeder("--thread t1 --prompt uneven --start-after 1000")], &[]);
+    declared(&served);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("idle");
     viewer.shows("xxxx");
+    viewer.sends("hello");
+    viewer.shows("echo: hello");
     while viewer.row("line 38 ").is_none() {
         viewer.key(KeyCode::PageUp);
     }
@@ -398,8 +409,6 @@ fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
     served.kill();
     viewer.shows("lost its server");
     served.restart();
-    // Refused until its feeder is up, so it is read anew, not resumed.
-    viewer.shows("can't read it");
     assert_eq!(body(&read_anew(&served, &mut viewer)), body(&before));
 }
 
@@ -449,8 +458,11 @@ fn a_form_taller_than_the_screen_shows_the_input_with_the_keyboard() {
 #[test]
 fn a_server_lost_and_back_leaves_what_was_opened_and_half_answered() {
     let mut served = Served::start(&[test_feeder("--thread t1 --prompt show --prompt form --start-after 1000")], &[]);
+    declared(&served);
     let mut viewer = Viewer::open(&served, 80, 60);
     viewer.shows("What shall it be?");
+    viewer.sends("hello");
+    viewer.shows("echo: hello");
     viewer.key(KeyCode::BackTab);
     while viewer.row("▌▸ Edit src/parser.rs").is_none() {
         viewer.key(KeyCode::Up);
@@ -466,7 +478,6 @@ fn a_server_lost_and_back_leaves_what_was_opened_and_half_answered() {
     served.kill();
     viewer.shows("lost its server");
     served.restart();
-    viewer.shows("can't read it");
     let after = viewer.until("it all again", |shown| shown.contains("waiting for an answer") && shown.contains("(•) blue"));
     assert!(after.contains("start + len;"), "{after}");
 }
