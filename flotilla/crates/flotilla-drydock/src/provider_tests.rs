@@ -394,6 +394,8 @@ async fn reference_passes_drydock_conformance() {
     let size = spec().cloud_sandbox.unwrap().size;
     let options = conformance::Options {
         request: wire::ProvisionRequest {
+            devices: vec![],
+            overcommit: None,
             caller: None,
             label: "conformance".into(),
             prepared: serde_json::from_value(serde_json::to_value(api.last_prepared()).unwrap()).unwrap(),
@@ -800,6 +802,7 @@ fn a_failed_provision_keeps_what_it_left() {
 /// Drydock's `reference` environment `vendor-7`, in `state`.
 fn made(state: wire::Observation) -> wire::Environment {
     wire::Environment {
+        devices: vec![],
         caller: None,
         id: "vendor-7".into(),
         label: Some("crew".into()),
