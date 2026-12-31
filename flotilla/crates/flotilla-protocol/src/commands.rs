@@ -502,6 +502,9 @@ pub struct ExplainedSlots {
     pub free_vessel_slots: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_vessels: Option<u32>,
+    /// Whether the kind's crew terminal pool is missing there; absent when no probe has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_pool_missing: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

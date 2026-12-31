@@ -217,11 +217,6 @@ async fn capability_findings(
     target.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
-/// Source: discovered terminal pool availability. None means unbounded.
-fn capacity_fact(pool_available: bool) -> Option<u32> {
-    (!pool_available).then_some(0)
-}
-
 pub(crate) async fn probe_kind(
     spec: &FulfilmentKindSpec,
     target: DetectionTarget<'_>,
@@ -236,7 +231,6 @@ pub(crate) async fn probe_kind(
     let mut facts = FulfilmentFacts {
         image: target.image.map(|image| image.to_string().into()),
         observed_at: flotilla_resources::clock::now(),
-        free_vessel_slots: capacity_fact(pool_available),
         crew_pool_missing: Some(!pool_available),
         ..Default::default()
     };
@@ -378,7 +372,7 @@ mod tests {
         assert_eq!(facts.harnesses["codex"].version, "0.160.0");
         assert!(facts.harnesses.values().all(|harness| harness.models.is_empty()), "entitlement stays unknown");
         assert_eq!(facts.toolchains["node"], "v24.0.0");
-        assert_eq!(facts.free_vessel_slots, Some(0));
+        assert_eq!(facts.crew_pool_missing, Some(true));
         assert_eq!(state, ModelProbeState::default());
         assert_eq!(runner.calls.lock().expect("calls").len(), TOOLCHAINS.len() + built_in_harnesses(&TestEnvVars::default()).count());
         assert_eq!(runner.inference_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -503,7 +497,7 @@ mod tests {
             assert_eq!(facts.image_present, missing_image.then_some(false));
             assert_eq!(facts.harnesses.is_empty(), missing_image);
             assert_eq!(facts.toolchains.is_empty(), missing_image);
-            assert!(facts.free_vessel_slots.is_none());
+            assert_eq!(facts.crew_pool_missing, Some(false));
             assert_eq!(runner.inference_requests.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
     }
@@ -587,7 +581,7 @@ mod tests {
         assert!(facts.toolchains.is_empty());
         assert!(facts.harnesses.is_empty());
         assert!(facts.image_present.is_none());
-        assert!(facts.free_vessel_slots.is_none());
+        assert_eq!(facts.crew_pool_missing, Some(false));
         assert!(models.entries.is_empty());
     }
 }

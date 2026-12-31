@@ -171,6 +171,7 @@ fn fulfilment_list_distinguishes_image_and_host_model_support() {
         toolchains: BTreeMap::new(),
         gui_session_logged_in: Some(false),
         free_vessel_slots: None,
+        crew_pool_missing: None,
         max_vessels: None,
         image: None,
     };
@@ -1099,6 +1100,8 @@ fn vessel_slots_show_the_cap_beside_free_slots() {
     assert_eq!(super::vessel_slots(None, Some(2)), "unknown of 2");
     assert_eq!(super::vessel_slots(Some(3), None), "3");
     assert_eq!(super::vessel_slots(None, None), "unbounded");
+    assert_eq!(super::slots_now(Some(1), Some(1), Some(false)), "1 of 1");
+    assert_eq!(super::slots_now(Some(1), Some(1), Some(true)), "no terminal pool", "which no free slot makes up for");
 }
 
 fn host_providers(is_local: bool) -> flotilla_protocol::HostProvidersResponse {
