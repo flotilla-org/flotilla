@@ -9,9 +9,8 @@ use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, Ter
 use flotilla_resources::{
     CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, FulfilmentFacts,
-    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostCondition, HostSpec, HostStatus,
-    Project, ProjectSpec, ResourceProvenance, Selector, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
-    AGENT_ADAPTERS_CAPABILITY,
+    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, HostCondition, HostSpec, HostStatus, Project, ProjectSpec,
+    ResourceProvenance, Selector, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
 };
 
 use super::support::{
@@ -447,16 +446,10 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
     );
 
     let agent_workflow = flotilla_resources::single_agent_workflow_spec();
-    let refused = validate_workflow_agent_adapters(
-        &*resources.listed::<flotilla_resources::Host>(),
-        "flotilla",
-        &agent_workflow,
-        Some(&policy),
-        false,
-    )
-    .await
-    .expect_err("SSH host has no central Codex login to copy");
-    assert!(refused.contains("agent adapter `codex`"), "{refused}");
+    // #4093: the host has no harness on its PATH; its crews run the delivered pins.
+    validate_workflow_agent_adapters(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &agent_workflow, Some(&policy), false)
+        .await
+        .expect("the pinned Codex harness is offered without a host install");
 
     // Unreachable is the owner's blocking condition: readiness is judged from it.
     let observed = read_host(&daemon, "ssh-host").await;
@@ -476,79 +469,6 @@ async fn ssh_host_takes_only_pinned_work_and_routes_to_its_owner() {
         .await
         .expect_err("unreachable host is not ready");
     assert!(unavailable.contains("not ready"), "{unavailable}");
-}
-
-// #4037 contract 4: a Codex crew is placeable on an SSH host while its owning daemon
-// publishes a central Codex login, and refused with that reason while it publishes none.
-// #4093: the host has neither harness on its PATH; its crews run the delivered pins, so
-// Claude crews place there too.
-#[tokio::test(start_paused = true)]
-async fn codex_crews_place_on_an_ssh_host_only_while_its_owner_has_a_central_login() {
-    for central_login in [None, Some(false), Some(true)] {
-        // The SSH host is homed at its owning daemon.
-        let resources = EngineReads::open("owner-host");
-        let hosts = resources.listed::<ResourceHost>();
-        let connection = flotilla_resources::HostConnection::SshHost {
-            owning_daemon: "owner-host".to_string(),
-            destination: "crew@beaufort.example".to_string(),
-        };
-        let host =
-            hosts.create("flotilla", &test_meta("ssh-host"), HostSpec { connection, ..HostSpec::default() }).await.expect("SSH Host");
-        let mut capabilities = BTreeMap::from([
-            (
-                flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
-                serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
-            ),
-            (AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!([])),
-            (flotilla_resources::SSH_HOST_CAPABILITY.to_string(), serde_json::json!(true)),
-        ]);
-        capabilities
-            .extend(central_login.map(|held| (flotilla_resources::CODEX_CENTRAL_LOGIN_CAPABILITY.to_string(), serde_json::json!(held))));
-        let status =
-            HostStatus { capabilities, heartbeat_at: Some(flotilla_resources::clock::now()), ready: true, ..HostStatus::default() };
-        hosts.set_status("flotilla", &host.metadata.name, &host.metadata.resource_version, &status).await.expect("SSH observation");
-        let policy = host_direct_kind(&resources, "host-direct-ssh-host", "ssh-host").await;
-
-        let placed = validate_workflow_agent_adapters(
-            &*resources.listed::<flotilla_resources::Host>(),
-            "flotilla",
-            &flotilla_resources::single_agent_workflow_spec(),
-            Some(&policy),
-            false,
-        )
-        .await;
-
-        let claude = WorkflowTemplateSpec::builder()
-            .vessels(vec![VesselRequirement::builder()
-                .name("work".to_string())
-                .crew(vec![CrewSpec::builder()
-                    .role("coder".to_string())
-                    .source(CrewSource::Agent {
-                        selector: Selector {
-                            capability: "code".to_string(),
-                            adapter: Some("claude-code".to_string()),
-                            model: None,
-                            shape: None,
-                        },
-                        prompt: None,
-                        brief_template: None,
-                    })
-                    .build()])
-                .build()])
-            .build();
-        validate_workflow_agent_adapters(&*resources.listed::<flotilla_resources::Host>(), "flotilla", &claude, Some(&policy), false)
-            .await
-            .expect("the pinned Claude harness is offered without a host install");
-
-        match central_login {
-            Some(true) => placed.expect("the owner's central login serves the host's Codex crews"),
-            _ => assert_eq!(
-                placed.expect_err("no central login to copy"),
-                "workflow requires agent adapter `codex`, which is not available in placement `host-direct-ssh-host` \
-                 (host `ssh-host`, whose owning daemon has no central Codex login)"
-            ),
-        }
-    }
 }
 
 #[tokio::test(start_paused = true)]

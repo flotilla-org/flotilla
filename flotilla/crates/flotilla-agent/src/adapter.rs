@@ -1663,7 +1663,7 @@ pub struct Harness {
 /// The harnesses whose binary discovery looks for by default.
 pub const PROBED_HARNESSES: [Harness; 3] = [
     Harness { adapter: "claude-code", binary: "claude", account_access: Some(crate::account_access::CLAUDE_SUBSCRIPTION) },
-    Harness { adapter: "codex", binary: "codex", account_access: None },
+    Harness { adapter: "codex", binary: "codex", account_access: Some(crate::account_access::CODEX_LOGIN) },
     Harness { adapter: OPENCODE_ADAPTER_ID, binary: "opencode", account_access: Some(crate::account_access::OPENCODE_GO) },
 ];
 

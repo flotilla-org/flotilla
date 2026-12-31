@@ -262,7 +262,7 @@ async fn discard(
     if handle.provider_descriptor().is_some() && matches!(stop(state, name, handle).await, Some(Stop::FromOutside)) {
         return EnvironmentProvisionError::RetryAdoption(error);
     }
-    let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
+    let error = discard_failed_environment(handle, state.credential_store.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {
             return format!("{message}; additionally failed to release its purser client: {released}").into();

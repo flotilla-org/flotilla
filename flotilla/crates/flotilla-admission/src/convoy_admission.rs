@@ -53,7 +53,7 @@ use flotilla_resources::{
     FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, InputValue, IssueSnapshot, IssueSourceResolution,
     IssueSourceUnavailable, ObservedChangeRequestState, Platform, Project, ProjectSpec, Repository, RepositoryKey, RepositoryTrust,
     ResourceError, ResourceObject, RoleHandoff, StandingAdmission, SupervisionTarget, TerminalCrewContext, VesselRequirement,
-    WorkflowTemplate, WorkflowTemplateSpec, CODEX_CENTRAL_LOGIN_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
+    WorkflowTemplate, WorkflowTemplateSpec, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
 };
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -3156,7 +3156,7 @@ impl AdmissionReadContext<'_> {
         let composed_images = tokio::sync::OnceCell::new();
         let declared = self.runtime.discovery.capabilities.as_ref();
         // An agent no kind could run is the workflow's fault, never each kind's.
-        crate::account_access::requesters(&self.runtime.discovery.account_declarations(), workflow)?;
+        let requesters = crate::account_access::requesters(&self.runtime.discovery.account_declarations(), workflow)?;
         for mut kind in kinds {
             // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
             let host_ref = match &kind.spec.realisation {
@@ -3186,6 +3186,12 @@ impl AdmissionReadContext<'_> {
             };
             let kind_name = kind.metadata.name.clone();
             let refusal = |reason: String| PlacementRefusal { kind: kind_name.clone(), target_host: target_host.clone(), reason };
+            if host.is_some_and(|host| crate::account_access::captures(&kind.spec.realisation, host)) {
+                if let Some(reason) = crate::account_access::capture_refusal(&requesters) {
+                    rejected.push(refusal(reason));
+                    continue;
+                }
+            }
             let canonical_kind_host = match canonical_kind_host {
                 Ok(host) => host,
                 Err(error) => {
@@ -4480,9 +4486,6 @@ struct ConvoySnapshotBundle<'a> {
     evidence: &'a AdmissionKinds,
 }
 
-/// The harness adapter whose crews on an SSH host take its owner's central login (#4037).
-const CODEX_ADAPTER: &str = "codex";
-
 /// An issue body is the crew's contract, so admission may only reuse a
 /// recently observed snapshot. Keep this deliberately fixed until an
 /// operational need establishes that it should be configurable.
@@ -5514,12 +5517,6 @@ pub async fn placement_agent_adapters(
         // offers each pinned adapter whatever its PATH holds.
         if ssh_host {
             available_adapters.extend(flotilla_resources::stdlib::stdlib_harness_pins().keys().cloned());
-        }
-        // #4037: an SSH host's Codex crews take a copy of its owning daemon's central
-        // login, so the host offers Codex only while the owner publishes one.
-        let central_login = status.capabilities.get(CODEX_CENTRAL_LOGIN_CAPABILITY).and_then(serde_json::Value::as_bool) == Some(true);
-        if ssh_host && !central_login && available_adapters.remove(CODEX_ADAPTER) {
-            return Ok((available_adapters, format!("host `{host_label}`, whose owning daemon has no central Codex login")));
         }
         Ok((available_adapters, format!("host `{host_label}`")))
     } else {
