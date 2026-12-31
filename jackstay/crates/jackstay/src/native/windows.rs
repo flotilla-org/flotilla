@@ -1015,3 +1015,86 @@ impl super::arena::ArenaNativeBackend for D3d11FrameBackend {
         Ok(fence.fence.clone())
     }
 }
+
+/// One pool slot lent to a renderer by [`NativeArenaProducer::render_into`]
+/// (an adopted slot): the renderer draws the whole frame into it instead of
+/// handing Jackstay a texture to copy.
+pub struct D3d11Slot<'a> {
+    pub slot_id: u32,
+    /// The slot's texture on the backend's device.
+    pub texture: &'a ID3D11Texture2D,
+    /// The slot's shared handle, to open it on another device or API (a
+    /// D3D12 queue). Valid for the pool's generation: cache by `pool_id`.
+    pub handle: &'a SharedTextureHandle,
+    pub pool_id: u64,
+    /// The producer's readiness fence. A renderer on another queue opens it
+    /// ([`D3d11Fence::export_handle`]; cache by `fence_id`) and signals
+    /// `value` after its writes.
+    pub fence: &'a D3d11Fence,
+    pub fence_id: u64,
+    pub value: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: DXGI_FORMAT,
+}
+
+/// How an adopted slot's writes were ordered before its readiness value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rendered {
+    /// Rendered on the backend device's immediate context: Jackstay signals
+    /// the readiness value after that work.
+    OnContext,
+    /// Rendered on another queue, which signals the slot's `value` on the
+    /// shared readiness fence after its writes. Jackstay queues a wait for it
+    /// on its own context, so its later copies (the CPU mirror) follow them.
+    Signaled,
+}
+
+impl super::arena::NativeArenaProducer<D3d11FrameBackend> {
+    /// Lend a renderer one free slot for a whole frame, then publish it.
+    /// The closure runs at most once, and never when the arena drops the
+    /// frame (no free slot, or a reconfiguration pending).
+    ///
+    /// # Safety
+    /// The renderer writes every texel of the slot, submits all its writes
+    /// before returning, and never touches the slot after returning, cached
+    /// views included. With [`Rendered::OnContext`] those writes are on the
+    /// backend device's immediate context (taken through
+    /// [`D3d11Device::context`], released before returning). With
+    /// [`Rendered::Signaled`] the writing queue has been told to signal the
+    /// slot's `value` on its readiness fence after them; a renderer that never
+    /// signals leaves consumers waiting.
+    pub unsafe fn render_into(
+        &mut self,
+        timestamp_ns: u64,
+        render: impl FnOnce(D3d11Slot<'_>) -> Result<Rendered>,
+    ) -> std::result::Result<crate::acquisition::arena::PublishOutcome, crate::acquisition::arena::ArenaError> {
+        self.publish_with(timestamp_ns, None, |backend, pool, slot_id, fence, value| {
+            if backend.pending {
+                return Err(failure("render-slot", "previous staged frame was never signalled"));
+            }
+            let index = slot_id as usize;
+            let (texture, handle) = pool
+                .textures
+                .get(index)
+                .zip(pool.handles.get(index))
+                .ok_or_else(|| failure("render-slot", "slot outside the pool"))?;
+            let rendered = render(D3d11Slot {
+                slot_id,
+                texture,
+                handle,
+                pool_id: pool.pool_id,
+                fence: &fence.fence,
+                fence_id: fence.fence_id,
+                value,
+                width: pool.width,
+                height: pool.height,
+                format: pool.format,
+            })?;
+            match rendered {
+                Rendered::OnContext => fence.fence.signal_gpu(&backend.device, value),
+                Rendered::Signaled => fence.fence.gpu_wait(&backend.device, value),
+            }
+        })
+    }
+}

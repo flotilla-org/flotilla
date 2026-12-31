@@ -19,8 +19,8 @@ use jackstay::{
     handshake::{Form, video::Format},
     model::PixelFormat,
     native::windows::{
-        AdapterSelection, D3d11CapturedFrame, D3d11Device, SharedFenceHandle, SharedTextureHandle,
-        capture::{CaptureArena, PublicationMode, PublicationPreference},
+        AdapterSelection, D3d11CapturedFrame, D3d11Device, Rendered, SharedFenceHandle, SharedTextureHandle,
+        capture::{CaptureArena, PublicationMode, PublicationPreference, capture_item_for_visual},
         publisher::{D3d11Publisher, Published},
         setup::D3d11SetupClient,
     },
@@ -213,4 +213,84 @@ fn a_cpu_publisher_offers_and_serves_cpu_only() {
     publisher.lock().unwrap().publish(&frame(&device, 8, 8, 2), 2).unwrap();
     cpu.until((8, 8), &pattern(8, 8, 2), "second");
     cpu.detach();
+}
+
+/// An adopted slot rendered on the publisher's own context: here a copy of
+/// a texture, standing in for a renderer's draw.
+#[test]
+fn a_renderer_on_the_publishers_context_fills_adopted_slots() {
+    let device = device();
+    let publisher = D3d11Publisher::new(
+        Arc::clone(&device),
+        &CaptureArena::default(),
+        PublicationPreference::D3d11,
+        (16, 16),
+    )
+    .unwrap();
+    if let PublicationMode::Cpu { reason, .. } = publisher.mode() {
+        eprintln!("skipping: this adapter publishes CPU frames ({reason})");
+        return;
+    }
+    let publisher = Arc::new(Mutex::new(publisher));
+    let video: Arc<dyn Video> = publisher.clone();
+    let mut cpu = CpuConsumer::attach(&video);
+    let mirror = publisher.lock().unwrap().video();
+    let deadline = Instant::now() + TIMEOUT;
+    while !mirror.cpu().wanted() {
+        assert!(Instant::now() < deadline, "the CPU consumer was never served");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (server, client) = jackstay::local::pipe_pair().unwrap();
+    client.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let serving = {
+        let video = Arc::clone(&video);
+        thread::spawn(move || video.serve(server, Form::D3d11, None).unwrap())
+    };
+    // SAFETY: the sole producer is the publisher's D3D11 arena.
+    let mut setup = unsafe { D3d11SetupClient::from_stream(client) };
+    let reader = Arc::new(D3d11Device::new(AdapterSelection::Luid(device.luid())).unwrap());
+    let d3d11 = setup.attach(2, &reader).unwrap();
+    let mut cursor = 0;
+    for (timestamp, seed) in [(1, 11), (2, 12)] {
+        let source = device.upload(16, 16, PixelFormat::Bgra8Unorm, &pattern(16, 16, seed)).unwrap();
+        // SAFETY: the copy covers the whole slot and is queued on the
+        // publisher's immediate context before returning.
+        let published = unsafe {
+            publisher.lock().unwrap().render((16, 16), timestamp, |slot| {
+                assert_eq!((slot.width, slot.height), (16, 16));
+                // SAFETY: both textures belong to this device; the context is locked.
+                device.context().CopyResource(slot.texture, &source);
+                Ok(Rendered::OnContext)
+            })
+        }
+        .unwrap();
+        assert_eq!(published, Published::Published);
+        let AcquireOutcome::Frame(frame) = d3d11.acquire_latest(cursor).unwrap() else {
+            panic!("missing D3D11 frame {timestamp}")
+        };
+        assert_eq!(sample(&reader, &frame), pattern(16, 16, seed));
+        cursor = frame.cursor();
+        drop(frame);
+        cpu.until((16, 16), &pattern(16, 16, seed), "rendered");
+    }
+    cpu.detach();
+    drop(d3d11);
+    drop(setup);
+    serving.join().unwrap();
+}
+
+#[test]
+fn a_cpu_publisher_lends_no_slots() {
+    let device = device();
+    let mut publisher = D3d11Publisher::new(device, &CaptureArena::default(), PublicationPreference::Cpu, (8, 8)).unwrap();
+    // SAFETY: refused before any slot is lent.
+    let refused = unsafe { publisher.render((8, 8), 1, |_| panic!("no slot to lend")) };
+    assert!(refused.is_err());
+}
+
+#[test]
+fn a_capture_item_needs_a_composition_visual() {
+    let not_a_visual = windows::Foundation::PropertyValue::CreateInt32(7).unwrap();
+    let refused = capture_item_for_visual(&not_a_visual).unwrap_err();
+    assert!(refused.to_string().contains("not a composition visual"), "{refused}");
 }
