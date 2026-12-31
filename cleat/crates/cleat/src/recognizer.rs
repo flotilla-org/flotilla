@@ -37,6 +37,9 @@ struct Declaration {
     state: Option<ProgramState>,
     kind: Option<RoleKind>,
     value: Option<Value>,
+    /// What it matches moves by itself while the harness works: a change there is not output.
+    #[serde(default)]
+    animation: bool,
 }
 enum Value {
     Template(String),
@@ -141,8 +144,8 @@ impl Rules {
             let offset = declaration.span().start;
             let fail = |message| error(offset, Some(index), message);
             let declaration: Declaration = declaration.into_inner().try_into().map_err(|e: toml::de::Error| fail(e.message().into()))?;
-            if declaration.role.is_none() && declaration.state.is_none() {
-                return Err(fail("a rule needs role or state".into()));
+            if declaration.role.is_none() && declaration.state.is_none() && !declaration.animation {
+                return Err(fail("a rule needs role, state or animation".into()));
             }
             if declaration.role.as_ref().is_some_and(|r| !valid_id(r)) {
                 return Err(fail("invalid role".into()));
@@ -361,6 +364,9 @@ impl Recognizer for Rules {
                         kind: rule.declaration.kind,
                     });
                 }
+                if rule.declaration.animation {
+                    observation.animated.push((node.bounds.row, node.bounds.height));
+                }
                 if let Some(state) = rule.declaration.state {
                     observation.state = Some(state);
                     observation.kind = rule.declaration.kind.map(RoleKind::program_kind);
@@ -425,6 +431,20 @@ impl Recognizer for Unavailable {
     }
 }
 /// One instance per session. Time is injected as monotonic milliseconds.
+fn output_digest(tree: &ScreenTree, observation: &Observation) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let own =
+        observation.roles.iter().filter(|role| matches!(role.role.as_str(), "composer" | "status")).map(|role| (role.row, role.height));
+    let own: Vec<_> = own.chain(observation.animated.iter().copied()).collect();
+    let mut hasher = DefaultHasher::new();
+    for row in tree.select("row").unwrap_or_default() {
+        let text = row.text.trim_end();
+        if !text.is_empty() && !own.iter().any(|(first, height)| (*first..first + height).contains(&row.bounds.row)) {
+            text.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
 pub struct Engine {
     recognizer: Box<dyn Recognizer>,
     key: Option<(u64, Option<String>)>,
@@ -433,6 +453,9 @@ pub struct Engine {
     state: Option<ProgramState>,
     last_status: Option<(ProgramState, Option<ProgramKind>, ProgramStatusSource)>,
     candidate: Observation,
+    /// The screen's text without what animates or is being typed.
+    output: Option<u64>,
+    output_changed: bool,
 }
 impl Engine {
     #[cfg(unix)]
@@ -461,10 +484,25 @@ impl Engine {
     pub fn new(recognizer: Box<dyn Recognizer>) -> Self {
         let inspect =
             Inspect { id: recognizer.id().into(), revision: recognizer.revision(), error: None, observation: Observation::default() };
-        Self { recognizer, key: None, inspect, pending: None, state: None, last_status: None, candidate: Observation::default() }
+        Self {
+            recognizer,
+            key: None,
+            inspect,
+            pending: None,
+            state: None,
+            last_status: None,
+            candidate: Observation::default(),
+            output: None,
+            output_changed: false,
+        }
     }
     pub(crate) fn supported_roles(&self) -> std::collections::BTreeSet<String> {
         self.recognizer.supported_roles()
+    }
+    /// Whether the screen changed since the last call other than by animation or by typing
+    /// into the composer. The first screen is where it starts from.
+    pub fn take_output_changed(&mut self) -> bool {
+        std::mem::take(&mut self.output_changed)
     }
     pub fn stop_confirmations(&mut self) {
         self.pending = None;
@@ -479,7 +517,8 @@ impl Engine {
     /// Returns a status only on a confirmed change. Repeated frames reuse the cached observation.
     pub fn evaluate(&mut self, tree: &mut ScreenTree, title: Option<&str>, now: u64) -> Option<ProgramStatusRecord> {
         let key = (tree.generation, title.map(str::to_owned));
-        if self.key.as_ref() != Some(&key) {
+        let evaluated = self.key.as_ref() != Some(&key);
+        if evaluated {
             self.key = Some(key);
             match catch_unwind(AssertUnwindSafe(|| self.recognizer.evaluate(tree, title))) {
                 Ok(Ok(observation)) => {
@@ -495,6 +534,11 @@ impl Engine {
                     self.pending = None;
                 }
             }
+        }
+        // A failed evaluation has marked nothing, so it says nothing about output.
+        if evaluated && self.inspect.error.is_none() {
+            let output = output_digest(tree, &self.candidate);
+            self.output_changed |= self.output.replace(output).is_some_and(|before| before != output);
         }
         let observation = &self.candidate;
         if !observation.roles.is_empty() {
@@ -1102,6 +1146,43 @@ state='idle'"#,
             )
             .unwrap();
         }
+    }
+    // In a recorded crew session, a screen where only the working line moved is not output,
+    // and an answer is.
+    #[cfg(feature = "ghostty-vt")]
+    #[test]
+    fn a_recorded_spinner_is_not_output() {
+        use crate::{
+            asciicast::{decode_event, decode_header, EventCode},
+            vt::VtEngine,
+        };
+        let cast = include_str!("../../../recognizers/fixtures/claude-code/crew-200x50.cast");
+        let mut lines = cast.lines();
+        let header = decode_header(lines.next().unwrap()).unwrap();
+        let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(header.cols, header.rows);
+        let mut engine = Engine::new(Box::new(load_selected_in(&["recognizer:claude-code".into()], None).unwrap().unwrap()));
+        let spinner = |row: &String| row.starts_with(['·', '✢', '✳', '✶', '✻', '✽', '*']) && row.contains('…');
+        let mut time = std::time::Duration::ZERO;
+        let (mut before, mut spins, mut outputs) = (Vec::<String>::new(), 0, 0);
+        for (generation, line) in lines.enumerate() {
+            let event = decode_event(line, &mut time).unwrap();
+            if event.code != EventCode::Output {
+                continue;
+            }
+            vt.feed(event.data.as_bytes()).unwrap();
+            let mut tree = vt.recognition_tree(generation as u64).unwrap();
+            let rows: Vec<String> = tree.select("row").unwrap().iter().map(|row| row.text.trim_end().to_string()).collect();
+            engine.evaluate(&mut tree, vt.title().as_deref(), event.time.as_millis() as u64);
+            let changed: Vec<_> = rows.iter().zip(&before).filter(|(now, before)| now != before).collect();
+            let output = engine.take_output_changed();
+            if !changed.is_empty() && changed.iter().all(|(now, before)| spinner(now) && spinner(before)) {
+                spins += 1;
+                assert!(!output, "{changed:?}");
+            }
+            outputs += usize::from(output);
+            before = rows;
+        }
+        assert!(spins > 10 && outputs > 0, "{spins} {outputs}");
     }
     // Header-shaped text in comments and strings cannot renumber semantic errors.
     #[test]

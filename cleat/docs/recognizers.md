@@ -95,8 +95,9 @@ kind = "permission"
 `revision` is an unsigned integer. `min_engine` is a semantic version, checked
 against engine version `0.1.0`. `verified` is a required list of harness names
 and semver requirements; it records verification claims, not command detection.
-`rule` may be empty. A rule requires `select` and at least one of `role` or
-`state`. `select` uses terminal-screen's existing selector grammar, including
+`rule` may be empty. A rule requires `select` and at least one of `role`,
+`state` or `animation`. `animation = true` marks rows that change while the
+harness works although it put nothing out, such as a spinner's. `select` uses terminal-screen's existing selector grammar, including
 `:matches(/regex/)` and `:has-text("literal")`. `value` substitutes named
 captures with `{name}`; literal text around captures is preserved. Unknown
 capture names fail loading; absent optional captures cause an evaluation error. An evaluation error discards the entire observation for that frame, including otherwise successful rules, and is reported in inspect.
@@ -162,7 +163,14 @@ process before `catch_unwind` can run.
 through `ActivityEvent::RolesChanged` and `ProgramStatusChanged`, including role
 removal as an empty list. HTTP `/connect` clients opt in with
 `{"recognizer_roles":true}` (protocol 15). Existing status-only subscribers
-retain protocol 14 and the unchanged status payload. Legacy activity/render
+retain protocol 14 and the unchanged status payload. `{"observations":true}`
+(protocol 17) asks for one `ObservationEvent::Observed` per session instead, sent
+whole on every change: activity, program status, the recognizer's id, revision,
+error and roles, and when the screen last changed other than in rows marked as
+animation, the composer or the status. `ObservationEvent::Exited` carries the exit
+code. A client may ask for all of these: a daemon without observations ignores
+that and sends activity events, which `cleat-client`'s `Connection::open_observing`
+reads as observations that are not `whole`. Legacy activity/render
 subscriptions retain their existing protocol and payloads.
 
 For applications that need Rust, use `Rules::into_recognizer` when loading a

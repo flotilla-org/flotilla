@@ -18,11 +18,12 @@ use cleat_protocol::image_delivery::{ImageReceiver, ImageTransfer, RenderBundle}
 use cleat_protocol::{
     packet::{
         Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
-        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, PacketSubscribeRequest,
-        RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
-        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
-        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT,
-        MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
+        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, ObservationEvent, OpenChannel, PacketFrame,
+        PacketSubscribeRequest, RenderPacket, Resize, RoleDenialReason, RoleRequest, RoleState, SessionObservation, CHANNEL_CONTROL,
+        MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA,
+        MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OBSERVATION,
+        MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
+        MSG_SESSION_VIEWPORT,
     },
     protocol::{AttachmentIdentity, ChildExit, Frame, RecordingState, SeatState},
     provider::{DirtyState, TerminalInputEvent, TerminalMouseEventKind, TerminalRenderUpdate},
@@ -2790,6 +2791,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
                         exited_session = Some((session_id, should_keep_session_dir));
                         break;
                     }
+                    broadcast_exit(hosted, &mut packet_clients)?;
                     hosted.exit_finalized = true;
                     hosted.should_keep_session_dir = should_keep_session_dir;
                     hosted.active_client = None;
@@ -2818,6 +2820,9 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
 
         if let Some((session_id, should_keep_session_dir)) = exited_session.take() {
             cleanup_exited_session(&layout, &session_id, should_keep_session_dir);
+            if let Some(hosted) = sessions.get(&session_id).filter(|hosted| !hosted.exit_finalized) {
+                broadcast_exit(hosted, &mut packet_clients)?;
+            }
             broadcast_directory_remove(&session_id, &mut packet_clients)?;
             let exit = sessions.remove(&session_id).and_then(|hosted| hosted.actor.observation().exit());
             remove_packet_channels_for_session(&session_id, exit, &mut packet_clients);
@@ -3270,6 +3275,88 @@ fn matching_activity_sessions(
     activity_sessions
 }
 
+/// While output runs on, how often an observing client hears of a newer output time.
+const OBSERVED_OUTPUT_EVERY: Duration = Duration::from_secs(5);
+
+struct KnownObservation {
+    generation: u64,
+    sent: SessionObservation,
+    sent_at: Instant,
+}
+
+/// Tell an observing client what changed in the sessions it selects.
+fn service_observations(
+    layout: &RuntimeLayout,
+    sessions: &HashMap<String, HostedSession>,
+    client: &mut PacketClient,
+) -> Result<(), String> {
+    let stable_ms =
+        client.screen_activity_stable_ms.unwrap_or(crate::screen_activity::JSON_SCREEN_ACTIVITY_STABLE_AFTER.as_millis() as u64);
+    let mut selected = matching_activity_sessions(sessions, &client.selectors, stable_ms);
+    selected.retain(|session| !sessions[&session.session_id].exit_finalized);
+    let Some(admitted) = client.admit_activity(layout, &selected) else { return Ok(()) };
+    if let Err(message) = admitted {
+        client.observations = false;
+        client.known_observations.clear();
+        client.activity_output_leases.clear();
+        return client.enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel: CHANNEL_CONTROL, message });
+    }
+    client.known_observations.retain(|id, _| selected.iter().any(|session| session.session_id == *id));
+    for session in selected {
+        let tracker = sessions[&session.session_id].actor.program_status_tracker();
+        let generation = tracker.map_or(0, |tracker| tracker.generation());
+        let output_changed_at_unix_ms = tracker.and_then(|tracker| tracker.output_changed_at());
+        let known = client.known_observations.get_mut(&session.session_id);
+        let output_due = known.as_ref().is_some_and(|known| {
+            known.sent.output_changed_at_unix_ms != output_changed_at_unix_ms && known.sent_at.elapsed() >= OBSERVED_OUTPUT_EVERY
+        });
+        if !output_due
+            && known.as_ref().is_some_and(|known| {
+                known.generation == generation && known.sent.activity == session.activity && known.sent.tags == session.tags
+            })
+        {
+            continue;
+        }
+        let (program_status, program_reported) =
+            tracker.and_then(|tracker| tracker.snapshot_since(None)).map(|(_, records, reported)| (records, reported)).unwrap_or_default();
+        let observation = SessionObservation {
+            session_id: session.session_id.clone(),
+            tags: session.tags,
+            activity: session.activity,
+            stable_since_unix_ms: session.stable_since_unix_ms,
+            output_changed_at_unix_ms,
+            program_status,
+            program_reported,
+            recognizer: tracker.and_then(|tracker| tracker.recognizer()),
+        };
+        if let Some(known) = known.filter(|_| !output_due) {
+            // Roles that only moved on the screen, or times.
+            let SessionObservation { stable_since_unix_ms, output_changed_at_unix_ms, .. } = known.sent;
+            if known.sent == (SessionObservation { stable_since_unix_ms, output_changed_at_unix_ms, ..observation.clone() }) {
+                known.generation = generation;
+                continue;
+            }
+        }
+        client
+            .known_observations
+            .insert(session.session_id, KnownObservation { generation, sent: observation.clone(), sent_at: Instant::now() });
+        client.enqueue_control(MSG_CONTROL_OBSERVATION, &ObservationEvent::Observed(observation))?;
+    }
+    Ok(())
+}
+
+/// Tell observing clients that a session's program ended, before the directory drops it.
+fn broadcast_exit(hosted: &HostedSession, packet_clients: &mut Vec<PacketClient>) -> Result<(), String> {
+    let Some(exit) = hosted.actor.observation().exit() else { return Ok(()) };
+    let event = ObservationEvent::Exited { session_id: hosted.metadata.id.clone(), exit_code: exit.code() };
+    for client in packet_clients {
+        if client.observations && client.selectors.iter().all(|selector| hosted.metadata.tags.contains(selector)) {
+            client.enqueue_control(MSG_CONTROL_OBSERVATION, &event)?;
+        }
+    }
+    Ok(())
+}
+
 fn service_activity_subscriptions(
     layout: &RuntimeLayout,
     sessions: &HashMap<String, HostedSession>,
@@ -3302,6 +3389,10 @@ fn service_activity_subscriptions(
         }
         for frame in status_frames {
             client.enqueue_frame(&frame)?;
+        }
+        if client.observations {
+            service_observations(layout, sessions, client)?;
+            continue;
         }
         if client.program_status {
             let selected = matching_activity_sessions(sessions, &client.selectors, 500);
@@ -4264,6 +4355,7 @@ fn handle_http_request(
             directory.sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
             let activity = subscribe
                 .screen_activity_stable_ms
+                .filter(|_| !subscribe.observations)
                 .map(|stable_threshold_ms| activity_snapshot_for_sessions(state.sessions, &selectors, stable_threshold_ms));
             let output_context = output_context.expect("validated packet output context");
             let observed: Vec<_> = activity.iter().flat_map(|activity| &activity.sessions).map(|session| &*session.session_id).collect();
@@ -4292,10 +4384,16 @@ fn handle_http_request(
             client.program_status = subscribe.program_status || subscribe.recognizer_roles;
             client.recognizer_roles = subscribe.recognizer_roles;
             client.views = subscribe.views && advertised_hello().version >= cleat_protocol::packet::VIEWS_PROTOCOL_VERSION;
+            client.observations = subscribe.observations;
             client.activity_output_leases = activity_output_leases;
             client.enqueue_control(
                 MSG_CONTROL_HELLO,
-                &hello_for_subscription(client.virtual_placements, client.program_status, client.recognizer_roles, client.views),
+                &hello_for_subscription(
+                    client.virtual_placements,
+                    client.program_status,
+                    client.recognizer_roles,
+                    client.views || client.observations,
+                ),
             )?;
             client.enqueue_control(MSG_CONTROL_DIRECTORY_SNAPSHOT, &directory)?;
             if let Some(activity) = activity {
@@ -5115,12 +5213,12 @@ fn advertised_hello() -> ControlHello {
     ControlHello::current()
 }
 
-fn hello_for_subscription(virtual_placements: bool, program_status: bool, recognizer_roles: bool, views: bool) -> ControlHello {
+fn hello_for_subscription(virtual_placements: bool, program_status: bool, recognizer_roles: bool, newer: bool) -> ControlHello {
     let hello = advertised_hello();
-    if views {
+    if newer {
         return hello;
     }
-    // Clients that did not opt in to views keep the hello they saw before.
+    // Clients that did not opt in to views or observations keep the hello they saw before.
     if recognizer_roles && hello == ControlHello::current() {
         return ControlHello { version: 15, min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION };
     }
@@ -5200,6 +5298,8 @@ struct PacketClient {
     /// Opted in to views (protocol 16): channels open with a default view and
     /// may open more.
     views: bool,
+    observations: bool,
+    known_observations: HashMap<String, KnownObservation>,
     recognizer_roles: bool,
     known_roles: HashMap<String, Vec<cleat_protocol::recognizer::Role>>,
     program_status: bool,
@@ -5372,6 +5472,8 @@ impl PacketClient {
             image_output_cursor: 0,
             virtual_placements: false,
             views: false,
+            observations: false,
+            known_observations: HashMap::new(),
             recognizer_roles: false,
             known_roles: HashMap::new(),
             program_status: false,
@@ -5412,6 +5514,7 @@ impl PacketClient {
             program_status: self.program_status,
             virtual_placements: self.virtual_placements,
             views: self.views,
+            observations: self.observations,
             selectors: self.selectors.clone(),
             screen_activity_stable_ms: self.screen_activity_stable_ms,
         }
