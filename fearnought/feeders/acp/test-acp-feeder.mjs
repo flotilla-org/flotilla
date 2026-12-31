@@ -61,8 +61,10 @@ function start(entry, args, env = {}) {
   f.interrupt = async () => (await until(() => { const e = f.thread().findLast((e) => e.type.startsWith('Run')); return e?.outcome?.type === 'interrupt' && e; }, 'an interrupt')).outcome.interrupts[0];
   f.exited = () => until(() => f.code !== null, 'the feeder to exit');
   f.open = async () => {
-    await until(() => f.stderr.includes('thread ses_') || f.code !== null, 'the thread');
-    f.main = f.lines.find((e) => e.threadId)?.threadId;
+    // A thread is open once it is idle; nothing orders stderr's word of it with stdout's events.
+    const idle = () => f.lines.find((e) => e.key === 'status' && e.snapshot === 'idle');
+    await until(() => idle() || f.code !== null, () => `the thread\n${f.stderr}`);
+    f.main = idle()?.threadId;
     return f;
   };
   return f;
@@ -151,7 +153,8 @@ describe('OpenCode, from its recordings', { concurrency: 8 }, () => {
     const f = await recorded('permission');
     await f.prompt('first');
     const asked = await f.interrupt();
-    assert.equal(f.status(), 'requires_action');
+    // The question comes first, then the state.
+    await until(() => f.status() === 'requires_action', 'requires_action');
     assert.equal(asked.reason, 'approval');
     const { decision } = asked.responseSchema.properties;
     assert.deepEqual(decision.oneOf.map((o) => o.const), ['once', 'always', 'reject']);
