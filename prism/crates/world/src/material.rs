@@ -35,6 +35,13 @@ pub enum Material {
     WheelHousing = 23,
     Soil = 24,
     Rock = 25,
+    /// Diffusing dielectrics such as wax or soft vinyl.
+    SoftDiffuse = 26,
+    /// Glossy dielectric with a reflected studio strip.
+    Polished = 27,
+    /// Rough, transmitting leaf clusters. The emission argument instead
+    /// gives tip deflection in world units. Zero keeps a vertex attached.
+    Foliage = 28,
 }
 
 impl Material {
@@ -134,6 +141,9 @@ fn local_and_world_vertices_match_the_shader_abi() {
         (Material::WheelHousing, 23., 55.),
         (Material::Soil, 24., 56.),
         (Material::Rock, 25., 57.),
+        (Material::SoftDiffuse, 26., 58.),
+        (Material::Polished, 27., 59.),
+        (Material::Foliage, 28., 60.),
     ] {
         for (vertex, tag) in [
             (Vertex::local(p, Vec3::Y, c, 0.3, 2., material), local),

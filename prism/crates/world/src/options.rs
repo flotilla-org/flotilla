@@ -2,19 +2,6 @@
 //! without inheriting each other's host settings or diagnostics.
 use crate::{Grade, Livery};
 
-#[derive(Default, Clone, Copy, PartialEq, Debug)]
-pub enum GeometryPolicy {
-    #[default]
-    Full,
-    Shared,
-    Adaptive,
-    Coalesced,
-    Both,
-    ExactBoth,
-    Exact,
-    Reflection,
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MeterScope {
     All,
@@ -53,13 +40,14 @@ pub struct RendererOptions {
     /// Compile optional single-group passes on demand or via warmup tickets.
     pub defer_effects: bool,
     pub depth: crate::DepthPolicy,
-    pub geometry: GeometryPolicy,
     pub livery: Livery,
     pub grade: Grade,
     pub light_colors: LightColors,
     /// Side length of both sun maps. Defaults to 2048, bounded by the device.
     pub shadow_size: Option<u32>,
-    pub raw_splats: bool,
+    /// Follow the receiver slope across the sun filter. For geometric normals
+    /// on thin, sloped surfaces. Defaults to the legacy fixed comparison.
+    pub receiver_plane_shadows: bool,
     pub contour: bool,
     pub water_filter: bool,
     pub cel: bool,
@@ -77,10 +65,6 @@ pub struct RendererOptions {
     pub trace_budget: bool,
     /// Measure only, leaving the render scale unchanged.
     pub meter_only: Option<MeterScope>,
-    /// Skip complete matching blocks when updating changing indices.
-    pub partial_indices: bool,
-    /// None keeps the stock 512 Ki-index limit. Zero disables retention.
-    pub topology_limit: Option<usize>,
 }
 
 /// Construction choices are independent of the retained render policy.

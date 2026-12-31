@@ -234,6 +234,7 @@ pub struct ShallowWater {
 pub struct Mesh {
     pub shallow: Option<ShallowWater>,
     refraction_crest: f32,
+    reflection_reach: f32,
     pub lake: Option<LakeWake>,
     pub discs: DiscSet,
     pub gravel: GravelPatch,
@@ -330,6 +331,14 @@ impl Mesh {
     pub fn set_refraction_crest(&mut self, metres: f32) {
         assert!(metres.is_finite() && metres >= 0.);
         self.refraction_crest = metres;
+    }
+
+    /// Sample the planar reflection along the local reflected ray at this
+    /// maximum distance in metres, shortening it over calm water. This
+    /// enables footprint filtering. Zero retains the default projection.
+    pub fn set_reflection_reach(&mut self, metres: f32) {
+        assert!(metres.is_finite() && metres >= 0.);
+        self.reflection_reach = metres;
     }
 
     /// Test once on upload. A common positive projection bounds the
@@ -588,14 +597,14 @@ use support::block_on;
 mod hdr;
 pub use hdr::{HdrOptics, HdrSettings};
 mod livery;
-#[cfg(all(test, feature = "performance"))]
+#[cfg(test)]
 mod optics;
 mod rail;
 pub use livery::{Grade, Livery, Panel};
 mod medium;
 pub use medium::MediumProfile;
 mod options;
-pub use options::{GeometryPolicy, LightColors, MeterScope, RendererOptions, RendererStartup};
+pub use options::{LightColors, MeterScope, RendererOptions, RendererStartup};
 /// For `examples/dxil.rs`: the pass whose HLSL wgpu is generating on this thread.
 pub use render::dxil::capture_key as dxil_capture_key;
 /// Passes that loaded precompiled DXIL, and passes wgpu compiled instead

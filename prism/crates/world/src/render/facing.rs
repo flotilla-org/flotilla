@@ -263,7 +263,7 @@ fn probe(pair: &FacingPair, owner: usize, lane: usize) -> FacingCapture {
     }
 }
 
-#[cfg(all(test, feature = "performance"))]
+#[cfg(test)]
 impl Renderer {
     pub(crate) fn check_facing_targets(&self, count: usize) {
         let size = self.facing_color.texture().size();
