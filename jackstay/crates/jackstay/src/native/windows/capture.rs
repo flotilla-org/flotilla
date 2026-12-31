@@ -34,7 +34,7 @@ mod window;
 use std::{
     fmt,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, Weak,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
@@ -55,11 +55,8 @@ use ::windows::{
     Win32::{
         Foundation::HWND,
         Graphics::{
-            Direct3D11::{
-                D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-                D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
-            },
-            Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice},
+            Direct3D11::{D3D11_BOX, D3D11_TEXTURE2D_DESC, ID3D11Texture2D},
+            Dxgi::IDXGIDevice,
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -71,18 +68,12 @@ use ::windows::{
 pub use desktop::{DesktopMonitor, DesktopUnavailable, SessionDesktop, SessionState};
 
 use super::{
-    AdapterInfo, AdapterSelection, D3d11CapturedFrame, D3d11Device, D3d11FrameBackend, failure, setup::D3d11Producer,
+    AdapterInfo, AdapterSelection, D3d11CapturedFrame, D3d11Device, failure,
+    publisher::{MAP_TIMEOUT, Publisher, Readback, Staged, lock},
+    setup::D3d11Producer,
     video::VideoPublication,
 };
-use crate::{
-    acquisition::{
-        arena::{ArenaConfig, ArenaError, ArenaProducer, PublishOutcome, ReconfigurationStatus},
-        mirror::{CpuMirror, MirrorWriter},
-    },
-    error::Result,
-    model::{ColorSpace, PixelFormat},
-    native::{NativeStreamParams, arena::NativeArenaProducer},
-};
+use crate::{acquisition::arena::ArenaProducer, error::Result, model::PixelFormat};
 
 /// Device recovery retries (at the watch interval) before the capture fails.
 const RECOVERY_ATTEMPTS: u32 = 300;
@@ -306,316 +297,6 @@ pub struct CaptureStatus {
     pub notes: Vec<String>,
     /// Increments on every status change; see [`WgcCapture::wait_for_change`].
     pub revision: u64,
-}
-
-/// CPU publication: the only arena, or a D3D11 publication's mirror.
-struct Cpu {
-    writer: MirrorWriter,
-    /// Free staging textures. A readback in flight owns one (and a row
-    /// buffer), so overlapping frames never share them.
-    staging: Vec<(u32, u32, ID3D11Texture2D)>,
-    /// A mirror's newest published timestamp: an older copy is never
-    /// published after a newer one. (A CPU-only publication uses the
-    /// engine's.)
-    last_timestamp: u64,
-}
-
-enum Publisher {
-    /// D3D11 frames, copied into `mirror` while CPU consumers are served.
-    D3d11 {
-        producer: D3d11Producer,
-        mirror: Box<Cpu>,
-    },
-    Cpu(Box<Cpu>),
-}
-
-fn stream_params(size: (u32, u32)) -> NativeStreamParams {
-    NativeStreamParams {
-        width: size.0,
-        height: size.1,
-        pixel_format: PixelFormat::Bgra8Unorm,
-        color_space: ColorSpace::Srgb,
-        modifier: 0,
-    }
-}
-
-/// A CPU frame whose copy into a staging texture is queued. It is mapped
-/// without the capture lock, then published by [`Cpu::finish`].
-struct Readback {
-    staging: (u32, u32, ID3D11Texture2D),
-    buffer: Vec<u8>,
-    timestamp_ns: u64,
-}
-
-impl Readback {
-    /// Wait for the queued copy (holding the device context only per poll)
-    /// and copy its rows into the reused buffer.
-    fn map(&mut self, device: &D3d11Device, timeout: Duration) -> Result<()> {
-        let (width, height, staging) = &self.staging;
-        let row = *width as usize * 4;
-        let deadline = std::time::Instant::now() + timeout;
-        loop {
-            {
-                let context = device.context();
-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                // SAFETY: the staging texture belongs to this device; the
-                // context is locked; DO_NOT_WAIT never blocks on the GPU.
-                match unsafe { context.Map(staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut mapped)) } {
-                    Ok(()) => {
-                        for (y, target) in self.buffer.chunks_exact_mut(row).take(*height as usize).enumerate() {
-                            // SAFETY: the mapping holds `height` rows of `RowPitch >= row` bytes.
-                            target.copy_from_slice(unsafe {
-                                std::slice::from_raw_parts(mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize), row)
-                            });
-                        }
-                        // SAFETY: mapped above on this locked context.
-                        unsafe { context.Unmap(staging, 0) };
-                        return Ok(());
-                    }
-                    Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {}
-                    Err(error) => return Err(failure("cpu-map", error)),
-                }
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(failure("cpu-map", "the staging copy did not complete"));
-            }
-            std::thread::sleep(Duration::from_micros(250));
-        }
-    }
-}
-
-enum Staged {
-    Published,
-    Dropped,
-    Readback(Readback),
-}
-
-impl Publisher {
-    fn new(device: &Arc<D3d11Device>, policy: &CapturePolicy, size: (u32, u32)) -> Result<(Self, PublicationMode)> {
-        let arena = policy.arena;
-        let config = |payload_capacity| ArenaConfig {
-            resource_capacity: arena.resource_capacity,
-            retained_history: arena.retained_history,
-            producer_reserve: arena.producer_reserve,
-            payload_capacity,
-            memory_budget: arena.memory_budget,
-            max_incarnations: arena.max_incarnations,
-            drain_timeout: arena.drain_timeout,
-        };
-        let cpu_reason = match policy.publication {
-            PublicationPreference::Cpu => Some("CPU publication requested".to_owned()),
-            PublicationPreference::D3d11 => device
-                .probe_shared_fences()
-                .err()
-                .map(|error| format!("shared ID3D11Fence unavailable on adapter {}: {error}", device.luid())),
-        };
-        let cpu = |mirror: CpuMirror, size| {
-            Box::new(Cpu {
-                writer: MirrorWriter::new(mirror, size, PixelFormat::Bgra8Unorm, ColorSpace::Srgb),
-                staging: Vec::new(),
-                last_timestamp: 0,
-            })
-        };
-        if let Some(reason) = cpu_reason {
-            let producer = ArenaProducer::new(config(size.0 as usize * size.1 as usize * 4)).map_err(arena_failure)?;
-            return Ok((
-                Self::Cpu(cpu(CpuMirror::always(Arc::new(Mutex::new(producer))), size)),
-                PublicationMode::Cpu {
-                    adapter: device.adapter().clone(),
-                    reason,
-                },
-            ));
-        }
-        let producer =
-            NativeArenaProducer::new(D3d11FrameBackend::new(Arc::clone(device)), stream_params(size), config(0)).map_err(arena_failure)?;
-        // The mirror holds one pixel until a CPU consumer is served: it is
-        // sized to frames only on demand.
-        let mirror = ArenaProducer::new(config(4)).map_err(arena_failure)?;
-        Ok((
-            Self::D3d11 {
-                producer: Arc::new(Mutex::new(producer)),
-                mirror: cpu(CpuMirror::new(Arc::new(Mutex::new(mirror))), (1, 1)),
-            },
-            PublicationMode::D3d11 {
-                adapter: device.adapter().clone(),
-            },
-        ))
-    }
-
-    fn publication(&self) -> Publication {
-        match self {
-            Self::D3d11 { producer, .. } => Publication::D3d11(Arc::clone(producer)),
-            Self::Cpu(cpu) => Publication::Cpu(Arc::clone(cpu.writer.mirror().producer())),
-        }
-    }
-
-    fn video(&self) -> VideoPublication {
-        match self {
-            Self::D3d11 { producer, mirror } => VideoPublication::d3d11(Arc::clone(producer), mirror.writer.mirror().clone()),
-            Self::Cpu(cpu) => VideoPublication::cpu_only(cpu.writer.mirror().clone()),
-        }
-    }
-
-    fn size(&self) -> (u32, u32) {
-        match self {
-            Self::D3d11 { producer, .. } => {
-                let producer = lock(producer);
-                (producer.params().width, producer.params().height)
-            }
-            Self::Cpu(cpu) => cpu.writer.size(),
-        }
-    }
-
-    fn stop(&self) {
-        match self {
-            Self::D3d11 { producer, mirror } => {
-                lock(producer).stop();
-                mirror.writer.stop();
-            }
-            Self::Cpu(cpu) => cpu.writer.stop(),
-        }
-    }
-
-    /// The CPU publication: a CPU-only arena or the D3D11 arena's mirror.
-    fn cpu_mut(&mut self) -> &mut Cpu {
-        match self {
-            Self::D3d11 { mirror, .. } => mirror,
-            Self::Cpu(cpu) => cpu,
-        }
-    }
-
-    /// Bring the arena to `size`; true once frames of that size can publish.
-    /// A replacement paused for capacity completes before a newer size is
-    /// proposed.
-    fn ready_for(&mut self, size: (u32, u32)) -> std::result::Result<bool, ArenaError> {
-        match self {
-            Self::D3d11 { producer, .. } => {
-                let mut producer = lock(producer);
-                loop {
-                    if producer.reconfiguration_pending()
-                        && !matches!(producer.advance_reconfiguration()?, ReconfigurationStatus::Ready { .. })
-                    {
-                        return Ok(false);
-                    }
-                    if (producer.params().width, producer.params().height) == size {
-                        return Ok(true);
-                    }
-                    if !matches!(producer.reconfigure(stream_params(size))?, ReconfigurationStatus::Ready { .. }) {
-                        return Ok(false);
-                    }
-                }
-            }
-            Self::Cpu(cpu) => cpu.writer.ready_for(size),
-        }
-    }
-
-    /// Publish a D3D11 frame, or queue a CPU frame's staging copy.
-    fn stage(&mut self, device: &D3d11Device, frame: &D3d11CapturedFrame, timestamp_ns: u64) -> Result<Staged> {
-        if !self.ready_for(frame.size()).map_err(arena_failure)? {
-            if let Self::Cpu(cpu) = self {
-                cpu.writer.drop_frame();
-            }
-            return Ok(Staged::Dropped);
-        }
-        match self {
-            Self::D3d11 { producer, .. } => Ok(match lock(producer).publish(frame, timestamp_ns).map_err(arena_failure)? {
-                PublishOutcome::Published { .. } => Staged::Published,
-                PublishOutcome::Dropped => Staged::Dropped,
-            }),
-            Self::Cpu(cpu) => cpu.queue(device, frame, timestamp_ns).map(Staged::Readback),
-        }
-    }
-
-    /// Queue a D3D11 publication's mirror copy of `frame`, while CPU
-    /// consumers are served. Queued after the D3D11 copy, on the same context.
-    fn mirror(&mut self, device: &D3d11Device, frame: &D3d11CapturedFrame, timestamp_ns: u64) -> Result<Option<Readback>> {
-        let Self::D3d11 { mirror, .. } = self else {
-            return Ok(None);
-        };
-        if !mirror.writer.wanted() {
-            return Ok(None);
-        }
-        if !mirror.writer.ready_for(frame.size()).map_err(arena_failure)? {
-            mirror.writer.drop_frame();
-            return Ok(None);
-        }
-        mirror.queue(device, frame, timestamp_ns).map(Some)
-    }
-}
-
-impl Cpu {
-    fn queue(&mut self, device: &D3d11Device, frame: &D3d11CapturedFrame, timestamp_ns: u64) -> Result<Readback> {
-        let (width, height) = frame.size();
-        let staging = match self.staging.iter().position(|(w, h, _)| (*w, *h) == (width, height)) {
-            Some(index) => self.staging.swap_remove(index),
-            None => {
-                let desc = D3D11_TEXTURE2D_DESC {
-                    Usage: D3D11_USAGE_STAGING,
-                    BindFlags: 0,
-                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                    ..super::texture_desc(width, height, super::dxgi_format(PixelFormat::Bgra8Unorm)?, false)
-                };
-                let mut staging = None;
-                // SAFETY: description and out pointer are live locals.
-                unsafe { device.raw().CreateTexture2D(&desc, None, Some(&mut staging)) }.map_err(|error| failure("cpu-staging", error))?;
-                (width, height, staging.ok_or_else(|| failure("cpu-staging", "no texture"))?)
-            }
-        };
-        let region = D3D11_BOX {
-            left: frame.left,
-            top: frame.top,
-            front: 0,
-            right: frame.left + width,
-            bottom: frame.top + height,
-            back: 1,
-        };
-        {
-            let context = device.context();
-            // SAFETY: both textures belong to this device; the context is locked.
-            unsafe {
-                context.CopySubresourceRegion(&staging.2, 0, 0, 0, 0, &frame.texture, 0, Some(&region));
-                context.Flush();
-            }
-        }
-        let buffer = self.writer.buffer((width, height)).map_err(arena_failure)?;
-        Ok(Readback {
-            staging,
-            buffer,
-            timestamp_ns,
-        })
-    }
-
-    /// Publish a mapped readback and keep its staging texture and buffer.
-    fn finish(&mut self, readback: Readback) -> Result<Staged> {
-        let Readback {
-            staging,
-            buffer,
-            timestamp_ns,
-        } = readback;
-        let size = (staging.0, staging.1);
-        self.staging.push(staging);
-        Ok(match self.writer.publish(size, timestamp_ns, buffer).map_err(arena_failure)? {
-            true => Staged::Published,
-            false => Staged::Dropped,
-        })
-    }
-
-    /// Keep the staging texture and buffer of a readback not published.
-    fn abandon(&mut self, readback: Readback) {
-        self.staging.push(readback.staging);
-        self.writer.recycle(readback.buffer);
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn arena_failure(error: ArenaError) -> crate::CaptureTransferError {
-    match error {
-        ArenaError::Storage(error) => error,
-        error => failure("capture-arena", error),
-    }
 }
 
 /// The newest frame not yet published, kept when publication dropped it, so a
@@ -958,7 +639,7 @@ impl WgcCapture {
             }
             let region = window::client_region(inner.target.window, content_size.Width as u32, content_size.Height as u32);
             let (size, _) = plan(policy.output_size, region);
-            let (publisher, mode) = Publisher::new(&device, policy, size)?;
+            let (publisher, mode) = Publisher::new(&device, &policy.arena, policy.publication, size)?;
             let id = shared.next_engine.fetch_add(1, Ordering::Relaxed);
             let weak: Weak<Shared> = Arc::downgrade(shared);
             frame_token = Some(
@@ -1146,49 +827,17 @@ fn stage(engine: &mut Engine, frame: &D3d11CapturedFrame, timestamp_ns: u64) -> 
     Ok((staged, mirror))
 }
 
-/// Publish a mapped mirror copy unless a newer one got there first. Errors
-/// are the capture's, as for its own publication.
-fn finish_mirror(mirror: &mut Cpu, readback: Readback, mapped: Result<()>) -> Result<()> {
-    let timestamp_ns = readback.timestamp_ns;
-    match mapped {
-        Err(error) => {
-            mirror.abandon(readback);
-            Err(error)
-        }
-        Ok(()) if timestamp_ns != 0 && timestamp_ns <= mirror.last_timestamp => {
-            mirror.abandon(readback);
-            Ok(())
-        }
-        Ok(()) => {
-            if matches!(mirror.finish(readback)?, Staged::Published) {
-                mirror.last_timestamp = timestamp_ns;
-            }
-            Ok(())
-        }
-    }
-}
-
 /// Map a mirror copy without the capture lock, then publish it.
 fn finish_mirror_readback(shared: &Shared, engine_id: u64, device: &D3d11Device, mut readback: Readback) {
-    let mapped = readback.map(device, Duration::from_secs(5));
+    let mapped = readback.map(device, MAP_TIMEOUT);
     let mut guard = lock(&shared.inner);
     let inner = &mut *guard;
     let Some(engine) = inner.engine.as_mut().filter(|engine| engine.id == engine_id) else {
         return;
     };
-    if let Err(error) = finish_mirror(engine.publisher.cpu_mut(), readback, mapped) {
+    if let Err(error) = engine.publisher.cpu_mut().finish_mirror(readback, mapped) {
         record(shared, inner, engine_id, Err(error));
     }
-}
-
-/// Copy `frame` into the mirror now, mapping under the capture lock (the
-/// watcher's rare paths: a deferred frame, or priming a new CPU consumer).
-fn mirror_now(engine: &mut Engine, frame: &D3d11CapturedFrame, timestamp_ns: u64) -> Result<()> {
-    let Some(mut readback) = engine.publisher.mirror(&engine.device, frame, timestamp_ns)? else {
-        return Ok(());
-    };
-    let mapped = readback.map(&engine.device, Duration::from_secs(5));
-    finish_mirror(engine.publisher.cpu_mut(), readback, mapped)
 }
 
 /// A CPU consumer has begun on a D3D11 publication whose content may not
@@ -1200,20 +849,8 @@ fn prime_mirror(shared: &Shared, inner: &mut Inner) {
     let Some(engine) = inner.engine.as_mut() else {
         return;
     };
-    let Publisher::D3d11 { producer, mirror } = &engine.publisher else {
-        return;
-    };
-    if !mirror.writer.mirror().take_prime() {
-        return;
-    }
-    let latest = lock(producer)
-        .latest()
-        .and_then(|(pool, frame)| pool.texture(frame.slot_id).map(|texture| (texture.clone(), frame.timestamp_ns)));
-    let Some((texture, timestamp_ns)) = latest else {
-        return;
-    };
     let engine_id = engine.id;
-    if let Err(error) = mirror_now(engine, &D3d11CapturedFrame::new(texture), timestamp_ns) {
+    if let Err(error) = engine.publisher.prime(&engine.device) {
         record(shared, inner, engine_id, Err(error));
     }
 }
@@ -1221,7 +858,7 @@ fn prime_mirror(shared: &Shared, inner: &mut Inner) {
 /// Map a CPU readback without the capture lock, then publish it unless a
 /// newer frame or another engine got there first.
 fn finish_readback(shared: &Shared, engine_id: u64, device: &D3d11Device, mut readback: Readback) {
-    let mapped = readback.map(device, Duration::from_secs(5));
+    let mapped = readback.map(device, MAP_TIMEOUT);
     let mut guard = lock(&shared.inner);
     let inner = &mut *guard;
     let Some(engine) = inner.engine.as_mut().filter(|engine| engine.id == engine_id) else {
@@ -1357,7 +994,7 @@ fn retry_deferred(shared: &Shared, inner: &mut Inner) {
         Ok(Staged::Readback(mut readback)) => {
             // Rare: the watcher maps under the capture lock.
             let cpu = engine.publisher.cpu_mut();
-            match readback.map(&engine.device, Duration::from_secs(5)) {
+            match readback.map(&engine.device, MAP_TIMEOUT) {
                 Ok(()) => cpu.finish(readback),
                 Err(error) => {
                     cpu.abandon(readback);
@@ -1366,7 +1003,10 @@ fn retry_deferred(shared: &Shared, inner: &mut Inner) {
             }
         }
         Ok(Staged::Dropped) => return,
-        Ok(Staged::Published) => mirror_now(engine, &frame, timestamp).map(|()| Staged::Published),
+        Ok(Staged::Published) => engine
+            .publisher
+            .mirror_now(&engine.device, &frame, timestamp)
+            .map(|()| Staged::Published),
         Err(error) => Err(error),
     };
     if matches!(result, Ok(Staged::Published)) {

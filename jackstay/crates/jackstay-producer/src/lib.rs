@@ -2,7 +2,7 @@
 use std::{
     io,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -12,10 +12,11 @@ use std::{
 use jackstay::{
     acquisition::{
         arena::{ArenaConfig, ArenaProducer, FrameDescriptor, ReconfigurationStatus},
-        socket::serve_cpu,
+        mirror::CpuMirror,
+        video::Video,
     },
     affordances::{Event, Snapshot},
-    handshake::{self, Direction, InputHost, Kind, Offer, Track},
+    handshake::{self, Direction, InputHost, Kind, Notices, Offer, Track},
     input::{Config, Geometry, Outcome, Target, Work},
     local::{Endpoint, Listener, ShutdownHandle},
     model::ClockDomain,
@@ -26,7 +27,9 @@ pub const VIDEO: u64 = 1;
 pub const INPUT: u64 = 2;
 pub const AFFORDANCES: u64 = 3;
 
-/// One owned CPU frame. The callback may return None while content is unchanged.
+/// One owned CPU frame. The callback may return None while content is
+/// unchanged, and always does for a source that publishes natively
+/// ([`Builder::video`]).
 pub struct Frame {
     pub descriptor: FrameDescriptor,
     pub bytes: Vec<u8>,
@@ -69,6 +72,7 @@ pub struct Builder<P> {
     max_connections: usize,
     handshake_timeout: Duration,
     input_track: InputTrack,
+    video: Option<Arc<dyn Video>>,
 }
 /// Takes the raw channel of each admitted input track, for a source that
 /// relays input rather than executing it.
@@ -90,7 +94,19 @@ impl<P: Producer> Builder<P> {
             max_connections: 8,
             handshake_timeout: handshake::TIMEOUT,
             input_track: InputTrack::Execute,
+            video: None,
         }
+    }
+    /// Publish video natively rather than through `Producer::frame`: the
+    /// source publishes into `video` itself (on Windows, borrowed publish
+    /// through a `Mutex<D3d11Publisher>`), which offers its forms and serves
+    /// whichever a consumer selects, with the CPU mirror for `cpu`. `frame`
+    /// must then return None; the arena configuration is unused. The pump
+    /// calls [`Video::prime`] each turn. After a device loss, hand the new
+    /// publication to [`Source::replace_video`].
+    pub fn video(mut self, video: Arc<dyn Video>) -> Self {
+        self.video = Some(video);
+        self
     }
     /// Relays input instead of executing it: each controller admitted on the
     /// input track has its channel handed to `relay` untouched
@@ -139,18 +155,23 @@ impl<P: Producer> Builder<P> {
         }
         let initial_capacity = self.arena.payload_capacity;
         let arena = Arc::new(Mutex::new(ArenaProducer::new(self.arena).map_err(io::Error::other)?));
+        let native = self.video.is_some();
+        let video: Arc<RwLock<Arc<dyn Video>>> = Arc::new(RwLock::new(
+            self.video.unwrap_or_else(|| Arc::new(CpuMirror::always(arena.clone()))),
+        ));
         let target = Target::new(self.input).map_err(|e| io::Error::other(format!("{e:?}")))?;
         let listener = Arc::new(Listener::bind(&self.endpoint).map_err(io::Error::other)?);
         let stop = Arc::new(AtomicBool::new(false));
         let workers = Arc::new(Mutex::new(Peers::default()));
+        let source_peers = workers.clone();
         let peers = workers.clone();
         let flag = stop.clone();
         let accept_listener = listener.clone();
-        let a = arena.clone();
         let t = target.clone();
         let limit = self.max_connections;
         let timeout = self.handshake_timeout;
         let input_track = self.input_track.clone();
+        let current = video.clone();
         let track = |id, kind, direction, label: &str| Track {
             id,
             kind,
@@ -205,9 +226,14 @@ impl<P: Producer> Builder<P> {
                     Ok(s) => s,
                     Err(_) => continue,
                 };
-                let a = a.clone();
                 let t = t.clone();
-                let offer = offer.clone();
+                // The offer carries the current publication's forms; this
+                // peer serves that publication even if it is replaced meanwhile.
+                let video = current.read().unwrap().clone();
+                let mut offer = Offer::clone(&offer);
+                if let Some(track) = offer.tracks.iter_mut().find(|track| track.id == VIDEO) {
+                    track.descriptor = video.descriptor().encode();
+                }
                 let channels = Arc::new(Mutex::new(None));
                 let shared = channels.clone();
                 let input_track = input_track.clone();
@@ -221,14 +247,14 @@ impl<P: Producer> Builder<P> {
                         if let (InputTrack::Relay(relay), Some(channel)) = (&input_track, accepted.input_channel.take()) {
                             relay(channel);
                         }
-                        let video = accepted.admissions.iter().any(|x| x.id == VIDEO && x.refusal.is_none());
                         *shared.lock().unwrap() = Some(Channels {
                             input: accepted.input,
                             affordances: accepted.affordances,
+                            notices: Some(accepted.notices),
                             sent: std::collections::BTreeMap::new(),
                         });
-                        if video {
-                            let _ = serve_cpu(accepted.media, a);
+                        if let Some(form) = accepted.video_form {
+                            let _ = video.serve(accepted.media, form, accepted.video_bell);
                         }
                     }
                 }) {
@@ -247,9 +273,14 @@ impl<P: Producer> Builder<P> {
         let flag = stop.clone();
         let peers = PumpPeers { workers, observed };
         let pump_listener = listener.clone();
+        let pump_video = PumpVideo {
+            arena,
+            current: video.clone(),
+            native,
+        };
         let worker = match thread::Builder::new()
             .name("jackstay-source-pump".into())
-            .spawn(move || pump(self.producer, arena, target, peers, flag, pump_listener, initial_capacity))
+            .spawn(move || pump(self.producer, pump_video, target, peers, flag, pump_listener, initial_capacity))
         {
             Ok(w) => w,
             Err(e) => {
@@ -261,6 +292,8 @@ impl<P: Producer> Builder<P> {
         };
         Ok(Source {
             arena: source_arena,
+            video,
+            peers: source_peers,
             listener,
             stop,
             accept: Some(accept),
@@ -271,6 +304,8 @@ impl<P: Producer> Builder<P> {
 struct Channels {
     input: Option<jackstay::input::transport::Server>,
     affordances: Option<jackstay::affordances::Producer>,
+    /// The incarnation's tracks channel, for video updates.
+    notices: Option<Notices>,
     sent: std::collections::BTreeMap<jackstay::affordances::Domain, Snapshot>,
 }
 struct Peer {
@@ -300,6 +335,8 @@ fn callback<T>(f: impl FnOnce() -> T) -> io::Result<T> {
 /// Running source. Drop performs the same ordered shutdown as stop.
 pub struct Source {
     arena: Arc<Mutex<ArenaProducer>>,
+    video: Arc<RwLock<Arc<dyn Video>>>,
+    peers: Arc<Mutex<Peers>>,
     listener: Arc<Listener>,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
@@ -310,6 +347,32 @@ impl Source {
     /// with the source pump. Do not hold this lock while waiting for peers.
     pub fn with_arena<T>(&self, f: impl FnOnce(&mut ArenaProducer) -> T) -> T {
         f(&mut self.arena.lock().unwrap())
+    }
+
+    /// Publish into `video` from now on, for example after a device loss
+    /// dropped or changed a GPU form. New connections are offered its forms.
+    /// Every attached consumer gets an `updated` notice for the video track
+    /// with the new descriptor; its admitted form keeps serving the old
+    /// publication until that ends (stop it to close those consumers), and
+    /// it reconnects to select from the new one. A consumer whose tracks
+    /// channel fails to take the notice is left to its media stream.
+    pub fn replace_video(&self, video: Arc<dyn Video>) {
+        let descriptor = video.descriptor().encode();
+        *self.video.write().unwrap() = video;
+        let guard = self.peers.lock().unwrap();
+        for peer in &guard.workers {
+            let mut channels = peer.channels.lock().unwrap();
+            let Some(notices) = channels.as_mut().and_then(|c| c.notices.as_mut()) else {
+                continue;
+            };
+            let Some(mut track) = notices.tracks().iter().find(|track| track.id == VIDEO).cloned() else {
+                continue;
+            };
+            track.descriptor = descriptor.clone();
+            if notices.update(track).is_err() {
+                channels.as_mut().expect("checked above").notices = None;
+            }
+        }
     }
 
     /// Whether the pump has ended, after its ordered teardown. Call stop to
@@ -392,15 +455,24 @@ struct PumpPeers {
     observed: Option<std::sync::mpsc::Receiver<()>>,
 }
 
+struct PumpVideo {
+    /// The CPU arena `frame` publishes into.
+    arena: Arc<Mutex<ArenaProducer>>,
+    current: Arc<RwLock<Arc<dyn Video>>>,
+    /// Published by the source itself: `frame` must return None.
+    native: bool,
+}
+
 fn pump<P: Producer>(
     mut p: P,
-    arena: Arc<Mutex<ArenaProducer>>,
+    video: PumpVideo,
     target: Target,
     peers: PumpPeers,
     stop: Arc<AtomicBool>,
     listener: Arc<Listener>,
     mut capacity: usize,
 ) -> io::Result<()> {
+    let PumpVideo { arena, current, native } = video;
     let mut snapshots = std::collections::BTreeMap::new();
     let mut size = None;
     let mut pending = None;
@@ -487,6 +559,17 @@ fn pump<P: Producer>(
                 break;
             }
         };
+        if native {
+            if let Some(frame) = frame {
+                let _ = callback(|| p.recycle(frame));
+                error = Some(io::Error::other("a natively published source returned a CPU frame"));
+                break;
+            }
+            // A failed prime is the publication's failure too: the source
+            // sees it on its next publish and replaces the video.
+            let video = current.read().unwrap().clone();
+            let _ = video.prime();
+        }
         if let Some(frame) = frame {
             let result = (|| {
                 let dims = (frame.descriptor.width, frame.descriptor.height, frame.descriptor.stride);
@@ -575,6 +658,7 @@ fn pump<P: Producer>(
         if let Some(mut c) = peer.channels.lock().unwrap().take() {
             drop(c.input.take());
             drop(c.affordances.take());
+            drop(c.notices.take());
         }
     }
     drop(guard);
@@ -631,19 +715,23 @@ mod tests {
             done.store(true, Ordering::Release);
             Ok(())
         });
+        let arena = Arc::new(Mutex::new(
+            ArenaProducer::new(ArenaConfig {
+                resource_capacity: 3,
+                retained_history: 1,
+                producer_reserve: 1,
+                payload_capacity: 4,
+                memory_budget: 1 << 20,
+                max_incarnations: 1,
+                drain_timeout: Duration::from_secs(5),
+            })
+            .unwrap(),
+        ));
+        let video: Arc<dyn Video> = Arc::new(CpuMirror::always(arena.clone()));
         let mut source = Source {
-            arena: Arc::new(Mutex::new(
-                ArenaProducer::new(ArenaConfig {
-                    resource_capacity: 3,
-                    retained_history: 1,
-                    producer_reserve: 1,
-                    payload_capacity: 4,
-                    memory_budget: 1 << 20,
-                    max_incarnations: 1,
-                    drain_timeout: Duration::from_secs(5),
-                })
-                .unwrap(),
-            )),
+            arena,
+            video: Arc::new(RwLock::new(video)),
+            peers: Default::default(),
             listener,
             stop,
             accept: Some(accept),

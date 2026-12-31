@@ -1312,6 +1312,78 @@ rust_test(
 )
 
 rust_test(
+    name = "jackstay-test-d3d11_publisher_windows",
+    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    crate = "d3d11_publisher_windows",
+    crate_root = "crates/jackstay/tests/d3d11_publisher_windows.rs",
+    edition = "2024",
+    features = [
+        "backend-macos",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
+    env = {
+        "CARGO_CRATE_NAME": "d3d11_publisher_windows",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "jackstay",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
+        "CARGO_PKG_RUST_VERSION": "1.99",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+        "OUT_DIR": "$(location :jackstay-build-script-run[out_dir])",
+    },
+    rustc_flags = [
+        "@$(location :jackstay-build-script-run[rustc_flags])",
+        "-Wclippy::all",
+        "-Wunsafe_op_in_unsafe_fn",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
+    ],
+    deps = [
+        "//jackstay:jackstay-frame",
+        "//rigging:flotilla-cbor",
+        "//third-party:libc",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+        ":jackstay",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental("jackstay"),
+    use_content_based_paths = not incremental("jackstay"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
     name = "jackstay-test-handshake",
     srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake",
@@ -2812,7 +2884,7 @@ rustfmt_check(
     name = "jackstay-rustfmt",
     srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/linked.rs", "crates/jackstay/tests/linked_c.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
+        "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/d3d11_publisher_windows.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/linked.rs", "crates/jackstay/tests/linked_c.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -4950,6 +5022,67 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "affordances_ffi",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "jackstay",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
+        "CARGO_PKG_RUST_VERSION": "1.99",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+        "OUT_DIR": "$(location :jackstay--no-backend-build-script-run[out_dir])",
+    },
+    rustc_flags = [
+        "@$(location :jackstay--no-backend-build-script-run[rustc_flags])",
+        "-Wclippy::all",
+        "-Wunsafe_op_in_unsafe_fn",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
+    ],
+    deps = [
+        "//jackstay:jackstay-frame",
+        "//rigging:flotilla-cbor",
+        "//third-party:libc",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tempfile",
+        "//third-party:thiserror",
+        ":jackstay--no-backend",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental("jackstay"),
+    use_content_based_paths = not incremental("jackstay"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "jackstay--no-backend-test-d3d11_publisher_windows",
+    srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    crate = "d3d11_publisher_windows",
+    crate_root = "crates/jackstay/tests/d3d11_publisher_windows.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "d3d11_publisher_windows",
         "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",

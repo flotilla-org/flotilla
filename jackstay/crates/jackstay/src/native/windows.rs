@@ -23,6 +23,7 @@
 //! [`ReleaseTimeline`]: crate::acquisition::arena::ReleaseTimeline
 
 pub mod capture;
+pub mod publisher;
 pub mod setup;
 mod timeline;
 pub mod video;

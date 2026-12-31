@@ -37,7 +37,9 @@ affordances keep their existing protocols on those channels.
 After the channels the host passes one more: the incarnation's tracks
 channel, on which it announces **added** (`track`), **removed** (`id`) and
 **updated** (`track`) notices with the same framing. An update keeps the ID
-and the selection; a device reopen is one. The consumer may select an offered
+and the selection; a device reopen is one. The video track may be updated
+(its forms changed by a device loss) but not removed; its admitted form keeps
+serving until its setup ends, and a consumer wanting another form reconnects. The consumer may select an offered
 audio or app-kind track late with a one-track **selection**; the host
 answers **admitted** and, for audio, passes the ring, preceded by the doorbell
 if the incarnation has none yet. A late selection takes the next

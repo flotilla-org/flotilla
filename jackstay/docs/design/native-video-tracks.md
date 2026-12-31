@@ -2,9 +2,14 @@
 
 Status: proposed (31 December 2026). Step 1 of [Order](#order), forms in the
 handshake with only `cpu` served, is built (ABI 0.22, renamed to `js_` in 0.23).
-Step 2 is under way: the CPU mirror (`acquisition::mirror`), the doorbell on
-D3D11 setup, and the Windows `VideoPublication` that WGC capture serves both
-forms through are built. The rest is not.
+Step 2 is under way. Built: the CPU mirror (`acquisition::mirror`), the
+doorbell on D3D11 setup, the Windows `VideoPublication` that WGC capture
+serves both forms through, the cross-platform `acquisition::video::Video`
+that `jackstay-producer` serves (with the doorbell, for CPU frames too),
+borrowed publish on Windows (`native::windows::publisher::D3d11Publisher`,
+whose pieces WGC capture also publishes through), and device loss as an
+`updated` video notice (`Source::replace_video`). Not yet built: adopted
+slots and `capture_item_for_visual`.
 
 The [v3 track handshake](track-handshake.md) carries video only through the
 [CPU arena](acquisition-cpu-setup.md). Yet Jackstay already shares GPU frames on
@@ -102,8 +107,10 @@ own setup (`configuration` on D3D11, the `ConfigurationDescriptor` on XPC),
 signalled through the doorbell.
 
 A device loss on the producer side is an **updated** notice for the video track
-whose descriptor drops or changes the GPU form. The consumer reselects. Its
-existing mappings stay valid until it drops them, as for a removed track.
+whose descriptor drops or changes the GPU form. The video channel is fixed at
+admission, so the consumer reselects by reconnecting: the admitted form keeps
+serving the old publication until the producer stops it, and its existing
+mappings stay valid until it drops them, as for a removed track.
 
 ## Several consumers, several forms
 
