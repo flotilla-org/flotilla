@@ -145,8 +145,13 @@ impl CapturedEgress for Purser {
             // Purser's generations only rise; this daemon's clock orders its own puts.
             let generation = u64::try_from(flotilla_resources::clock::now().timestamp_millis()).unwrap_or_default();
             let link = self.link(&captured.scope);
+            let mut named = BTreeSet::new();
             for header in credential.headers {
-                let id = format!("{owner}/{}@{}", credential.name, header.destination);
+                let mut id = format!("{owner}/{}@{}", credential.name, header.destination);
+                // A credential at purser is one header, so another for the same destination is another.
+                if !named.insert(header.destination.clone()) {
+                    id = format!("{id}/{}", header.name);
+                }
                 let spec = Credential {
                     destinations: vec![header.destination.clone()],
                     header: Header {
@@ -495,6 +500,20 @@ pub(super) mod testing {
             let link = self.link(scope);
             let state = link.state.lock().await;
             (state.held.credentials.keys().cloned().collect(), state.held.bindings.keys().cloned().collect())
+        }
+
+        /// What purser writes `material` in for this controller's vessels at `scope`: each
+        /// destination, header and form.
+        pub(crate) async fn writes(&self, scope: &str, material: &str) -> Vec<(String, String, Form)> {
+            let link = self.link(scope);
+            let state = link.state.lock().await;
+            let credentials = state.held.credentials.values().filter(|credential| credential.material.0 == material);
+            credentials
+                .flat_map(|credential| {
+                    let header = &credential.header;
+                    credential.destinations.iter().map(|to| (to.clone(), header.name.clone(), header.form.clone()))
+                })
+                .collect()
         }
     }
 }

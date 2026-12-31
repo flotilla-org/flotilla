@@ -2,6 +2,7 @@
 //! credential onto the vessel's requests, so the vessel itself holds none. Tools that want a
 //! value get [`PLACEHOLDER`]; git gets nothing, since the proxy authorises its every request.
 
+pub use flotilla_resources::account_access::{HeaderForm, InjectedHeader};
 use futures::future::BoxFuture;
 
 /// What a tool in a captured vessel is given where it expects a token. The proxy replaces the
@@ -26,23 +27,6 @@ pub struct CapturedCredential<'a> {
     pub shared: bool,
     pub headers: Vec<InjectedHeader>,
     pub material: &'a str,
-}
-
-/// A header written on requests to one destination.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InjectedHeader {
-    /// `host:port`.
-    pub destination: String,
-    pub name: &'static str,
-    pub form: HeaderForm,
-}
-
-/// How the material becomes the header's value.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HeaderForm {
-    Bearer,
-    Basic { username: String },
-    Raw,
 }
 
 /// A GitHub token, as git and the API each take it.
