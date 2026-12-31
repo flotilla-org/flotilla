@@ -330,6 +330,8 @@ state_window_frame(RD_WindowState *ws)
 // critic, is arranged by its Suggested Layout.
 // Set: the template declares no inbox section, as an older build's didn't.
 global B32 state_without_inbox;
+// Templates its configuration adds.
+global String8 state_changed_template;
 
 internal String8
 state_config(Arena *arena)
@@ -349,8 +351,8 @@ state_config(Arena *arena)
   if(at >= daily.size || layout_at >= daily.size) { return daily; }
   at += kind.size; layout_at += layout.size;
   return push_str8f(arena, "%S  slot \"shell\" role=\"shell\" kind=\"command\" command=\"exec \\\"$SHELL\\\" -l\"\n%S"
-    "    when { match \"action.primary.facet\" value=\"terminal\"; };\n    hide { slots role=\"shell\"; };\n%S",
-    str8_prefix(daily, at), str8_substr(daily, r1u64(at, layout_at)), str8_skip(daily, layout_at));
+    "    when { match \"action.primary.facet\" value=\"terminal\"; };\n    hide { slots role=\"shell\"; };\n%S\n%S",
+    str8_prefix(daily, at), str8_substr(daily, r1u64(at, layout_at)), str8_skip(daily, layout_at), state_changed_template);
 }
 
 internal RD_WindowState *
@@ -1299,6 +1301,8 @@ state_inbox_of(RD_WindowState *ws, char *role, UIShell_FollowState **beside)
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   String8 address = push_str8f(scratch.arena, "project:fleet/convoy:c1%%231/role:%s", role), name = push_str8f(scratch.arena, "Inbox of %s", role);
   uishell_template_open(window, str8_lit("inbox-of"), address, name, str8_zero());
+  RD_ViewAddress opened = rd_view_address_from_cfg(state_slot_view(state_workspace_labelled(window, name), str8_lit("t:list")));
+  StateCheck(rd_panel_presentation(rd_panel_from_view(opened)).focused);
   state_window_frame(ws);
   RD_ViewAddress list = rd_view_address_from_cfg(state_slot_view(state_workspace_labelled(window, name), str8_lit("t:list")));
   UIShell_FollowSlot slot = uishell_follow_slot(list);
@@ -1640,6 +1644,42 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(shown->table != 0 && !StateOffered(shown));
   wm_stub_focused = 0;
   state_check_committed(ws);
+
+  // A template changed while Wheelhouse was away reaches the open inbox, and
+  // the sizes the person gave its panels are kept.
+  RD_Arrangement *sized = rd_arrangement_from_panel_owner(scratch.arena, uishell_store_owner(workspace));
+  sized->root->first->weight = .6f;
+  sized->root->last->weight = .4f;
+  rd_arrangement_set(sized);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  state_changed_template = str8_lit(
+    "workspace kind=\"inbox\" name=\"Inbox\" {\n"
+    "  slot \"list\" kind=\"table\" link=\"flotilla:/tables/inbox?namespace=flotilla&rows=list&reader=to\" { sets \"message\" from=\"row\"; }\n"
+    "  slot \"crew\" kind=\"table\" link=\"flotilla:/tables/crew?namespace=flotilla\"\n"
+    "  slot \"item\" show=\"message\"\n"
+    "  layout \"beside\" {\n"
+    "    split axis=\"row\" {\n"
+    "      tabs id=\"list\" weight=42 { slots key=\"t:list\"; slots key=\"t:crew\"; };\n"
+    "      tabs id=\"item\" weight=58 { slots rest=true; };\n"
+    "    };\n"
+    "  }\n"
+    "}\n");
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  workspace = state_workspace_labelled(window, str8_lit("Inbox"));
+  InboxWaitFor(state_tab_count(workspace) == 3);
+  RD_ViewAddress crew = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:crew")));
+  list = rd_view_address_from_cfg(state_slot_view(workspace, str8_lit("t:list")));
+  StateCheck(rd_panel_address_match(rd_panel_from_view(crew), rd_panel_from_view(list)));
+  sized = rd_arrangement_live(uishell_store_owner(workspace));
+  StateCheck(abs_f32(sized->root->first->weight - .6f) < .01f);
+  // The template back as it was takes its slot away again.
+  state_changed_template = str8_zero();
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  workspace = state_workspace_labelled(window, str8_lit("Inbox"));
+  InboxWaitFor(state_tab_count(workspace) == 2);
 
   // Closed with one of its own panels closed, it opens again without that
   // panel, at the message chosen, after a restart too.

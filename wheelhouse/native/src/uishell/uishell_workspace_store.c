@@ -3460,14 +3460,15 @@ uishell_workspace_store_sync(UIShell_SidebarState *state, CFG_Node *window, B32 
   char *error = 0;
   U64 revision = UIShell_StoreCall(state, wheelhouse_workspace_content_revision(state->core, &error));
   wheelhouse_string_free(error);
-  B32 revision_moved = state->store_synced && revision != state->store_content_revision;
+  // The first sync counts as moved: the core may have since the window loaded.
+  B32 revision_moved = !state->store_synced || revision != state->store_content_revision;
   // What overlays read moved: a workspace the core didn't know has
   // registered (a subject's, once it opened), which then commits, or a
   // subject's label a workspace is named by. Facts no overlay reads, which a
   // connector posts all day, don't move it (#475). An arrangement set, or a
   // View's config edited, can be a change to commit.
   U64 overlay = UIShell_StoreCall(state, wheelhouse_workspace_overlay_revision(state->core, 0));
-  if(state->store_synced && cfg_change_gen() == state->store_cfg_gen && overlay == state->store_overlay_revision &&
+  if(cfg_change_gen() == state->store_cfg_gen && overlay == state->store_overlay_revision &&
      !revision_moved && rd_state->arrangement_version == state->store_arrangement_version)
   {
     scratch_end(scratch);

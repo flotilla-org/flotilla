@@ -38,7 +38,11 @@ uishell_template_open(CFG_Node *window, String8 kind, String8 id, String8 name, 
           uishell_store_set_setting(view, str8_lit("choose"), item);
           uishell_store_set_setting(view, str8_lit("enter"), str8_lit("1"));
         }
-        uishell_follow_focus(rd_view_address_from_cfg(view));
+        // Now: what a command queues doesn't run where that command was
+        // itself invoked over automation.
+        RD_ViewAddress address = rd_view_address_from_cfg(view);
+        if(rd_panel_exists(rd_panel_from_view(address))) { rd_panel_focus_mark(rd_panel_from_view(address)); }
+        uishell_follow_focus(address);
       }
     }
   }
