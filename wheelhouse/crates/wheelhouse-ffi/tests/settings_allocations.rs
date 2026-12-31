@@ -1,4 +1,4 @@
-//! What a frame's setting reads cost the Rust heap (AGENTS.md,
+//! What a frame's setting and theme reads cost the Rust heap (AGENTS.md,
 //! "Allocation"): nothing, whether values are saved, defaulted or changing.
 //! Only the first sight of a value that can't be read allocates, to say so.
 use std::ptr;
@@ -34,7 +34,6 @@ fn frame(h: *mut WheelhouseSettings, gap: &str) -> (f32, bool) {
         let query = WheelhouseSettingQuery {
             name: text(name),
             kind: text("text"),
-            look: text(""),
             saved,
             levels: (1 << WHEELHOUSE_SETTING_LEVELS) - 1,
             own: 0,
@@ -50,14 +49,43 @@ fn frame(h: *mut WheelhouseSettings, gap: &str) -> (f32, bool) {
 #[test]
 fn reading_settings_allocates_only_to_report_an_unreadable_value() {
     let h = wheelhouse_settings_new();
-    unsafe { wheelhouse_you_load(h, &text("tab_style \"line\"\nfont_size 13\nlook \"classic\"\n")) };
+    unsafe { wheelhouse_you_load(h, &text("tab_style \"line\"\nfont_size 13\n")) };
     frame(h, "0.5");
     let idle = allocations(|| (0..1000).for_each(|_| assert_eq!(frame(h, "0.5"), (0.5, false))));
     let busy = allocations(|| (0..1000).for_each(|n| assert_eq!(frame(h, ["0.25", "1"][n % 2]), ([0.25, 1.0][n % 2], false))));
-    let first = allocations(|| assert_eq!(frame(h, "wide"), (0.0, true)));
-    let after = allocations(|| (0..1000).for_each(|_| assert_eq!(frame(h, "wide"), (0.0, false))));
+    let first = allocations(|| assert_eq!(frame(h, "wide"), (0.75, true)));
+    let after = allocations(|| (0..1000).for_each(|_| assert_eq!(frame(h, "wide"), (0.75, false))));
     eprintln!("setting reads: {idle} allocations over 1000 idle frames, {busy} over 1000 changing ones, {first} to report, {after} after");
     assert_eq!((idle, busy, after), (0, 0, 0));
     assert!(first > 0);
+    unsafe { wheelhouse_settings_free(h) };
+}
+
+/// Asks for the window's theme and all its colors, as a frame does.
+fn theme(h: *mut WheelhouseSettings, name: &str, colors: &[WheelhouseThemeColor]) -> u64 {
+    let mut out = WheelhouseTheme { key: 0, glass: text(""), color_count: 0 };
+    let mut drawn = WheelhouseDrawnColor { tags: text(""), linear: [0.0; 4] };
+    unsafe {
+        wheelhouse_theme_follow(h, text(name));
+        assert_eq!(wheelhouse_theme(h, text(name), colors.as_ptr(), colors.len(), 1, &mut out), 1);
+        (0..out.color_count).for_each(|index| assert_eq!(wheelhouse_theme_drawn(h, index, &mut drawn), 1));
+    }
+    out.key
+}
+
+#[test]
+fn drawing_in_a_theme_allocates_only_when_it_changes() {
+    let h = wheelhouse_settings_new();
+    let colors =
+        [WheelhouseThemeColor { tags: text("accent"), value: 0xd98e5fff }, WheelhouseThemeColor { tags: text("text"), value: 0xecebe8ff }];
+    for name in ["Default (Dark)", "Gone (Light)"] {
+        let mut key = 0;
+        let first = allocations(|| key = theme(h, name, &colors));
+        let idle = allocations(|| (0..1000).for_each(|_| assert_eq!(theme(h, name, &colors), key)));
+        eprintln!("{name}: {first} allocations to make, {idle} over 1000 idle frames");
+        assert_eq!(idle, 0);
+        assert!(first > 0);
+        assert_ne!(theme(h, name, &colors[..1]), key);
+    }
     unsafe { wheelhouse_settings_free(h) };
 }
