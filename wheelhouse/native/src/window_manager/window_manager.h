@@ -501,7 +501,8 @@ internal B32            wm_window_popup_place(WM_Window popup, B32 shown, Rng2F3
 internal Rng2F32        wm_window_popup_rect(WM_Window popup);
 // Blurs what lies behind `rect` (owner client coordinates, rounded by
 // `radius`), seen through the popup at `opacity`; an empty rect blurs nothing.
-internal B32            wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);
+// `dark` is what is drawn over it, where the system tints its blur to suit.
+internal B32            wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark);
 // Where the popup takes the pointer: its parts' rects, in the coordinates of
 // the rect last placed. Elsewhere (the margin its parts' shadows draw in)
 // clicks go to whatever lies below. No rects: the whole popup. A tooltip

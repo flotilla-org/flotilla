@@ -21,52 +21,52 @@ cbuffer u_0 : register(b0)
     CompositeUniforms_0 u_0;
 }
 
-#line 27 "common.slang"
+#line 34 "common.slang"
 float2 corner_pct_0(uint vid_0)
 {
 
-#line 27
+#line 34
     float _S1;
 
     if((vid_0 >> int(1)) != 0U)
     {
 
-#line 29
+#line 36
         _S1 = 1.0f;
 
-#line 29
+#line 36
     }
     else
     {
 
-#line 29
+#line 36
         _S1 = 0.0f;
 
-#line 29
+#line 36
     }
 
-#line 29
+#line 36
     float _S2;
 
-#line 29
+#line 36
     if((vid_0 & 1U) != 0U)
     {
 
-#line 29
+#line 36
         _S2 = 0.0f;
 
-#line 29
+#line 36
     }
     else
     {
 
-#line 29
+#line 36
         _S2 = 1.0f;
 
-#line 29
+#line 36
     }
 
-#line 29
+#line 36
     return float2(_S1, _S2);
 }
 

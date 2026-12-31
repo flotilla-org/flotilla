@@ -1770,7 +1770,7 @@ wm_window_popup_rect(WM_Window popup_handle)
 // No blur. DWM's system backdrop covers a whole window, and a popup is larger
 // than its blurred part by the margin its shadow draws in.
 internal B32
-wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
+wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity, B32 dark)
 {
   return 0;
 }
