@@ -13,6 +13,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
+use flotilla_protocol::{CommandAction, CommandValue};
 use flotilla_resources::{ConvoyPhase, ResourceObject};
 use serde_json::{json, Value};
 
@@ -185,9 +186,15 @@ async fn a_crew_whose_harness_names_no_thread_still_started_its_child() {
     let session = sessions.iter().find(|row| row["address"] == made_by.as_str()).unwrap_or_else(|| panic!("{made_by}: {sessions:?}"));
     assert_eq!((&session["convoy"], &session["thread_id"]), (&json!(parent), &Value::Null), "{session:?}");
 
-    // A launch that never says it takes input has each turn typed to it once its hold is over.
+    // A launch that never says it takes input has each turn typed to it once its hold is over. That it
+    // took one up is never known either, so its landing waits (#6008) until it is ended by hand.
     tokio::time::sleep(Duration::from_secs(40 * 60)).await;
-    fleet.fleet.wait_convoy_named(&parent, "the starter Landed", landed).await;
+    let child = child.launch.name;
+    let end = CommandAction::ConvoyEnd { namespace: None, name: child.clone(), reason: Some("its report is in".into()) };
+    let ended = fleet.fleet.execute(end).await;
+    assert!(!matches!(ended, CommandValue::Error { .. }), "{ended:?}");
+    fleet.fleet.wait_convoy_named(&child, "the child Landed", landed).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
     let told = fleet.told("Child ").await;
     let of = |said: &str| told.iter().filter(|body| body.contains(said)).count();
     assert_eq!((of("asks: Which file decides X?"), of(" landed: report follows")), (1, 1), "{told:?}");
