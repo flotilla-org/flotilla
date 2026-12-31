@@ -60,6 +60,9 @@ pub struct FdTransferManifest {
     /// so a repeat after the transfer still writes nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submitted_keys: Vec<(String, u64)>,
+    /// Composer text cleared and not yet typed back, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside_drafts: Vec<String>,
     /// The recording is paused (`cleat record` off) rather than absent.
     #[serde(default, skip_serializing_if = "is_false")]
     pub recording_paused: bool,
