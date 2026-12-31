@@ -3,12 +3,14 @@
 
 use std::{io, thread};
 
+use tokio::sync::oneshot;
+
 use crate::busy::busy;
 
 /// Runs `work` on a new thread called `name` and answers with what it returns. A caller that gives
 /// up leaves it running. A paused clock counts it as the runtime's own work, as [`busy`] says.
 pub async fn run<T: Send + 'static>(name: &str, work: impl FnOnce() -> T + Send + 'static) -> io::Result<T> {
-    let (answer, answered) = tokio::sync::oneshot::channel();
+    let (answer, answered) = oneshot::channel();
     let busy = busy();
     thread::Builder::new().name(name.to_owned()).spawn(move || {
         let _busy = busy;

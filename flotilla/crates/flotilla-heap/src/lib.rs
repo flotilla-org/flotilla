@@ -58,14 +58,11 @@ mod linked {
         ptr,
     };
 
-    struct Conf(*const c_char);
-    // Safety: it points to a constant.
-    unsafe impl Sync for Conf {}
-
     /// Read by jemalloc as it starts.
     #[used]
     #[export_name = "malloc_conf"]
-    static CONF: Conf = Conf(c"narenas:4,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true".as_ptr());
+    // Safety: the start of a constant C string; jemalloc reads the pointer as `const char *`.
+    static CONF: &c_char = unsafe { &*c"narenas:4,dirty_decay_ms:1000,muzzy_decay_ms:0,background_thread:true".as_ptr() };
 
     fn figure(name: &CStr) -> Option<u64> {
         let (mut value, mut size) = (0_usize, size_of::<usize>());
