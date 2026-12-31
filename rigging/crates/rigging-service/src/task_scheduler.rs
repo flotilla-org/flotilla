@@ -24,10 +24,11 @@ impl Manager {
     /// The task's state and definition, if there is one.
     async fn task(&self, name: &str) -> Result<Option<(String, String)>, String> {
         // schtasks says the state in the system's language, and fails alike
-        // for no task and for one it may not read.
+        // for no task and for one it may not read. Get-ScheduledTask fails if
+        // what it is asked for is not there, so it is asked for everything.
         let answer = self
             .powershell(&format!(
-                "$task = Get-ScheduledTask -TaskPath '\\' | Where-Object TaskName -eq {name}; if ($task) {{ [string]$task.State; \
+                "$task = Get-ScheduledTask | Where-Object {{ $_.TaskPath -eq '\\' -and $_.TaskName -eq {name} }}; if ($task) {{ [string]$task.State; \
                  Export-ScheduledTask -TaskPath '\\' -TaskName {name} }}",
                 name = literal(name)
             ))
@@ -68,7 +69,8 @@ impl Manager {
         let xml = definition(service, program, path, sid);
         // Task Scheduler rewrites a definition its own way, so what it runs is
         // compared, not the whole. Replacing a task does not stop its program.
-        if before.running && self.task(&name).await?.is_none_or(|(_, held)| element(&held, "Arguments") != element(&xml, "Arguments")) {
+        let runs = |xml: &str| ["Arguments", "Documentation"].map(|name| element(xml, name));
+        if before.running && self.task(&name).await?.is_none_or(|(_, held)| runs(&held) != runs(&xml)) {
             self.task_stop(service, &name).await?;
         }
         // Closed before schtasks opens it, as Windows shares no file held for writing.
@@ -153,12 +155,20 @@ fn quote(arg: &str) -> String {
 /// a task for anyone's logon needs an administrator.
 pub(crate) fn definition(service: &Service, program: &Program, path: &str, sid: &str) -> String {
     let arguments: String = program.args.iter().map(|arg| format!(" {}", quote(arg))).collect();
+    // The task cannot set these; writing them down tells a later install
+    // whether what runs was started with others.
+    let environment: Vec<_> = program.environment.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    let documentation = if environment.is_empty() {
+        String::new()
+    } else {
+        format!("\n    <Documentation>The account's {}</Documentation>", xml_escape(&environment.join("; ")))
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Source>{mark}</Source>
-    <Description>{description}. `{command} uninstall` removes this task.</Description>
+    <Description>{description}. `{command} uninstall` removes this task.</Description>{documentation}
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>

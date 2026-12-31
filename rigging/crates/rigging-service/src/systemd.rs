@@ -61,19 +61,23 @@ impl Manager {
         })
     }
 
-    pub(crate) async fn systemd_install(&self, service: &Service, program: &Program, path: &str) -> Result<(), String> {
+    pub(crate) async fn systemd_install(&self, service: &Service, program: &Program, path: &str, before: &Status) -> Result<(), String> {
         let file = self.unit_file(service).await?;
         let unit = format!("{}.service", service.unit);
         let text = definition(service, program, path);
-        let changed = read(&file)?.as_ref() != Some(&text);
-        if changed {
+        if read(&file)?.as_ref() != Some(&text) {
+            // Stopped first, so that if a later step fails, installing again
+            // starts the new one rather than finding the old one running.
+            if before.running {
+                self.ask("systemctl", &["--user", "stop", &unit]).await?;
+            }
             let failed = |error| format!("{}: {error}", file.display());
             file.parent().map_or(Ok(()), fs::create_dir_all).map_err(failed)?;
             write_atomic(&file, text.as_bytes(), Some(0o644), Durability::File).map_err(failed)?;
         }
         self.ask("systemctl", &["--user", "daemon-reload"]).await?;
         self.ask("systemctl", &["--user", "enable", &unit]).await?;
-        self.ask("systemctl", &["--user", if changed { "restart" } else { "start" }, &unit]).await?;
+        self.ask("systemctl", &["--user", "start", &unit]).await?;
         Ok(())
     }
 

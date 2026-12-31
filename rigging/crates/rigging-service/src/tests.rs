@@ -105,8 +105,8 @@ impl Host {
                 ok
             }
             ("systemctl", ["--user", "enable", _]) => ok,
-            ("systemctl", ["--user", "start" | "restart", _]) => {
-                run(&mut job, true);
+            ("systemctl", ["--user", verb @ ("start" | "stop"), _]) => {
+                run(&mut job, *verb == "start");
                 ok
             }
             ("systemctl", ["--user", "disable", "--now", _]) => {
@@ -210,7 +210,7 @@ async fn a_service_comes_and_goes() {
         assert_eq!(status, manager.status(&SERVICE).await.expect("status"));
 
         // The same again leaves it running; another binary restarts it.
-        let stops = ["restart", "bootout", "/End"];
+        let stops = ["--user stop", "bootout", "/End"];
         host.changes();
         manager.install(&SERVICE, &first).await.expect("install again");
         let changes = host.changes();
@@ -303,6 +303,12 @@ async fn a_task_needs_the_account_to_hold_its_variables() {
     assert_eq!(host.changes(), [""; 0]);
     Arc::get_mut(&mut host).expect("one owner").variable = r"C:\root";
     assert!(host.managers()[2].install(&SERVICE, &program).await.expect("install").running);
+    // What runs was started with the old value.
+    Arc::get_mut(&mut host).expect("one owner").variable = r"D:\new";
+    program.environment[0].1 = r"D:\new".into();
+    host.changes();
+    assert!(host.managers()[2].install(&SERVICE, &program).await.expect("install again").running);
+    assert!(host.changes().iter().any(|change| change.contains("/End")));
 }
 
 #[tokio::test]
@@ -325,7 +331,7 @@ fn a_unit() {
         environment: vec![("PATH".into(), r"/a b:/c\d:/$x".into())],
     };
     assert_eq!(
-        systemd::definition(&SERVICE, &program, program.checked().expect("path")),
+        systemd::definition(&SERVICE, &program, "/opt/100% $a \"b\"/tender"),
         r#"# Written by `tender service install`, which replaces this file; `tender service uninstall`
 # removes it. Your own settings belong in `systemctl --user edit tender`.
 [Unit]

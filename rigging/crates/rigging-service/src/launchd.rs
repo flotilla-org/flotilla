@@ -9,8 +9,9 @@ use rigging_process::atomic_write::{Durability, write_atomic};
 
 use crate::{Installed, Manager, Program, Service, Status, between, read, same_file, xml_escape, xml_unescape};
 
-/// `launchctl print`'s exit code for a label the domain does not hold.
-const NOT_LOADED: i32 = 113;
+/// `launchctl print`'s exit codes for a domain that is not there, as when the
+/// account is not logged in at the screen, and for a label it does not hold.
+const NOT_LOADED: [i32; 2] = [112, 113];
 
 pub(crate) fn plist(service: &Service, home: &Path) -> PathBuf {
     home.join("Library/LaunchAgents").join(format!("{}.plist", service.label))
@@ -29,7 +30,7 @@ impl Manager {
     async fn launchd_job(&self, service: &Service, uid: u32) -> Result<Option<String>, String> {
         let target = target(service, uid);
         let output = self.call("launchctl", &["print", &target]).await?;
-        if output.exit_code == Some(NOT_LOADED) {
+        if output.exit_code.is_some_and(|code| NOT_LOADED.contains(&code)) {
             return Ok(None);
         }
         output.into_result(&format!("launchctl print {target}")).map(Some)
@@ -91,7 +92,8 @@ impl Manager {
         // launchd remembers a disabled label, and would not load it.
         self.ask("launchctl", &["enable", &target]).await?;
         if self.launchd_job(service, uid).await?.is_none() {
-            self.ask("launchctl", &["bootstrap", &format!("gui/{uid}"), &file.to_string_lossy()]).await?;
+            let loaded = self.ask("launchctl", &["bootstrap", &format!("gui/{uid}"), &file.to_string_lossy()]).await;
+            loaded.map_err(|error| format!("{error}\nlaunchd loads an agent only while its account is logged in at the screen"))?;
         } else if !before.running {
             self.ask("launchctl", &["kickstart", &target]).await?;
         }

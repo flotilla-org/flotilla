@@ -180,7 +180,7 @@ impl Manager {
         let path = program.checked()?;
         let before = self.ours(service).await?;
         match &self.platform {
-            Platform::Systemd => self.systemd_install(service, program, path).await?,
+            Platform::Systemd => self.systemd_install(service, program, path, &before).await?,
             Platform::Launchd { home, uid } => self.launchd_install(service, program, path, home, *uid, &before).await?,
             Platform::TaskScheduler { sid } => self.task_install(service, program, path, sid, &before).await?,
         }

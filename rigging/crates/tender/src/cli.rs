@@ -337,7 +337,7 @@ async fn service(control: &Control, json: bool, command: ServiceCommand) -> Resu
             if before.installed != Installed::ByAnother && !before.running && control.get::<Instance>(api::IDENTITY).await.is_ok() {
                 return Err("a Tender that is not this service already runs for this account. Stop it, then install the service".into());
             }
-            let status = manager.install(&SERVICE, &program).await?;
+            manager.install(&SERVICE, &program).await?;
             let deadline = Instant::now() + START_TIMEOUT;
             while let Err(error) = control.get::<Instance>(api::IDENTITY).await {
                 if Instant::now() >= deadline {
@@ -345,6 +345,8 @@ async fn service(control: &Control, json: bool, command: ServiceCommand) -> Resu
                 }
                 sleep(Duration::from_millis(200)).await;
             }
+            // A service manager may say it started a program before it has.
+            let status = manager.status(&SERVICE).await?;
             show(json, &status, || status.to_string())
         }
         ServiceCommand::Uninstall => {
