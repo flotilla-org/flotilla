@@ -1442,7 +1442,7 @@ fn clickable(snap: &Snapshot, axis: Axis, item: &binnacle_core::StripItem) -> Op
     let hi = item.end().min(stop);
     let reach = stop.max(snap.strip(axis)[0].offset.abs());
     let drift = (snap.strip(axis).len() as f32 + 4.0) * (next_f32(reach) - reach);
-    (hi - lo > 4.0 * drift && hi > lo).then(|| lo + (hi - lo) / 2.0)
+    (hi - lo > 4.0 * drift && hi > lo).then_some(lo + (hi - lo) / 2.0)
 }
 
 /// Hit testing agrees with the Strips: a click in the middle of the visible
@@ -1525,7 +1525,7 @@ fn a_click_on_no_cell_changes_nothing(tc: TestCase) {
             .iter()
             .filter_map(|i| {
                 let (lo, hi) = (i.end().max(start), (i.end() + snap.gap(axis)).min(stop));
-                (hi - lo > 4.0 * drift()).then(|| lo + (hi - lo) / 2.0)
+                (hi - lo > 4.0 * drift()).then_some(lo + (hi - lo) / 2.0)
             })
             .collect();
         misses.push(-1.0);
@@ -1776,7 +1776,7 @@ fn inside_body(snap: &Snapshot, axis: Axis, lo: f32, hi: f32) -> Option<f32> {
     let (lo, hi) = (lo.max(start), hi.min(stop));
     let reach = stop.max(strip.first()?.offset.abs());
     let drift = (strip.len() as f32 + 4.0) * (next_f32(reach) - reach);
-    (hi - lo > 4.0 * drift && hi > lo).then(|| lo + (hi - lo) / 2.0)
+    (hi - lo > 4.0 * drift && hi > lo).then_some(lo + (hi - lo) / 2.0)
 }
 
 /// A point at `v` along `axis`, halfway across the header band the other
