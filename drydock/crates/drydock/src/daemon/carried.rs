@@ -129,6 +129,7 @@ pub(super) fn agent_error(error: std::io::Error) -> Error {
     match drydock_agent::AgentError::of(&error).map(|e| e.status) {
         Some(404) => Error::Protocol(ProtocolError::not_found(error.to_string())),
         Some(400..=499) => refused(error.to_string()),
+        Some(507) => Error::Protocol(ProtocolError::StorageFull { reason: format!("vessel agent: {error}") }),
         _ => Error::Protocol(ProtocolError::unavailable(format!("vessel agent: {error}"), None)),
     }
 }

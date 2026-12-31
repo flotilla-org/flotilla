@@ -281,6 +281,20 @@ impl HostHandle {
         .map_err(|_| client::Error::ReadinessTimeout(self.status.borrow().readiness.clone()))?
     }
 }
+/// Ends the host still serving `socket`, with what it started. The caller holds the host's lease,
+/// which its supervisor held for as long as that lived: both it and the host's guardian were killed.
+#[cfg(unix)]
+async fn end_left_host(name: &str, socket: &Path) {
+    let Ok(connection) = tokio::net::UnixStream::connect(socket).await else { return };
+    let pid = connection.peer_cred().ok().and_then(|peer| peer.pid());
+    // Open, it could keep the host from ending when asked.
+    drop(connection);
+    let Some(pid) = pid else { return };
+    tracing::warn!(host = %name, pid, "ending a host whose drydockd was killed");
+    if let Err(error) = rigging_process::helper::end_left(pid).await {
+        tracing::warn!(host = %name, pid, %error, "the host left was not ended");
+    }
+}
 #[derive(Clone)]
 pub struct Supervisor {
     pub runtime_directory: PathBuf,
@@ -347,7 +361,10 @@ impl Supervisor {
                     .map_err(|e| client::Error::InvalidRequest(format!("host lease: {e}")))?;
                 lock.try_lock().map_err(|_| client::Error::InvalidRequest(format!("host {} is supervised elsewhere", spec.name)))?;
                 lease = Some(lock);
-                // A live endpoint belongs to another supervisor. Never steal its pathname.
+                // No other supervisor is alive, so what still answers is a host left by one.
+                #[cfg(unix)]
+                end_left_host(&spec.name, &socket).await;
+                // Never steal the pathname of an endpoint that is served all the same.
                 if rigging_stream::local::connect(&socket).await.is_ok() {
                     return Err(client::Error::InvalidRequest(format!("host socket {} is already served", socket.display())));
                 }

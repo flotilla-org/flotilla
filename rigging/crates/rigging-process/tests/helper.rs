@@ -96,13 +96,23 @@ fn play_a_part() {
     let mut stream = StdTcpStream::connect(&stage).expect("connect");
     writeln!(stream, "{part}").expect("enter");
     if part == "owner" {
+        // All it starts holds its connection too, so that closes once the last of them has ended.
+        #[cfg(unix)]
+        // SAFETY: fcntl takes only integers, and the descriptor is open.
+        unsafe {
+            libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&stream), libc::F_SETFD, 0);
+        }
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let _inside = runtime.enter();
         let mut spec = Spec::new(current_exe().expect("test binary"));
         spec.args = PLAY.map(OsString::from).into();
         spec.env = vec![(PART.into(), Some("helper".into()))];
-        std::mem::forget(Helper::start(spec, Logged::default()));
-        follow(stream);
+        let (helper, _runs) = Helper::start(spec, Logged::default());
+        let mut told = String::new();
+        StdBufReader::new(stream).read_line(&mut told).expect("told");
+        assert_eq!(told, "stop\n");
+        runtime.block_on(helper.stop());
+        exit(0);
     }
     follow(stream)
 }
@@ -426,6 +436,34 @@ mod unix {
             let asked = std::time::Instant::now();
             soon("stop", owned.stop()).await;
             assert!(asked.elapsed() >= GRACE, "killed after {:?}", asked.elapsed());
+        }
+    }
+
+    // Behaviour: once the helper has ended, stopped or with an owner killed outright, so has all
+    // that was to end it: none of it waits out the grace.
+    #[tokio::test]
+    async fn nothing_outlives_a_helper_that_ends_when_asked() {
+        for killed in [true, false] {
+            let stage = Stage::new().await;
+            let mut owner = Command::new(current_exe().expect("test binary"))
+                .args(PLAY)
+                .env(PART, "owner")
+                .env(STAGE, stage.address())
+                .spawn()
+                .expect("start the owner");
+            let mut owned = stage.enter("owner").await;
+            let (helper, child) = helper_with_child(&stage).await;
+            let asked = std::time::Instant::now();
+            if killed {
+                owner.kill().expect("kill");
+            } else {
+                owned.tell("stop").await;
+            }
+            owner.wait().expect("reap");
+            helper.gone().await;
+            child.gone().await;
+            owned.gone().await;
+            assert!(asked.elapsed() < GRACE, "killed: {killed}; the last of it ended after {:?}", asked.elapsed());
         }
     }
 
