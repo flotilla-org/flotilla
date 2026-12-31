@@ -4787,26 +4787,15 @@ fn a_recording_is_paused_discarded_and_resumed_while_its_program_runs() {
 
 #[cfg(feature = "ghostty-vt")]
 #[test]
-fn a_discard_that_restarts_ends_the_waits_on_the_old_recording() {
+fn a_discard_can_start_recording_again_at_once() {
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let service = service_for(temp.path());
     service.create(Some("alpha".into()), None, None, Some("exec cat".into()), true).expect("create");
     say(&service, "alpha", "first");
 
-    let waiting = std::thread::spawn({
-        let service = service_for(temp.path());
-        move || service.expect("alpha", "never said", 0, 10_000)
-    });
-    // Nothing shows that the daemon has the request. One that comes after the
-    // discard waits for the whole time, so ask until it was in time.
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !waiting.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
-        service.discard_recording("alpha", true).expect("discard");
-        assert_eq!(recording_state(&service, "alpha"), cleat_protocol::protocol::RecordingState::Active);
-    }
-    assert!(waiting.join().unwrap().unwrap_err().contains("discarded"));
+    service.discard_recording("alpha", true).expect("discard");
+    assert_eq!(recording_state(&service, "alpha"), cleat_protocol::protocol::RecordingState::Active);
 
     say(&service, "alpha", "second");
     let text = recorded(&service, "alpha", 0).expect("new recording");

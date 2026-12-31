@@ -35,7 +35,11 @@ impl fmt::Display for CastError {
     }
 }
 
-impl std::error::Error for CastError {}
+impl CastError {
+    fn discarded_while_read() -> Self {
+        Self::Discarded("the recording was discarded while it was being read".to_string())
+    }
+}
 
 impl From<CastError> for String {
     fn from(err: CastError) -> Self {
@@ -62,6 +66,12 @@ impl Bounds {
             offset => Ok(offset),
         }
     }
+
+    /// [`Self::held`] for a reader that comes back: once this recording is
+    /// discarded, the offset is refused. 0 would mean the start of the next.
+    pub(crate) fn pin(&self, offset: u64) -> Result<u64, CastError> {
+        self.held(offset).map(|offset| offset.max(1))
+    }
 }
 
 pub fn bounds(path: &Path) -> Result<Bounds, CastError> {
@@ -86,24 +96,19 @@ struct CastFile {
 impl CastFile {
     /// Open `path` after its header.
     fn open(path: &Path) -> Result<Self, CastError> {
-        let mut attempts = 0;
-        loop {
-            let file = File::open(path).map_err(|e| CastError::Read(format!("open {path:?}: {e}")))?;
-            let mut reader = BufReader::new(file);
-            let mut line = String::new();
-            let read = reader.read_line(&mut line);
-            let len = reader.get_ref().metadata().map_err(|e| CastError::Read(format!("metadata {path:?}: {e}")))?.len();
-            attempts += 1;
-            // Another file took this one's place as it was opened.
-            if (line.is_empty() || len < line.len() as u64) && attempts < 3 {
-                continue;
-            }
-            read.map_err(|e| CastError::Read(format!("read header: {e}")))?;
-            let header = crate::asciicast::decode_header(line.trim()).ok();
-            let start = header.and_then(|header| header.cleat).map_or(0, |cleat| cleat.starts_at);
-            let bounds = Bounds { start, end: start + len };
-            return Ok(Self { reader, bounds, pos: start + line.len() as u64, line });
+        let file = File::open(path).map_err(|e| CastError::Read(format!("open {path:?}: {e}")))?;
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        reader.read_line(&mut line).map_err(|e| CastError::Read(format!("read header: {e}")))?;
+        let len = reader.get_ref().metadata().map_err(|e| CastError::Read(format!("metadata {path:?}: {e}")))?.len();
+        // Only a discard empties a recording.
+        if line.is_empty() || len < line.len() as u64 {
+            return Err(CastError::discarded_while_read());
         }
+        let header = crate::asciicast::decode_header(line.trim()).ok();
+        let start = header.and_then(|header| header.cleat).map_or(0, |cleat| cleat.starts_at);
+        let bounds = Bounds { start, end: start + len };
+        Ok(Self { reader, bounds, pos: start + line.len() as u64, line })
     }
 
     fn open_at(path: &Path, offset: u64) -> Result<Self, CastError> {
@@ -123,7 +128,7 @@ impl CastFile {
         if !self.line.ends_with('\n') {
             let len = self.reader.get_ref().metadata().map_err(|e| CastError::Read(format!("read line: {e}")))?.len();
             if self.bounds.start + len < self.bounds.end {
-                return Err(CastError::Discarded("the recording was discarded while it was being read".to_string()));
+                return Err(CastError::discarded_while_read());
             }
         }
         let start = self.pos;
