@@ -157,7 +157,8 @@ impl Daemon {
         devices.into_iter().map(row).collect()
     }
     /// `row`, once its vessel has said what it sees of the devices it was
-    /// given. One that can't be asked leaves the row as it is.
+    /// given. It is asked once: one that can't say is taken as not limited, so
+    /// that no later inspect waits for it again.
     pub(super) async fn seen(&self, provider: &str, row: Environment) -> Environment {
         let read = self.machines.devices.lock().unwrap().vessels.contains_key(&(provider.to_owned(), row.id.clone()));
         if row.devices.is_empty() || read || row.state != Observation::Running {
@@ -165,7 +166,10 @@ impl Daemon {
         }
         match self.ask_devices(provider, &row).await {
             Ok(devices) => self.learn(provider, &row, &devices),
-            Err(error) => tracing::warn!(%provider, id = %row.id, %error, "a vessel did not say what it sees of its devices"),
+            Err(error) => {
+                tracing::warn!(%provider, id = %row.id, %error, "a vessel did not say what it sees of its devices");
+                self.learn(provider, &row, &[]);
+            }
         }
         self.with_devices(provider, row)
     }
