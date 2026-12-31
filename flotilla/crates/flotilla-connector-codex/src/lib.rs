@@ -171,7 +171,7 @@ impl SessionLog for Rollouts {
         let line = serde_json::from_slice(line).ok()?;
         let (_, text) = message(&line).filter(|(speaker, _)| *speaker == Speaker::User)?;
         let at = line["timestamp"].as_str().and_then(|at| at.parse().ok());
-        Some(PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: Some(text), at })
+        Some(PromptRecord { fate: PromptFate::TakenUp { queued: false }, text: Some(text), at, id: None })
     }
 
     fn turn_under_way(&self, line: &[u8]) -> Option<(bool, Option<DateTime<Utc>>)> {

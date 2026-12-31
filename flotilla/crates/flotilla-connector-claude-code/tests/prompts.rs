@@ -90,3 +90,19 @@ fn a_prompt_queued_without_its_text_is_told_by_when_it_was_sent() {
     let untexted: Vec<PromptFate> = taken_back.iter().filter(|record| record.text.is_none()).map(|record| record.fate).collect();
     assert_eq!(untexted, [QUEUED, WITHDRAWN]);
 }
+
+// Claude Code's hooks name a turn by the last prompt given to it: a prompt that waited and got a turn has
+// the id its turn's end is told by, and one put into the turn under way has none of its own.
+#[test]
+fn a_prompt_given_a_turn_has_the_id_its_hooks_name() {
+    let ids = |scenario: &str| -> Vec<Option<String>> {
+        records(scenario).into_iter().filter(|record| record.fate == TAKEN_UP).map(|record| record.id).collect()
+    };
+    let recording: serde_json::Value = serde_json::from_str(include_str!("fixtures/prompts-2.1.354.json")).expect("a recording");
+    let events = recording["scenarios"]["taken_up_at_turn_end"].as_array().expect("the scenario");
+    let end = events.last().expect("the last event")["hook"]["prompt_id"].as_str().map(str::to_owned);
+    let given = ids("taken_up_at_turn_end");
+    assert_eq!((given.len(), &given[1]), (2, &end));
+    assert!(given[0].is_some() && given[0] != end);
+    assert_eq!(ids("absorbed_mid_turn"), [None, None]);
+}
