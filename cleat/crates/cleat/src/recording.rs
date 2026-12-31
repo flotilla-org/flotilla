@@ -722,6 +722,7 @@ mod tests {
         let mut rec = failing_recorder(dir.path(), true);
         assert!(rec.discard(80, 24, "ghostty").unwrap_err().contains("was deleted"));
         let old_end = rec.starts_at() - 1;
+        assert!(matches!(text(&cast, old_end), Err(CastError::Discarded(_))), "an empty file is no recording");
         assert!(rec.is_discarded(), "the history is gone all the same");
         rec.output(b"unrecorded", SECOND);
         rec.restart(80, 24, "ghostty", SECOND).expect("restart");

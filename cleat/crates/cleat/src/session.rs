@@ -4512,9 +4512,8 @@ fn handle_http_request(
             let cast_path = state.layout.session_dir(&id).join(crate::recording::CAST_FILE_NAME);
             hosted.actor.flush_recording()?;
             let bounds = crate::cast_reader::bounds(&cast_path);
-            let since_offset = match bounds.clone().and_then(|bounds| bounds.held(body.since_offset)) {
-                // Not 0, which would mean the start of whatever is held later.
-                Ok(offset) => offset.max(1),
+            let since_offset = match bounds.clone().and_then(|bounds| bounds.pin(body.since_offset)) {
+                Ok(offset) => offset,
                 Err(CastError::Discarded(message)) => {
                     break 'expect http_uds::write_error(stream, StatusCode::GONE, &message)
                         .map_err(|err| format!("write HTTP expect error: {err}"));
@@ -6996,6 +6995,60 @@ fn http_error_message(response: http_uds::HttpResponse) -> String {
 
 #[cfg(test)]
 mod tests {
+    // An `expect` that waits on a recording is answered when it is discarded,
+    // also when it waits from the start and recording goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_pending_expect_ends_with_the_recording_it_waits_on() {
+        use std::io::Read;
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let dir = layout.session_dir("alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = SessionMetadata {
+            id: "alpha".into(),
+            vt_engine: cleat_protocol::vt::VtEngineKind::Passthrough,
+            cwd: None,
+            cmd: Some("sleep 30".into()),
+            argv: None,
+            tags: vec![],
+            environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
+            environment: vec![],
+            record: true,
+            initial_size: Default::default(),
+            colors: Default::default(),
+        };
+        let runtime_dir = dir.clone();
+        let actor = super::SessionActor::spawn(24, Arc::new(|| {}), move || {
+            crate::session_runtime::SessionRuntime::spawn(
+                runtime_dir,
+                &session,
+                Box::new(vt::passthrough::PassthroughVtEngine::new(80, 24)),
+            )
+        })
+        .unwrap();
+        let held = crate::cast_reader::bounds(&dir.join(crate::recording::CAST_FILE_NAME)).unwrap();
+        let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut expects = vec![super::PendingExpect {
+            stream,
+            text: "never said".into(),
+            since_offset: held.pin(0).unwrap(),
+            last_checked_end: held.end,
+            timeout_ms: 60000,
+            registered_at: Instant::now(),
+        }];
+        super::service_pending_expects(&layout, "alpha", &actor, &mut expects).unwrap();
+        assert_eq!(expects.len(), 1, "it waits while the recording is there");
+
+        actor.discard_recording(true).unwrap();
+        super::service_pending_expects(&layout, "alpha", &actor, &mut expects).unwrap();
+        assert!(expects.is_empty());
+        let mut response = String::new();
+        peer.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 410") && response.contains("discarded"), "{response}");
+    }
+
     // Once a registered selector's provider fails, reply immediately with a
     // structured error and remove it; unrelated waits remain pending.
     #[cfg(unix)]
