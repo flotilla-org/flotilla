@@ -20,10 +20,11 @@ fn invocations_round_trip() {
 }
 
 #[test]
-fn an_invocation_without_params_has_none_and_one_with_an_unknown_field_is_refused() {
+fn an_invocation_without_params_has_none_and_an_unknown_field_is_ignored() {
     let bare: Invocation = serde_json::from_str(r#"{"invocation":"i","subjects":["convoy:c"]}"#).unwrap();
     assert!(bare.params.is_empty());
-    assert!(serde_json::from_str::<Invocation>(r#"{"invocation":"i","subjects":[],"verb":"x"}"#).is_err());
+    let later: Invocation = serde_json::from_str(r#"{"invocation":"i","subjects":["convoy:c"],"verb":"x"}"#).unwrap();
+    assert_eq!(later, bare);
 }
 
 #[test]
