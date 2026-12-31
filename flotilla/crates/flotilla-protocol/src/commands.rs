@@ -699,7 +699,6 @@ pub struct ExplainedAccountProvision {
     pub place: String,
     /// Shim `explained-provision-environment-kind`: sent empty for clients that require it; nothing
     /// shows it.
-    #[serde(default)]
     pub environment_kind: String,
     pub implementation: String,
     pub effective_access: String,

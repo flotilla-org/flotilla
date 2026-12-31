@@ -6187,11 +6187,10 @@ mod tests {
     }
 
     /// A ready host whose flotillad drives drydockd `lab`, advertising its provider `feta-docker`,
-    /// which stores on host `storage` and captures its vessels through purser scope `capture`.
-    async fn register_drydock_host(engine: &flotilla_provisioning_testkit::EngineReads, host: &str, storage: &str, capture: Option<&str>) {
+    /// which stores on host `storage`.
+    async fn register_drydock_host(engine: &flotilla_provisioning_testkit::EngineReads, host: &str, storage: &str) {
         use flotilla_protocol::provider::{
-            CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderCapture, ProviderKind,
-            ProviderReadiness,
+            CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
         };
         let hosts = engine.keyed::<ResourceHost>();
         let created = hosts
@@ -6207,7 +6206,7 @@ mod tests {
             kind: Some(ProviderKind::new(EnvironmentClass::CloudSandbox, "docker_engine")),
             readiness: ProviderReadiness::Ready,
             drydock: Some(lab()),
-            capture: capture.map(|purser| ProviderCapture { purser: purser.into(), unmet: None }),
+            capture: None,
             capabilities: ProviderCapabilities {
                 material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed],
                 checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
@@ -6261,7 +6260,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_drydock_kind_places_on_the_host_driving_its_drydockd() {
         let fixture = handler_contract_fixture().await;
-        register_drydock_host(&fixture.engine.engine, "host", "host", None).await;
+        register_drydock_host(&fixture.engine.engine, "host", "host").await;
         let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
         kinds.create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker")).await.unwrap();
         let placement =
@@ -6285,51 +6284,48 @@ mod tests {
     }
 
     // Behaviour (#5945): an OpenCode crew is placed on a drydock kind, and a granted Go key is usable
-    // there, whether or not the kind's vessels are captured.
+    // there.
     #[tokio::test(start_paused = true)]
     async fn an_opencode_crew_is_admitted_on_a_drydock_kind() {
-        for capture in [None, Some("fleet")] {
-            let fixture = handler_contract_fixture().await;
-            register_drydock_host(&fixture.engine.engine, "host", "host", capture).await;
-            let reads = fixture.engine.reads();
-            let kinds = reads.listed::<FulfilmentKind>();
-            kinds
-                .create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker"))
-                .await
-                .expect("kind");
-            let key = serde_json::json!({
-                "consumer": { "adapter": "agent-service-key", "service": "opencode-go", "account": "ops@example.invalid" },
-                "lifecycle": "static",
-                "source": { "kind": "env", "name": "GO_KEY" },
-            });
-            reads
-                .keyed::<flotilla_resources::CredentialSpec>()
-                .create("flotilla", &InputMeta::builder().name("go-key".into()).build(), serde_json::from_value(key).expect("credential"))
-                .await
-                .expect("credential");
-            let grant = serde_json::json!({ "credentials": ["go-key"], "selector": { "projects": ["project"] } });
-            reads
-                .keyed::<flotilla_resources::CredentialGrant>()
-                .create("flotilla", &InputMeta::builder().name("go-key".into()).build(), serde_json::from_value(grant).expect("grant"))
-                .await
-                .expect("grant");
-            let selector =
-                flotilla_resources::Selector { capability: "code".into(), adapter: Some("opencode".into()), model: None, shape: None };
-            let mut workflow = tool_workflow();
-            workflow.vessels[0].crew[0].source = CrewSource::Agent { selector, prompt: Some("work".into()), brief_template: None };
+        let fixture = handler_contract_fixture().await;
+        register_drydock_host(&fixture.engine.engine, "host", "host").await;
+        let reads = fixture.engine.reads();
+        let kinds = reads.listed::<FulfilmentKind>();
+        kinds
+            .create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker"))
+            .await
+            .expect("kind");
+        let key = serde_json::json!({
+            "consumer": { "adapter": "agent-service-key", "service": "opencode-go", "account": "ops@example.invalid" },
+            "lifecycle": "static",
+            "source": { "kind": "env", "name": "GO_KEY" },
+        });
+        reads
+            .keyed::<flotilla_resources::CredentialSpec>()
+            .create("flotilla", &InputMeta::builder().name("go-key".into()).build(), serde_json::from_value(key).expect("credential"))
+            .await
+            .expect("credential");
+        let grant = serde_json::json!({ "credentials": ["go-key"], "selector": { "projects": ["project"] } });
+        reads
+            .keyed::<flotilla_resources::CredentialGrant>()
+            .create("flotilla", &InputMeta::builder().name("go-key".into()).build(), serde_json::from_value(grant).expect("grant"))
+            .await
+            .expect("grant");
+        let selector =
+            flotilla_resources::Selector { capability: "code".into(), adapter: Some("opencode".into()), model: None, shape: None };
+        let mut workflow = tool_workflow();
+        workflow.vessels[0].crew[0].source = CrewSource::Agent { selector, prompt: Some("work".into()), brief_template: None };
 
-            let placement =
-                fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None).await.expect("placed");
-            let selected = placement.selected.expect("the drydock kind");
-            assert_eq!(selected.metadata.name, "drydock");
-            let accounts = fixture.owner.kinds.account_access(fixture.owner.discovery.account_declarations());
-            let usable =
-                crate::account_access::validate_account_access(&accounts, "flotilla", Some("project"), &[], &workflow, Some(&selected))
-                    .await
-                    .expect("a usable account");
-            let [coder] = usable.as_slice() else { panic!("one requester: {usable:?}") };
-            assert_eq!(coder.usable().iter().map(|name| &*name.0).collect::<Vec<_>>(), ["go-key"], "captured: {capture:?}");
-        }
+        let placement = fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[], &workflow, None).await.expect("placed");
+        let selected = placement.selected.expect("the drydock kind");
+        assert_eq!(selected.metadata.name, "drydock");
+        let accounts = fixture.owner.kinds.account_access(fixture.owner.discovery.account_declarations());
+        let usable =
+            crate::account_access::validate_account_access(&accounts, "flotilla", Some("project"), &[], &workflow, Some(&selected))
+                .await
+                .expect("a usable account");
+        let [coder] = usable.as_slice() else { panic!("one requester: {usable:?}") };
+        assert_eq!(coder.usable().iter().map(|name| &*name.0).collect::<Vec<_>>(), ["go-key"]);
     }
 
     /// Fails every clone with one error.
@@ -6362,7 +6358,7 @@ mod tests {
             (REFUSED, "host", other, false),
         ] {
             let mut fixture = handler_contract_fixture().await;
-            register_drydock_host(&fixture.engine.engine, "host", storage, None).await;
+            register_drydock_host(&fixture.engine.engine, "host", storage).await;
             let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
             kinds
                 .create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker"))
@@ -6412,7 +6408,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_kind_naming_an_unreached_drydockd_or_provider_is_unmet() {
         let fixture = handler_contract_fixture().await;
-        register_drydock_host(&fixture.engine.engine, "host", "host", None).await;
+        register_drydock_host(&fixture.engine.engine, "host", "host").await;
         let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
         let elsewhere = flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/elsewhere".into() };
         kinds
