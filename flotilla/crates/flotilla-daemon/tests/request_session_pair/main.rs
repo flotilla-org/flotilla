@@ -74,6 +74,8 @@ use flotilla_resources::{
     ResourceError, ResourceProvenance, TerminalBrief, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkflowSnapshot,
     WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
 };
+use flotilla_schema::{Cause, CodeEnum};
+use flotilla_state_machines::machines::convoy::ConvoyEdgeKind;
 use flotilla_store::kind_ports::ApplyMeta;
 use flotilla_store::off_frame;
 use hegel::generators as gs;
@@ -1477,13 +1479,15 @@ async fn assert_abandon_attribution(by: By) {
     let status = convoy_reads::held(leader.lifecycle_reads().as_ref(), &launch).expect("abandoned convoy");
     assert_eq!(status.phase, ResourceConvoyPhase::Abandoned);
     assert_eq!(status.message(), Some("no longer needed"));
+    // The home's controllers write changes of their own to the launch, before and after this one.
+    let abandon = ConvoyEdgeKind::Abandon.code();
     let changes = leader.decided_store().with_store(|store| {
         let mut read = store.read()?;
-        let events = read.changes_since(leader.node_id().as_str(), 0, 10_000)?;
-        let of_launch: Vec<_> = events.into_iter().filter(|event| event.name == launch).collect();
-        read.changes_of(&of_launch)
+        let mut events = read.changes_since(leader.node_id().as_str(), 0, 10_000)?;
+        events.retain(|event| event.name == launch && matches!(&event.cause, Cause::Edge { edge, .. } if *edge == abandon));
+        read.changes_of(&events)
     });
-    assert_eq!(changes.expect("the log reads").last().map(|change| change.by.clone()), Some(by));
+    assert_eq!(changes.expect("the log reads").into_iter().map(|change| change.by).collect::<Vec<_>>(), [by]);
 }
 
 #[tokio::test]
