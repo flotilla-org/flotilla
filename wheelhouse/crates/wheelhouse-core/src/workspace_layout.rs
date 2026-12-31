@@ -8,6 +8,7 @@
 //! arrangement document. Keeping that arrangement, with the user's edits, is
 //! [`crate::slots`]' business.
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 use kdl::KdlNode;
 use rigging_address::encode;
@@ -107,13 +108,12 @@ pub enum RecipeTemplate {
         name: String,
         thread: String,
     },
-    /// A View of a kind [`view_kind`] knows, showing what `link` names, if
-    /// that takes one, narrowed by the condition `scope`. A fact in `scope` is written as one
+    /// A View of a kind [`view_kind`] knows, showing what `link` names,
+    /// narrowed by the condition `scope`. A fact in `scope` is written as one
     /// of the condition's texts, and `bind.<name>` is what a variable holds.
     View {
         kind: String,
-        #[serde(default)]
-        link: Option<String>,
+        link: String,
         #[serde(default)]
         scope: Option<String>,
     },
@@ -583,7 +583,6 @@ impl RecipeTemplate {
                 LocalRecipe::AgentSession { transport, host, endpoint, thread }
             }
             RecipeTemplate::View { kind, link, scope } => {
-                let Some(link) = link else { return Some(LocalRecipe::Url { url: format!("wheelhouse:{kind}") }) };
                 let mut link = text(link)?;
                 if let Some(scope) = scope {
                     let scope = substitute(scope, facts, Quoting::Text)?;
@@ -719,13 +718,7 @@ fn parse_slot(node: &KdlNode) -> Result<TemplateSlot, TemplateConfigError> {
             endpoint: required("endpoint")?,
             thread: required("thread")?,
         },
-        kind if view_kind(kind).is_some() => {
-            let (link, scope) = (text("link")?, text("scope")?);
-            if link.is_none() && scope.is_some() {
-                return Err(invalid(format!("template slot {name} takes scope only with a link")));
-            }
-            RecipeTemplate::View { kind: kind.to_owned(), link, scope }
-        }
+        kind if view_kind(kind).is_some() => RecipeTemplate::View { kind: kind.to_owned(), link: required("link")?, scope: text("scope")? },
         other => return Err(invalid(format!("template slot {name} has unknown kind {other}"))),
     };
     if !children.is_empty() {
@@ -875,7 +868,7 @@ pub(crate) fn validate(kind: &str, slots: &[TemplateSlot], layouts: &[LayoutDefi
                 }
                 transport.iter().chain(host).chain([endpoint, thread]).collect()
             }
-            RecipeTemplate::View { link, scope, .. } => link.iter().chain(scope).collect(),
+            RecipeTemplate::View { link, scope, .. } => iter::once(link).chain(scope).collect(),
             RecipeTemplate::Variable { .. } => vec![],
         };
         if let Some(text) = texts.into_iter().find(|text| !well_formed(text)) {
