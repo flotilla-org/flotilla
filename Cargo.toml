@@ -406,6 +406,7 @@ jsonwebtoken = "11"
 kdl = {version = "4.7.1", default-features = false, features = ["span"]}
 lazy_static = {version = "1", default-features = false}
 libc = "0.2"
+libloading = "0.8"
 linux-raw-sys = {version = "0.12", default-features = false}
 log = {version = "0.4", default-features = false}
 memchr = "2"
@@ -474,6 +475,8 @@ rigging-http-client = {path = "rigging/crates/rigging-http-client", default-feat
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
 rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
 rigging-mcp = {path = "rigging/crates/rigging-mcp"}
+rigging-part = {path = "rigging/crates/rigging-part"}
+rigging-part-echo = {path = "rigging/crates/rigging-part-echo"}
 rigging-paths = {path = "rigging/crates/rigging-paths"}
 rigging-process = {path = "rigging/crates/rigging-process"}
 rigging-question = {path = "rigging/crates/rigging-question"}

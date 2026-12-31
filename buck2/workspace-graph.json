@@ -710,6 +710,8 @@
 "rigging-http-wire 0.1.0": {"binaries": [], "dependencies": ["axum 0.8.9", "flotilla-cbor 0.1.0", "serde 1.0.230", "serde_json 1.0.157"], "directory": "rigging/crates/rigging-http-wire"},
 "rigging-mcp 0.1.0": {"binaries": [], "dependencies": ["async-trait 0.1.92", "rigging-address 0.1.0", "rigging-verbs 0.1.0", "serde 1.0.230", "serde_json 1.0.157", "tokio 1.54.2", "uuid 1.29.3"], "directory": "rigging/crates/rigging-mcp"},
 "rigging-old-names 0.1.0": {"binaries": [], "dependencies": ["tracing 0.1.45"], "directory": "rigging/crates/rigging-old-names"},
+"rigging-part 0.1.0": {"binaries": [], "dependencies": ["futures-util 0.3.34", "libloading 0.8.9", "sha2 0.10.9", "tempfile 3.27.0", "tokio 1.54.2"], "directory": "rigging/crates/rigging-part"},
+"rigging-part-echo 0.1.0": {"binaries": [], "dependencies": ["rigging-part 0.1.0", "tokio 1.54.2"], "directory": "rigging/crates/rigging-part-echo"},
 "rigging-paths 0.1.0": {"binaries": [], "dependencies": ["rigging-process 0.1.0", "sha2 0.10.9"], "directory": "rigging/crates/rigging-paths"},
 "rigging-process 0.1.0": {"binaries": [], "dependencies": ["async-trait 0.1.92", "libc 0.2.191", "sysinfo 0.38.4", "tempfile 3.27.0", "tokio 1.54.2", "tracing 0.1.45", "uuid 1.29.3", "windows-sys 0.61.2"], "directory": "rigging/crates/rigging-process"},
 "rigging-question 0.1.0": {"binaries": [], "dependencies": [], "directory": "rigging/crates/rigging-question"},

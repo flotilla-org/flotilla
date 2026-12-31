@@ -117,6 +117,8 @@ VARIANTS = {
     "cleat-view": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images"}, "tests": []}},
     "cleat-view-wasm": {"no-local-images": {"deps": {"cleat-protocol": "no-local-images", "cleat-view": "no-local-images"}, "tests": []}},
     "cleat-view-wasm-host": {"no-local-images": {"deps": {"cleat-view-wasm": "no-local-images"}, "tests": []}},
+    # The second version of the part its tests load.
+    "rigging-part-echo": {"second": {"add": ["second"], "tests": []}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
@@ -231,6 +233,10 @@ TEST_RUN_ENV = {
     "cleat--no-vt": {},
     "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
     "drydock-host": DRYDOCK_AGENT,
+    "rigging-part": {
+        "RIGGING_PART_ECHO": "$(location :rigging-part-echo[cdylib])",
+        "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo--second[cdylib])",
+    },
     "flotilla": WORKSPACE_GRAPH,
     "flotilla-connector-claude-code": {
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",

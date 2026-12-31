@@ -221,6 +221,9 @@ path = "lib.rs"
 "winnow" = {version = "=1.0.5", features = ["alloc", "ascii", "binary", "parser"]}
 "zerocopy" = {version = "=0.8.66", features = ["derive", "simd"]}
 
+[target."cfg(not(target_family = \"wasm\"))".dependencies]
+"libloading" = {version = "=0.8.9"}
+
 [target."cfg(target_arch = \"wasm32\")".dependencies]
 "wasm-bindgen-futures" = {version = "=0.4.80"}
 "worker" = {version = "=0.9.0"}

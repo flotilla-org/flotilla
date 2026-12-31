@@ -15817,6 +15817,12 @@ third_party.buildscript_run(
     version = "0.2.191",
 )
 
+alias(
+    name = "libloading",
+    actual = ":libloading-0.8",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "libloading-0.8.9.crate",
     sha256 = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55",

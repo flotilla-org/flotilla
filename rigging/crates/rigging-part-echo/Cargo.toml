@@ -1,0 +1,22 @@
+[package]
+name = "rigging-part-echo"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+description = "The part rigging-part's own tests load"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The same part, of another version.
+second = []
+
+[dependencies]
+rigging-part = {workspace = true}
+tokio = {workspace = true, features = ["io-util", "rt"]}
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -1,0 +1,24 @@
+[package]
+name = "rigging-part"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+tokio = {workspace = true, features = ["io-util", "sync"]}
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+futures-util = {workspace = true, features = ["std"]}
+libloading = {workspace = true}
+sha2 = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["rt", "time"]}
+
+[dev-dependencies]
+rigging-part-echo = {workspace = true}
+tokio = {workspace = true, features = ["macros"]}
+
+[lints.clippy]
+absolute_paths = "warn"

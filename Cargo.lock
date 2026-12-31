@@ -9946,6 +9946,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-part"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libloading",
+ "rigging-part-echo",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "rigging-part-echo"
+version = "0.1.0"
+dependencies = [
+ "rigging-part",
+ "tokio",
+]
+
+[[package]]
 name = "rigging-paths"
 version = "0.1.0"
 dependencies = [
