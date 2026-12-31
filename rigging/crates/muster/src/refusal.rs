@@ -91,8 +91,8 @@ pub enum Refusal {
     #[error("it would not count, as when it shows that whoever signs it was removed, or before a settlement shows a device approved again")]
     WouldNotCount,
     /// `left_out` is what it would keep after all, and `kept` what it was to keep that can't stand
-    /// without that: because it follows some of it, or because an earlier settlement that does was
-    /// made without it. Either can be tried, though something else may still be in the way.
+    /// without that: because it follows some of it, or because an earlier settlement that does left
+    /// it out. Either can be tried, though something else may still be in the way.
     ///
     /// With `kept` empty, there are two ways it can be. The settlement can need `left_out` to count,
     /// or to follow an earlier one, and then only keeping it helps. Or `left_out` stands between it and

@@ -352,16 +352,11 @@ impl DeviceList {
     }
 
     /// Whether the device with this key came only by recoveries that a settlement on `upto`
-    /// picked another over.
+    /// picked another over, whether all in one dispute or in several.
     pub fn picked_against(&self, disputes: &[Vec<usize>], upto: &Places, key: &Key) -> bool {
-        disputes.iter().any(|rivals| {
-            Self::picked(rivals, upto).is_some_and(|picked| {
-                let mut adds = (0..self.graph.nodes.len()).filter(|place| self.graph.nodes[*place].what.adds(key)).peekable();
-                let lost =
-                    |place: usize| rivals.iter().any(|rival| *rival != picked && (*rival == place || self.graph.follows(place, *rival)));
-                adds.peek().is_some() && adds.all(|place| !upto.contains(place) && lost(place))
-            })
-        })
+        let picks = disputes.iter().filter_map(|rivals| Some((rivals, Self::picked(rivals, upto)?)));
+        let passed_over: Vec<_> = picks.flat_map(|(rivals, picked)| rivals.iter().copied().filter(move |rival| *rival != picked)).collect();
+        self.came_only_by(&passed_over, key)
     }
 
     /// What a new change by `by` follows: the newest that count from `start`.
