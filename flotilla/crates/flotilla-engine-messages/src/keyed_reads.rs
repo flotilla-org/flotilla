@@ -50,7 +50,12 @@ pub(crate) fn party_called(reads: &dyn LifecycleReads, address: &Address) -> Res
             return Ok(if address.kind() == Kind::Convoy { launch.called() } else { launch.crew_called(name) });
         }
     }
-    Ok(format!("{name} in a convoy that can't be read here"))
+    Ok(unread(name))
+}
+
+/// What a sentence calls the crew member `role` of a convoy whose record can't be read.
+pub(crate) fn unread(role: &str) -> String {
+    format!("{role} in a convoy that can't be read here")
 }
 
 /// Keyed reads of the records messages name, at one home.

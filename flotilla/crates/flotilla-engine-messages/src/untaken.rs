@@ -41,22 +41,23 @@ impl MessagePrimitives {
             Some(_) => self.dead_letters.supervisor(&spec.sender),
         };
         let Some(to) = to else { return Ok(()) };
-        let from = if to == spec.sender {
-            "your message".to_owned()
-        } else {
-            format!("a message from {}", self.party_called(&spec.sender).await?)
-        };
+        let from =
+            if to == spec.sender { "your message".to_owned() } else { format!("a message from {}", self.party_called(&spec.sender).await) };
         let reason = format!(
             "{}\n\
              What to do: if it still matters, send it to a convoy that is running. Flotilla won't send it again.\n\n\
              The message:\n{text}",
-            sentence(&format!("{} did not take up {from}: its convoy ended first.", self.party_called(&spec.inbox).await?))
+            sentence(&format!("{} did not take up {from}: its convoy ended first.", self.party_called(&spec.inbox).await))
         );
         let address: Address = message.name().parse().map_err(|error| format!("message `{}`: {error}", message.name()))?;
         let read = Read { address, revision: message.version().0.to_string() };
         let notice = Attention { cause: Cause::Untaken { message: read }, reason }.spec(roles, to)?;
         let name = flotilla_address::message_record_name(message.name(), "", "untaken");
-        self.inbox().enqueue_as(notice, &name).await.map_err(|error| error.to_string())?;
+        match self.inbox().enqueue_as(notice, &name).await {
+            // Told already, before a party's name read otherwise.
+            Ok(_) | Err(flotilla_inbox::Error::DifferentIntent(_)) => {}
+            Err(error) => return Err(error.to_string()),
+        }
         let _ = self.attention_changes.send(());
         Ok(())
     }

@@ -68,12 +68,17 @@ impl Crew {
 
     /// Another daemon opens over the same store.
     fn restart(&mut self) {
+        self.open();
+        self.primitives.install_lifecycle_reads(Arc::clone(self.home.convoys.reads())).expect("lifecycle reads");
+    }
+
+    /// One opens that can't read what its convoys are called.
+    fn open(&mut self) {
         let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let service = self.home.service();
         let kinds = message_kinds(self.home.reads());
         let primitives = MessagePrimitives::open("home-a", Arc::clone(service), kinds, Arc::clone(&clock)).expect("primitives");
         primitives.install_record_ports(record_ports(service, clock)).expect("record ports");
-        primitives.install_lifecycle_reads(Arc::clone(self.home.convoys.reads())).expect("lifecycle reads");
         self.primitives = Arc::new(primitives);
     }
 
@@ -103,24 +108,8 @@ impl Crew {
             ids.push(self.id(record).await);
         }
         let crew = Unconfirmable { session: session.into(), why: "it runs harness 9.9".into(), typed: TypedInto::Known };
-        let finished = {
-            let mut closing = std::pin::pin!(self.primitives.close_unconfirmed(NAMESPACE, &crew, &ids));
-            let mut waits = 0;
-            std::future::poll_fn(|context| match closing.as_mut().poll(context) {
-                Poll::Ready(closed) => {
-                    closed.expect("closed");
-                    Poll::Ready(true)
-                }
-                Poll::Pending => {
-                    waits += 1;
-                    if stops.is_some_and(|stops| waits > stops) {
-                        return Poll::Ready(false);
-                    }
-                    Poll::Pending
-                }
-            })
-            .await
-        };
+        let closed = stopping(self.primitives.close_unconfirmed(NAMESPACE, &crew, &ids), stops).await;
+        let finished = closed.map(|closed| closed.expect("closed")).is_some();
         // A store write already begun runs to its end.
         tokio::time::sleep(Duration::from_millis(1)).await;
         finished
@@ -136,6 +125,23 @@ impl Crew {
         }
         (open, acknowledged)
     }
+}
+
+/// What `work` comes to; a daemon that stops at the `stops`th wait for the store leaves it there.
+async fn stopping<T>(work: impl Future<Output = T>, stops: Option<usize>) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut waits = 0;
+    std::future::poll_fn(|context| match work.as_mut().poll(context) {
+        Poll::Ready(done) => Poll::Ready(Some(done)),
+        Poll::Pending => {
+            waits += 1;
+            if stops.is_some_and(|stops| waits > stops) {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,4 +372,35 @@ async fn a_notice_is_the_dispatchers_until_its_convoy_ends() {
     crew.home.convoys.path().abandon(&convoy, "abandoned").await.expect("abandon");
     sweep(&crew.primitives, NAMESPACE, &mut messages).await.expect("sweep");
     assert_eq!(crew.notices().await.0, []);
+}
+
+// Behaviour: a convoy's end withdraws a message to its crew though what the crew is called can't be read,
+// and, where a daemon stopped at any wait of that, though the next one reads it: its sender is told once.
+#[tokio::test(start_paused = true)]
+async fn an_ended_convoys_message_is_withdrawn_whatever_its_crew_is_called() {
+    let mut stops = 0;
+    loop {
+        let mut crew = Crew::of("operator").await;
+        let record = crew.send(OWNER).await;
+        crew.home.convoys.path().abandon(&crew.home.convoy(&crew.convoy).launch, "abandoned").await.expect("abandon");
+        crew.open();
+        let mut messages = Default::default();
+        let swept = stopping(sweep(&crew.primitives, NAMESPACE, &mut messages), Some(stops)).await;
+        // A store write already begun runs to its end.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let finished = swept.map(|swept| swept.expect("sweep")).is_some();
+        if !finished {
+            crew.restart();
+            sweep(&crew.primitives, NAMESPACE, &mut Default::default()).await.expect("sweep");
+        }
+        let state = crew.message(&record).await.state().clone();
+        assert!(matches!(state, MessageState::Dropped { reason: DropReason::Withdrawn { .. }, .. }), "stopped at wait {stops}: {state:?}");
+        let told = person_messages(&crew.primitives, NAMESPACE).await;
+        assert_eq!(told.len(), 1, "stopped at wait {stops}: {told:?}");
+        if finished {
+            break;
+        }
+        stops += 1;
+    }
+    assert!(stops > 0, "it is stopped at a wait");
 }

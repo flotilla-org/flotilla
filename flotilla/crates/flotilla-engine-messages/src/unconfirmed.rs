@@ -162,14 +162,14 @@ impl MessagePrimitives {
             })
             .collect::<Result<_, String>>()?;
         let seat = match session.address.parent() {
-            Some(seat) => self.party_called(&seat).await?,
+            Some(seat) => self.party_called(&seat).await,
             None => String::new(),
         };
         let mut from = BTreeMap::from([(person.clone(), "you".to_owned())]);
         for message in &told {
             let sender = &message.spec().sender;
             if !from.contains_key(sender) {
-                from.insert(sender.clone(), self.party_called(sender).await?);
+                from.insert(sender.clone(), self.party_called(sender).await);
             }
         }
         let reason = notice(&seat, session.address.name(), crew, &from, &told);

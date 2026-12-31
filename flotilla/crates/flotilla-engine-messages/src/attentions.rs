@@ -26,7 +26,7 @@ use flotilla_state_machines::{
 
 use super::{
     attention::{convoy_of, Attention, Cause, Read},
-    keyed_reads::{party_called, HeldConvoy},
+    keyed_reads::{party_called, unread, HeldConvoy},
     moot,
     roles::FleetRoles,
     sweep::already_ended,
@@ -350,10 +350,14 @@ impl MessagePrimitives {
         Ok((Attention { cause, reason: attention.told(Some(&convoy.convoy.launch)) }, inbox))
     }
 
-    /// [`party_called`], read off the async workers.
-    pub(crate) async fn party_called(&self, address: &Address) -> Result<String, String> {
-        let address = address.clone();
-        self.keyed_reads().blocking(move |reads| party_called(reads, &address)).await
+    /// [`party_called`], read off the async workers. A name only words a sentence: one that can't be
+    /// read stops nothing.
+    pub(crate) async fn party_called(&self, address: &Address) -> String {
+        let of = address.clone();
+        self.keyed_reads().blocking(move |reads| party_called(reads, &of)).await.unwrap_or_else(|error| {
+            tracing::debug!(%address, %error, "what a person calls a message's party could not be read");
+            unread(address.name())
+        })
     }
 
     /// Convoy `name` as this home reads it, and its address at that revision.
