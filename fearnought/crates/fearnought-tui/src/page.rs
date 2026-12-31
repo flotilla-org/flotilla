@@ -151,7 +151,8 @@ fn gap(doc: &Tree, view: &View, at: usize) -> usize {
                 before = up;
             }
             let folded = folds(doc, before) && view.is_collapsed(doc.key(before));
-            let content = doc.kind(parent) == Kind::Section && !matches!(doc.kind(node), Kind::Paragraph | Kind::Heading | Kind::List);
+            let prose = matches!(doc.kind(node), Kind::Paragraph | Kind::Heading | Kind::List) && doc.kind(before) != Kind::Input;
+            let content = doc.kind(parent) == Kind::Section && !prose;
             !(folds(doc, node) && folded || content)
         }
         _ => true,

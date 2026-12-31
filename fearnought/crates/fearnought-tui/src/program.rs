@@ -135,6 +135,9 @@ pub fn run(source: Source) -> Result<(), String> {
     if !stdout().is_terminal() {
         return Err("open needs a terminal; `fearnought follow` writes a conversation as text".to_owned());
     }
+    if matches!(&source, Source::Pick(choices, _) if choices.is_empty()) {
+        return Err("no conversation is running".to_owned());
+    }
     let _held = Held::hold().map_err(failed)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).map_err(failed)?;
     let (sender, came) = channel();
@@ -210,15 +213,12 @@ fn pick(terminal: &mut Screened, came: &Receiver<Came>, choices: &[Choice]) -> i
                 canvas.text(row, 0, &cut(&choice.name, room), if n == at { CHOSEN } else { PLAIN });
                 canvas.text(row + 1, 2, &cut(&choice.detail, room.saturating_sub(2)), DIM);
             }
-            if choices.is_empty() {
-                canvas.text(0, 0, "No conversation is running", DIM);
-            }
         })?;
         match came.recv() {
             Ok(Came::Event(Event::Key(key))) if key.kind != KeyEventKind::Release => match key.code {
                 KeyCode::Up => at = at.saturating_sub(1),
-                KeyCode::Down => at = (at + 1).min(choices.len().saturating_sub(1)),
-                KeyCode::Enter if !choices.is_empty() => return Ok(Some(at)),
+                KeyCode::Down => at = (at + 1).min(choices.len() - 1),
+                KeyCode::Enter => return Ok(Some(at)),
                 KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
                 _ => {}
