@@ -238,7 +238,7 @@ impl CrewOperations {
     }
 
     /// Rules on a stalled crew member; an escalation with no one above it answers so.
-    pub async fn supervise(&self, ruling: &Ruling, caller: Option<&CommandCaller>) -> Result<CommandValue, String> {
+    pub async fn resolve_stall(&self, ruling: &Ruling, caller: Option<&CommandCaller>) -> Result<CommandValue, String> {
         let (namespace, record) = self.record(ruling.namespace.as_deref(), &ruling.convoy).await?;
         let principal = principal(caller);
         let request = CrewSupervisionRequest::builder()
@@ -309,10 +309,10 @@ impl CrewOperations {
         engine.keep_by_verdict(&current.launch, &scope, &principal, message.unwrap_or("operator forced work completion")).await.map(drop)
     }
 
-    /// An operator's verdict on one promise (#3587 layer 6): the engine's
+    /// An operator settles one promise (#3587 layer 6): the engine's
     /// attributed `Keep` or `Retract`. It needs an operator principal and a
     /// convoy the engine holds.
-    pub async fn promise_verdict(
+    pub async fn settle_promise(
         &self,
         convoy: &str,
         promise: &str,
@@ -320,9 +320,9 @@ impl CrewOperations {
         reason: &str,
         caller: Option<&CommandCaller>,
     ) -> Result<(), String> {
-        let principal = principal(caller).ok_or("a promise verdict requires an operator principal")?;
+        let principal = principal(caller).ok_or("settling a promise requires an operator principal")?;
         if reason.trim().is_empty() {
-            return Err("a promise verdict requires a non-empty reason".to_string());
+            return Err("settling a promise requires a non-empty reason".to_string());
         }
         let (_, record) = self.record(None, convoy).await?;
         let current = convoy_reads::held(self.reads.as_ref(), &record)?;
@@ -367,7 +367,7 @@ impl CrewOperations {
                     message: message.clone(),
                     actor_crew_id: actor_crew_id.clone(),
                 };
-                return self.supervise(&ruling, caller).await;
+                return self.resolve_stall(&ruling, caller).await;
             }
             A::ConvoyResume { namespace, name, prompt, vessel, role, reopen, invocation } => {
                 let resume = Resume {
@@ -403,7 +403,7 @@ impl CrewOperations {
                 self.force_work(convoy, work, message.as_deref(), caller).await?;
             }
             A::ConvoyPromiseVerdict { convoy, promise, keep, reason } => {
-                self.promise_verdict(convoy, promise, *keep, reason, caller).await?;
+                self.settle_promise(convoy, promise, *keep, reason, caller).await?;
             }
             _ => return Err("not a crew action".into()),
         }

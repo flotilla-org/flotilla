@@ -1001,7 +1001,7 @@ async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
     };
     let (always, endings) = (["Rename convoy", "Send message"], ["End convoy", "Abandon convoy"]);
     assert_eq!(offered(false, 0), [always, endings].concat(), "the milder ending first, and no second way to send a message");
-    assert_eq!(offered(false, 1), [&["Settle a promise"][..], &always, &endings].concat());
+    assert_eq!(offered(false, 1), [&["Rename convoy", "Settle a promise", "Send message"][..], &endings].concat());
     assert_eq!(offered(true, 0), [&["Rename convoy", "Resolve a stalled crew", "Send message"][..], &endings].concat());
     assert!(catalogue.verb("convoy.resume").is_some_and(|verb| verb.unlisted), "still there to call by name");
 }

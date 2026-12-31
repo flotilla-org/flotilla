@@ -154,10 +154,10 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
             fleet.wait_row(state, "inbox", &its, |row| text(row, "state") == state).await
         }
     };
-    let target = verb_target(&fleet, "inbox", &first, "convoy.supervise").await.expect("the row offers the ruling");
+    let target = verb_target(&fleet, "inbox", &first, "convoy.resolve_stall").await.expect("the row offers the ruling");
     let mut ruling = json!({ "operation": "resume", "message": "Carry on." });
     ruling.as_object_mut().expect("params").extend(target.fills.into_iter().map(|(name, value)| (name, value.into())));
-    done(&fleet, "convoy.supervise", &target.address, ruling).await;
+    done(&fleet, "convoy.resolve_stall", &target.address, ruling).await;
     reaches(text(&first, "address").to_owned(), "over").await;
     fleet.wait_row("the crew carrying on", "convoys", "", stalled(false)).await;
     counts(&mut waiting, 0).await;
@@ -328,19 +328,19 @@ async fn the_crews_own_verbs_are_for_no_person() {
     }
 }
 
-// Behaviour: a person rules on a promise by its verb, on the convoy a message row names: kept or
+// Behaviour: a person settles a promise by its verb, on the convoy a message row names: kept or
 // retracted, with the reason, which must be given.
 #[tokio::test(start_paused = true)]
-async fn a_person_rules_on_a_promise() {
+async fn a_person_settles_a_promise() {
     let fleet = fleet().await;
-    for (name, ruling, state) in [("kept", "keep", "kept"), ("dropped", "retract", "retracted")] {
+    for (name, outcome, state) in [("kept", "keep", "kept"), ("dropped", "retract", "retracted")] {
         start(&fleet, name, "reporter ask=Which-way?").await;
         let stopped = fleet.wait_row("the stop", "inbox", WAITING, |row| text(row, "body").contains(name)).await;
         let convoy = text(&stopped, "convoy");
-        let verdict = |reason: &str| json!({ "promise": "template/report", "ruling": ruling, "reason": reason });
-        let refused = invoke(&fleet, "convoy.promise_verdict", convoy, verdict(" ")).await;
+        let settled = |reason: &str| json!({ "promise": "template/report", "outcome": outcome, "reason": reason });
+        let refused = invoke(&fleet, "convoy.settle_promise", convoy, settled(" ")).await;
         assert_eq!(refused["status"], json!("refused"), "{refused}");
-        done(&fleet, "convoy.promise_verdict", convoy, verdict("the report was given aloud")).await;
+        done(&fleet, "convoy.settle_promise", convoy, settled("the report was given aloud")).await;
         let explained = done(&fleet, "convoy.explain", convoy, json!({})).await.to_string();
         let explained: Value = serde_json::from_str(&explained).expect("an explanation");
         let promises = explained.pointer("/ConvoyExplanation/promises").or_else(|| explained.get("promises"));

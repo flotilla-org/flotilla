@@ -67,7 +67,7 @@ const tables = (rows: Row[]): Tables => ({
       primaryKey: ["name"],
     },
     rows: [
-      { name: "convoy.supervise", subject: "convoy", label: "Supervise", ...verb },
+      { name: "convoy.resolve_stall", subject: "convoy", label: "Resolve a stalled crew", ...verb },
       { name: "message.acknowledge", subject: "message", label: "Acknowledge", ...verb },
       { name: "message.answer", subject: "message", label: "Answer", ...verb },
       { name: "message.send", subject: "role", label: "Send", ...verb },
@@ -76,7 +76,7 @@ const tables = (rows: Row[]): Tables => ({
   verbs_params: {
     schema: { fields: [text("verb"), text("name"), text("label"), text("type"), flag("required")], primaryKey: ["verb", "name"] },
     rows: [
-      { verb: "convoy.supervise", name: "message", label: "Message", type: "text", required: true },
+      { verb: "convoy.resolve_stall", name: "message", label: "Message", type: "text", required: true },
       { verb: "message.answer", name: "text", label: "Text", type: "text", required: true },
       { verb: "message.send", name: "text", label: "Text", type: "text", required: true },
     ],
@@ -383,7 +383,7 @@ for (const [device, viewport] of Object.entries({ phone: { width: 375, height: 7
       await expect(page.locator("textarea:visible")).toHaveCount(1);
       await page.locator(".answer summary").click();
       await expect(page.locator(".answer details")).toContainText("None of them answers it.");
-      await expect(page.getByRole("button", { name: "Supervise" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Resolve a stalled crew" })).toBeVisible();
       await fits(page);
     });
   });
