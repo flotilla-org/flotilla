@@ -25,6 +25,8 @@ struct Viewer {
 
 impl Viewer {
     fn open(served: &Served, width: u16, height: u16) -> Viewer {
+        // A thread that was never read and isn't there yet is refused for good.
+        declared(served);
         let (wake, woken) = waker();
         let screen = Screen::open(served.endpoint(), "t1", "", wake);
         Viewer { screen, terminal: Terminal::new(TestBackend::new(width, height)).unwrap(), woken }
@@ -111,7 +113,6 @@ fn unbarred(shown: &str) -> Vec<String> {
 
 fn served(feeder: &str) -> Served {
     let served = Served::start(&[test_feeder(feeder)], &[]);
-    declared(&served);
     served
 }
 
@@ -345,7 +346,6 @@ fn a_server_lost_and_back_goes_on_to_older_turns() {
 /// `viewer` once it shows what the server now says, not what it kept: that
 /// another client has started a turn.
 fn read_anew(served: &Served, viewer: &mut Viewer) -> String {
-    declared(served);
     let mut other = Viewer::open(served, 60, 20);
     other.shows("idle");
     other.sends("hang");
@@ -356,7 +356,6 @@ fn lost_and_back(at_start: bool) {
     // Its feeder is slower than the server, which refuses the thread until then.
     // It has seen more than the new server will hold, so it reads anew.
     let mut served = Served::start(&[test_feeder("--thread t1 --history 200 --start-after 1000")], &["--page", "3000"]);
-    declared(&served);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("answer 200");
     viewer.sends("hello");
@@ -395,7 +394,6 @@ fn lost_and_back(at_start: bool) {
 #[test]
 fn a_server_lost_and_back_keeps_the_line_read_in_a_long_block() {
     let mut served = Served::start(&[test_feeder("--thread t1 --prompt uneven --start-after 1000")], &[]);
-    declared(&served);
     let mut viewer = Viewer::open(&served, 60, 20);
     viewer.shows("idle");
     viewer.shows("xxxx");
@@ -458,7 +456,6 @@ fn a_form_taller_than_the_screen_shows_the_input_with_the_keyboard() {
 #[test]
 fn a_server_lost_and_back_leaves_what_was_opened_and_half_answered() {
     let mut served = Served::start(&[test_feeder("--thread t1 --prompt show --prompt form --start-after 1000")], &[]);
-    declared(&served);
     let mut viewer = Viewer::open(&served, 80, 60);
     viewer.shows("What shall it be?");
     viewer.sends("hello");
