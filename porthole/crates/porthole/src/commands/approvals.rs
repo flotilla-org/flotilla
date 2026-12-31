@@ -743,7 +743,7 @@ pub(super) async fn run(client: &DaemonClient, height: u16) -> Result<(), Client
                     KeyCode::Down | KeyCode::Char('j') => app.navigate(true),
                     KeyCode::Up | KeyCode::Char('k') => app.navigate(false),
                     KeyCode::Enter if app.detail.is_none() => app.open(),
-                    KeyCode::Char(c @ ('1' | '2' | '3')) => app.choose_duration(c),
+                    KeyCode::Char(c @ '1'..='3') => app.choose_duration(c),
                     KeyCode::Char(c @ ('a' | 'd' | 'r')) => {
                         match app.decision(c) {
                             Ok(decision) => match commands.try_send(decision) {
