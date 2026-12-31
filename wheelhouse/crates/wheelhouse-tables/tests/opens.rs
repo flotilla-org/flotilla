@@ -65,6 +65,16 @@ fn a_subject_opens_through_its_attach_command() {
     assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], attaching(&address)));
 }
 
+/// A project's workspace opens on its view, by the command its row describes (#1007).
+#[test]
+fn a_project_opens_on_its_view() {
+    let mut fleet = crewed();
+    let subject = fleet.entity("project", "project:wheelhouse");
+    let workspace = open(&mut fleet, &subject);
+    let viewing = LocalRecipe::Command { line: CommandLine::Shell("flotilla view project:wheelhouse".into()), cwd: None };
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], viewing));
+}
+
 /// A session's terminal has two routes, its Attach command and its Cleat
 /// session's Tender publication; it opens once, through whichever the
 /// Direct Cleat Attach setting prefers.
