@@ -379,7 +379,8 @@ impl Machine for Promise {
     const NAME: &'static str = "Promise";
     const DESCRIBED: &'static [Described] = &[Described::Titled {
         title: "Promises",
-        holds: "What each convoy still owes or has kept, on hosts that record promises on their own.",
+        holds: "What each convoy still owes or has kept, on hosts that record promises on their own. One kept by \
+                somebody's decision has no condition with a met_since, and a Decide entry in its log.",
     }];
     type Request = Ask;
     type Spec = PromiseSpec;
