@@ -94,10 +94,6 @@ export function live(core: Core, root: HTMLElement) {
       case "copy-url":
         void navigator.clipboard?.writeText(effect.url);
         break;
-      case "invoke-verb":
-        page.run(effect.request, effect.verb, effect.entity.kind, effect.entity.id, effect.reason);
-        soon();
-        break;
     }
   };
   const sidebar = createSidebar(tree, core, carryOut);

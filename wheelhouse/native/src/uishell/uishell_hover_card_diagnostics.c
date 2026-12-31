@@ -21,7 +21,7 @@ row_copies_url(UIShell_SidebarState *state, String8 id)
   for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
   {
     UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-    if(!node.is_section && str8_match(uishell_sidebar_string(node.entity.id), id, 0)) { return uishell_sidebar_copy_url_intent(node).some; }
+    if(!node.is_section && str8_match(uishell_sidebar_string(node.entity.id), id, 0)) { return node.has_url; }
   }
   return -1;
 }

@@ -94,6 +94,22 @@ pub(crate) enum NotRun {
     Lost(String),
 }
 
+/// Shim `verbs-by-former-name`: a host, a vessel's `flotilla` or a running `flotilla mcp` from
+/// before flotilla-org/flotilla#5979 calls these verbs, and a parameter of one, by their former names.
+fn renamed(name: &str, mut request: Invocation) -> (&str, Invocation) {
+    let name = match name {
+        "convoy.supervise" => "convoy.resolve_stall",
+        "convoy.promise_verdict" => {
+            if let Some(ruling) = request.params.remove("ruling") {
+                request.params.insert("outcome".into(), ruling);
+            }
+            "convoy.settle_promise"
+        }
+        name => name,
+    };
+    (name, request)
+}
+
 /// Where an invocation came from: a client of this host, whose subjects homed elsewhere are
 /// called at their homes, or another host's call, which is not passed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +148,7 @@ impl Verbs {
         name: &str,
         request: Invocation,
     ) -> Result<Invoked, Refusal> {
+        let (name, request) = renamed(name, request);
         let subjects = bounded(serde_json::to_string(&request.subjects).unwrap_or_default());
         let params = bounded(serde_json::to_string(&request.params).unwrap_or_default());
         let (name_field, id_field) = (bounded(name.to_owned()), bounded(request.invocation.clone()));

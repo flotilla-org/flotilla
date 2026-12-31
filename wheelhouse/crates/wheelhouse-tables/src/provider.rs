@@ -18,25 +18,29 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use binnacle_described::{Event, Listing, Message};
+use binnacle_described::{Event, Listing, Message, Scope, Verbs};
 use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
 use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason, Unnamed};
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::MetadataPatch;
 
+use crate::acts::{applicable, Act};
+use crate::feed::ServerVerbs;
 use crate::linked::{offers, Offer};
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
+use crate::row_menu::Asked;
 use crate::runs::{Answer, Runs, Ticket};
 use crate::states::{Convoy, CrewRead, StateRead, States, LAUNCHES};
-use crate::subjects::{Crew, Subject, Subjects, TableId, SOURCE};
+use crate::subjects::{Crew, Subject, Subjects, TableId, NAMESPACE, SOURCE};
 use crate::{Link, Random};
 
-/// The slot the listing is read in, the one Tender's feed is followed in,
-/// and each table's watch has its own after them.
+/// The slot the listing is read in, the one Tender's feed is followed in
+/// ([`ServerVerbs`] has those between), and each table's watch has its own
+/// after them.
 const LISTING: Slot = 0;
-const FEED: Slot = 1;
+const FEED: Slot = 3;
 /// The one the server's root is read in, which says who is reading.
-const ROOT: Slot = 2;
+const ROOT: Slot = 4;
 
 fn slot(table: TableId) -> Slot {
     table.0 + ROOT + 1
@@ -217,6 +221,8 @@ pub struct Provider {
     unread: Option<String>,
     /// Why the first line of Tender's feed that couldn't be read was skipped.
     skipped: Option<String>,
+    /// What can be done to its subjects, once a menu has asked.
+    verbs: Option<ServerVerbs>,
     runs: Runs,
     states: States,
     /// What it last said it lists whole.
@@ -246,6 +252,7 @@ impl Provider {
             unlisted: None,
             unread: None,
             skipped: None,
+            verbs: None,
             runs: Runs::new(random),
             states: States::default(),
             listed: None,
@@ -310,6 +317,12 @@ impl Provider {
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         while let Some((slot, came)) = self.port.take() {
+            if ServerVerbs::holds(slot) {
+                if let (Some(verbs), Came::Event(event)) = (&mut self.verbs, came) {
+                    verbs.came(slot, event);
+                }
+                continue;
+            }
             self.moved = true;
             if States::holds(slot) {
                 self.states.came(slot, came, &mut self.port);
@@ -388,6 +401,9 @@ impl Provider {
                 _ => {}
             }
         }
+        if let Some(verbs) = &mut self.verbs {
+            verbs.serve(&mut self.port);
+        }
         for (table, request) in self.subjects.requests() {
             self.port.watch(slot(table), request);
             self.watches.insert(table, Watch::Opening);
@@ -418,14 +434,55 @@ impl Provider {
         patches
     }
 
-    /// Runs the fleet's `verb` on `subject`, `reason` its one parameter,
-    /// over the connection its tables are read on. What came of it is one of
-    /// [`Provider::answers`], under `ticket`. While the Binding isn't
-    /// following, nothing is sent and the answer says so at once.
-    pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
-        match self.binding.as_ref().and_then(Following::status) {
-            Some((_, says)) => self.runs.refuse(ticket, format!("the fleet can't be reached ({says})")),
-            None => self.runs.start(ticket, verb, subject, reason, &mut self.port),
+    /// Reads what the fleet's verbs are, if nothing has asked before or it
+    /// refused to say: a menu is about to open. They are kept up from then on.
+    pub fn read_verbs(&mut self) {
+        if self.verbs.as_ref().is_none_or(|verbs| verbs.refused) {
+            let mut verbs = ServerVerbs::new(Verbs::new(Scope::new(NAMESPACE)));
+            verbs.serve(&mut self.port);
+            self.verbs = Some(verbs);
+        }
+    }
+
+    /// The verbs have come, or the server offers none.
+    fn verbs_read(&self) -> bool {
+        self.verbs.as_ref().is_some_and(|verbs| verbs.refused || verbs.verbs.catalogue(|_| ()).is_some())
+    }
+
+    /// Why [`Provider::acts`] can't say yet what there is to do, where it can't.
+    pub fn acts_wait(&self) -> Option<String> {
+        if self.verbs_read() {
+            return None;
+        }
+        Some(self.unreached().unwrap_or_else(|| "Reading what can be done…".to_owned()))
+    }
+
+    fn unreached(&self) -> Option<String> {
+        let (_, says) = self.binding.as_ref().and_then(Following::status)?;
+        Some(format!("the fleet can't be reached ({says})"))
+    }
+
+    /// Moves whenever [`Provider::acts`] may say something else.
+    pub fn acts_revision(&self) -> (u64, u64) {
+        (self.verbs.as_ref().map_or(0, |verbs| verbs.catalogue), self.subjects.revision())
+    }
+
+    /// What a person can do now with `subject`, by its own rows and its
+    /// server's verbs: nothing before those have come.
+    pub fn acts(&self, subject: &Subject) -> Vec<Act> {
+        let (Some(served), Some(fields)) = (&self.verbs, self.subjects.fields(subject)) else { return Vec::new() };
+        served.verbs.catalogue(|catalogue| applicable(catalogue, &subject.kind, &fields)).unwrap_or_default()
+    }
+
+    /// Sends `asked` over the connection the fleet's tables are read on. What
+    /// came of it is one of [`Provider::answers`], under `window` and its
+    /// request. While the Binding isn't following, nothing is sent and the
+    /// answer says so at once.
+    pub fn run(&mut self, window: u64, asked: Asked) {
+        let ticket = Ticket { window, request: asked.request };
+        match self.unreached() {
+            Some(why) => self.runs.refuse(ticket, why),
+            None => self.runs.start(ticket, asked, &mut self.port),
         }
     }
 

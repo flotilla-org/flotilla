@@ -1,15 +1,13 @@
 //! Item Actions and opening an item's best workspace (wheelhouse#974):
-//! every item has Open as its primary action, its kind's other openings
-//! and its source's verbs; opening walks up the item's facet address, as
+//! a row's menu holds its openings and its owner's verbs; opening walks up the item's facet address, as
 //! flotilla stamps it, to a workspace that can focus the item, stopping
 //! before a level that only aggregates.
 mod common;
 
 use common::{entity, patch, text, update, Feed, PROVIDER};
 use wheelhouse_core::host::PaneObservation;
-use wheelhouse_core::item_actions::{best_workspace, item_actions, Best, Held, ItemAction, Opening, Role, SourceVerb};
+use wheelhouse_core::item_actions::{best_workspace, Best, Held, MenuItem, SourceVerb};
 use wheelhouse_core::sidebar::{HostEffect, Intent, IntentReceipt, Workspace};
-use wheelhouse_core::subject_source::SubjectVerb;
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, PaneTarget, Sidebar, WorkspaceId};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
@@ -122,34 +120,6 @@ fn a_workspace_of_another_provider_is_not_the_items() {
     assert_eq!(best_workspace(&item, &[other]), Best::Home);
 }
 
-#[test]
-fn every_item_opens_first_then_its_kinds_openings_then_its_sources_verbs() {
-    let verbs = [
-        SourceVerb { verb: "look", label: "Look".into(), role: Role::Secondary },
-        SourceVerb { verb: "land", label: "Land".into(), role: Role::Inline },
-        // A verb asking to be primary stays behind Open.
-        SourceVerb { verb: "split", label: "Split".into(), role: Role::Primary },
-    ];
-    for kind in ["session", "terminal", "convoy", "project", "host"] {
-        let actions = item_actions(kind, verbs.clone());
-        assert_eq!((actions.primary().action.clone(), actions.primary().label.as_ref()), (ItemAction::Open(Opening::Best), "Open"));
-        let secondary: Vec<_> = actions.secondary().map(|a| (a.action.clone(), a.label.as_ref())).collect();
-        assert_eq!(
-            secondary,
-            [
-                (ItemAction::Open(Opening::OwnWorkspace), "Open as its own workspace"),
-                (ItemAction::Open(Opening::InSplit), "Open in split"),
-                (ItemAction::Verb("look"), "Look"),
-                (ItemAction::Verb("split"), "Split"),
-            ],
-            "{kind}"
-        );
-        let inline: Vec<_> = actions.inline().map(|a| a.action.clone()).collect();
-        assert_eq!(inline, [ItemAction::Verb("land")], "{kind}");
-        assert_eq!(actions.iter().filter(|a| a.role == Role::Primary).count(), 1, "{kind}");
-    }
-}
-
 /// A sidebar on the daily driver holding `subjects`.
 fn sidebar(subjects: &[&str]) -> Sidebar {
     let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
@@ -249,14 +219,16 @@ fn opening_in_a_split_runs_the_items_primary_open_or_not() {
     split(&mut sidebar);
 }
 
+fn labels(menu: &[MenuItem<&str>]) -> Vec<String> {
+    menu.iter().map(|item| item.label.to_string()).collect()
+}
+
 #[test]
-fn a_subjects_item_actions_come_from_its_kind_and_the_verbs_it_offers() {
+fn a_rows_menu_opens_it_then_offers_its_owners_verbs_with_those_that_destroy_last() {
     let sidebar = sidebar(&[TERMINAL]);
-    let actions = sidebar.entity_actions(&subject(TERMINAL));
-    assert_eq!(actions.primary().action, ItemAction::Open(Opening::Best));
-    // Activate is the subject's Open; a terminal with no URL, no failure and
-    // no end offers no other verb.
-    assert!(actions.iter().all(|a| a.action != ItemAction::Verb(SubjectVerb::Activate)));
-    let intents: Vec<_> = actions.iter().map(|a| Sidebar::item_intent(&a.action, subject(TERMINAL)).name()).collect();
-    assert_eq!(intents, ["activate", "open-own-workspace", "open-in-split"]);
+    let verb = |label: &'static str, destructive| SourceVerb { verb: label, label: label.into(), destructive };
+    let menu = sidebar.row_menu(&subject(TERMINAL), [verb("Sink", true), verb("Paint", false)]);
+    assert_eq!(labels(&menu), ["Open", "Open in split", "Paint", "Sink"]);
+    let nothing_to_open = entity("harbour", "harbour:a");
+    assert_eq!(labels(&sidebar.row_menu(&nothing_to_open, [verb("Dredge", false)])), ["Dredge"]);
 }

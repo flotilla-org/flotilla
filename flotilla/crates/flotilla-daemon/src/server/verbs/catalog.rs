@@ -224,6 +224,10 @@ impl Catalog {
             "description",
             json!("conditions as `when`'s that must also hold for a person to run the verb, of a row that has the column"),
         );
+        layout.column("order", ColumnType::Integer, true);
+        layout.property("description", json!("where the verb comes among its subject's, lowest first; those of one place go by name"));
+        layout.column("unlisted", ColumnType::Bool, true);
+        layout.property("description", json!("whether a surface offers the verb to no person, who can still call it by name"));
         layout.column("source", ColumnType::Text, true);
         layout.column("broken", ColumnType::Text, false);
         layout.table("params", TableRole::Child, |layout| {
@@ -281,6 +285,8 @@ impl Catalog {
                 ("own_session".into(), json!(own_session)),
                 ("outside".into(), json!(outside)),
                 ("person_when".into(), json!(presentation.person_when)),
+                ("order".into(), json!(presentation.order)),
+                ("unlisted".into(), json!(presentation.unlisted)),
                 ("source".into(), json!("builtin")),
                 ("broken".into(), json!(entry.broken)),
             ]));

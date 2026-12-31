@@ -179,6 +179,9 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.on_primary = uishell_look_luminance(l.text) > uishell_look_luminance(l.background) ? l.text : l.background;
   l.primary = l.accent;
   for(U32 i = 0; i < 10 && uishell_look_contrast(l.on_primary, l.primary) < 4.5f; i += 1) { l.primary = mix_4f32(l.primary, v4f32(0, 0, 0, 1), 0.15f); }
+  // The same button for what destroys something, on the theme's red.
+  l.destructive = uishell_look_theme_color(str8_lit("bad"), str8_lit("text"));
+  for(U32 i = 0; i < 10 && uishell_look_contrast(l.on_primary, l.destructive) < 4.5f; i += 1) { l.destructive = mix_4f32(l.destructive, v4f32(0, 0, 0, 1), 0.15f); }
   // The theme's own red may be too dark or too light to read as text here.
   l.refusal = l.bad = uishell_look_theme_color(str8_lit("bad"), str8_lit("text"));
   for(U32 i = 0; i < 10 && uishell_look_contrast(l.refusal, l.surface) < 4.5f; i += 1) { l.refusal = uishell_look_mix_seen(l.refusal, l.text, 0.15f); }
@@ -795,21 +798,34 @@ uishell_button_width(UIShell_Look *l, String8 label)
   return label.size == 0 ? l->control_h : floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + l->px*1.8f);
 }
 
-// The primary button: a pill with `label`. Muted, it shows and does nothing.
+// A pill of `fill` with `label`. Muted, it shows and does nothing.
 internal B32
-uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 muted)
+uishell_button_filled(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, Vec4F32 fill, B32 muted)
 {
   UI_BoxFlags flags = UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|
                       UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder;
   UI_Box *button = &ui_nil_box;
   flags |= UI_BoxFlag_Floating;
   UI_Rect(rect) UI_CornerRadius(l->radius_pill) UI_TextAlignment(UI_TextAlign_Center)
-    UI_BackgroundColor(muted ? l->hover : l->primary) UI_TextColor(muted ? l->muted : l->on_primary)
+    UI_BackgroundColor(muted ? l->hover : fill) UI_TextColor(muted ? l->muted : l->on_primary)
   {
     button = ui_build_box_from_stringf(flags, "%S###%S_button", label, id);
   }
   uishell_focus_ring(l, button);
   return ui_clicked(ui_signal_from_box(button)) && !muted;
+}
+
+internal B32
+uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 muted)
+{
+  return uishell_button_filled(l, rect, label, id, l->primary, muted);
+}
+
+// The primary button of what destroys something.
+internal B32
+uishell_button_destructive(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 muted)
+{
+  return uishell_button_filled(l, rect, label, id, l->destructive, muted);
 }
 
 // A quiet button: text, with a wash only under the pointer.

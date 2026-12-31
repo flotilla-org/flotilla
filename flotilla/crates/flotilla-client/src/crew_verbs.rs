@@ -161,9 +161,9 @@ impl Ask {
         Self::convoy("convoy.resume", convoy, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
     }
 
-    pub fn supervise(convoy: &str, vessel: &str, role: &str, operation: CrewSupervisionAction, message: &str) -> Self {
+    pub fn resolve_stall(convoy: &str, vessel: &str, role: &str, operation: CrewSupervisionAction, message: &str) -> Self {
         let params = json!({ "vessel": vessel, "role": role, "operation": operation, "message": message });
-        Self::convoy("convoy.supervise", convoy, params)
+        Self::convoy("convoy.resolve_stall", convoy, params)
     }
 
     /// Fails a stalled member's work by its supervisor's ruling, never an operator's override.
@@ -172,12 +172,12 @@ impl Ask {
         let params = json!({
             "vessel_ref": context.vessel_ref, "role": context.role, "operation": CrewSupervisionAction::Fail, "message": message,
         });
-        Ok(Self::convoy("convoy.supervise", convoy, params))
+        Ok(Self::convoy("convoy.resolve_stall", convoy, params))
     }
 
-    pub fn promise_verdict(convoy: &str, promise: &str, keep: bool, reason: &str) -> Self {
-        let ruling = if keep { "keep" } else { "retract" };
-        Self::convoy("convoy.promise_verdict", convoy, json!({ "promise": promise, "ruling": ruling, "reason": reason }))
+    pub fn settle_promise(convoy: &str, promise: &str, keep: bool, reason: &str) -> Self {
+        let outcome = if keep { "keep" } else { "retract" };
+        Self::convoy("convoy.settle_promise", convoy, json!({ "promise": promise, "outcome": outcome, "reason": reason }))
     }
 
     pub fn start(intent: &ConvoyStartIntent) -> Result<Self, String> {
@@ -703,7 +703,7 @@ mod tests {
             ..Default::default()
         };
         let fail = json!({"vessel_ref": "target-work", "role": "coder", "operation": "fail", "message": "no"});
-        assert_eq!(call(Ask::fail(&context, "no").unwrap()), CrewCall::new("convoy.supervise", "convoy:target".into(), fail));
+        assert_eq!(call(Ask::fail(&context, "no").unwrap()), CrewCall::new("convoy.resolve_stall", "convoy:target".into(), fail));
         assert!(Ask::fail(&CrewCommandContext::default(), "no").is_err());
         // A crew takes a message by its address (#5002); a bare record name is not one.
         let message = "project:flotilla/convoy:convoy-abc%231/role:coder/message:message-1";

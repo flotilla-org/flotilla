@@ -1678,6 +1678,262 @@ state_views_phase(String8 dir, String8 phase, UI_Theme *theme)
   abort_self(state_failures ? 1 : 0);
 }
 
+// --state_phase:row_menu opens the menus of a fleet's rows, by the pointer and
+// the keys, and runs what they offer: a convoy's, and a berth's, a kind no part
+// of Wheelhouse names. The stand-in answers each verb.
+
+internal UI_Box *
+state_entry(RD_WindowState *ws, UIShell_SidebarNode node)
+{
+  Temp scratch = scratch_begin(0, 0);
+  ui_select_state(ws->ui);
+  String8 entry = push_str8f(scratch.arena, "###entry_%S", uishell_sidebar_string(node.key));
+  UI_Box *root = ui_root_from_state(ws->ui), *found = &ui_nil_box;
+  for(UI_Box *box = root; !ui_box_is_nil(box) && ui_box_is_nil(found); box = ui_box_rec_df_pre(box, root).next)
+  { if(!ui_box_is_nil(box->parent) && ui_key_match(box->key, ui_key_from_string(box->parent->key, entry))) { found = box; } }
+  scratch_end(scratch);
+  return found;
+}
+
+// The menu of the row of `kind`/`id`, opened by a right click on it.
+internal void
+state_row_menu(RD_WindowState *ws, char *kind, char *id)
+{
+  UIShell_SidebarNode node = {0};
+  StateCheck(state_find(ws->sidebar, str8_cstring(kind), str8_cstring(id), &node));
+  state_window_frame(ws);
+  UI_Box *entry = state_entry(ws, node);
+  StateCheck(!ui_box_is_nil(entry));
+  wm_stub_mouse = center_2f32(entry->rect);
+  UI_EventKind kinds[] = {UI_EventKind_Press, UI_EventKind_Release};
+  for EachElement(i, kinds)
+  { state_event(ws, (UI_Event){.kind = kinds[i], .key = WM_Key_RightMouseButton, .pos = wm_stub_mouse}); }
+  StateCheck(ws->sidebar->row_menu.menu != 0);
+}
+
+// What the open menu shows that can be chosen, a name each and a semicolon
+// after it, and with a rule between two of its groups.
+internal String8
+state_menu_shows(Arena *arena, RD_WindowState *ws)
+{
+  ui_select_state(ws->ui);
+  String8List names = {0};
+  UI_Box *root = ws->ui->ctx_menu_root;
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  {
+    if(box->parent->parent == root && box->flags & UI_BoxFlag_DrawBackground && ui_key_match(box->key, ui_key_zero())) { str8_list_pushf(arena, &names, "- "); }
+    if(box != root && box->flags & UI_BoxFlag_Clickable) { str8_list_pushf(arena, &names, "%S;", ui_box_display_string(box)); }
+  }
+  return str8_list_join(arena, &names, 0);
+}
+
+internal void
+state_menu_choose(RD_WindowState *ws, char *label)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ws->ui->ctx_menu_root, *item = &ui_nil_box;
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(box->flags & UI_BoxFlag_Clickable && str8_match(ui_box_display_string(box), str8_cstring(label), 0)) { item = box; } }
+  StateCheck(!ui_box_is_nil(item));
+  Vec2F32 at = center_2f32(item->rect);
+  wm_stub_mouse = at;
+  UI_EventKind kinds[] = {UI_EventKind_Press, UI_EventKind_Release};
+  for EachElement(i, kinds) { state_event(ws, (UI_Event){.kind = kinds[i], .key = WM_Key_LeftMouseButton, .pos = at}); }
+}
+
+internal B32
+state_menu_says(RD_WindowState *ws, char *text)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ws->ui->ctx_menu_root;
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(str8_find_needle(ui_box_display_string(box), 0, str8_cstring(text), 0) < ui_box_display_string(box).size) { return 1; } }
+  return 0;
+}
+
+// The fill of the open form's button that runs it.
+internal Vec4F32
+state_menu_run_fill(RD_WindowState *ws)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ws->ui->ctx_menu_root;
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(str8_find_needle(box->string, 0, str8_lit("###acts_run_button"), 0) < box->string.size) { return box->background_color; } }
+  StateCheck(!"a button that runs it");
+  return v4f32(0, 0, 0, 0);
+}
+
+internal UIShell_SidebarNode
+state_row(RD_WindowState *ws, char *kind, char *id)
+{
+  UIShell_SidebarNode node = {0};
+  StateCheck(state_find(ws->sidebar, str8_cstring(kind), str8_cstring(id), &node));
+  return node;
+}
+
+internal void
+state_row_menu_phase(CmdLine *cmdline, UI_Theme *theme)
+{
+  Temp scratch = scratch_begin(0, 0);
+  state_pump();
+  RD_WindowState *ws = state_open_window(theme);
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  String8 socket = push_str8f(scratch.arena, "%S/flotilla.sock", str8_chop_last_slash(cmd_line_string(cmdline, str8_lit("andamento_socket"))));
+  setenv("FLOTILLA_DAEMON_SOCKET", (char *)socket.str, 1);
+  pid_t daemon = state_flotillad_start(cmd_line_string(cmdline, str8_lit("fake_flotillad")), socket);
+  uishell_subscriptions_go_live();
+  uishell_cmd("add_flotilla_subscription", .window = window->id, .string = str8_lit("default"));
+  state_pump();
+  rd_state->headless_views = 0;
+  rd_state->menu_animation_rate = 1;
+  wm_stub_size.y = 1200;
+  wm_stub_focused = 1;
+  char *going = "project:fleet/convoy:going", *berth = "project:fleet/berth:north";
+#define MenuWaitFor(cond) FollowWaitFor((rd_state->frame_index += 1, (cond)))
+#define MenuShows(expected) MenuWaitFor(str8_match(state_menu_shows(scratch.arena, ws), str8_lit(expected), 0))
+#define MenuClosed() MenuWaitFor(ws->sidebar->row_menu.menu == 0)
+#define RowIs(kind, id, how) MenuWaitFor(state_row(ws, kind, id).acting == (how))
+  UIShell_SidebarNode found = {0};
+  MenuWaitFor(state_find(ws->sidebar, str8_lit("berth"), str8_cstring(berth), &found) && state_find(ws->sidebar, str8_lit("convoy"), str8_cstring(going), &found));
+
+  //- One that is going has what its phase allows, the destructive last. The
+  // first menu to open has the catalogue read.
+  state_row_menu(ws, "convoy", going);
+  MenuShows("Open;Open in split;- Rename…;- Halt…;");
+  state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Cancel, .key = WM_Key_Esc});
+  MenuClosed();
+
+  //- Open in split puts it beside what the shown workspace has.
+  {
+    CFG_ID shown = uishell_new_workspace_in(window, str8_lit("Desk"), str8_zero(), str8_zero())->id;
+    state_window_frame(ws);
+    U64 tabs = state_tab_count(cfg_node_from_id(shown));
+    RD_PanelTree panels = state_panels(scratch.arena, cfg_node_from_id(shown));
+    U64 leaves = rd_panel_leaf_count(&panels);
+    state_row_menu(ws, "convoy", going);
+    state_menu_choose(ws, "Open in split");
+    MenuClosed();
+    StateCheck(uishell_root_controlled_split_from_window(scratch.arena, window).inventory.selected->id == shown);
+    StateCheck(state_tab_count(cfg_node_from_id(shown)) == tabs+1);
+    panels = state_panels(scratch.arena, cfg_node_from_id(shown));
+    StateCheck(rd_panel_leaf_count(&panels) == leaves+1);
+    state_check_committed(ws);
+  }
+
+  //- One that asks puts its form where the menu was: what it does, to what,
+  // and the owner's question. Cancel does nothing.
+  state_row_menu(ws, "convoy", going);
+  state_menu_choose(ws, "Halt…");
+  MenuShows("Cancel;Halt;");
+  StateCheck(state_menu_says(ws, "Halt") && state_menu_says(ws, "Fix the pump") && state_menu_says(ws, "Halt going? Its crew stops."));
+  StateCheck(!state_menu_says(ws, "Stops the crew at once"));
+  Vec4F32 halt_fill = state_menu_run_fill(ws);
+  state_menu_choose(ws, "Cancel");
+  MenuClosed();
+  StateCheck(state_row(ws, "convoy", going).acting == WHEELHOUSE_ACTING_IDLE);
+
+  //- Refused, its row says why, under it, until the person has read it.
+  state_row_menu(ws, "convoy", going);
+  state_menu_choose(ws, "Halt…");
+  MenuShows("Cancel;Halt;");
+  state_menu_choose(ws, "Halt");
+  MenuClosed();
+  RowIs("convoy", going, WHEELHOUSE_ACTING_FAILED);
+  StateCheck(str8_match(uishell_sidebar_string(state_row(ws, "convoy", going).refusal), str8_lit("the tide is out"), 0));
+  state_window_frame(ws);
+  state_window_frame(ws);
+  UI_Box *said = state_box_labelled(ws, str8_lit("the tide is out"));
+  StateCheck(!ui_box_is_nil(said) && said->rect.y0 >= state_entry(ws, state_row(ws, "convoy", going))->rect.y1);
+  // Its form, asked again, has it too.
+  state_row_menu(ws, "convoy", going);
+  state_menu_choose(ws, "Halt…");
+  MenuShows("Cancel;Halt;");
+  StateCheck(state_menu_says(ws, "the tide is out"));
+  state_menu_choose(ws, "Cancel");
+  MenuClosed();
+  ui_select_state(ws->ui);
+  {
+    UI_Box *root = ui_root_from_state(ws->ui), *read = &ui_nil_box;
+    for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+    { if(str8_find_needle(box->string, 0, str8_lit("###said_read_"), 0) < box->string.size) { read = box; } }
+    StateCheck(!ui_box_is_nil(read));
+    state_press(ws, center_2f32(read->rect));
+    wm_stub_focused = 1;
+  }
+  RowIs("convoy", going, WHEELHOUSE_ACTING_IDLE);
+  state_window_frame(ws);
+  StateCheck(ui_box_is_nil(state_box_labelled(ws, str8_lit("the tide is out"))));
+
+  //- One with fields: its first has the keys, and Enter runs it. What was
+  // typed is dropped once it is done, and not before.
+  state_row_menu(ws, "convoy", going);
+  state_menu_choose(ws, "Rename…");
+  MenuShows(";Cancel;Rename;");
+  StateCheck(state_menu_says(ws, "Title") && state_menu_says(ws, "Gives it another title"));
+  Vec4F32 rename_fill = state_menu_run_fill(ws);
+  StateCheck(!MemoryMatchStruct(&halt_fill, &rename_fill));
+  state_window_frame(ws);
+  state_type(ws, "Mend the pump");
+  state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Cancel, .key = WM_Key_Esc});
+  MenuClosed();
+  state_row_menu(ws, "convoy", going);
+  state_menu_choose(ws, "Rename…");
+  StateCheck(str8_match(uishell_text_box_text(&ws->sidebar->row_menu.acts.boxes[0]), str8_lit("Mend the pump"), 0));
+  state_window_frame(ws);
+  state_enter_key(ws);
+  MenuClosed();
+  RowIs("convoy", going, WHEELHOUSE_ACTING_IDLE);
+  state_row_menu(ws, "convoy", going);
+  state_menu_choose(ws, "Rename…");
+  StateCheck(uishell_text_box_text(&ws->sidebar->row_menu.acts.boxes[0]).size == 0);
+  state_menu_choose(ws, "Cancel");
+  MenuClosed();
+
+  //- A kind Wheelhouse has never heard of has its own; one that asks nothing
+  // runs at once, and a destructive one with no question asks with its help.
+  state_row_menu(ws, "berth", berth);
+  MenuShows("Dredge;- Scuttle…;");
+  state_menu_choose(ws, "Dredge");
+  MenuClosed();
+  RowIs("berth", berth, WHEELHOUSE_ACTING_IDLE);
+  state_row_menu(ws, "berth", berth);
+  state_menu_choose(ws, "Scuttle…");
+  MenuShows("Cancel;Scuttle;");
+  StateCheck(state_menu_says(ws, "Sinks what is moored there"));
+  state_menu_choose(ws, "Cancel");
+  MenuClosed();
+
+  //- With its fleet away the menu still opens, and what it runs is refused on
+  // the row.
+  state_open_subject(ws, str8_lit("convoy"), str8_cstring(going));
+  state_flotillad_stop(daemon);
+  MenuWaitFor(uishell_subscriptions.first->stale);
+  state_row_menu(ws, "berth", berth);
+  MenuShows("Dredge;- Scuttle…;");
+  state_menu_choose(ws, "Dredge");
+  MenuClosed();
+  RowIs("berth", berth, WHEELHOUSE_ACTING_FAILED);
+  StateCheck(state_row(ws, "berth", berth).refusal.len != 0);
+
+  //- Back, the convoy has landed: its workspace keeps its row, which can go.
+  daemon = state_flotillad_start(cmd_line_string(cmdline, str8_lit("later_flotillad")), socket);
+  // Its streams wait up to ten seconds between tries, which a person needn't.
+  while(access((char *)socket.str, F_OK) != 0 && waitpid(daemon, 0, WNOHANG) == 0) { sleep_ms(5); }
+  uishell_cmd("retry_subscriptions", .window = window->id);
+  MenuWaitFor(!uishell_subscriptions.first->stale);
+  state_row_menu(ws, "convoy", going);
+  MenuShows("Open;Open in split;- Remove from sidebar;");
+  state_menu_choose(ws, "Remove from sidebar");
+  MenuClosed();
+  MenuWaitFor(!state_find(ws->sidebar, str8_lit("convoy"), str8_cstring(going), &found));
+  state_flotillad_stop(daemon);
+
+  state_quit(ws);
+  scratch_end(scratch);
+  fprintf(stderr, "State behaviour (a row's menu): %u failures\n", state_failures);
+  abort_self(state_failures ? 1 : 0);
+}
+
 internal void
 entry_point(CmdLine *cmdline)
 {
@@ -1742,6 +1998,7 @@ entry_point(CmdLine *cmdline)
 
   if(str8_match(phase, str8_lit("follow"), 0)) { state_follow_phase(cmdline, &theme); }
   if(str8_match(phase, str8_lit("inbox"), 0)) { state_inbox_phase(cmdline, &theme); }
+  if(str8_match(phase, str8_lit("row_menu"), 0)) { state_row_menu_phase(cmdline, &theme); }
 
   //- First launch: rd_init queued the initial load of the (new) --user file.
   state_pump();
@@ -4008,30 +4265,6 @@ entry_point(CmdLine *cmdline)
     stale = 0;
     StateCheck(state_count_from(ws->sidebar, project, fleet, own_id, &stale) == 1 && !stale);
     state_write(dir, "subscriptions_fresh.txt");
-
-    //- Dismissing a failed convoy asks its own subscription's flotillad, and
-    // what that says is a notice, which the core then forgets. The stand-in has no verbs, so it refuses.
-    {
-      String8 gone = str8_lit("project:fleet/convoy:gone");
-      String8 failed = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
-        "\"set\":{\"entity.kind\":{\"value\":{\"type\":\"text\",\"value\":\"convoy\"}},\"entity.id\":{\"value\":{\"type\":\"text\",\"value\":\"project:fleet/convoy:gone\"}},"
-        "\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Failed\"}}},\"unset\":[]}");
-      String8 left = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
-        "\"set\":{},\"unset\":[\"entity.kind\",\"entity.id\",\"subject.state\"]}");
-      String8 refused = str8_lit("not dismissed: the server answered ");
-      UIShell_SidebarIntent dismiss = {.some = 1, .kind = WHEELHOUSE_INTENT_DISMISS_CONVOY,
-        .entity = uishell_sidebar_entity(own_id, str8_lit("convoy"), gone)};
-      StateCheck(uishell_sidebar_apply_from(own, failed.str, failed.size) == 1);
-      state_click(ws, dismiss);
-      StateWaitFor(ws, str8_match(str8_prefix(uishell_notice_newest(), refused.size), refused, 0));
-      StateCheck(ws->sidebar->model.error_count == 0);
-      // Refused again, it is said again.
-      uishell_notices_dismiss_all();
-      state_click(ws, dismiss);
-      StateWaitFor(ws, str8_match(str8_prefix(uishell_notice_newest(), refused.size), refused, 0));
-      uishell_notices_dismiss_all();
-      StateCheck(uishell_sidebar_apply_from(own, left.str, left.size) == 1);
-    }
 
     //- A subscription's entity has a hover card, as a local one does: its
     // row's card opens on the entity under the subscription's provider (the

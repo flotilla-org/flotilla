@@ -115,7 +115,8 @@ illustrative. They show the shape, not the final grammar.
       Dragging a row chooses My own order, and so does the menu, which
       starts from the order shown. Sort by name keeps the order a person
       made for My own order to return to.
-    - The project's menu is its orders, then its workspace's close items.
+    - The project's menu is a row's (sidebar-headers.md, A row's menu), then its
+      orders.
       A workspace's layouts are in its tool strip, not in any row's menu.
 11. **Group-by adds group nodes** such as "Active" or "Landed":
     - they can be collapsed, with the state kept per parent, field and
