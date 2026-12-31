@@ -555,7 +555,8 @@ impl Shipments {
                 let standing: Vec<Progress> = standing.iter().map(|progress| progress.borrow().clone()).collect();
                 let behind = standing.iter().all(|progress| progress.unshipped > 0);
                 if ends {
-                    shipments.note(&environment, &name, closed);
+                    // A log whose transcript was never found closes too, with nothing of it in the store.
+                    shipments.note(&environment, &name, closed && standing.iter().any(|progress| progress.bytes > 0));
                 }
                 if closed || !ends {
                     return;
