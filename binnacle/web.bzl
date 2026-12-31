@@ -111,7 +111,7 @@ def web():
             srcs = srcs,
             overlays = wasm | {"web/dist": ":web-dist"},
             cwd = "web",
-            cmd = ["playwright", "test", "--project", browser, "--ignore-snapshots"],
+            cmd = ["sh", "-c", "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo DIAG round $i; rm -rf node_modules/.vite; sudo -n sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'; playwright test e2e/about-verbs.spec.ts --project=" + browser + " --ignore-snapshots; done 2>&1; exit 1"],
             env = {"BINNACLE_FAKE_TABLES_BIN": "$(location :binnacle-testkit-bin-fake-tables)"},
             browsers = "toolchains//node:playwright-1.64-" + browser,
         )

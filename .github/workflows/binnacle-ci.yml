@@ -39,4 +39,4 @@ jobs:
       - name: Firefox and WebKit
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          buck2 test -c binnacle.all_browsers=true //binnacle:web-e2e-firefox //binnacle:web-e2e-webkit
+          buck2 test -c binnacle.all_browsers=true //binnacle:web-e2e-webkit

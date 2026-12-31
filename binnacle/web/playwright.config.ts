@@ -34,7 +34,8 @@ export default defineConfig({
       command: `vite --port ${port} --strictPort --host 127.0.0.1`,
       url: `http://127.0.0.1:${port}`,
       reuseExistingServer: false,
-      env: { BINNACLE_FAKE_TABLES: `http://127.0.0.1:${fake}` },
+      stdout: "pipe",
+      env: { BINNACLE_FAKE_TABLES: `http://127.0.0.1:${fake}`, DEBUG: "vite:hmr,vite:deps" },
     },
     {
       command: `pnpm -C consumer build && pnpm -C consumer preview --port ${consumer} --strictPort --host 127.0.0.1`,
