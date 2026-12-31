@@ -3,7 +3,7 @@
 //! A clone whose transport fails records its remote unreachable here at once: a false
 //! `Remote/<remote host>` condition on this host's heartbeat, published straight away. The Clone
 //! controller holds such a clone until that condition stops being false. The probe here is the
-//! only thing that turns it true again: at each pass it asks each unreached remote for its
+//! only thing that turns it true again: while a remote is unreached it asks it for its
 //! `HEAD`, and on an answer records it reached and publishes.
 
 use std::{
@@ -14,14 +14,15 @@ use std::{
 
 use flotilla_provisioning::engine::clone_actuator::{classify, CloneFailure, RemoteReachability};
 use flotilla_resources::{remote_condition_type, ConditionValue, HostCondition};
+use flotilla_store::load_metrics::{attributed, caller};
 use flotilla_vcs::vcs::Vcs;
-use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tokio::{sync::Notify, task::JoinHandle};
+use tracing::{info, warn, Instrument as _};
 
 use super::{health::RuntimeHealth, state::ControllerRuntimeState};
 
-/// How often an unreached remote is asked again. The probe is the edge that makes the fact;
-/// nothing else polls.
+/// How often an unreached remote is asked again: nothing else tells this host that it answers. No
+/// remote is asked, and nothing wakes, while every one is reached.
 pub(super) const REMOTE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The remotes this host could not reach, and the conditions it publishes for them.
@@ -29,11 +30,13 @@ pub(super) struct RemoteProbe {
     health: RuntimeHealth,
     /// Each unreached remote host, with a URL to ask it through.
     unreached: StdMutex<BTreeMap<String, String>>,
+    /// Woken as a remote becomes unreached.
+    lost: Notify,
 }
 
 impl RemoteProbe {
     pub(super) fn new(health: RuntimeHealth) -> Self {
-        Self { health, unreached: StdMutex::default() }
+        Self { health, unreached: StdMutex::default(), lost: Notify::new() }
     }
 
     fn record(&self, remote: &str, value: ConditionValue, reason: &str, message: String) {
@@ -75,27 +78,31 @@ impl RemoteProbe {
 impl RemoteReachability for RemoteProbe {
     fn unreachable(&self, remote: &str, url: &str, message: &str) {
         self.unreached.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(remote.to_owned(), url.to_owned());
+        self.lost.notify_one();
         self.record(remote, ConditionValue::False, "Unreachable", message.to_owned());
     }
 }
 
-/// Probes each unreached remote every `interval`, through this host's own Git.
+/// Asks each unreached remote every `interval` while there is one, through this host's own Git.
 pub(super) fn spawn_remote_probe_task(state: Arc<ControllerRuntimeState>, interval: Duration) -> JoinHandle<()> {
-    super::tasks::spawn_periodic_task("remote probe", interval, super::tasks::PeriodicTaskStart::AfterInterval, move || {
-        let state = Arc::clone(&state);
-        async move {
-            let unreached = state.remote_reachability.unreached();
-            if unreached.is_empty() {
-                return;
+    tokio::spawn(attributed(caller("remote probe"), async move {
+        loop {
+            while state.remote_reachability.unreached().is_empty() {
+                state.remote_reachability.lost.notified().await;
             }
-            let Some(environment) = state.daemon.resolve_environment_ref(&state.host_direct_environment_name) else {
-                warn!("this host's own environment is unavailable; unreached remotes are not probed");
-                return;
-            };
-            let vcs = flotilla_vcs::vcs::FlotillaVcs::fresh_clone(environment.runner);
-            for (remote, url) in unreached {
-                state.remote_reachability.probe(&vcs, &remote, &url).await;
-            }
+            tokio::time::sleep(interval).await;
+            probe_unreached(&state).instrument(tracing::info_span!("periodic", task = "remote probe")).await;
         }
-    })
+    }))
+}
+
+async fn probe_unreached(state: &ControllerRuntimeState) {
+    let Some(environment) = state.daemon.resolve_environment_ref(&state.host_direct_environment_name) else {
+        warn!("this host's own environment is unavailable; unreached remotes are not probed");
+        return;
+    };
+    let vcs = flotilla_vcs::vcs::FlotillaVcs::fresh_clone(environment.runner);
+    for (remote, url) in state.remote_reachability.unreached() {
+        state.remote_reachability.probe(&vcs, &remote, &url).await;
+    }
 }
