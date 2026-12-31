@@ -16,7 +16,11 @@ use drydock_host::{
     module::{Credentials, HttpClient, Module, Provider, Provisioned},
 };
 use drydock_protocol::*;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// A temporary root whose agents are killed when the test ends, passing or not.
@@ -188,6 +192,29 @@ async fn provision_starts_an_agent_that_answers_hello() {
     assert!(socket.exists(), "the agent listens inside the environment's directory");
     assert!(hello(&*p, &environment.id).await.unwrap().starts_with("HTTP/1.1 200"));
     assert_eq!(p.reach(&environment.id, &credentials()).await.unwrap(), Reach::relay("local", &environment.id));
+}
+
+// The agent is given its vessel's own directory below `reserved_root`, and
+// refuses it on a disk, saying so; nothing is made there.
+#[tokio::test]
+async fn a_vessel_whose_reserved_space_is_no_space_of_its_own_has_none() {
+    let root = Root::new();
+    let reserved = root.path().with_file_name("reserved");
+    let settings = |reserved: &Path| serde_json::json!({"root": root.path(), "agent": agent::agent_binary(), "reserved_root": reserved});
+    assert!(configured(settings(Path::new("relative/path"))).await.is_err());
+    let p = configured(settings(&reserved)).await.unwrap();
+    let id = provision(&*p, "reserved").await.id;
+    assert!(!reserved.join(&id).exists());
+    let mut stream = p.relay(&id, &credentials()).await.unwrap();
+    stream.write_all(b"GET /disk HTTP/1.1\r\nhost: agent\r\nconnection: close\r\n\r\n").await.unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await.unwrap();
+    let report: serde_json::Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(report["reserved"].get("path").is_none(), "{report}");
+    assert!(report["reserved"]["reason"].as_str().unwrap().contains(reserved.join(&id).to_str().unwrap()), "{report}");
+    assert!(report["filesystems"][0]["size_bytes"].as_u64().unwrap() > 0);
+    p.destroy(&id, &credentials()).await.unwrap();
+    assert!(!reserved.join(&id).exists());
 }
 
 // The same label is the same environment, even when asked at the same moment.

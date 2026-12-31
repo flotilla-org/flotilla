@@ -125,9 +125,9 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     assert!(missing.expect("by-name read").is_none(), "another inbox holds none");
     assert_eq!(cost, (0, 0), "a miss loads nothing");
 
-    let (held, cost) = measured(primitives.delivery_hold(NAMESPACE, BUSY)).await;
-    assert!(held.expect("hold read").until.is_some(), "the waiting messages hold delivery");
-    assert_eq!(cost.0, 3, "a delivery hold loads only the waiting messages");
+    let (uncovered, cost) = measured(primitives.uncovered_work(NAMESPACE, BUSY, None)).await;
+    assert!(uncovered.is_ok());
+    assert_eq!(cost.0, 3, "what is uncovered loads only the waiting messages");
 
     let ruling = intent(BUSY, "ruling");
     let about = ruling.references.iter().map(|reference| reference.address.clone()).collect::<Vec<_>>();

@@ -13,6 +13,8 @@ use rigging_http_wire::Items;
 use serde_json::Value;
 use tracing::info;
 
+use flotilla_resources::TerminalBrief;
+
 use super::{delivered::messages, fearnought};
 
 /// The places each event has. JSON keeps whole numbers to 2^53, which places reach in 2033.
@@ -39,14 +41,14 @@ pub(super) fn is_place(seq: u64) -> bool {
 
 /// The conversation as it is passed on, the prompt being read held until it is whole.
 struct Passing {
-    /// Where the crew's brief is kept.
-    brief: String,
+    /// The crew's brief, as its launch holds it.
+    brief: TerminalBrief,
     prompt: Option<(TextMessageStart, TextMessageContent)>,
 }
 
 impl Passing {
-    fn new(brief: &str) -> Passing {
-        Passing { brief: brief.to_owned(), prompt: None }
+    fn new(brief: &TerminalBrief) -> Passing {
+        Passing { brief: brief.clone(), prompt: None }
     }
 
     fn take(&mut self, mut event: Event) -> Vec<Event> {
@@ -101,11 +103,11 @@ impl Passing {
 }
 
 /// Thread `thread` followed: after the event at place `after` where its server can go on from it, else
-/// from a snapshot. Its crew's brief is kept at `brief`. With the number the server's events go on from, and each event's own.
+/// from a snapshot. Its crew's brief is `brief`. With the number the server's events go on from, and each event's own.
 pub(super) async fn watch(
     socket: &Path,
     thread: &str,
-    brief: &str,
+    brief: &TerminalBrief,
     after: Option<u64>,
 ) -> Result<(Hello, u64, impl Stream<Item = Result<(u64, Vec<Event>), String>> + Send + use<>), String> {
     // A reader partway through a prompt is given it from its start, less what it has.
@@ -156,7 +158,7 @@ pub(super) async fn watch(
 }
 
 /// Up to `limit` items before the event at place `before`.
-pub(super) async fn page(socket: &Path, thread: &str, brief: &str, before: u64, limit: u32) -> Result<Page, String> {
+pub(super) async fn page(socket: &Path, thread: &str, brief: &TerminalBrief, before: u64, limit: u32) -> Result<Page, String> {
     let (event, within) = event_at(before);
     // One within a prompt is given what of the prompt comes before it.
     let asked = if within == 0 { event } else { event.saturating_add(3) };
@@ -218,8 +220,9 @@ mod tests {
                 }
             }
         }
+        let brief = TerminalBrief { path: "brief.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() };
         let read = |from: usize| {
-            let mut passing = Passing::new("brief.md");
+            let mut passing = Passing::new(&brief);
             thread[from..].iter().cloned().flat_map(|event| passing.take(event)).collect::<Vec<_>>()
         };
         let whole = read(0);

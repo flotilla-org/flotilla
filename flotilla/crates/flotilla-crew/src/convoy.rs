@@ -11,7 +11,6 @@
 //!
 //! This module calls no other crew module.
 use chrono::{DateTime, Utc};
-use flotilla_messaging::DeliveryHold;
 use flotilla_protocol::{LeafAddress, Subject};
 use flotilla_resources::address::record_name;
 use flotilla_resources::attentions::{Attention, Attentions, Fact};
@@ -19,11 +18,13 @@ use flotilla_resources::capabilities::CapabilityDeclarations;
 use flotilla_resources::convoy::engine::{
     checkout_holder, deciding, note, Actor, Delivery, EngineConvoyPath, EngineConvoys, SettlementEvidence,
 };
-use flotilla_resources::convoy::promises;
+use flotilla_resources::convoy::promises::{self, PromiseState};
 use flotilla_resources::convoy::reconcile::*;
 use flotilla_resources::convoy_notes::NotePatch;
 use flotilla_resources::convoy_reads::ConvoyRead;
+use flotilla_resources::crew_sessions::CrewState;
 use flotilla_resources::host_records::{HostFacts, HostRecords};
+use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::vessel_records::{LeaseRealisation, LeasingHost, VesselRecord, WaitingWork};
 use flotilla_resources::*;
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector, PreparedSnapshots};
@@ -56,6 +57,60 @@ pub struct ConvoyReconciler {
     /// The fulfilment kinds a lease's realisation is read from, and the units its needs take:
     /// without them a lease is judged by its host's free space alone.
     lease_terms: Option<(Arc<dyn KindKeyed<FulfilmentKind>>, Arc<CapabilityDeclarations>)>,
+}
+
+/// The kind a landing convoy notes its crews' AgentSessions under, whose changes wake it.
+pub const AGENT_SESSIONS: &str = "AgentSession";
+
+/// The seats of a landing convoy, by work and role, whose session runs or is still to: each with
+/// the claim that covers what it was given, where a turn of it is under way.
+struct LiveSeats {
+    seats: BTreeMap<(String, String), Option<DateTime<Utc>>>,
+}
+
+impl LiveSeats {
+    fn read(reads: &dyn LifecycleReads, engine: &dyn EngineConvoys, convoy: &ConvoyRead) -> Result<Self, String> {
+        let mut sessions = crew_sessions::of_convoy(reads, convoy.name())?;
+        sessions.retain(|session| matches!(session.state(), CrewState::Starting | CrewState::Running));
+        // Noted before their activity is read, so a turn that ends after the read wakes the convoy.
+        let agents = sessions.iter().filter_map(|session| Some(session.agent_session()?.0)).collect();
+        engine.memory().note_evidence(convoy.name(), AGENT_SESSIONS, agents);
+        let mut claims = None;
+        let mut seats = BTreeMap::new();
+        for session in &sessions {
+            let Some(work) = session.work() else { continue };
+            let seat = (work.to_owned(), session.role().to_owned());
+            let claimed = if crew_sessions::agent_view(reads, session).is_some_and(|agent| agent.in_turn()) {
+                if claims.is_none() {
+                    claims = Some(claims_of(engine, convoy)?);
+                }
+                // A seat that claimed nothing itself is covered by the convoy's last claim.
+                claims.as_ref().and_then(|claims| claims.get(&seat).or_else(|| claims.values().max()).copied())
+            } else {
+                None
+            };
+            let held = seats.entry(seat).or_default();
+            *held = claimed.max(*held);
+        }
+        Ok(Self { seats })
+    }
+}
+
+/// When each seat of `convoy` last claimed its work done: its newest submission, or where it kept
+/// a promise with none, the keep.
+fn claims_of(engine: &dyn EngineConvoys, convoy: &ConvoyRead) -> Result<BTreeMap<(String, String), DateTime<Utc>>, String> {
+    // A submission's time is in the convoy's log, not its record.
+    let recorded = engine.recorded_promises(&convoy.launch)?;
+    let promises = recorded.as_ref().unwrap_or(&convoy.launch.promises);
+    let mut claims = BTreeMap::new();
+    for promise in promises.values().flat_map(BTreeMap::values).flatten().filter(|promise| promise.state == PromiseState::Kept) {
+        let kept = || convoy.launch.seats.get(&promise.vessel)?.get(&promise.role)?.kept_at;
+        if let Some(at) = promise.submissions.last().and_then(|submission| submission.submitted_at).or_else(kept) {
+            let claimed = claims.entry((promise.vessel.clone(), promise.role.clone())).or_insert(at);
+            *claimed = at.max(*claimed);
+        }
+    }
+    Ok(claims)
 }
 
 /// What one pass did to the launch, and the deadline at which it must look again without a change.
@@ -139,50 +194,34 @@ impl ConvoyReconciler {
         self
     }
 
-    /// A crew's inbox, and until when a turn in it not yet delivered to the crew's live session
-    /// holds the convoy's delivery (#3894). The inbox is read whether or not a session runs.
-    async fn seat_hold(&self, convoy: &ConvoyRead, vessel: &str, role: &str) -> Result<DeliveryHold, ResourceError> {
-        let messages = &self.messages;
-        // The seat's sessions here, read by the launches of its work: a session runs while its
-        // newest launch is ready.
-        let reads = Arc::clone(&self.lifecycle_reads);
-        let (name, work, seat) = (convoy.name().to_owned(), vessel.to_owned(), role.to_owned());
-        let live = tokio::task::spawn_blocking(carry(move || -> Result<bool, String> {
-            let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&name), &work);
-            let here = reads.home()?;
-            for launch in reads.vessels()?.of_convoy(&name)?.into_iter().filter(|launch| launch.launch_of == launch_of) {
-                let sessions = crew_sessions::newest_launches(crew_sessions::launches_aboard(reads.as_ref(), &launch.name)?);
-                if sessions.values().any(|session| session.home() == here && session.role() == seat && session.is_running()) {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }))
-        .await
-        .map_err(|error| ResourceError::other(format!("read the seat's sessions: {error}")))?
-        .map_err(ResourceError::other)?;
-        let receiver = crate::leaf_engine::crew_role_address(&convoy.launch.project, convoy.name(), vessel, role);
-        let hold = messages.delivery_hold(&self.namespace, &receiver).await.map_err(ResourceError::other)?;
-        Ok(DeliveryHold { until: hold.until.filter(|_| live), ..hold })
-    }
-
-    /// Until when some crew of `convoy` has a turn not yet delivered to its live session (#3894):
-    /// delivering the convoy before then would let teardown drop the turn and its receipt. The
-    /// crews' inboxes are recorded in `evidence`.
-    async fn delivery_held_until(
+    /// Reads into `evidence` the crews' inboxes, and the messages in them that no completion claim of
+    /// `convoy` covers: a claim covers what its crew had been given when it made it, so a message holds
+    /// the landing until it is taken up and, where that was after the claim, until the turn that took
+    /// it is over. A seat with no session to take a message up holds nothing.
+    async fn read_uncovered(
         &self,
+        engine: &Arc<dyn EngineConvoys>,
         convoy: &ConvoyRead,
         evidence: &mut SettlementEvidence,
-    ) -> Result<Option<DateTime<Utc>>, ResourceError> {
-        let mut until = None;
-        for (vessel, roles) in &convoy.crew {
+    ) -> Result<(), ResourceError> {
+        let (reads, engine, read) = (Arc::clone(&self.lifecycle_reads), Arc::clone(engine), convoy.clone());
+        let live = tokio::task::spawn_blocking(carry(move || LiveSeats::read(reads.as_ref(), engine.as_ref(), &read)))
+            .await
+            .map_err(|error| ResourceError::other(format!("read the crews' sessions: {error}")))?
+            .map_err(ResourceError::other)?;
+        for (work, roles) in &convoy.crew {
             for role in roles.keys() {
-                let hold = self.seat_hold(convoy, vessel, role).await?;
-                evidence.inboxes.extend(hold.inbox.map(|inbox| inbox.to_string()));
-                until = until.max(hold.until);
+                let seat = live.seats.get(&(work.clone(), role.clone()));
+                let receiver = crate::leaf_engine::crew_role_address(&convoy.launch.project, convoy.name(), work, role);
+                let claimed = seat.copied().flatten();
+                let read = self.messages.uncovered_work(&self.namespace, &receiver, claimed).await.map_err(ResourceError::other)?;
+                evidence.inboxes.extend(read.inbox.map(|inbox| inbox.to_string()));
+                if seat.is_some() {
+                    evidence.uncovered.extend(read.messages);
+                }
             }
         }
-        Ok(until)
+        Ok(())
     }
 
     /// What the `waiting` works wait for of the hosts they were placed on, and when to look again
@@ -644,24 +683,26 @@ impl ConvoyReconciler {
             )
         });
         if let Some(disposition) = settlement.as_ref().and_then(|settlement| settlement.disposition.as_deref()) {
-            let held_until = self.delivery_held_until(convoy, &mut evidence).await?;
-            engine.memory().update(convoy.name(), |notes| notes.delivery_held_until = held_until);
-            if let Some(until) = held_until {
-                // A Message change wakes it sooner; the hold's end is its one deadline.
-                let held = until.signed_duration_since(now).to_std().unwrap_or_default();
-                pass.requeue_after = Some(pass.requeue_after.map_or(held, |again| again.min(held)));
-            } else {
-                evidence.checkouts = checkouts.values().map(|checkout| checkout.name.clone()).collect();
-                evidence.change_requests = change_request_names;
-                match engine.deliver(&convoy.launch, disposition, &evidence).await {
-                    Ok(Delivery::Delivered) => self.note_target_mismatches(engine.as_ref(), convoy, &checkouts),
-                    Ok(Delivery::Moved(why)) => {
-                        // Its write may not wake it: what was written is judged again now.
-                        tracing::info!(convoy = %convoy.name(), %why, "landing's evidence moved before delivery; it is judged again");
-                        pass.requeue_after = Some(std::time::Duration::ZERO);
-                    }
-                    Err(error) => tracing::info!(convoy = %convoy.name(), %error, "the engine refused delivery; landing holds"),
+            // Noted before the messages are read, so one written after the read wakes the convoy.
+            let on_messages = |lands| engine.memory().update(convoy.name(), |notes| notes.lands_on_messages = lands);
+            on_messages(true);
+            self.read_uncovered(engine, convoy, &mut evidence).await?;
+            evidence.checkouts = checkouts.values().map(|checkout| checkout.name.clone()).collect();
+            evidence.change_requests = change_request_names;
+            match engine.deliver(&convoy.launch, disposition, &evidence).await {
+                Ok(Delivery::Delivered) => {
+                    on_messages(false);
+                    self.note_target_mismatches(engine.as_ref(), convoy, &checkouts);
                 }
+                Ok(Delivery::Uncovered(messages)) => {
+                    tracing::info!(convoy = %convoy.name(), ?messages, "no claim covers these messages; landing waits for them");
+                }
+                Ok(Delivery::Moved(why)) => {
+                    // Its write may not wake it: what was written is judged again now.
+                    tracing::info!(convoy = %convoy.name(), %why, "landing's evidence moved before delivery; it is judged again");
+                    pass.requeue_after = Some(std::time::Duration::ZERO);
+                }
+                Err(error) => tracing::info!(convoy = %convoy.name(), %error, "the engine refused delivery; landing holds"),
             }
         }
         Ok(pass)

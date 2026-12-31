@@ -19,7 +19,7 @@ use flotilla_core::{
 use flotilla_daemon::{stopped_store::StoppedStore, store_inspection::StoreInspection};
 use flotilla_environment::environment::command_image_cache;
 use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
-use flotilla_protocol::NodeId;
+use flotilla_protocol::{NodeId, OUT_OF_TIME_PREFIX};
 use flotilla_provider_runtime::ProcessCommandRunner;
 use flotilla_resources::{
     K8sResourceObject, Project, ReadResourceObject, ReplicationClass, ResourceError, ResourceObject, ResourceProvenance,
@@ -133,8 +133,8 @@ const BUSY_RETRY_FIRST_DELAY: Duration = Duration::from_millis(250);
 
 const BUSY_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
 
-/// The command path's refusal when its interactive deadline passes
-/// (`crates/flotilla-daemon/src/server/request_dispatch.rs`), which has no shared constant.
+/// A build before [`OUT_OF_TIME_PREFIX`]'s refusal of a request that outlived its deadline (shim
+/// `interactive-deadline-store-busy`).
 const STORE_BUSY_INTERACTIVE_MESSAGE: &str = "resource store busy: interactive request deadline exceeded";
 
 /// The daemon's resource socket. Every request validation makes goes through [`Daemon::send`],
@@ -210,7 +210,7 @@ impl DaemonReply {
     /// The daemon's message when this reply refuses the request because the store is busy. Shim
     /// `store-busy-message-sniff`: the wire carries no typed category for it, so a server error whose
     /// status body's `message` is the store's busy refusal, which `ResourceError::is_store_busy`
-    /// recognises, or the command path's interactive-deadline refusal, is matched by text. Retires
+    /// recognises, or the refusal of a request that ran out of time, is matched by text. Retires
     /// when the hosts interface carries a typed busy refusal and its oldest version reaches it.
     fn store_busy(&self) -> Option<String> {
         #[derive(Deserialize)]
@@ -221,7 +221,8 @@ impl DaemonReply {
             return None;
         }
         let message = serde_json::from_slice::<StatusBody>(&self.body).ok()?.message;
-        (message == STORE_BUSY_INTERACTIVE_MESSAGE || ResourceError::other(message.as_str()).is_store_busy()).then_some(message)
+        let out_of_time = message.starts_with(OUT_OF_TIME_PREFIX) || message == STORE_BUSY_INTERACTIVE_MESSAGE;
+        (out_of_time || ResourceError::other(message.as_str()).is_store_busy()).then_some(message)
     }
 }
 
@@ -1867,6 +1868,7 @@ mod busy_daemon_retry {
     };
 
     const BUSY_INTERACTIVE: &str = "resource store busy: interactive request deadline exceeded";
+    const OUT_OF_TIME: &str = "ran out of time: command query_resource took longer than 5s";
 
     fn busy_read() -> (&'static str, Value) {
         ("500 Internal Server Error", json!({"message": ResourceError::STORE_BUSY_READ_DEADLINE_MESSAGE}))
@@ -1966,6 +1968,7 @@ mod busy_daemon_retry {
                 ("/apis/flotilla.work/v1", busy_read()),
                 ("/apis/flotilla.work/v1", discovery()),
                 (list, ("500 Internal Server Error", json!({"code":"command_error","message":BUSY_INTERACTIVE}))),
+                (list, ("500 Internal Server Error", json!({"code":"command_error","message":OUT_OF_TIME}))),
                 (list, empty_list()),
                 (CONVOYS, page(json!([]), None)),
             ],
@@ -1973,7 +1976,7 @@ mod busy_daemon_retry {
         let result = super::validate_daemon(&socket, None, None).await;
         server.abort();
         assert_eq!(result.expect("validation waits out the busy refusals"), 0);
-        assert_eq!(requests.lock().unwrap().len(), 6);
+        assert_eq!(requests.lock().unwrap().len(), 7);
     }
 
     // The roll gate (#5086, #5273): a candidate that no longer serves these kinds as resources

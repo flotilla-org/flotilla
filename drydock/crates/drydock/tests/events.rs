@@ -66,6 +66,7 @@ fn sandbox(provider: &str, state: Observation, vendor: &str) -> Environment {
         mounts: None,
         image_user: None,
         devices: vec![],
+        disk: None,
     }
 }
 #[async_trait::async_trait]

@@ -6,12 +6,14 @@
 //! crash mid-teardown keeps it counted. One that was lost or failed counts while its convoy is live,
 //! since its work's next launch takes the slot; once the convoy is over it holds none.
 
-use crate::convoy_reads::ConvoyRead;
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_protocol::PlacementDecision;
+use flotilla_protocol::CanonicalHostId;
 
-use crate::{convoy_records::UnreadableLaunch, vessel_placement_decision, vessel_records::VesselRecord};
+use crate::{
+    convoy_records::{ConvoyPlacement, UnreadableLaunch},
+    vessel_records::VesselRecord,
+};
 
 /// The vessels one host holds, counted from the convoys and vessels that name it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,13 +29,13 @@ impl HostOccupancy {
     /// each name counts, so callers list each record's home copy first.
     pub fn count<'a>(
         host: &str,
-        convoys: impl IntoIterator<Item = &'a ConvoyRead>,
+        convoys: impl IntoIterator<Item = &'a ConvoyPlacement>,
         unreadable: impl IntoIterator<Item = &'a UnreadableLaunch>,
         vessels: impl IntoIterator<Item = &'a VesselRecord>,
     ) -> Self {
         let mut convoys_by_name = BTreeMap::new();
         for convoy in convoys {
-            convoys_by_name.entry(convoy.name()).or_insert(convoy);
+            convoys_by_name.entry(convoy.name.as_str()).or_insert(convoy);
         }
         let unread: BTreeSet<&str> = unreadable.into_iter().map(|launch| launch.name.as_str()).collect();
         let mut seen = BTreeSet::new();
@@ -46,7 +48,7 @@ impl HostOccupancy {
             // convoy's decision. One whose convoy record is gone has none; one
             // whose convoy does not read is on the host that holds it.
             let on_host = match convoys_by_name.get(vessel.convoy.as_str()) {
-                Some(convoy) => vessel_placement_decision(convoy, vessel.work()).is_some_and(|decision| targets(decision, host)),
+                Some(convoy) => targets(convoy.host_of(vessel.work()), host),
                 None => unread.contains(vessel.convoy.as_str()) && vessel.host == host,
             };
             if on_host {
@@ -55,17 +57,13 @@ impl HostOccupancy {
         }
         let mut admitted = 0;
         for (name, convoy) in &convoys_by_name {
-            if convoy.is_over() {
+            if convoy.over {
                 continue;
             }
             let created = created.get(name).cloned().unwrap_or_default();
-            admitted += convoy
-                .workflow()
-                .vessels
-                .iter()
-                .filter(|vessel| !created.contains(vessel.name.as_str()))
-                .filter(|vessel| vessel_placement_decision(convoy, &vessel.name).is_some_and(|decision| targets(decision, host)))
-                .count() as u32;
+            admitted +=
+                convoy.works.iter().filter(|work| !created.contains(work.name.as_str()) && targets(work.host.as_ref(), host)).count()
+                    as u32;
         }
         Self { placed, admitted }
     }
@@ -80,16 +78,20 @@ impl HostOccupancy {
     }
 }
 
-fn targets(decision: &PlacementDecision, host: &str) -> bool {
-    decision.target_host.reference.as_str() == host
+fn targets(placed: Option<&CanonicalHostId>, host: &str) -> bool {
+    placed.is_some_and(|placed| placed.as_str() == host)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{convoy_reads, convoy_reads::sample_workflow, ConvoyPhase, VesselRequirement};
+    use crate::{
+        convoy_reads::{self, sample_workflow, ConvoyRead},
+        convoy_records::placement_of,
+        ConvoyPhase, VesselRequirement,
+    };
     use chrono::{TimeZone, Utc};
-    use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementTargetHost};
+    use flotilla_protocol::{LifecycleReading, PlacementDecision, PlacementTargetHost};
     use hegel::generators as gs;
 
     fn decision(host: &str) -> PlacementDecision {
@@ -215,9 +217,10 @@ mod tests {
                 _ => {}
             }
             let (convoys, vessels) = records(&model);
+            let placements = convoys.iter().map(|convoy| placement_of(&convoy.launch, convoy.is_over())).collect::<Vec<_>>();
             for (host_index, host) in HOSTS.iter().enumerate() {
                 let cap = caps[host_index];
-                let occupancy = HostOccupancy::count(host, &convoys, [], &vessels);
+                let occupancy = HostOccupancy::count(host, &placements, [], &vessels);
                 let on_host = model.iter().enumerate().filter(|(_, convoy)| convoy.host == host_index).collect::<Vec<_>>();
                 let existing = on_host.iter().map(|(_, convoy)| convoy.vessels.iter().flatten().count() as u32).sum::<u32>();
                 let outstanding = |convoy: &Modelled| {

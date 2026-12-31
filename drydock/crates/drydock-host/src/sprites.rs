@@ -500,6 +500,7 @@ impl Sprites {
             mounts: None,
             image_user,
             devices: vec![],
+            disk: None,
         })
     }
     /// The Sprite and its network rules, as Sprites states them.

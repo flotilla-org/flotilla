@@ -5,6 +5,7 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_crew::leaf_engine::CrewTurnIntent;
 use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads};
+use flotilla_crew::seat_place::PlaceReads;
 use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful;
 use flotilla_discovery_testkit::fake_discovery;
@@ -136,6 +137,7 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
                     designations: placement.keyed(),
                     crew_defaults: placement.listed(),
                 },
+                place: PlaceReads { credentials: placement.keyed(), forges: placement_daemon.forge_records() },
             },
             "flotilla",
             placement_daemon.account_records(),

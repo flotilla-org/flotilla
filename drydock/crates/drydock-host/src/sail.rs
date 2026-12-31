@@ -531,6 +531,7 @@ impl Sail {
             mounts: None,
             image_user: v.env.as_ref().and_then(|env| image_user::untag(env.get(IMAGE_USER_ENV)?)),
             devices: vec![],
+            disk: None,
         })
     }
 }

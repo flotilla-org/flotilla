@@ -116,6 +116,18 @@ pub struct Provider {
     /// How the memory of the devices it lends is held.
     #[serde(default)]
     pub devices: DeviceSettings,
+    /// When its vessels' filesystems are low on space.
+    #[serde(default)]
+    pub disk_low: DiskLow,
+}
+/// Low is less free than `percent` of a filesystem or than `free`, whichever
+/// is more; an absent one is the agent's default ([`DiskWatch`]).
+#[derive(Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskLow {
+    pub percent: Option<u8>,
+    /// Bytes, or a quantity such as "512MiB".
+    pub free: Option<Quantity>,
 }
 /// A registry drydock can copy images into and providers can pull them from.
 #[derive(Clone, Deserialize)]
@@ -280,6 +292,10 @@ impl Config {
                 return Err("provider and module names must not be empty".into());
             }
             p.size.resolve(&Size { cpus: 1., memory_bytes: 1, disk_bytes: Some(1) })?;
+            if p.disk_low.percent.is_some_and(|percent| percent > 100) {
+                return Err(format!("provider {name}: disk_low.percent is at most 100"));
+            }
+            p.disk_low.free.as_ref().map(Quantity::bytes).transpose().map_err(|e| format!("provider {name}: disk_low.free: {e}"))?;
             if let Some(events) = &p.events {
                 crate::runtime::relay::stream(events).map_err(|e| format!("provider {name}: {e}"))?;
             }

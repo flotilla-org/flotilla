@@ -353,6 +353,7 @@ impl DockerSandboxes {
             }),
             mounts: None,
             devices: vec![],
+            disk: None,
         }
     }
 }

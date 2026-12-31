@@ -411,6 +411,7 @@ impl HyperV {
             resources: None,
             image_user: record.image_user,
             devices: vec![],
+            disk: None,
         }
     }
     async fn find(&self, id: &str) -> Result<Environment> {

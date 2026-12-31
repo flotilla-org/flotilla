@@ -5,7 +5,7 @@
 //! A released launch is listed nowhere, and one that ended otherwise is listed while its convoy is
 //! live, its end shown. A read by a launch's own name finds any launch.
 
-use crate::convoy_reads::{ConvoyRead, ConvoyReads};
+use crate::convoy_reads::ConvoyRead;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
@@ -17,7 +17,7 @@ use crate::{
     checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, Launches},
     convoy::{launch_of, view::ConvoyReading},
     convoy_compose::phases_known,
-    convoy_records::ConvoyRecord,
+    convoy_records::{ConvoyPlacement, ConvoyRecord, PlacementListing, WorkPlacement},
     crew_sessions::{self, chosen, newest_launches, CrewLaunch},
     environment_records::EnvironmentRecord,
     lifecycle_reads::LifecycleReads,
@@ -150,13 +150,12 @@ pub fn listed_launches_of<'r>(
 /// has not ended, and of a live convoy's works also the newest that ended without being released,
 /// which its work holds until its next launch. Read by index, so the launches ended earlier cost
 /// nothing.
-pub fn holding_launches(reads: &dyn LifecycleReads, live: &ConvoyReads) -> Result<Vec<VesselRecord>, String> {
+pub fn holding_launches(reads: &dyn LifecycleReads, live: &PlacementListing) -> Result<Vec<VesselRecord>, String> {
     let vessels = reads.vessels()?;
     let mut launches = vessels.live()?;
-    for convoy in &live.convoys {
-        let name = convoy.name();
-        let work = |work: &VesselRequirement| (convoy.launch.home.clone(), vessel_resource_name(launch_of(name), &work.name));
-        launches.extend(vessels.newest_of_each(name, &convoy.workflow().vessels.iter().map(work).collect::<Vec<_>>())?);
+    for ConvoyPlacement { name, home, works, .. } in &live.placements {
+        let work = |work: &WorkPlacement| (home.clone(), vessel_resource_name(launch_of(name), &work.name));
+        launches.extend(vessels.newest_of_each(name, &works.iter().map(work).collect::<Vec<_>>())?);
     }
     // One that does not read does not say what its works are.
     for convoy in &live.unreadable {

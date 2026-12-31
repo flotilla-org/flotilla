@@ -337,6 +337,8 @@ pub struct Client {
     driver: tokio::task::AbortHandle,
     /// Becomes true once the connection to the agent has ended.
     closed: tokio::sync::watch::Receiver<bool>,
+    /// Counts the [`disk_crossings`](Self::disk_crossings) told.
+    crossings: tokio::sync::watch::Sender<u64>,
     /// Follows `/events` and claims outward connections, from the first
     /// host endpoint registered on.
     follower: OnceLock<tokio::task::AbortHandle>,
@@ -504,6 +506,7 @@ impl Client {
             targets: Targets::new(),
             driver: abort,
             closed,
+            crossings: tokio::sync::watch::channel(0).0,
             follower: OnceLock::new(),
         };
         client.hello = client.link.json("GET", "/hello", empty()).await?;
@@ -515,7 +518,8 @@ impl Client {
     /// by the guest is dialled.
     fn follow(&self) {
         let (link, targets, closed) = (self.link.clone(), self.targets.clone(), self.closed.clone());
-        self.follower.get_or_init(|| tokio::spawn(follow(link, targets, closed)).abort_handle());
+        let crossings = self.crossings.clone();
+        self.follower.get_or_init(|| tokio::spawn(follow(link, targets, crossings, closed)).abort_handle());
     }
     fn set_expected(&mut self, expected: String) {
         self.link.compatible = self.hello.fingerprint == expected;
@@ -633,6 +637,21 @@ impl Client {
     /// The agent's latest sample of process activity in the vessel.
     pub async fn activity(&self) -> io::Result<crate::Activity> {
         self.link.json("GET", "/activity", empty()).await
+    }
+    /// The room on the vessel's filesystems, as last read.
+    pub async fn disk(&self) -> io::Result<crate::DiskReport> {
+        self.link.json("GET", "/disk", empty()).await
+    }
+    /// Say what to watch and when it is low, until the agent process ends;
+    /// the filesystems are read anew for the answer.
+    pub async fn watch_disk(&self, watch: &crate::DiskWatch) -> io::Result<crate::DiskReport> {
+        self.link.json("PUT", "/disk/watch", json_body(watch)?).await
+    }
+    /// Changes each time the agent says a filesystem became low on space or
+    /// stopped being so; [`disk`](Self::disk) then says which.
+    pub fn disk_crossings(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.follow();
+        self.crossings.subscribe()
     }
     /// The graphics cards the vessel sees, as it sees them now.
     pub async fn devices(&self) -> io::Result<Vec<crate::Device>> {
@@ -1097,7 +1116,12 @@ impl Client {
 /// connection with none is left for the agent to close at its deadline. An
 /// ended connection never comes back: whoever still holds its client, nothing
 /// more is asked of the agent.
-async fn follow(link: Control, targets: Arc<Targets>, mut closed: tokio::sync::watch::Receiver<bool>) {
+async fn follow(
+    link: Control,
+    targets: Arc<Targets>,
+    crossings: tokio::sync::watch::Sender<u64>,
+    mut closed: tokio::sync::watch::Receiver<bool>,
+) {
     use tokio::io::AsyncBufReadExt;
     let mut cursor: Option<String> = None;
     let mut streams = JoinSet::new();
@@ -1133,6 +1157,9 @@ async fn follow(link: Control, targets: Arc<Targets>, mut closed: tokio::sync::w
                             cursor = Some(record.cursor);
                             if let crate::events::Event::ForwardFailed { forward, reason } = &record.event {
                                 tracing::warn!(forward = %forward, %reason, "agent reports a forward failed");
+                            }
+                            if let crate::events::Event::DiskSpace { .. } = &record.event {
+                                crossings.send_modify(|told| *told += 1);
                             }
                             if let crate::events::Event::OutwardConnection { forward, connection } = record.event {
                                 let target = targets.get(&forward);

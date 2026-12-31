@@ -6,7 +6,7 @@ use sysinfo::System;
 use crate::ports::EnvironmentSummaries;
 use flotilla_provider_runtime::EnvVars;
 
-pub async fn build_local_host_summary(
+pub fn build_local_host_summary(
     node_id: &NodeId,
     host_name: &HostName,
     environment_id: EnvironmentId,
@@ -15,7 +15,7 @@ pub async fn build_local_host_summary(
     env: &dyn EnvVars,
 ) -> HostSummary {
     let inventory = environment_manager.local_inventory();
-    let environments = environment_manager.host_summary_environments().await;
+    let environments = environment_manager.host_summary_environments();
 
     HostSummary {
         environment_id,

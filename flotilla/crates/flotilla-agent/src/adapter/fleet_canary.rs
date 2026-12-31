@@ -49,6 +49,7 @@ mod tests {
         let registry = AgentAdapterRegistry::discover(&bag, runner);
         let adapter = registry.get("fleet-canary").expect("enabled canary");
         let mut request = AgentLaunchRequest {
+            shape: super::BriefShape::Sectioned,
             role: "probe".into(),
             model: None,
             brief: TerminalBrief { path: "unused".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
