@@ -463,6 +463,7 @@ async fn only_a_harness_whose_screen_is_read_has_it_captured() {
         status: TerminalStatus::Running,
         working_directory: Some(ExecutionEnvironmentPath::new("/workspace")),
         screen_activity: Some(ScreenActivity::Stable),
+        draft_set_aside: false,
     }])
     .await;
     pool.set_captured_screen(session, "› Ask Codex to do anything\n\ngpt-5.6-sol high · /workspace").await;
