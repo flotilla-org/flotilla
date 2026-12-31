@@ -13,7 +13,6 @@ flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 futures = {workspace = true}
 rigging-alloc = {workspace = true}
-rigging-process = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}

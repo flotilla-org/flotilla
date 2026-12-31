@@ -7,8 +7,6 @@ use std::{
 
 use tokio::sync::Semaphore;
 
-use crate::own_thread;
-
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn blocking<T: Send + 'static>(
@@ -21,8 +19,7 @@ pub async fn blocking<T: Send + 'static>(
     blocking_with_slots(name, timeout, probe, Arc::clone(slots)).await
 }
 
-/// [`blocking`] within the caller's own budget, `slots`.
-pub async fn blocking_with_slots<T: Send + 'static>(
+async fn blocking_with_slots<T: Send + 'static>(
     name: &'static str,
     timeout: Duration,
     probe: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -32,8 +29,7 @@ pub async fn blocking_with_slots<T: Send + 'static>(
     let permit = slots.try_acquire_owned().map_err(|_| format!("{name} probe capacity exhausted"))?;
     let span = tracing::Span::current();
     tokio::time::timeout(timeout, async {
-        // A thread of its own: a call that never returns must not keep one of the runtime's.
-        own_thread::run(name, move || {
+        tokio::task::spawn_blocking(move || {
             // Retain the slot even if the caller times out. Blocking OS calls
             // cannot be cancelled; bounded capacity prevents retry storms.
             let _permit = permit;

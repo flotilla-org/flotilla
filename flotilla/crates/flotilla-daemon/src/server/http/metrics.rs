@@ -90,8 +90,8 @@ impl Exposition {
             "flotilla_admission_free_space_floor_bytes" => "The free space below which this host admits no convoy, in bytes.",
             "flotilla_daemon_info" => "This daemon's version, as a label; always 1.",
             "flotilla_daemon_start_time_seconds" => "When this daemon started, in Unix seconds.",
-            "flotilla_heap_in_use_bytes" => "Bytes in the blocks the allocator has given this daemon, each as large as it made it, and not had back.",
-            "flotilla_heap_free_bytes" => "Bytes the allocator holds free for this daemon to allocate, and has not given back to the system.",
+            "flotilla_heap_in_use_bytes" => "Bytes this daemon has allocated from its heap and not freed.",
+            "flotilla_heap_free_bytes" => "Bytes the allocator holds that this daemon has freed, for it to allocate again.",
             "flotilla_memory_resident_bytes" => "Bytes of this daemon's memory in RAM.",
             "flotilla_memory_swapped_bytes" => "Bytes of this daemon's memory in swap.",
             "flotilla_blob_sync_pending" => "Blobs written locally that the fleet tiers do not hold yet.",
@@ -225,7 +225,7 @@ fn render(
         }
     }
     out.allocations(&flotilla_tracing::allocations::report());
-    out.held(&flotilla_tracing::held::report(None));
+    out.held(&flotilla_tracing::held::report());
     if let Some(sync) = &local.blob_sync {
         out.number("flotilla_blob_sync_pending", "gauge", "", sync.pending_count);
         out.number("flotilla_blob_sync_failing", "gauge", "", u8::from(sync.last_error.is_some()));
@@ -636,7 +636,7 @@ mod tests {
         let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
         out.allocations(&Report {
             operations: vec![line("views.load", 700), line("GET /tables/{table}/rows", 200)],
-            outside: Allocated { most_held_bytes: None, ..of(60) },
+            outside: of(60),
             running: of(40),
             total: of(1_000),
         });
@@ -651,7 +651,7 @@ mod tests {
         assert!(text.contains("flotilla_allocated_bytes_total{host=\"here\",operation=\"outside any span\"} 60"), "{text}");
         assert!(text.contains("flotilla_operation_runs_total{host=\"here\",operation=\"views.load\"} 3"), "{text}");
         assert!(text.contains("flotilla_operation_most_held_bytes{host=\"here\",operation=\"views.load\"} 175"), "{text}");
-        assert_eq!(sum("flotilla_operation_most_held_bytes"), 175 + 50, "none for what is in no span: {text}");
+        assert!(text.contains("flotilla_operation_most_held_bytes{host=\"here\",operation=\"outside any span\"} 15"), "{text}");
     }
 
     // Behaviour: each part has a line, and what they claim above the total shows as a negative
@@ -662,7 +662,7 @@ mod tests {
         let part = |part: &str, bytes, items| Part { part: part.into(), bytes, items };
         let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
         let parts = vec![part("convoy records", 900, 3), part("trees", 200, 0)];
-        out.held(&Report { parts, total: Some(1_000), unclaimed: Some(-100), heap: None });
+        out.held(&Report { parts, total: Some(1_000), unclaimed: Some(-100) });
         let text = out.finish();
         let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
         assert_eq!(

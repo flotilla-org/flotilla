@@ -147,7 +147,6 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-crew` | Crew and convoy operations and their verbs, capability cards, the leaf engine, the decision log, charter notifications, review bundles, and the Vessel, TerminalSession and Convoy reconcilers; host collaborators through owned ports |
 | `flotilla-core` | Refresh and `InProcessDaemon` composition root; implements admission, crew and observation ports |
 | `flotilla-protocol` | Commands, self-describing query rows and shared table vocabulary (flotilla-schema), provider snapshots, events and envelopes; no storage backend |
-| `flotilla-heap` | The allocator flotillad runs on: gperftools' tcmalloc, linked in place of glibc's `malloc` on Linux, and its own figures; the platform's elsewhere |
 | `flotilla-paths` | Shared path policy, filesystem canonicalization and protocol path context |
 | `flotilla-config` | Host-local config files (`config.toml`, `daemon.toml`, `hosts.toml`, observation roots, open views), provider preference values, default checkout path and bounded log files |
 | `flotilla-daemon-api` | `DaemonHandle` and event publication interfaces, query subscription token, build identity and lifecycle lock file |

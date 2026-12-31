@@ -125,13 +125,17 @@ fn a_stretch_keeps_the_most_it_held_at_once() {
     let second = std::hint::black_box(vec![1_u8; 700]);
     drop(first);
     let third = std::hint::black_box(vec![1_u8; 200]);
-    assert!(most_held() >= 1700, "while the thread is still in it");
+    assert!(most_held().inside >= 1700, "while the thread is still in it");
     assert_eq!(start_stretch(true, 900), Stretch { held: 900, most_held: 1700 });
     drop((second, third, earlier));
     let fourth = std::hint::black_box(vec![1_u8; 600]);
     assert_eq!(start_stretch(false, 0), Stretch { held: 600, most_held: 900 }, "from 900, and never below zero");
     drop(fourth);
-    assert_eq!(most_held(), 0, "no thread is inside");
-    drop(std::hint::black_box(vec![1_u8; 1 << 20]));
-    assert_eq!(most_held(), 0, "a stretch outside is not told");
+    assert_eq!(most_held().inside, 0, "no thread is inside");
+
+    let outside = most_held().outside;
+    let large = outside as usize + (1 << 20);
+    drop(std::hint::black_box(vec![1_u8; large]));
+    start_stretch(false, 0);
+    assert!(most_held().outside >= large as u64, "kept after its stretch");
 }

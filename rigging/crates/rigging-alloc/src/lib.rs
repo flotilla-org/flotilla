@@ -114,7 +114,7 @@ struct Counters {
     /// What allocated less freed bytes comes to when nothing of the thread's [`Stretch`] is held.
     /// It wraps, as they may.
     floor: AtomicU64,
-    /// The most bytes held at once inside, in the stretch the thread is in. Outside, no one reads it.
+    /// The most bytes held at once: inside, in the stretch the thread is in; outside, in any.
     most_held: AtomicU64,
 }
 
@@ -396,8 +396,8 @@ pub struct Stretch {
 }
 
 /// Ends the stretch this thread was in and starts one that holds `held` bytes already, counted
-/// inside or outside as [`set_inside`] has it. Only a stretch inside has a `most_held` that means
-/// anything. Without a slot a thread's stretches are not measured.
+/// inside or outside as [`set_inside`] has it. `most_held` of a stretch outside is that of every
+/// one so far in this thread's slot. Without a slot a thread's stretches are not measured.
 pub fn start_stretch(inside: bool, held: u64) -> Stretch {
     LOCAL.with(|local| {
         if local.holding.get() == Holding::Nothing {
@@ -416,10 +416,20 @@ pub fn start_stretch(inside: bool, held: u64) -> Stretch {
     })
 }
 
-/// The most bytes one thread held at once in the stretch it is in now, of the stretches inside. One
-/// outside may never end, and would add up all that its thread hands on to others.
-pub fn most_held() -> u64 {
-    TABLE.iter().map(|slot| slot.inside.most_held.load(Ordering::Relaxed)).max().unwrap_or_default()
+/// The most bytes one thread held at once, by the half it counted in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MostHeld {
+    /// In the stretches threads are in now.
+    pub inside: u64,
+    /// In any stretch so far.
+    pub outside: u64,
+}
+
+pub fn most_held() -> MostHeld {
+    TABLE.iter().fold(MostHeld::default(), |most, slot| MostHeld {
+        inside: most.inside.max(slot.inside.most_held.load(Ordering::Relaxed)),
+        outside: most.outside.max(slot.outside.most_held.load(Ordering::Relaxed)),
+    })
 }
 
 /// What every thread so far has counted, ended ones included.

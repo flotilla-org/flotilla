@@ -13,7 +13,6 @@ skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-co
 rigging-alloc = {workspace = true, features = ["chrono"]}
 opentelemetry-otlp = {workspace = true, features = ["trace", "http-proto", "reqwest-blocking-client"]}
 flotilla-tracing = {workspace = true}
-flotilla-heap = {workspace = true}
 flotilla-cbor = {workspace = true}
 flotilla-admission = {workspace = true}
 flotilla-crew = {workspace = true}

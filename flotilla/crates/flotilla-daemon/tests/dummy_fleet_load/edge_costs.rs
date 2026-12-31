@@ -18,7 +18,7 @@ use flotilla_tracing::allocations::{report, Report};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    as_flotillad, count_operations, crews_of,
+    count_operations, crews_of,
     edges::{relay::Run as Relayed, NAMES, SETTING},
     env_or, record_held, relay_costs, trace_if_asked, write_held, InProcessFleet,
 };
@@ -65,8 +65,15 @@ impl Held {
     }
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn kept() -> i64 {
-    flotilla_heap::heap().map_or(0, |heap| heap.free as i64)
+    // Safety: reads the allocator's own counters.
+    unsafe { libc::mallinfo2() }.fordblks as i64
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn kept() -> i64 {
+    0
 }
 
 /// One run's figures.
@@ -259,13 +266,9 @@ fn operations(figures: &Figures, plain: &Figures) -> String {
 ///
 /// `FLOTILLA_LOAD_REPORT`, with `FLOTILLA_LOAD_EDGES`, names a file to write what is held to by call
 /// stack: while the crews run, or with `FLOTILLA_LOAD_REPORT_ENDED=true` once they have ended.
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "measurement: starts the dummy fleet"]
-fn load_edges() {
-    as_flotillad(load_edges_run());
-}
-
-async fn load_edges_run() {
+async fn load_edges() {
     if is_beside() {
         run_and_leave_figures().await;
         return;

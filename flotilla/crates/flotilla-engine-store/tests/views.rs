@@ -198,15 +198,11 @@ async fn a_declared_query_of_the_views_reads_as_the_store_does() {
     assert!(!viewed.is_empty());
 }
 
-// Behaviour (#4662, #5997): a commit reaches the views while every thread of the runtime is busy,
-// those for blocking work too: the materialiser has a thread of its own. Here the test holds the
-// runtime's only worker and its only blocking thread until the views have taken the write.
-#[test]
-fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
-    let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().expect("runtime");
-    let _inside = runtime.enter();
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let holding = runtime.spawn_blocking(move || held.recv());
+// Behaviour (#4662): a commit reaches the views while every worker of the runtime is busy: the
+// materialiser runs from the commit on a blocking thread, not behind the runtime's tasks. Here the
+// test holds the runtime's only worker until the views have taken the write.
+#[tokio::test]
+async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir, "alpha");
     let views = views(&service);
@@ -221,8 +217,6 @@ fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
     // Blocks the only worker: a materialiser that waited for it would never run.
     assert_eq!(take.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("alpha"), "the views took the write");
     assert!(views.watermark("alpha") >= Some(created.resource.version().0));
-    release.send(()).expect("still held");
-    runtime.block_on(holding).expect("join").expect("released");
 }
 
 // Behaviour (#4825): a count read once the views hold a write counts that write. The materialiser

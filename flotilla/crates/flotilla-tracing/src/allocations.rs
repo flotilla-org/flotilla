@@ -10,9 +10,9 @@
 //! The most one run held at once goes by what it allocated and has not freed itself. What another
 //! operation or thread frees stays counted for the run until its span closes, and freeing what
 //! others allocated takes nothing below zero. What a span still holds as it closes passes to the
-//! span it is in. A scope of [`OPERATION_TARGET`] may never end, and would add up for ever what it
-//! hands on, so there a run is one turn on a thread, from entering the scope to leaving it. What is
-//! in no span has no such figure: a thread that enters none has no turns either.
+//! span it is in. Work that never ends, a scope of [`OPERATION_TARGET`] and what is in no span,
+//! would add up for ever what it hands on, so there a run is one turn on a thread: from entering
+//! the scope to leaving it, or from leaving one span to entering the next.
 //!
 //! An operation is every span of one name, or, for a span with a field `operation`, every span
 //! with that value of it. A `task` or `kind` field is part of the name: `periodic image inventory`.
@@ -353,7 +353,7 @@ pub struct Allocated {
     pub freed_bytes: u64,
     pub frees: u64,
     /// The most bytes one run held at once, of what it allocated itself. None for the whole
-    /// process, for what is in no span, and from a daemon that does not count it.
+    /// process, and from a daemon that does not count it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub most_held_bytes: Option<u64>,
 }
@@ -414,10 +414,11 @@ pub fn report() -> Report {
     // Read after the operations, so what they hold is part of it.
     let process = rigging_alloc::process();
     operations.sort_by(|a, b| b.allocated.bytes.cmp(&a.allocated.bytes).then_with(|| a.operation.cmp(&b.operation)));
+    let most_held = rigging_alloc::most_held();
     Report {
         operations,
-        outside: process.outside.into(),
-        running: Allocated::new(process.inside.since(&given), rigging_alloc::most_held()),
+        outside: Allocated::new(process.outside, most_held.outside),
+        running: Allocated::new(process.inside.since(&given), most_held.inside),
         total: process.sum().into(),
     }
 }

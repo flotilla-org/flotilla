@@ -372,8 +372,7 @@ async fn memory(Extension(caller): Extension<CallerAuth>) -> Response {
     if let Some(refused) = caller.refusal_unless_authenticated() {
         return refused;
     }
-    let heap = flotilla_heap::heap().map(|heap| flotilla_tracing::held::Heap { in_use_bytes: heap.in_use, free_bytes: heap.free });
-    Json(flotilla_tracing::held::report(heap)).into_response()
+    Json(flotilla_tracing::held::report()).into_response()
 }
 
 /// Starts recording which code allocates: `every` is the mean bytes a thread allocates between two

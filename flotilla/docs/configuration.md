@@ -1737,8 +1737,8 @@ add up to the last one, the whole process. Two rows belong to no operation:
 not freed. It is what decides how much memory the allocator keeps, and it does not add up. A run
 that hands memory to another operation or thread counts it until the run ends, so this can read
 high. What a run still holds at its end passes to the operation it ran in. A named scope, which may
-be a loop as long as the daemon's life, starts over each time a thread enters it. Work outside any
-span has no runs, and no such figure.
+be a loop as long as the daemon's life, starts over each time a thread enters it, and work outside
+any span each time it leaves one.
 
 `/metrics` has the same figures, to rank operations over a day:
 
@@ -1769,12 +1769,6 @@ that cannot say what it holds has no row, and is in `unclaimed`.
 
 `/metrics` has the same figures as `flotilla_held_bytes{part="..."}`, with `unclaimed` among the
 parts, and `flotilla_held_items{part="..."}`.
-
-Under the parts is what the allocator has from the system for them: the bytes **in use**, which are
-more than the process holds, as its blocks are larger than those asked for and C libraries' are
-among them, and the bytes **free**, which it keeps to give out again. They are
-`flotilla_heap_in_use_bytes` and `flotilla_heap_free_bytes` in `/metrics`. On Linux flotillad has
-an allocator of its own, tcmalloc; elsewhere it uses the system's, which does not say.
 
 ### Which code allocates
 

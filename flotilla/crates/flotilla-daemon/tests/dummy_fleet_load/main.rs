@@ -75,7 +75,6 @@ use edges::Installed;
 use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    future::Future,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -422,21 +421,21 @@ fn clients(root: &std::path::Path, index: usize, home: &Home) -> Vec<AbortOnDrop
     [served, following, reading].map(AbortOnDropHandle::new).into()
 }
 
-/// Runs `measured` on the threads flotillad runs on.
-fn as_flotillad(measured: impl Future<Output = ()>) {
-    flotilla_daemon::threads::runtime().expect("flotillad's runtime").block_on(measured);
-}
-
 /// What this process, every home of it, has allocated, holds freed and has resident: the figures
 /// flotillad reports as `flotilla_heap_in_use_bytes`, `flotilla_heap_free_bytes` and
-/// `flotilla_memory_resident_bytes`; and how many threads it has.
+/// `flotilla_memory_resident_bytes`.
 fn memory(at: Duration) -> String {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let of = |field| status.lines().find_map(|line| line.strip_prefix(field)).unwrap_or_default().trim();
-    let heap = flotilla_heap::heap()
-        .map(|heap| format!(" in_use={} MB free={} MB", heap.in_use / 1_000_000, heap.free / 1_000_000))
-        .unwrap_or_default();
-    format!("memory t={}s{heap} resident={} threads={}", at.as_secs(), of("VmRSS:"), of("Threads:"))
+    let resident = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).unwrap_or_default().trim().to_owned();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // Safety: reads the allocator's own counters.
+        let info = unsafe { libc::mallinfo2() };
+        let (in_use, free) = ((info.uordblks + info.hblkhd) / 1_000_000, info.fordblks / 1_000_000);
+        format!("memory t={}s in_use={in_use} MB free={free} MB resident={resident}", at.as_secs())
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    format!("memory t={}s resident={resident}", at.as_secs())
 }
 
 /// The answer to one HTTP GET of `target`, its head included.
@@ -889,12 +888,8 @@ fn smoke_plan() -> LoadPlan {
 
 // Behaviour (#3206): the driver keeps convoys of every mix running against the
 // current control plane through the dummy fleet, and each delivers.
-#[test]
-fn load_driver_smoke() {
-    as_flotillad(load_driver_smoke_run());
-}
-
-async fn load_driver_smoke_run() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn load_driver_smoke() {
     // One long-runner task; the integration scenarios exchange several.
     // Production heartbeat and controller resync; the dummy kind, seeded after
     // startup, is probed on the next short pass rather than the production one.
@@ -960,13 +955,9 @@ fn trace_if_asked() {
 }
 
 // Measures one configured run; see the module documentation.
-#[test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "load measurement: run explicitly with FLOTILLA_LOAD_* settings"]
-fn load_baseline() {
-    as_flotillad(load_baseline_run());
-}
-
-async fn load_baseline_run() {
+async fn load_baseline() {
     trace_if_asked();
     let allocations = std::env::var_os("FLOTILLA_LOAD_ALLOCATIONS").is_some();
     if allocations {
@@ -1087,13 +1078,9 @@ async fn load_baseline_run() {
 // Compare the receiver stage of a pass on one production dummy-fleet home. A
 // single explicit address should cost only its convoy and crew, regardless of
 // retained fleet history. Ignored because this starts a full fleet.
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "receiver decode measurement: starts the dummy fleet"]
-fn receiver_snapshot_decode_measurement() {
-    as_flotillad(receiver_snapshot_decode_measurement_run());
-}
-
-async fn receiver_snapshot_decode_measurement_run() {
+async fn receiver_snapshot_decode_measurement() {
     use flotilla_messaging::MessageReceiverSnapshot;
     use flotilla_store::load_metrics::CallerReads;
 
@@ -1157,7 +1144,7 @@ fn said_to_be_held() {
     let (began, before) = (Instant::now(), rigging_alloc::thread().expect("counted").sum());
     (0..READINGS).for_each(|_| drop(rigging_alloc::held::report()));
     let (took, made) = (began.elapsed() / READINGS, rigging_alloc::thread().expect("counted").sum().since(&before));
-    let report = flotilla_tracing::held::report(None);
+    let report = flotilla_tracing::held::report();
     print!("{}", flotilla_cli::frontend::memory::listing(&report));
     let recording = report.parts.iter().find(|part| part.part == rigging_alloc::sampling::PART).map_or(0, |part| part.bytes);
     let (held, unclaimed) = (report.total.expect("counted") - recording, report.unclaimed.expect("counted"));
@@ -1210,14 +1197,9 @@ fn write_held(report: String) {
 /// `FLOTILLA_LOAD_DIR` with `load_baseline` first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
 /// `FLOTILLA_LOAD_WATCH` a table a client watches meanwhile.
 #[cfg(unix)]
-#[test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement: run over a store load_baseline has filled"]
-fn held_at_rest() {
-    as_flotillad(held_at_rest_run());
-}
-
-#[cfg(unix)]
-async fn held_at_rest_run() {
+async fn held_at_rest() {
     let before = memory(Duration::ZERO);
     record_held();
     let traces = flotilla_tracing::SdkTracerProvider::builder().build();
@@ -1243,13 +1225,9 @@ async fn held_at_rest_run() {
 
 /// What the inbox table's reads cost over a filled store, in time and allocations: the first read
 /// of a table just opened, then pages of it. Fill `FLOTILLA_LOAD_DIR` with `load_baseline` first.
-#[test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement: run over a store load_baseline has filled"]
-fn inbox_reads() {
-    as_flotillad(inbox_reads_run());
-}
-
-async fn inbox_reads_run() {
+async fn inbox_reads() {
     let fleet = InProcessFleet::start(1, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
     let daemon = &fleet.homes[0].daemon;
     let opened = || {

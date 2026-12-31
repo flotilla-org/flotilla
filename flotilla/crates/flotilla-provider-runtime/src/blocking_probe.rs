@@ -40,7 +40,19 @@ impl BlockingProbe {
         let Some(slots) = &self.slots else {
             return rigging_process::probe::blocking(name, timeout, probe).await;
         };
-        rigging_process::probe::blocking_with_slots(name, timeout, probe, Arc::clone(slots)).await
+        let permit = Arc::clone(slots).try_acquire_owned().map_err(|_| format!("{name} probe capacity exhausted"))?;
+        tokio::time::timeout(timeout, async {
+            tokio::task::spawn_blocking(move || {
+                // A timeout cannot cancel an OS call: keep its slot until it
+                // actually finishes, exactly as the process-wide runner does.
+                let _permit = permit;
+                probe()
+            })
+            .await
+            .map_err(|error| format!("{name} probe task failed: {error}"))?
+        })
+        .await
+        .map_err(|_| format!("{name} probe timed out after {timeout:?}"))?
     }
 
     /// `rigging_process::probe::canonicalize` within this budget.

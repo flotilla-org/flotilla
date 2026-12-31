@@ -36,7 +36,6 @@ mod stdlib_image_layers;
 pub mod stopped_store;
 pub mod store_inspection;
 pub mod supervisor;
-pub mod threads;
 mod token_file;
 mod web_links;
 

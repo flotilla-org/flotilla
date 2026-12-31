@@ -30,7 +30,7 @@ pub async fn run_memory_command(_cli: &Cli, _format: OutputFormat) -> Result<()>
 }
 
 /// The parts, largest first, `unclaimed` among them: the rows add up to the last one, what the
-/// process holds. Below them is what the allocator has for it.
+/// process holds.
 pub fn listing(report: &Report) -> String {
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
@@ -51,16 +51,12 @@ pub fn listing(report: &Report) -> String {
         let items = items.map(|items| count(items.max(0).unsigned_abs()));
         table.add_row([part.to_owned(), signed(held), items.unwrap_or_default(), share.unwrap_or_default()]);
     }
-    let heap = report.heap.map(|heap| {
-        let (in_use, free) = (bytes(heap.in_use_bytes), bytes(heap.free_bytes));
-        format!("The allocator has {in_use} in use and {free} free.\n")
-    });
-    format!("{table}\n{}", heap.unwrap_or_default())
+    format!("{table}\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use flotilla_tracing::held::{Heap, Part};
+    use flotilla_tracing::held::Part;
 
     use super::*;
 
@@ -76,7 +72,7 @@ mod tests {
         };
         let parts = vec![part("convoy records", 7_000_000, 1_246), part("record trees", 1_000_000, 0)];
         assert_eq!(
-            rows(&Report { parts: parts.clone(), total: Some(10_000_000), unclaimed: Some(2_000_000), heap: None }),
+            rows(&Report { parts: parts.clone(), total: Some(10_000_000), unclaimed: Some(2_000_000) }),
             [
                 ["convoy records", "7.00 MB", "1,246", "70.0%"],
                 ["unclaimed", "2.00 MB", "", "20.0%"],
@@ -84,18 +80,6 @@ mod tests {
                 ["Held by the process", "10.0 MB", "", "100.0%"],
             ]
         );
-        assert_eq!(
-            rows(&Report { parts, total: Some(7_500_000), unclaimed: Some(-500_000), heap: None })[2],
-            ["unclaimed", "-500 kB", "", "-6.7%"]
-        );
-    }
-
-    // Behaviour: what the allocator has is under the list, and nothing is where it does not say.
-    #[test]
-    fn the_allocators_figures_follow_the_list() {
-        let report = |heap| Report { parts: Vec::new(), total: None, unclaimed: None, heap };
-        let heap = Heap { in_use_bytes: 120_000_000, free_bytes: 45_000_000 };
-        assert!(listing(&report(Some(heap))).ends_with("\nThe allocator has 120 MB in use and 45.0 MB free.\n"));
-        assert!(!listing(&report(None)).contains("allocator"));
+        assert_eq!(rows(&Report { parts, total: Some(7_500_000), unclaimed: Some(-500_000) })[2], ["unclaimed", "-500 kB", "", "-6.7%"]);
     }
 }

@@ -881,12 +881,10 @@ fn resource_tables(catalog: &Catalog) -> impl Iterator<Item = &'static flotilla_
 impl TableSource {
     /// Every table served, by kind and one by one.
     pub(crate) async fn list(catalog: &Catalog) -> Result<Value, Failure> {
-        let catalog = catalog.clone();
-        let Listed { kinds, tables } = decided::off_runtime(move || Self::listed(&catalog)).await??;
+        let Listed { kinds, tables } = Self::listed(catalog).await?;
         Ok(json!({"kinds":kinds,"tables":tables}))
     }
-    /// Blocking.
-    fn listed(catalog: &Catalog) -> Result<Listed, Failure> {
+    async fn listed(catalog: &Catalog) -> Result<Listed, Failure> {
         let mut kinds: Vec<_> =
             resource_tables(catalog).map(|kind| json!({"kind":kind.kind,"root":kind.plural,"tables":[kind.plural]})).collect();
         kinds.extend(catalog.derived.iter().map(|derived| {
@@ -908,7 +906,7 @@ impl TableSource {
             kinds.extend(query::list());
         }
         if let Some(service) = &catalog.service {
-            kinds.extend(decided::list(service)?);
+            kinds.extend(decided::list(service).await?);
         }
         kinds.push(json!({"kind":catalogue::description().kind,"root":catalogue::TABLES,"tables":[catalogue::TABLES]}));
         // One entry per kind: a kind read both as its resource table and as its engine tables
@@ -940,7 +938,7 @@ impl TableSource {
                 kind["subjects"] = json!(subjects);
             }
         }
-        let tables = catalogue::entries(catalog, &kinds)?;
+        let tables = catalogue::entries(catalog, &kinds).await?;
         Ok(Listed { kinds, tables })
     }
     pub(crate) fn open(name: String, catalog: &Catalog) -> Result<Self, Failure> {
@@ -1017,16 +1015,14 @@ impl TableSource {
         }
     }
     pub(crate) async fn describe(&self) -> Result<Description, Failure> {
-        let Self::Decided { .. } = self else { return self.described() };
-        let source = self.clone();
-        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || source.described()))
-            .await
-            .map_err(|error| Failure::from(error.to_string()))?
-    }
-    /// [`describe`](Self::describe) on the caller's thread. Blocking for an engine table.
-    fn described(&self) -> Result<Description, Failure> {
         match self {
-            Self::Resource { .. } | Self::Decided { .. } => self.describe_stored(),
+            Self::Resource { .. } => self.describe_stored(),
+            Self::Decided { .. } => {
+                let source = self.clone();
+                tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || source.describe_stored()))
+                    .await
+                    .map_err(|error| Failure::from(error.to_string()))?
+            }
             Self::Derived { derived, name, .. } => {
                 Ok(Description::of(&derived.set, derived.set.tables[derived.table(name).expect("opened table")].clone()))
             }

@@ -11,15 +11,6 @@ pub struct Part {
     pub items: i64,
 }
 
-/// What the allocator has from the system: more than what the parts hold, as its blocks are larger
-/// than those asked for, and C code's are among them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Heap {
-    pub in_use_bytes: u64,
-    /// Freed, and kept to be given out again.
-    pub free_bytes: u64,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     /// Largest first.
@@ -30,15 +21,11 @@ pub struct Report {
     /// `total` less what every part holds: below zero where the parts claim more than there is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unclaimed: Option<i64>,
-    /// Absent where the allocator does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heap: Option<Heap>,
 }
 
-/// Every part and what the process holds, with what its allocator says, `heap`.
-pub fn report(heap: Option<Heap>) -> Report {
+pub fn report() -> Report {
     let report = held::report();
     let (total, unclaimed) = (report.total, report.unclaimed());
     let parts = report.parts.into_iter().map(|part| Part { part: part.name, bytes: part.bytes, items: part.items }).collect();
-    Report { parts, total, unclaimed, heap }
+    Report { parts, total, unclaimed }
 }

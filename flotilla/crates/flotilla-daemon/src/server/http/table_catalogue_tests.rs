@@ -202,16 +202,3 @@ async fn a_records_name_captions_it_unless_it_is_a_subject() {
         assert_eq!(captioned, captions, "{table}");
     }
 }
-
-// Behaviour (#5997): the listing and the table of the tables are read where the runtime has one
-// thread for blocking work: a read holds it and waits for no other.
-#[test]
-fn the_tables_are_listed_on_one_blocking_thread() {
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).max_blocking_threads(1).enable_all().build().unwrap();
-    runtime.block_on(async {
-        let (_directory, router) = every_table().await;
-        let read = async { (read(&router, "/tables").await, rows(&router, "/tables/tables/rows?limit=1000").await) };
-        let (listed, rows) = timeout(Duration::from_secs(60), read).await.expect("neither waits for a second thread");
-        assert_eq!(listed["tables"].as_array().unwrap().len(), rows.len());
-    });
-}
