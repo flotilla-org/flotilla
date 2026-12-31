@@ -381,8 +381,9 @@ impl VtEngine for GhosttyVtEngine {
         Ok(())
     }
 
-    fn screen_activity_changed(&mut self) -> Result<Option<bool>, String> {
-        self.capture_activity_damage().map(Some)
+    fn screen_change(&mut self) -> Result<Option<super::ScreenChange>, String> {
+        let damaged = self.capture_activity_damage()?;
+        Ok(Some(super::ScreenChange { damaged, cursor: self.read_cursor_state()? }))
     }
 
     fn clipboard_supported(&self) -> bool {

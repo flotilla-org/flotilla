@@ -8,7 +8,6 @@ pub use flotilla_protocol::{StallProposedDisposition, StallReason, StallRung, Tu
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    stall_evidence,
     workflow_template::{parse_leaf_template, template_leaf, ExitDeclaration, SubjectVariable, TurnDeliveryRule, VesselRequirement},
     RepositoryKey,
 };
@@ -895,12 +894,6 @@ impl StalledCondition {
     /// The seat `(work, role)` the stall is about: the first crew phase among its leaves.
     pub fn seat(&self) -> Option<(&str, &str)> {
         leaves_seat(&self.leaves)
-    }
-
-    /// Whether its seat's agent was observed to wait for a person at a prompt, which only an answer
-    /// there ends (#6051).
-    pub fn at_prompt(&self) -> bool {
-        self.source != StallEvidenceSource::Crew && stall_evidence::asked(&self.evidence).is_some()
     }
 
     /// Whether any of its leaves is seat `(work, role)`'s crew phase.

@@ -242,8 +242,8 @@ impl OpenAttention {
 #[async_trait]
 pub trait Attentions: Send + Sync {
     /// Tells a person, unless the same attention is open or a person acknowledged one from the
-    /// same sender about the same subject at or after `began_at`: that answered this episode. A
-    /// reply to one about a crew that waits at a prompt does not. One open for another reason is replaced.
+    /// same sender about the same subject at or after `began_at`: that answered this episode. One
+    /// open for another reason is replaced.
     async fn raise(&self, namespace: &str, attention: &Attention) -> Result<(), String>;
 
     /// Withdraws the open attention from `sender` about `subject`: its fact ended. An acknowledged

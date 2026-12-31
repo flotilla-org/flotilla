@@ -252,11 +252,9 @@ impl NotePatch {
                     };
                 }
                 // Guidance ends the resumed seat's stall, and the stall about no seat; another
-                // seat's stays, as does any stall under a turn that is not guidance. So does the
-                // seat's own at a prompt, which no message answers (#6051): the judge ends it once
-                // the agent no longer waits there.
+                // seat's stays, as does any stall under a turn that is not guidance.
                 if *intent != ResumeIntent::Turn {
-                    notes.stalls.retain(|stall| stall.seat().is_some() && (stall.at_prompt() || !stall.names_seat(vessel, role)));
+                    notes.stalls.retain(|stall| stall.seat().is_some() && !stall.names_seat(vessel, role));
                 }
             }
             Self::QueueMessageFollowUp { vessel, role, message } => {
@@ -654,27 +652,6 @@ mod tests {
             assert_eq!((now.began_at, now.supervision_index), (start + chrono::Duration::seconds(1), None));
         } else {
             assert_eq!(now, escalated);
-        }
-    }
-
-    // #6051: guidance ends a stall, its crew's own included, but not one observed at a prompt.
-    #[test]
-    fn guidance_ends_no_stall_at_a_prompt() {
-        use crate::stall_evidence::needs_input;
-        let asks = needs_input(Some("Bash: ls"));
-        for (source, evidence, stays) in [
-            (StallEvidenceSource::Hook, asks.as_str(), true),
-            (StallEvidenceSource::Screen, "NeedsInput", true),
-            (StallEvidenceSource::Hook, "idle", false),
-            (StallEvidenceSource::Crew, asks.as_str(), false),
-        ] {
-            let mut convoy = convoy(&["coder"]);
-            write(&mut convoy, &stall("coder", crate::clock::fixed(), evidence));
-            let mut condition = convoy.stalled().cloned().expect("stalled");
-            condition.source = source.clone();
-            write(&mut convoy, &NotePatch::SetStall { condition: condition.clone() });
-            write(&mut convoy, &resume("coder", ResumeIntent::Reminder));
-            assert_eq!(convoy.stalled(), stays.then_some(&condition), "{source:?} {evidence}");
         }
     }
 
