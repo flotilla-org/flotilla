@@ -1038,7 +1038,7 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
   for(U64 i = 0; i < p->count; i++) { result.boxes[i] = &ui_nil_box; }
   Axis2 across = l->across, run = l->run;
   Side side = l->side;
-  F32 radius = em*style->corner_radius_em*(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_corner_radius")), 2.f)/0.7f);
+  F32 radius = uishell_corner(em, style->corner_radius_em*(72.f/96.f));
   B32 body = (style->selected == RD_TabTreatment_Body);
   // A segmented control's items sit inside its track, clear of its edges, as
   // pills do of the strip's.
