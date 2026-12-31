@@ -2,7 +2,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Read,
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -248,10 +247,28 @@ pub struct DirectoryListing {
 struct ListedEntry {
     kind: std::fs::FileType,
     size: u64,
-    inode: u64,
     modified: SystemTime,
+    identity: Option<EntryIdentity>,
+}
+
+/// What tells an entry from one put in its place with the same size and times.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EntryIdentity {
+    inode: u64,
     /// Seconds and nanoseconds of the entry's last change of any kind, which no writer can set.
     changed: (i64, i64),
+}
+
+#[cfg(unix)]
+fn identity(metadata: &std::fs::Metadata) -> Option<EntryIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    Some(EntryIdentity { inode: metadata.ino(), changed: (metadata.ctime(), metadata.ctime_nsec()) })
+}
+
+/// Nothing here says it, so no listing tells every change and the files are read each time.
+#[cfg(not(unix))]
+fn identity(_: &std::fs::Metadata) -> Option<EntryIdentity> {
+    None
 }
 
 /// How long after an entry is written a second write may still leave it the same times: file
@@ -278,21 +295,20 @@ impl DirectoryListing {
                 let listed = ListedEntry {
                     kind: metadata.file_type(),
                     size: metadata.len(),
-                    inode: metadata.ino(),
                     modified: metadata.modified().map_err(|error| format!("inspect {}: {error}", path.display()))?,
-                    changed: (metadata.ctime(), metadata.ctime_nsec()),
+                    identity: identity(&metadata),
                 };
                 entries.insert(path, listed);
             }
         }
         let still = SystemTime::now().checked_sub(FILE_TIME_GRANULARITY).unwrap_or(SystemTime::UNIX_EPOCH);
-        Ok(Self { settled: entries.values().all(|entry| entry.modified <= still), entries })
+        Ok(Self { settled: entries.values().all(|entry| entry.identity.is_some() && entry.modified <= still), entries })
     }
 }
 
 impl SourceHead {
     /// Whether any later change to the source gives it another head: a directory written to as it
-    /// was listed may be written again unseen.
+    /// was listed may be written again unseen, as may any whose file system names no entry's identity.
     pub fn tells_changes(&self) -> bool {
         match self {
             Self::Commit(_) => true,
