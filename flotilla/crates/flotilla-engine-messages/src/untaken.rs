@@ -17,15 +17,19 @@ use super::{
 impl MessagePrimitives {
     /// Whether `message`, Pending as its seat's convoy ended, may still turn out taken up, where its
     /// sender would be told that it was not: what was typed into a session is settled before that
-    /// session ends, so one that has not ended may have taken it.
+    /// session ends, so one whose end is still to be heard may have taken it.
     pub(crate) fn may_be_taken(&self, roles: &FleetRoles, message: &Resource<Message>) -> Result<bool, String> {
         let spec = message.spec();
-        Ok(roles.role_of(&spec.sender).is_none() && self.sessions_holding(&spec.inbox)?.iter().any(|session| session.ended.is_none()))
+        if roles.role_of(&spec.sender).is_some() {
+            return Ok(false);
+        }
+        let sessions = self.sessions_holding(&spec.inbox)?;
+        Ok(sessions.iter().filter(|session| session.ended.is_none()).any(|session| self.settling(std::iter::once(session))))
     }
 
-    /// Tells who sent `message`, still Pending once its seat's convoy and sessions ended, that it was not taken up:
-    /// a sender whose own convoy ended too hears nothing, so their project's operator is told. The
-    /// fleet's own roles are not told. Telling again of the same message sends nothing.
+    /// Tells who sent `message`, still Pending once its seat's convoy and sessions ended, that it was
+    /// not taken up: a sender whose own convoy ended too hears nothing, so their project's operator is
+    /// told. The fleet's own roles are not told. Telling again of the same message sends nothing.
     pub(crate) async fn tell_untaken(&self, roles: &FleetRoles, message: &Resource<Message>) -> Result<(), String> {
         let spec = message.spec();
         let MessageBody::Text(text) = spec.body.value() else { return Ok(()) };

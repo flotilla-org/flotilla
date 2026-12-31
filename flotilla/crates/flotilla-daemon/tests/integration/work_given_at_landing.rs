@@ -226,20 +226,37 @@ async fn a_crew_is_told_of_its_message_that_a_convoy_ended_without_taking_up() {
     assert!(!text(told[0], "receiver_id").is_empty(), "the crew takes it up as a turn");
 }
 
-// Behaviour (#5986): work typed to a crew as its convoy is ended is either received or told as untaken to who sent
-// it, and never both, wherever the end falls between its typing and the record that the crew took it up.
+/// How far work given to a crew had got as its convoy was ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Got {
+    Sent,
+    Typed,
+    /// The harness's hook has reported the prompt.
+    Reported,
+}
+
+// Behaviour (#5986): who sent work to a crew as its convoy was ended is told that it was not taken up only where it
+// was not, and never where the harness reported the prompt before it was stopped.
 #[tokio::test(start_paused = true)]
-async fn work_typed_as_its_convoy_ends_is_received_or_told_as_untaken_and_never_both() {
-    for after_ms in [None, Some(0), Some(1), Some(2), Some(5), Some(10), Some(50)] {
+async fn work_given_as_its_convoy_ends_is_either_taken_up_or_told_of() {
+    for got in [Got::Sent, Got::Typed, Got::Reported] {
         let daemon = TestDaemon::builder().agent(MINUTE_TURNS).start().await;
         let crew = Waiting::start(&daemon, "ending").await;
         let turns = daemon.counts().turns_received;
         given(&daemon, &crew.convoy, "One job more.").await;
-        if let Some(after) = after_ms {
-            while daemon.counts().turns_received == turns {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+        match got {
+            Got::Sent => {}
+            Got::Typed => {
+                while daemon.counts().turns_received == turns {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(after)).await;
+            Got::Reported => {
+                let reported = |row: &flotilla_protocol::table::Row| {
+                    text(row, "convoy") == crew.convoy && text(row, "activity_cause") == "UserPromptSubmit"
+                };
+                daemon.wait_row("the prompt reported", "agent_session", "", reported).await;
+            }
         }
         let end = CommandAction::ConvoyEnd { namespace: Some(NAMESPACE.into()), name: crew.convoy.clone(), reason: None };
         assert_eq!(daemon.execute(end).await, CommandValue::Ok);
@@ -247,9 +264,7 @@ async fn work_typed_as_its_convoy_ends_is_received_or_told_as_untaken_and_never_
         let waiting = person_inbox(&daemon).await;
         let told = waiting.iter().filter(|item| item.body.contains("did not take up your message")).count();
         let received = taken_up(&daemon, "One job more.").await;
-        assert_eq!(told, usize::from(!received), "ended {after_ms:?} ms after it was typed, received {received}: {waiting:?}");
-        if after_ms == Some(50) {
-            assert!(received, "the crew had taken it up");
-        }
+        assert_eq!(told, usize::from(!received), "{got:?}, received {received}: {waiting:?}");
+        assert!(received || got != Got::Reported, "the harness had it");
     }
 }

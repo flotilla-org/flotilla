@@ -1640,11 +1640,30 @@ impl MessageDelivery {
         Ok(agent.is_some_and(|agent| agent.took_up(&turn.submission)))
     }
 
+    /// The messages of `turn` that go to no next launch, their seat's convoy having ended, and that its
+    /// agent was given: it `took_up` the turn, or its hooks reported the prompt. A harness runs those
+    /// before it writes the prompt to its transcript, so a launch torn down between has only the hook.
+    fn given_last(&self, turn: &InFlight, took_up: bool) -> Result<Vec<MessageRef>, String> {
+        let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
+        if !took_up && !agent.is_some_and(|agent| agent.prompted(&turn.submission)) {
+            return Ok(Vec::new());
+        }
+        let mut last = Vec::new();
+        for message in &turn.members {
+            if self.primitives.to_ended_seat(message)? {
+                last.push(message.clone());
+            }
+        }
+        Ok(last)
+    }
+
     /// Settles the turns typed into `launch` and held, once it has ended and while its AgentSession
     /// can still take a receipt (#5189): one it took up is received, and one it did not is held no
     /// longer, so its messages go to the next launch, unless its launch's transcript cannot tell that
     /// ([`Self::close_unconfirmed`]), as do those of one it took up whose log never
-    /// closed: the next launch may not find them there. The turns are settled together, so what the
+    /// closed: the next launch may not find them there. No launch follows in a convoy that ended, so a
+    /// message to its seat is received if the agent was given it at all ([`Self::given_last`]). The
+    /// turns are settled together, so what the
     /// launch did not take up goes on in the order it was admitted (#5425): all stay held while any
     /// one's transcript is read to its end, or its evidence could not be read, and one whose receipt
     /// was not written stays held: that is tried again before the session ends. Whether it freed any.
@@ -1666,7 +1685,13 @@ impl MessageDelivery {
             self.watch_evidence();
             return false;
         }
-        let took_up: Result<Vec<bool>, String> = typed.iter().map(|turn| Ok(turn.confirmed || self.took_up(turn)?)).collect();
+        let took_up: Result<Vec<(bool, Vec<MessageRef>)>, String> = typed
+            .iter()
+            .map(|turn| {
+                let took_up = turn.confirmed || self.took_up(turn)?;
+                Ok((took_up, self.given_last(turn, took_up)?))
+            })
+            .collect();
         let took_up = match took_up {
             Ok(took_up) => took_up,
             Err(error) => {
@@ -1679,7 +1704,7 @@ impl MessageDelivery {
         let log_unclosed = self.logs.end_of(launch) == LogEnd::Unclosed;
         let mut freed = false;
         let mut unconfirmed = Vec::new();
-        for (turn, took_up) in typed.into_iter().zip(took_up) {
+        for (mut turn, (took_up, given_last)) in typed.into_iter().zip(took_up) {
             let unconfirmable = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable().map(str::to_owned));
             // A log that is never shipped never closes.
             let unclosed = log_unclosed && unconfirmable.is_none();
@@ -1688,9 +1713,11 @@ impl MessageDelivery {
             } else if let Some(why) = unconfirmable {
                 unconfirmed.push((why, turn));
             } else {
+                turn.members.retain(|message| !given_last.contains(message));
                 info!(session = %launch, messages = ?turn.members, unclosed, "a launch ended without taking a held turn, or its log did not close; its messages are undelivered again");
                 turn.members.iter().for_each(|message| self.held.release(&message.name));
-                freed = true;
+                freed |= !turn.members.is_empty();
+                self.record_turn(InFlight { members: given_last, ..turn }).await;
             }
         }
         self.close_unconfirmed(launch, unconfirmed).await;

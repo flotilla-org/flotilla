@@ -13,7 +13,7 @@ use flotilla_schema::Timestamp;
 use flotilla_state_machines::machines::agent_session::Activity;
 use flotilla_store::load_metrics::ControllerLoadMetrics;
 
-use super::*;
+use super::{account_binding::end_convoy, *};
 mod claude_code_prompts;
 mod codex_prompts;
 
@@ -859,10 +859,11 @@ async fn a_turn_codex_drops_is_not_confirmed_by_the_next_and_two_it_joins_are_bo
 
 // Behaviour: a launch can report taking its turn up and end while a pass runs, after that pass
 // confirmed what it had heard. Its end judges the turn again: received where its log closed, and
-// due again where it never did, since the next launch may not find the turn there.
+// due again where it never did, since the next launch may not find the turn there. In a convoy that
+// ended no launch follows, so it is received either way.
 #[tokio::test(start_paused = true)]
 async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_closed() {
-    for closed in [true, false] {
+    for (closed, convoy_ended) in [(true, false), (false, false), (true, true), (false, true)] {
         let pool = lossy_pool();
         let crew = engine_crew("codex", pool.clone()).await;
         finish_brief(&crew.daemon, &crew.launch).await;
@@ -874,10 +875,14 @@ async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_cl
         if !closed {
             delivery.logs.never_closes(&crew.launch);
         }
+        if convoy_ended {
+            end_convoy(&crew.daemon, &crew.convoy).await;
+        }
         // The step a pass takes just before it ends the launch's session.
-        assert_eq!(delivery.settle_held(&crew.launch).await, !closed, "due again only from a log never closed");
+        let received = closed || convoy_ended;
+        assert_eq!(delivery.settle_held(&crew.launch).await, !received, "closed {closed}, convoy ended {convoy_ended}: due again");
         delivery.state.daemon.views().caught_up().await;
-        assert_eq!(crew.delivered("late-report").await, closed, "received only in a closed log");
+        assert_eq!(crew.delivered("late-report").await, received, "closed {closed}, convoy ended {convoy_ended}: received");
     }
 }
 
