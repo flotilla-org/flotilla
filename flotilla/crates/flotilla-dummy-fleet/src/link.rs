@@ -72,7 +72,7 @@ fn ask_of(action: &CommandAction) -> Result<Option<Ask>, String> {
         CommandAction::CrewStall { reason, proposed_disposition, message, .. } => Ask::stall(*reason, *proposed_disposition, message),
         CommandAction::CrewHandoff { target, message, carries, reassign, .. } => Ask::handoff(target, message, carries, reassign),
         CommandAction::CrewSupervise { convoy, vessel, role, operation, message, .. } => {
-            Ask::supervise(convoy, vessel, role, *operation, message)
+            Ask::resolve_stall(convoy, vessel, role, *operation, message)
         }
         CommandAction::QueryExplainConvoy { name, .. } => Ask::explain(name),
         CommandAction::ConvoyStart { intent } => Ask::start(intent)?,

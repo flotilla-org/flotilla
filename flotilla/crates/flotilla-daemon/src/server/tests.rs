@@ -2419,7 +2419,7 @@ async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
     ordinary.role = "governor".into(); // A name alone is never a binding.
     ordinary.terminal_session = None;
     let convoy_verbs = [
-        crew_verb("convoy.supervise", Kind::Convoy, &[Supervised]),
+        crew_verb("convoy.resolve_stall", Kind::Convoy, &[Supervised]),
         crew_verb("convoy.abandon", Kind::Convoy, &[Started, Supervised]),
         crew_verb("convoy.resume", Kind::Convoy, &[Started, Supervised]),
         crew_verb("convoy.explain", Kind::Convoy, &[Own, Started, Supervised]),

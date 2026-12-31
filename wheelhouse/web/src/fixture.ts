@@ -25,9 +25,6 @@ export async function fixture(core: Core, root: HTMLElement) {
       case "copy-url":
         void navigator.clipboard?.writeText(effect.url);
         break;
-      case "invoke-verb":
-        core.complete(effect.request, undefined, "a recorded fleet runs nothing");
-        break;
     }
   };
   root.className = "sidebar";

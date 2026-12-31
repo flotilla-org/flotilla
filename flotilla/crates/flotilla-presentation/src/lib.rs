@@ -55,6 +55,13 @@ pub struct Presentation {
     /// The key that runs the action on the selected rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Where the action comes among its kind's, lowest first; those of one place go by name.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub order: i64,
+    /// Whether a surface leaves the action out of what it offers a person, who can still call the
+    /// verb by name: another of the kind's does the same for them.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unlisted: bool,
     /// Whether Enter on a row runs this verb; at most one per kind.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
@@ -96,6 +103,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
 impl Presentation {
     /// An entry for `verb` saying nothing beyond its name.
     pub fn new(verb: impl Into<String>) -> Self {
@@ -104,6 +115,8 @@ impl Presentation {
             label: None,
             help: None,
             key: None,
+            order: 0,
+            unlisted: false,
             default: false,
             picks: Picks::One,
             when: Vec::new(),

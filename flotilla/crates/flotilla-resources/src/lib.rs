@@ -110,6 +110,7 @@ mod message_inbox;
 pub mod observation_records;
 pub mod ownership;
 #[doc(hidden)]
+pub mod permission_asks;
 pub mod placement;
 mod platform;
 #[doc(hidden)]
@@ -130,6 +131,7 @@ pub mod resource;
 #[doc(hidden)]
 pub mod retention;
 mod review_bundle;
+pub mod stall_evidence;
 pub mod standing;
 mod started_convoys;
 pub use standing::{

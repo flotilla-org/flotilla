@@ -117,7 +117,7 @@ async fn an_escalation_with_no_receiver_is_refused() {
         .message("raise this".into())
         .build();
     let operator = CommandCaller { by: By::NotKnown, ..Default::default() };
-    let refused = crew.supervise(&ruling, Some(&operator)).await.expect("an answer");
+    let refused = crew.resolve_stall(&ruling, Some(&operator)).await.expect("an answer");
     assert!(matches!(refused, CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }), "{refused:?}");
     assert_eq!(held.convoy(), convoy);
 }

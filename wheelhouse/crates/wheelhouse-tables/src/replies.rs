@@ -78,7 +78,7 @@ impl Replies {
             keep
         });
         if !self.boxes.contains_key(inbox) {
-            let addressee = Addressee::open(inbox.to_owned(), &self.namespace, self.served.verbs.clone(), self.random);
+            let addressee = Addressee::open(inbox.to_owned(), &self.namespace, self.served.server.verbs.clone(), self.random);
             let watch = self.served.slot();
             self.boxes.insert(inbox.to_owned(), Held { addressee, watch, lost: false });
         }
@@ -87,7 +87,7 @@ impl Replies {
 
     pub fn reply(&mut self, inbox: &str) -> Option<Reply> {
         let held = self.boxes.get_mut(inbox)?;
-        held.addressee.read(&self.served.verbs, self.served.catalogue);
+        held.addressee.read(&self.served.server.verbs, self.served.server.catalogue);
         let offers = held.addressee.offers().and_then(|acts| Some((acts.text.clone()?, acts.buttons.last()?.label.clone())));
         Some(Reply { offers, sending: held.sending() })
     }
@@ -95,9 +95,9 @@ impl Replies {
     /// Sends `text` to `inbox`: refused while the last one has no answer.
     pub fn send(&mut self, inbox: &str, text: &str) -> Result<(), String> {
         let held = self.boxes.get_mut(inbox).ok_or("no such inbox")?;
-        held.addressee.read(&self.served.verbs, self.served.catalogue);
+        held.addressee.read(&self.served.server.verbs, self.served.server.catalogue);
         let last = held.addressee.offers().map_or(0, |acts| acts.buttons.len().saturating_sub(1));
-        held.addressee.send(last, text, &self.served.verbs, self.served.catalogue)?;
+        held.addressee.send(last, text, &self.served.server.verbs, self.served.server.catalogue)?;
         held.lost = false;
         self.serve();
         Ok(())

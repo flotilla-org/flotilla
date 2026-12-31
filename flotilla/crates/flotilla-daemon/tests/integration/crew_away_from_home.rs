@@ -257,7 +257,7 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
 
 // Behaviour (#5078): the project's standing governor, its vessel placed on a host away from its
 // convoy's home, supervises from there: it reads its project, and resumes a stalled worker's
-// question with `convoy.supervise`, as itself, so the worker lands; no supervisor verb is refused.
+// question with `convoy.resolve_stall`, as itself, so the worker lands; no supervisor verb is refused.
 #[tokio::test(start_paused = true)]
 async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     let away = away().await;

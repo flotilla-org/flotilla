@@ -65,8 +65,8 @@ predict.
   (new-picker/README.md) in a workspace living in the group or project.
   A header's menu is a right-click on it, or `⋯` at its
   end, as a row's is. A project's menu is its level's view (Sort by
-  name, My own order; sidebar-rules.md, decision 10), then its project
-  workspace's close. Its `⋯`
+  name, My own order; sidebar-rules.md, decision 10) after what any row's
+  menu has. Its `⋯`
   always shows, and opens only if the menu has an item: whether it does is
   asked as it is clicked, not every frame. A section header's `+` offers New workspace (when its footer makes
   them: one group, or Workspaces) and New group (a section you made); with
@@ -75,11 +75,10 @@ predict.
   groups), and Workspaces' fixed first row goes with them.
   The toggle and its footers go once making a workspace is settled (#751).
 - **A row ends in its status, which becomes `⋯` while pointed at** (or while
-  its menu is open): a `⋯` on every row would only be noise. `⋯` opens the row's menu, which leads with the close
-  the core chooses: Detach workspace for a subject, Close workspace for
-  none, and Remove for an ended row no open workspace stands for. An ended
+  its menu is open): a `⋯` on every row would only be noise. `⋯` opens the
+  row's menu (A row's menu, below). An ended
   row stays only while a workspace on its path is open (a convoy's, or one
-  opened on its vessel before vessels left the sidebar); Remove destroys
+  opened on its vessel before vessels left the sidebar); Remove from sidebar destroys
   those workspaces, so the row goes. There is no margin control: rows stop a small gap short of the edge
   (and of an overlay scroll bar's strip).
 - **A name fades out at its end** when it doesn't fit, rather than ending in
@@ -91,6 +90,37 @@ predict.
   below it).
 - Follow-ups: #751 (making a workspace), #752 (when a row goes away), #753
   (reference overflow).
+
+## A row's menu
+
+Agreed with Robert on 2026-12-31 (#1008). A row stands for a thing, and its
+menu acts on that thing, by `⋯` or a right-click. [Pictures](row-menu/). In this order, with a rule
+between groups and an empty group left out:
+
+1. **Openings:** Open, Open in split (beside what the shown workspace has).
+2. **What its owner offers:** the verbs its table's server lists for its
+   subject, in the server's words and order. Wheelhouse names no verb and no
+   kind. One that doesn't apply now, or that the server marks `unlisted`,
+   isn't listed.
+3. **Its link:** Open in browser, Copy link, where its owner publishes one.
+4. **The owner's destructive verbs,** in the theme's `bad` color, and Remove
+   from sidebar for an ended row, which changes this Wheelhouse only.
+
+- A verb with fields or a question opens its form where the menu was: what it
+  does, to what, the question, Cancel. It is the form a table's row has
+  (`uishell_acts.c`). A question stands in place of the verb's help, never
+  beside it. A destructive verb always asks, with its help if its server gave
+  no question, and the button that runs it is in the theme's `bad`. Any other
+  runs at once.
+- **The row says how it went:** Sending… in its status's place, and a refusal
+  with its reason on lines under the row, until its × or the next run. A
+  refusal whose row is gone is a notice.
+- The server's verbs are read when a menu first opens, never for a row or a
+  frame. Until they are there the menu says it is waiting, or why the fleet
+  can't be reached.
+- Detach Workspace and Close Workspace are commands in the palette, on the
+  shown workspace. A workspace of no subject has Close workspace in its row's
+  menu too, as nothing else would.
 
 ## Making workspaces and groups
 

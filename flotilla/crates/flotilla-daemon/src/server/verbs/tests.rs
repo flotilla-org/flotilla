@@ -163,7 +163,7 @@ async fn the_registered_verbs_are_not_broken() {
     let explain = verbs.iter().find(|row| row["name"] == "convoy.explain").expect("convoy.explain");
     assert_eq!((&explain["label"], &explain["picks"]), (&json!("Explain convoy"), &json!("each")));
     let abandon = verbs.iter().find(|row| row["name"] == "convoy.abandon").expect("convoy.abandon");
-    assert_eq!((&abandon["label"], &abandon["person_when"][3]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
+    assert_eq!((&abandon["label"], &abandon["person_when"][2]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
 }
 
 /// A verb over a set of convoys.
@@ -275,6 +275,41 @@ async fn a_set_held_at_different_homes_runs_nowhere() {
         .all(|outcome| outcome.error.as_deref() == Some("not run: the set's subjects are held at different homes")));
     let invoked = call(&verbs, "convoy.group", &[AWAY], json!({})).await.unwrap();
     assert_eq!(statuses(&invoked), [Status::Done]);
+}
+
+/// `convoy.settle_promise`'s parameters.
+#[derive(Verb, Deserialize, Serialize)]
+#[verb(name = "convoy.settle_promise", subject = "convoy", effect = "write")]
+struct Settle {
+    promise: String,
+    outcome: String,
+}
+
+/// `convoy.resolve_stall`, by name.
+#[derive(Verb, Deserialize, Serialize)]
+#[verb(name = "convoy.resolve_stall", subject = "convoy", effect = "write")]
+struct Resolve {}
+
+// Behaviour (#5979): a caller from before two verbs were renamed runs them by their former names,
+// `ruling` read as `outcome`. The catalog lists only the new ones.
+#[tokio::test]
+async fn a_renamed_verb_runs_by_its_former_name() {
+    let mut registry = VerbRegistry::new();
+    registry.register(echo::<Settle>()).unwrap();
+    registry.register(echo::<Resolve>()).unwrap();
+    registry
+        .present(
+            ["convoy.settle_promise", "convoy.resolve_stall"].map(|name| Presentation { picks: Picks::Each, ..Presentation::new(name) }),
+        )
+        .unwrap();
+    let catalog = Catalog::new(registry, &Rows);
+    let verbs = Verbs { catalog, subjects: Arc::new(Rows), policy: Arc::new(AllowAll), homes: Arc::new(Running) };
+    assert_eq!(verbs.catalog.entries().count(), 2);
+
+    let settled = call(&verbs, "convoy.promise_verdict", &[RUNNING], json!({"promise": "p", "ruling": "keep"})).await.unwrap();
+    assert_eq!(settled.outcomes[0].result, Some(json!({"subjects": [RUNNING], "params": {"promise": "p", "outcome": "keep"}})));
+    let resolved = call(&verbs, "convoy.supervise", &[RUNNING], json!({})).await.unwrap();
+    assert_eq!(statuses(&resolved), [Status::Done]);
 }
 
 /// A verb run where the caller connects, as an artifact's put is.

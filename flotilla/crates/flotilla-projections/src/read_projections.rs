@@ -484,14 +484,24 @@ impl ReadProjections<'_> {
         // crew. A stall told to nobody, such as one still nudged or waiting for capacity, and one
         // whose message a person acknowledged, leaves neither.
         let mut raised: BTreeMap<String, BTreeMap<String, OpenAttention>> = BTreeMap::new();
-        for attention in attentions.open(namespace, Some(Sender::StallJudge), None).await? {
+        let mut delivery = raised.clone();
+        // So is a crew that refuses its turns once it owes nothing, which no judge looks at (#6005):
+        // message delivery tells a person of it at any home, this one's included.
+        let mut open = attentions.open(namespace, Some(Sender::StallJudge), None).await?;
+        open.extend(attentions.open(namespace, Some(Sender::TurnRules), None).await?);
+        for attention in open {
+            let held = attention.sender == Sender::TurnRules;
             let (convoy, role) = match &attention.subject {
                 attentions::Subject::ConvoyRole { convoy, role } => (convoy.clone(), role.clone()),
                 // A stall about no seat, which has no role.
                 attentions::Subject::Convoy { convoy } => (convoy.clone(), String::new()),
                 _ => continue,
             };
-            raised.entry(convoy).or_default().insert(role, attention);
+            if held {
+                delivery.entry(convoy).or_default().insert(role, attention);
+            } else {
+                raised.entry(convoy).or_default().insert(role, attention);
+            }
         }
         let mut convoys = convoy_reads::live(lifecycles)?.convoys;
         let mut homed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -504,6 +514,7 @@ impl ReadProjections<'_> {
             convoy.stalled().is_some()
                 || convoy.crew.values().flat_map(BTreeMap::values).any(|state| state.phase == CrewWorkPhase::Stalled)
                 || raised.contains_key(convoy.name())
+                || delivery.contains_key(convoy.name())
         });
         let projects = reads.projects.definitions(namespace).await.map_err(|error| error.to_string())?;
         let artifacts = reads
@@ -555,7 +566,10 @@ impl ReadProjections<'_> {
             }
             // An operator-rung attention names the convoy and role, not the vessel: it joins the
             // role's stalled crews, or stands as its own row, in the one vessel with that role.
-            let operator = if convoy.here { BTreeMap::new() } else { raised.remove(convoy.name()).unwrap_or_default() };
+            let mut operator = if convoy.here { BTreeMap::new() } else { raised.remove(convoy.name()).unwrap_or_default() };
+            for (role, held) in delivery.remove(convoy.name()).unwrap_or_default() {
+                operator.entry(role).or_insert(held);
+            }
             for role in operator.keys() {
                 if !obligations.keys().any(|(_, held)| held == role) {
                     obligations.insert((convoy.sole_work_of(role).map(str::to_owned), role.clone()), None);

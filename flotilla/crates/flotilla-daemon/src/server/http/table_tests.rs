@@ -1254,6 +1254,10 @@ async fn convoy_rows_say_whose_entry_is_due_and_what_cannot_be_read() {
     assert_eq!(entry(&finished), (json!("coder"), json!(false), json!("Landing")));
     assert_eq!(entry(&tooled), (json!("logs"), json!(false), json!("Active")));
     assert_eq!(entry(&broken), (json!(null), json!(null), json!(null)));
+    let open = |name: &str| rows[name]["promises.open"].as_u64();
+    assert!(open(&working) > Some(0), "{:?}", rows[&working]);
+    assert_eq!((open(&finished), open(&broken)), (Some(0), None));
+    assert!([&working, &finished, &tooled].iter().all(|name| rows[*name]["crew.stalled"] == json!(false)));
     assert!(rows[&broken]["unreadable"].as_str().unwrap().contains("does not decode"), "{:?}", rows[&broken]);
     assert!([&working, &finished, &tooled].iter().all(|name| rows[*name]["unreadable"].is_null()));
 }

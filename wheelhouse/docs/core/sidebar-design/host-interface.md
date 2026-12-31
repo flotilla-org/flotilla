@@ -76,21 +76,22 @@ entity's details come from its card, asked for by entity with
 `wheelhouse_effects_take` drains them. An `WheelhouseEffect` carries
 `workspace_id` (FOCUS, OPEN_WORKSPACE, CLOSE_WORKSPACE, SHOW_WORKSPACE, and
 a MATERIALIZE's Kept Workspace when `kept`), `entity` with provider
-(MATERIALIZE, INSPECT, INVOKE_VERB), the recipe, URL or an INVOKE_VERB's
-reason, `name` (MATERIALIZE, OPEN_WORKSPACE, and an INVOKE_VERB's verb), `kept` (CLOSE_WORKSPACE), and
+(MATERIALIZE, INSPECT), the recipe or URL, `name` (MATERIALIZE, OPEN_WORKSPACE), `kept` (CLOSE_WORKSPACE), and
 `has_primary_target`/`primary_target` (MATERIALIZE).
 `wheelhouse_complete(h, request_id, outcome, workspace_id, message)` completes
-every FOCUS, MATERIALIZE and INVOKE_VERB request. `wheelhouse_copy_subject_url`
+every FOCUS and MATERIALIZE request. `wheelhouse_copy_subject_url`
 takes an entity.
 
-An INVOKE_VERB runs a verb of the fleet its entity was read from: Dismiss runs
-`convoy.abandon`. The host gives it to that subscription's tables provider
-(`wheelhouse_tables_provider_run`), which sends it over the connection the
-tables are read on, so this machine needs no `flotilla`. The answer comes back
-from `wheelhouse_tables_provider_answer`, and the host completes the request
-with it. A dismissal that failed, or that the fleet says is done while the
-convoy is still failed, is one of the sidebar's errors, the newest first, until the
-convoy goes, it is dismissed again, or `wheelhouse_clear_errors`.
+A row's menu is a handle, there only while the menu is open.
+`wheelhouse_row_menu_open` takes the row's entity and its subscription's tables
+provider; `wheelhouse_row_menu_read` gives what the menu shows this frame, and
+allocates nothing when nothing changed. An item is an intent for
+`wheelhouse_dispatch`, or an act of the entity's owner, which has the fields and
+question of a table's act. `wheelhouse_row_menu_run` sends an act over the
+connection the tables are read on, so this machine needs no `flotilla`; the
+answer comes back from `wheelhouse_tables_provider_answer`. The core keeps how
+it stands on the row: its `acting`, and a `refusal`, until
+`wheelhouse_clear_refusal` or the next run.
 
 `wheelhouse_tables_provider_offer` adds the tables a subscription's server
 lists to a list, those linked to the open links it is given first;

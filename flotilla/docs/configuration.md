@@ -39,14 +39,20 @@ $ flotilla fleet list
 ```
 
 - **One fleet:** commands use it, with nothing set. This machine's own flotillad is used first, then
-  any home that can be reached.
+  any home of the fleet that can be reached.
 - **Several:** `--fleet <name>` chooses for one command, and `flotilla fleet use <name>` sets the
   default (`fleet` in `config.toml`). With neither, a command lists the fleets and does nothing. A
   default that cannot be reached is an error; no other fleet is used in its place. Each command says
   on stderr which fleet it acted on.
 - **Two fleets of one name** are listed apart, as `lab@kiwi` and `lab@feta`, by what this machine's
-  Tender calls a home of each. Homes are of one fleet when its designation lists them; a home that
-  cannot be asked is listed apart from the others of its name.
+  Tender calls a home of each. A door joins a fleet only on the word of a home already known to be in it:
+  - Where this machine runs a flotillad, that is its own: its designation lists the homes of its fleet.
+    Until it holds one it is joining, and every door of its fleet's name is of its fleet.
+  - Where none runs here, two homes are of one fleet when each one's designation lists the other, and a
+    third joins when it and either of them list each other.
+- **When a home that would say is not answering**, this machine's own flotillad included, a command
+  says it can't tell whether the fleets of that name are one, and does nothing. Choose one by its full
+  label (`--fleet lab@kiwi`); `lab` alone may be either.
 
 A daemon named outright wins over all of this, and nothing is looked up. It is the first of:
 
@@ -416,11 +422,15 @@ a week with 20% used is 23 points spare. An account is judged in its own windows
 which need not line up with another's, and by its tightest. Claude Code names
 its windows (`five_hour`, `seven_day`); Codex states each window's length. A
 window with no reading, or whose reading's window has since reset, counts as on
-pace (0), so with no readings every account is on pace.
+pace (0). An account with no current reading at all, and no open crew given it
+since its last, takes the next crew before any other, so that crew reads it: an
+account whose harness never reports usage takes one crew at a time this way.
+With no readings and no crews the draw is even.
 Until the sources are reconciled the newest reading of a window is used, from
-whichever source sent it. A reading over 24 hours old can show an account ahead
-of its pace but not behind it, so an account whose readings stop does not take
-every crew. The usable account with the most points to spare takes
+whichever source sent it. An account is read only while a crew runs on it, so an
+idle account's last reading keeps counting until its window resets. A reading
+over 24 hours old counts as on pace at most while a crew given the account since
+is still open, so an account whose readings stop takes one crew at a time. The usable account with the most points to spare takes
 the crew; accounts tied for the most are drawn among evenly. This keeps every
 account on pace with its own window. `flotilla convoy rebind` without `--account`
 chooses the same way, so it can choose the account the crew already has. Usage

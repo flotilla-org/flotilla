@@ -292,6 +292,14 @@ uishell_subscription_ensure(String8 kind, String8 publication)
   return uishell_subscription_add(kind, publication);
 }
 
+internal UIShell_Subscription *
+uishell_subscription_from_id(String8 id)
+{
+  UIShell_Subscription *s = uishell_subscriptions.first;
+  for(; s && !str8_match(s->id, id, 0); s = s->next) {}
+  return s;
+}
+
 // The subscription a person named: its ID, its publication or daemon
 // endpoint, or "default" for Flotilla's own.
 internal UIShell_Subscription *

@@ -5984,6 +5984,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
+#include "uishell/uishell_row_menu.c"
 #include "uishell/uishell_inbox.c"
 #include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
@@ -8580,6 +8581,7 @@ rd_window_frame(void)
     if(!ws->notices_in_title_bar) { notices_edge.y0 = Max(notices_edge.y0, notices_edge.y1 - uishell_sidebar_footer_height(ws, dim_2f32(notices_edge))); }
     uishell_notices_popup_ui(ws, window_rect, notices_edge);
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
+    uishell_row_menu_ui(ws);
     uishell_sidebar_cards_ui(ws, sidebar_shown || dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
 
     

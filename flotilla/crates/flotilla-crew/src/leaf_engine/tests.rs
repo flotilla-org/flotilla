@@ -708,6 +708,41 @@ async fn an_undeclared_unable_row_beside_an_able_row_still_holds() {
     }
 }
 
+// Behaviour (#6005): a coder at a permission prompt, or whose terminal keeps refusing its turns, is
+// raised though its supervisor works on: only a person can move it.
+#[tokio::test(start_paused = true)]
+async fn a_seat_only_a_person_can_move_is_raised_beside_an_able_row() {
+    use flotilla_protocol::{AgentEventType, AgentHarness, AgentHookEvent, AttachableId, HookToolCall};
+    use flotilla_resources::DeliveryRefusals;
+    let ask = AgentHookEvent::builder()
+        .attachable_id(AttachableId::new("coder"))
+        .harness(AgentHarness::ClaudeCode)
+        .event_type(AgentEventType::WaitingForPermission)
+        .hook_event("PermissionRequest".into())
+        .tool_call(HookToolCall { digest: "call".into(), asks: Some("Bash: ls".into()) })
+        .build();
+    for (state, evidence) in [
+        (TerminalAttentionState::NeedsInput, "NeedsInput: its agent asks permission for Bash: ls"),
+        (TerminalAttentionState::Idle, "refuses its turns: its terminal refused every turn offered since "),
+    ] {
+        let now = flotilla_resources::clock::now();
+        let case = coder_beside_governor(false, Some(TerminalAttentionState::Working), now).await;
+        let launch = case.home.fixture().terminals.record("resumed-coder").name;
+        let reads = &case.wake.subscriptions.inner.lifecycle_reads;
+        if state == TerminalAttentionState::NeedsInput {
+            let terminals = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::HOOKS).expect("terminals");
+            terminals.observations().update(&launch, |observed| observed.asks.observe(&ask));
+        } else {
+            let refusals = DeliveryRefusals { since: now, attempts: DeliveryRefusals::ATTENTION_AFTER, reason: "no composer".into() };
+            reads.deliveries().expect("deliveries").update(&launch, |delivery| delivery.refusals = Some(refusals));
+        }
+        observe_actor_source(&case, &case.wake, state, TerminalAttentionSource::Hook, now).await;
+        let stalled = case.convoy().notes.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
+        assert!(stalled.evidence.starts_with(evidence), "{stalled:?}");
+        assert!(stalled.nudge_history.is_empty(), "{stalled:?}");
+    }
+}
+
 // A crew's own stall remains actionable across judge ticks even when its
 // workflow declares no claims. Settling the crew's seat removes that obligation.
 #[tokio::test(start_paused = true)]

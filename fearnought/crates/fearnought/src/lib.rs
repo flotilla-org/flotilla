@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 pub use command::split;
 use feeders::Feeder;
+use futures_util::future::join_all;
 use listen::Endpoint;
 pub use server::Options;
 use server::Server;
@@ -22,7 +23,8 @@ use tokio::try_join;
 
 /// Serves the Agent View protocol on `endpoint`, and the control of its feeders
 /// on `control` where one is named and nowhere otherwise, with `feeders` (each a
-/// command's words) started once it listens, and then `ready` run.
+/// command's words) started once it listens, and then `ready` run. Its feeders
+/// have ended once it returns.
 pub async fn serve(
     endpoint: &Path,
     control: Option<&Path>,
@@ -41,9 +43,11 @@ pub async fn serve(
     let server = Arc::new(Server::new(options));
     for argv in feeders {
         Feeder::spawn(&server, argv.clone(), None, HashMap::new())
-            .map_err(|error| io::Error::new(error.kind(), format!("feeder {argv:?} didn't start: {error}")))?;
+            .await
+            .map_err(|error| io::Error::other(format!("feeder {argv:?} didn't start: {error}")))?;
     }
     ready();
+    let serving = server.clone();
     let (closing, closed) = oneshot::channel::<()>();
     let control = routes::control(server.clone());
     let conversations = routes::conversations(server.clone());
@@ -52,8 +56,10 @@ pub async fn serve(
         server.close();
         drop(closing);
     });
-    match controlling {
+    let served = match controlling {
         Some(controlling) => try_join!(conversations, controlling.serve(control, async { drop(closed.await) })).map(drop),
         None => conversations.await,
-    }
+    };
+    join_all(serving.feeders().iter().map(|feeder| feeder.stop())).await;
+    served
 }

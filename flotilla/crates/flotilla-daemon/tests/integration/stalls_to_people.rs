@@ -38,6 +38,12 @@ async fn fleet_set(vcs: &str, settings: &str, tender: bool) -> TestDaemon {
     let resync = Duration::from_secs(7 * 24 * 60 * 60);
     let fleet =
         TestDaemon::builder().agent("turn_delay_ms = 60000").vcs(vcs).settings(settings).tender(tender).resync(resync).start().await;
+    ladder(&fleet).await;
+    fleet
+}
+
+/// Gives `fleet` the task workflow with a ladder from an absent governor to `principal:operator`.
+pub(crate) async fn ladder(fleet: &TestDaemon) {
     let task = flotilla_resources::TASK_WORKFLOW;
     let mut workflow = fleet.get::<WorkflowTemplate>(task).await.expect("the task workflow").spec;
     workflow.supervision = Some(vec![
@@ -47,7 +53,6 @@ async fn fleet_set(vcs: &str, settings: &str, tender: bool) -> TestDaemon {
     let nudged_once = StallNudgePolicy::builder().max_per_episode(1).idle_grace_seconds(60).build();
     workflow.stall_nudges.insert("work/worker".into(), nudged_once);
     fleet.apply::<WorkflowTemplate>(LADDERED, workflow).await;
-    fleet
 }
 
 /// Starts convoy `name` on the laddered workflow, its worker running `script`: its record name.

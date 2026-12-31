@@ -1,8 +1,8 @@
 //! What a described table's frame costs in allocations now that it holds
 //! its server's verbs (wheelhouse#974): a counting global allocator, per
 //! thread, around the calls native makes each frame. An idle frame
-//! allocates nothing, and a busy one no more as frames go by: the verbs and
-//! Item Actions are built when they come or are asked for, never each frame.
+//! allocates nothing, and a busy one no more as frames go by: the verbs are
+//! built when they come, never each frame.
 #[path = "support/served.rs"]
 mod served;
 
@@ -31,7 +31,7 @@ fn frame(host: &mut Host) {
 fn an_idle_frame_of_a_table_with_verbs_allocates_nothing() {
     let fake = server(convoys());
     let mut host = Host::open(&fake, "convoys");
-    let row = host.focus_first();
+    host.focus_first();
     // The verbs have come: the row's menu offers them.
     host.menu_with("Look");
     host.grid.action(Action::Cancel);
@@ -43,10 +43,6 @@ fn an_idle_frame_of_a_table_with_verbs_allocates_nothing() {
     let idle: Vec<u64> = (0..200).map(|_| allocations(|| frame(&mut host))).collect();
     eprintln!("idle frames: {:?} allocations each", idle.iter().max());
     assert!(idle.iter().all(|&n| n == 0), "an idle frame allocated: {idle:?}");
-    // Item Actions are built when asked, not by the frame.
-    let asked = allocations(|| drop(host.table.item_actions(row)));
-    eprintln!("item actions for a row: {asked} allocations");
-    assert!(asked > 0);
 }
 
 #[test]

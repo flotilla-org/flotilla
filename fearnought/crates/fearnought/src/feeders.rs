@@ -1,30 +1,23 @@
 use std::collections::HashMap;
-use std::io;
 use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use conversation_events::CONTRACT;
+use rigging_process::helper::{Ended, Helper, Log, Run, Runs, Spec, Why};
 use serde::Serialize;
 use serde_json::{from_str, from_value, json, to_string, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdout, Command};
-use tokio::select;
+use tokio::process::ChildStdout;
 use tokio::sync::{mpsc, watch, Notify};
-use tokio::time::timeout;
+use tokio::time::sleep;
+use tokio::{join, select};
 
 use crate::feeder::{Control, ControlKind, Reply};
 use crate::server::Server;
 
-#[cfg(unix)]
-use libc::{kill, SIGTERM};
-#[cfg(target_os = "linux")]
-use rigging_process::dies_with_parent;
-
-/// How long a feeder has to finish one of exiting and closing its stdout
-/// once it has done the other.
+/// How long a feeder that has closed its stdout has to exit.
 const GRACE: Duration = Duration::from_secs(1);
 
 pub struct Feeder {
@@ -56,6 +49,10 @@ pub enum FeederState {
     },
     Exited {
         why: String,
+        /// The last it wrote to stderr, where it failed. Kept out of `why`, which the
+        /// conversation's readers are told.
+        #[serde(skip_serializing_if = "String::is_empty")]
+        output: String,
     },
 }
 
@@ -76,20 +73,40 @@ pub struct FeederEntry {
     state: FeederState,
 }
 
+/// A feeder's stderr, which is the server's.
+struct Stderr;
+
+impl Log for Stderr {
+    fn output(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    /// Its end is told with its number.
+    fn note(&mut self, _: &str) {}
+}
+
 impl Feeder {
     /// Starts `argv` and serves what it writes. Its stderr is the server's, and
-    /// its environment is the server's with `env` added.
-    pub fn spawn(server: &Arc<Server>, argv: Vec<String>, cwd: Option<PathBuf>, env: HashMap<String, String>) -> io::Result<Arc<Feeder>> {
-        let (program, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no command"))?;
-        let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).kill_on_drop(true).envs(env);
-        if let Some(cwd) = cwd {
-            command.current_dir(cwd);
-        }
-        #[cfg(target_os = "linux")]
-        dies_with_parent(&mut command);
-        let mut child = command.spawn()?;
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    /// its environment is the server's with `env` added. It ends, with whatever
+    /// it started, when the server does.
+    pub async fn spawn(
+        server: &Arc<Server>,
+        argv: Vec<String>,
+        cwd: Option<PathBuf>,
+        env: HashMap<String, String>,
+    ) -> Result<Arc<Feeder>, String> {
+        let (program, args) = argv.split_first().ok_or("no command")?;
+        let mut spec = Spec::new(program);
+        spec.args = args.iter().map(Into::into).collect();
+        spec.folder = cwd;
+        spec.env = env.into_iter().map(|(name, value)| (name.into(), Some(value.into()))).collect();
+        (spec.stdin, spec.stdout) = (true, true);
+        let (helper, mut runs) = Helper::start(spec, Stderr);
+        let mut run = match runs.next().await {
+            Some(Ok(run)) => run,
+            Some(Err(ended)) => return Err(describe(ended).0),
+            None => return Err("it was stopped".into()),
+        };
         let (controls, mut lines) = mpsc::unbounded_channel::<String>();
         let feeder = Arc::new(Feeder {
             id: server.next_feeder_id(),
@@ -104,7 +121,7 @@ impl Feeder {
             declared: watch::channel(false).0,
         });
         server.add_feeder(feeder.clone());
-        if let Some(mut stdin) = stdin {
+        if let Some(mut stdin) = run.stdin.take() {
             tokio::spawn(async move {
                 while let Some(line) = lines.recv().await {
                     if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
@@ -115,14 +132,10 @@ impl Feeder {
         }
         let (server, serving) = (server.clone(), feeder.clone());
         tokio::spawn(async move {
-            let why = match stdout {
-                Some(stdout) => serving.serve(&server, stdout, &mut child).await,
-                None => None,
-            };
-            let status = child.wait().await;
-            let why = why.unwrap_or_else(|| describe(status));
+            let (why, output) = serving.serve(&server, helper, runs, run).await;
             eprintln!("fearnought: feeder {} exited: {why}", serving.id);
-            *serving.state.lock().unwrap() = FeederState::Exited { why: why.clone() };
+            *serving.state.lock().unwrap() = FeederState::Exited { why: why.clone(), output };
+            serving.close_stdin();
             serving.pending.lock().unwrap().clear();
             server.feeder_exited(&serving, &why);
             serving.done.send_replace(true);
@@ -130,39 +143,44 @@ impl Feeder {
         Ok(feeder)
     }
 
-    /// Serves the feeder's stdout until it ends and the feeder has exited;
-    /// Some says why it was killed.
-    async fn serve(self: &Arc<Self>, server: &Server, stdout: ChildStdout, child: &mut Child) -> Option<String> {
-        let reading = self.read(server, stdout);
-        tokio::pin!(reading);
-        let refusal = select! {
-            refusal = &mut reading => refusal,
-            // Its stdin closed, it is asked to end and then made to. What it
-            // wrote before is still read, as when it exits by itself.
-            () = self.stop.notified() => {
-                self.close_stdin();
-                terminate(child);
-                if timeout(GRACE, child.wait()).await.is_err() {
-                    let _ = child.start_kill();
-                }
-                timeout(GRACE, &mut reading).await.ok();
-                return Some("it was stopped".into());
+    /// Serves the feeder's stdout until the feeder has ended, and says why it did, and
+    /// what it said last where it failed.
+    async fn serve(self: &Arc<Self>, server: &Server, helper: Helper, mut runs: Runs, mut run: Run) -> (String, String) {
+        let stdout = run.stdout.take();
+        let reading = async {
+            let refusal = match stdout {
+                Some(stdout) => self.read(server, stdout).await,
+                None => None,
+            };
+            match refusal {
+                Some(refusal) => run.refuse(refusal),
+                // A feeder that closed its stdout can write nothing more, so it
+                // is not left running as though it could.
+                None => select! {
+                    () = run.over() => {}
+                    () = sleep(GRACE) => run.refuse("it closed its stdout"),
+                },
             }
-            // What it wrote before it exited is still read, unless a process
-            // it started holds its stdout open.
-            _ = child.wait() => timeout(GRACE, &mut reading).await.unwrap_or(None),
+            // What it wrote has been read, so its end waits no longer for that.
+            drop(run);
         };
-        if refusal.is_some() {
-            let _ = child.start_kill();
-            return refusal;
+        let ending = async {
+            select! {
+                ended = runs.next() => ended.and_then(Result::err).map_or_else(stopped, describe),
+                // Its stdin closed, it is asked to end and then made to.
+                () = self.stop.notified() => {
+                    self.close_stdin();
+                    helper.stop().await;
+                    stopped()
+                }
+            }
+        };
+        // Its end comes once this has read what it wrote, or something it
+        // started has held its stdout open too long after it.
+        select! {
+            why = ending => why,
+            ((), never) = async { join!(reading, std::future::pending()) } => never,
         }
-        // A feeder that closed its stdout can write nothing more, so it is
-        // not left running as though it could.
-        if timeout(GRACE, child.wait()).await.is_err() {
-            let _ = child.start_kill();
-            return Some("it closed its stdout".into());
-        }
-        None
     }
 
     /// Reads the feeder's stdout until it ends; Some says why the feeder
@@ -246,7 +264,7 @@ impl Feeder {
             // Until it declares itself it takes nothing, as a watch-only feeder.
             FeederState::Starting => Ok(json!({})),
             FeederState::Running { capabilities } => Ok(capabilities.clone()),
-            FeederState::Exited { why } => Err(why.clone()),
+            FeederState::Exited { why, .. } => Err(why.clone()),
         }
     }
 
@@ -293,7 +311,7 @@ impl Feeder {
         let (sender, replies) = mpsc::unbounded_channel();
         {
             let state = self.state.lock().unwrap();
-            if let FeederState::Exited { why } = &*state {
+            if let FeederState::Exited { why, .. } = &*state {
                 return Err(why.clone());
             }
             self.pending.lock().unwrap().insert(id.clone(), sender);
@@ -306,9 +324,9 @@ impl Feeder {
         Ok((id, replies))
     }
 
-    /// Ends the feeder: closes its stdin, asks it to terminate, and kills it
-    /// if it doesn't within the grace. Returns once it has exited and its
-    /// threads are settled.
+    /// Ends the feeder: closes its stdin, asks it and what it started to
+    /// terminate, and kills them if they don't within the grace. Returns once it
+    /// has exited and its threads are settled.
     pub async fn stop(&self) {
         self.stop.notify_one();
         let _ = self.done.subscribe().wait_for(|done| *done).await;
@@ -324,21 +342,16 @@ impl Feeder {
     }
 }
 
-#[cfg(unix)]
-fn terminate(child: &Child) {
-    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
-        // SAFETY: kill takes only integers, and a pid that has gone is an error it returns.
-        unsafe { kill(pid, SIGTERM) };
+/// Why a feeder ended, and the last it said where that wasn't as it should.
+fn describe(ended: Ended) -> (String, String) {
+    match ended.why {
+        Why::Exited(status) if status.success() => (status.to_string(), String::new()),
+        Why::Exited(status) => (status.to_string(), ended.output),
+        Why::Refused(why) | Why::NotStarted(why) => (why, ended.output),
+        Why::Stopped => stopped(),
     }
 }
 
-/// Windows has no TERM: the feeder gets only its closed stdin and then the kill.
-#[cfg(not(unix))]
-fn terminate(_: &Child) {}
-
-fn describe(status: io::Result<ExitStatus>) -> String {
-    match status {
-        Ok(status) => status.to_string(),
-        Err(error) => error.to_string(),
-    }
+fn stopped() -> (String, String) {
+    ("it was stopped".into(), String::new())
 }

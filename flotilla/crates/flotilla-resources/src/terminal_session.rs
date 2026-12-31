@@ -119,15 +119,19 @@ impl DeliveryRefusals {
         self.attempts >= Self::ATTENTION_AFTER
     }
 
+    /// Why its crew needs a person, the same however many more turns are refused.
+    pub fn evidence(&self, terminal: Option<&str>) -> String {
+        self.describe_turns("every turn offered", terminal)
+    }
+
     /// Why the session's messages wait, and, where it runs in terminal `terminal`, what a person can
     /// do about it.
     pub fn describe(&self, terminal: Option<&str>) -> String {
-        let turns = format!(
-            "{} turn{} in a row since {}",
-            self.attempts,
-            if self.attempts == 1 { "" } else { "s" },
-            self.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        );
+        self.describe_turns(&format!("{} turn{} in a row", self.attempts, if self.attempts == 1 { "" } else { "s" }), terminal)
+    }
+
+    fn describe_turns(&self, turns: &str, terminal: Option<&str>) -> String {
+        let turns = format!("{turns} since {}", self.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         let reason = &self.reason;
         match terminal {
             Some(session) => format!(

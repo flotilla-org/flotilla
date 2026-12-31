@@ -16,6 +16,7 @@ reqwest = {workspace = true}
 rigging-http-client.workspace = true
 rigging-http-serve.workspace = true
 rigging-http-wire.workspace = true
+rigging-process.workspace = true
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json.workspace = true
 tender-types.workspace = true
@@ -24,9 +25,6 @@ uuid = {workspace = true, features = ["v4"]}
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-rigging-process.workspace = true
 
 [dev-dependencies]
 tempfile = {workspace = true}
