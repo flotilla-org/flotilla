@@ -6,8 +6,8 @@ use flotilla_state_machines::{
     machines::{
         convoy::ConvoyId,
         promise::{
-            self, Accept, Answer, Condition, Drop, Give, Keep, Look, MemoryPromiseWorld, Promise, PromiseSpec, PromiseState, PromiseWorld,
-            SendBack, Submit, Try, Verdict,
+            self, Accept, Answer, Condition, Decide, Drop, Give, Keep, Look, MemoryPromiseWorld, Promise, PromiseSpec, PromiseState,
+            PromiseWorld, SendBack, Submit, Try, Verdict,
         },
     },
     Resource,
@@ -95,6 +95,7 @@ pub fn candidates(tc: &TestCase, record: &Resource<Promise>) -> Vec<Candidate<Pr
         (Keep.into(), world(spec, true), now),
         (Look.into(), world(spec, true), now),
         (Look.into(), quiet(), now),
+        (Decide { by: by.clone(), reason: "good enough".into() }.into(), quiet(), now),
         (Give { to, by: by.clone() }.into(), quiet(), now),
         (Drop { by: by.clone(), reason: "not needed".into() }.into(), quiet(), now),
     ];

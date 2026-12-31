@@ -1,6 +1,6 @@
 --- a/machines/promises.qnt
 +++ b/machines/promises.qnt
-@@ -45,7 +45,7 @@
+@@ -47,7 +47,7 @@
      | IsMerged => if (t.work.pr == 0) false else prs.get(t.work.pr).state == Merged
    }
    pure def allMet(id: int, p: Promise, prs: int -> Pr): bool =

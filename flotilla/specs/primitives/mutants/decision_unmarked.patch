@@ -1,0 +1,11 @@
+--- a/machines/promises.qnt
++++ b/machines/promises.qnt
+@@ -123,7 +123,7 @@
+ 
+   // By a person allowed to, giving a reason.
+   action decide(id: int): bool = all {
+-    mayDecide(promises.get(id)), write(id, { ...promises.get(id), progress: Kept, decided: true }), keepForge, keepReviewer,
++    mayDecide(promises.get(id)), write(id, { ...promises.get(id), progress: Kept, decided: false }), keepForge, keepReviewer,
+   }
+ 
+   // flotilla's own step, taken from what it has recorded.

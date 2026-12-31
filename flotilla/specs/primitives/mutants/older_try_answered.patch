@@ -1,11 +1,11 @@
 --- a/machines/promises.qnt
 +++ b/machines/promises.qnt
-@@ -51,7 +51,7 @@
+@@ -53,7 +53,7 @@
    pure def mayAsk(c: Convoy, p: Promise): bool = c == Open and p.progress == NotAsked
    pure def maySubmit(p: Promise): bool = owed(p)
    // An answer names the try it is about, and only the latest try can be answered.
 -  pure def mayAnswer(p: Promise, try: int): bool = p.progress == Submitted and try == p.tries.length()
 +  pure def mayAnswer(p: Promise, try: int): bool = p.progress == Submitted and try <= p.tries.length()
    pure def mayKeep(id: int, p: Promise, prs: int -> Pr): bool = p.progress == Submitted and allMet(id, p, prs)
-   pure def mayDrop(p: Promise): bool = owed(p)
-   // Read in the same step as the close, so nothing can be asked for in between.
+   // Whatever was handed in and whichever conditions hold. It needs a reason, as sending back and dropping do.
+   pure def mayDecide(p: Promise): bool = owed(p)

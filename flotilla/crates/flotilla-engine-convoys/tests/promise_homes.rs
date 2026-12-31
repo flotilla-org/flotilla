@@ -25,7 +25,7 @@ use flotilla_state_machines::{
         convoy::{
             AdmissionBytes, Convoy, ConvoyId, ConvoyRequest, Duty, DutyId, DutyScope, MemoryConvoyWorld, Priority, Seat, SeatName, Terms,
         },
-        promise::{self, Accept, Ask, Keep, MemoryPromiseWorld, Promise, PromiseEdge, PromiseState, SendBack, Submit, Wanted},
+        promise::{self, Accept, Ask, Decide, Keep, MemoryPromiseWorld, Promise, PromiseEdge, PromiseState, SendBack, Submit, Wanted},
     },
     Home, Resource,
 };
@@ -231,6 +231,7 @@ async fn a_later_builds_promises_are_followed_copied_and_kept_across_a_restart()
     let promise = held(&here, &later.name).expect("followed");
     assert_eq!(Some(&promise), held(&later.service, &later.name).as_ref());
     assert_eq!((promise.state(), promise.spec().tries.len()), (&PromiseState::Kept, 2));
+    assert!(!promise::decided(&promise), "kept by its conditions");
 
     // A host that joins now takes the same in one copy.
     let joined = service(late.path(), HERE);
@@ -251,6 +252,43 @@ async fn a_later_builds_promises_are_followed_copied_and_kept_across_a_restart()
         assert_eq!((convoy.workflow_ref.as_deref(), convoy.admission.as_deref()), (Some("single"), Some(&document())));
         assert!(!follow(&later.service, &host, Some(before)).0, "it carries on without a full copy");
     }
+}
+
+// Behaviour (#5904): a promise somebody kept by a decision reads as that on another host, however it
+// arrived, and when rebuilt from its archived entries, which hold who decided and why.
+#[tokio::test]
+async fn a_later_builds_decision_is_told_apart_wherever_it_is_read() {
+    let (dir, late) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
+    let later = Later::new(dir.path());
+    let here = service(dir.path(), HERE);
+    let (_, cursor) = follow(&later.service, &here, None);
+    later.submit("aaa1", 3);
+    let decision = Decide { by: role("operator"), reason: "good enough".into() };
+    later.apply(decision.clone(), 4);
+    assert!(!follow(&later.service, &here, cursor).0, "it arrives entry by entry");
+    let joined = service(late.path(), HERE);
+    assert!(follow(&later.service, &joined, None).0, "it arrives in a full copy");
+    let at_home = held(&later.service, &later.name).expect("held");
+    for host in [&here, &joined] {
+        let promise = held(host, &later.name).expect("followed");
+        assert_eq!((&promise, promise.state(), promise::decided(&promise)), (&at_home, &PromiseState::Kept, true));
+    }
+
+    let identity = Identity { kind: Resource::<Promise>::CODE, name: later.name.clone(), home: LATER.to_owned() };
+    let mut archiver = Archiver::new(LATER, ArchiveKinds::new().with::<Promise>());
+    let store = later.service.store();
+    let mut store = store.lock().expect("store");
+    archiver.refresh(&mut store).expect("refresh");
+    let Prepared::Ready { bundle, .. } = archiver.prepare(&mut store, &identity).expect("prepare") else {
+        panic!("a kept promise is ready")
+    };
+    let last = bundle.entries.last().expect("entries").arguments::<PromiseEdge>().expect("an edge").expect("decodes");
+    assert_eq!(last, PromiseEdge::Decide(decision));
+    let mut elsewhere = Store::in_memory(HERE, registry().expect("registry")).expect("store");
+    bundle.replay(&mut elsewhere).expect("replay");
+    let mut read = elsewhere.read().expect("read");
+    let id = read.resolve(identity.kind, &identity.name, LATER).expect("resolve").expect("rebuilt");
+    assert!(promise::decided(&read.load::<Resource<Promise>>(id).expect("load").expect("rebuilt").value));
 }
 
 // Behaviour (#5904 release 1): a kept promise is bundled a week after it was kept, its entries

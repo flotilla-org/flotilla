@@ -1,6 +1,6 @@
 --- a/machines/promises.qnt
 +++ b/machines/promises.qnt
-@@ -41,7 +41,7 @@
+@@ -43,7 +43,7 @@
    // A yes counts only while the pull request is still at the commit that was accepted.
    pure def met(c: Condition, t: Try, prs: int -> Pr): bool = match c {
      // An if, not `or`: TLC tries both sides of an `or` inside an action.

@@ -18,8 +18,8 @@ use flotilla_state_machines::{
     machines::{
         convoy::ConvoyId,
         promise::{
-            self, Accept, Ask, Drop, Keep, MemoryPromiseWorld, Promise, PromiseRefusal, PromiseSpec, PromiseState, SendBack, Submit, Try,
-            Verdict, Wanted,
+            self, Accept, Ask, Decide, Drop, Keep, MemoryPromiseWorld, Promise, PromiseRefusal, PromiseSpec, PromiseState, SendBack,
+            Submit, Try, Verdict, Wanted,
         },
     },
     Home, WriteError,
@@ -151,6 +151,7 @@ impl Conformance for PromiseConformance {
                 }
             }
             "Drop" => outcome(home.apply(NAME, Drop { by, reason: "not needed".into() }, &quiet, tick(1))),
+            "Decide" => outcome(home.apply(NAME, Decide { by, reason: "good enough".into() }, &quiet, tick(1))),
             "Keep" => {
                 let held = home.get(NAME).expect("the log reads");
                 let world = held.map_or(quiet, |held| seen(payload(event), held.spec()));
@@ -162,7 +163,7 @@ impl Conformance for PromiseConformance {
 
     fn encode(Subject { id, home }: &Subject) -> Value {
         let promise = match home.get(NAME).expect("the log reads") {
-            None => json!({ "progress": bare("NotAsked"), "tries": [] }),
+            None => json!({ "progress": bare("NotAsked"), "decided": false, "tries": [] }),
             Some(held) => {
                 let tries = held.spec().tries.iter().map(|row| {
                     let commit = row.record.revision.parse().expect("a commit");
@@ -177,7 +178,7 @@ impl Conformance for PromiseConformance {
                     PromiseState::Kept => "Kept",
                     PromiseState::Dropped => "Dropped",
                 });
-                json!({ "progress": progress, "tries": tries.collect::<Vec<_>>() })
+                json!({ "progress": progress, "decided": promise::decided(&held), "tries": tries.collect::<Vec<_>>() })
             }
         };
         json!({ "id": int(*id), "promise": promise })

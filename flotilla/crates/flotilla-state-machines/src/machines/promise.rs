@@ -4,8 +4,8 @@
 //! `Pending → Submitted → Kept | Dropped`. A promise says who owes it, who
 //! asked for it, and the conditions that say when it is met. Each try at it is
 //! kept, with the answers given to it. It is kept when all its conditions are
-//! true at the same time for its latest try, and a kept or dropped promise
-//! never changes again.
+//! true at the same time for its latest try, or when somebody decides that it
+//! is, saying why ([`Decide`]). A kept or dropped promise never changes again.
 //!
 //! A condition is a filter on a table. The machine never reads the filter: the
 //! world answers whether it holds for a try ([`Holds`]), and one it can't answer
@@ -16,10 +16,12 @@
 //!
 //! `met_since` is what was last recorded of a condition ([`Look`]), for its
 //! owner to be told what is left. [`Keep`] never rests on it: it judges every
-//! condition again.
+//! condition again. So one kept by its conditions has them all recorded as met,
+//! and one kept by a decision has none: a decision rests on no condition, and
+//! clears what was recorded ([`decided`]). Who decided and why is in the log.
 //!
 //! Who may take an edge is not among the machine's rules: what takes the
-//! command checks it. A drop's reason, like every edge's arguments, is in the
+//! command checks it. A drop's or a decision's reason, like every edge's arguments, is in the
 //! log.
 //!
 //! The stored kind is `Resource<Promise>` (code `pm`), declared by
@@ -54,7 +56,8 @@ pub struct Condition {
     pub table: Text,
     /// The filter, in the tables' own `where` language.
     pub r#where: Text,
-    /// Since when it has been seen to hold for the latest try; absent while it hasn't.
+    /// Since when it has been seen to hold for the latest try; absent while it hasn't, and on a
+    /// promise kept by a decision.
     pub met_since: Option<Timestamp>,
 }
 
@@ -185,6 +188,13 @@ pub struct Look;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keep;
 
+/// Keeps the promise by somebody's decision, whatever was handed in and whichever conditions hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decide {
+    pub by: Address,
+    pub reason: Text,
+}
+
 /// Moves the promise to another owner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Give {
@@ -206,6 +216,7 @@ edges! {
         SendBack(SendBack) = "sb",
         Look(Look) = "lo",
         Keep(Keep) = "ke",
+        Decide(Decide) = "de",
         Give(Give) = "gi",
         Drop(Drop) = "dr",
     }
@@ -428,6 +439,17 @@ impl Machine for Promise {
                     }),
             )
             .edge(
+                EdgeDef::<Self, Decide>::new()
+                    .from([Pending, Submitted])
+                    .to([Kept])
+                    .writes(["conditions"])
+                    .gate("a reason is given", |_, decide| reason_given(&decide.reason))
+                    .effect(|h, _, _| {
+                        forget(h);
+                        PromiseState::Kept
+                    }),
+            )
+            .edge(
                 EdgeDef::<Self, Give>::new()
                     .from([Pending, Submitted])
                     .stays()
@@ -479,6 +501,11 @@ impl Machine for Promise {
         };
         Ok((spec, PromiseState::Pending))
     }
+}
+
+/// Whether the promise was kept by somebody's decision, not by its conditions, as its rows tell it.
+pub fn decided(promise: &Resource<Promise>) -> bool {
+    *promise.state() == PromiseState::Kept && promise.spec().conditions.iter().any(|condition| condition.met_since.is_none())
 }
 
 /// The conditions that don't hold now for the latest try, by their place in the list: what is left.
@@ -572,7 +599,8 @@ fn record(h: &mut Handle<'_, Promise>) {
     set_met(h, |place, condition| (!left.contains(&place)).then(|| condition.met_since.unwrap_or(now)));
 }
 
-/// Records no condition as holding: none is known to for a try not looked at yet, nor for one sent back.
+/// Records no condition as holding: none is known to for a try not looked at yet, nor for one sent
+/// back, and a decision rests on none.
 fn forget(h: &mut Handle<'_, Promise>) {
     set_met(h, |_, _| None);
 }
