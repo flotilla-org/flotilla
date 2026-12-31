@@ -384,6 +384,8 @@ memchr = "2"
 minijinja = "2"
 miniz_oxide = "0.9"
 mio = "1"
+muster = {path = "rigging/crates/muster"}
+muster-sqlite = {path = "rigging/crates/muster-sqlite"}
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 netlink-sys = {version = "0.9", default-features = false}

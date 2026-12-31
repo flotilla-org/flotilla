@@ -110,6 +110,14 @@ impl Unsigned {
         &self.signers
     }
 
+    pub fn payload_type(&self) -> &str {
+        self.payload_type
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     /// The bytes each of them signs.
     pub fn message(&self) -> Vec<u8> {
         signed_bytes(self.payload_type, &self.payload)

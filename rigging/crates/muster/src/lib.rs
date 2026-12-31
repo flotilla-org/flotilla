@@ -43,7 +43,7 @@ pub use code::{NotACode, RecoveryCode};
 pub use envelope::{SecretKey, Signature, Signed, Unsigned};
 pub use ids::{AGENT, ChangeId, DEVICE, Fingerprint, FleetId, InvalidId, Key, PERSON, PersonId, SERVICE, ShortName};
 pub use keeper::{Have, Keeper, OpenError, Outcome, Receipt, WaitingFor, Who, begin_fleet, begin_person};
-pub use open::check_number;
+pub use open::{About, check_number};
 pub use records::{
     Author, Device, DeviceAction, DeviceChange, Membership, Offer, OfferedThing, RosterAction, RosterChange, Worker, WorkerKind,
 };
