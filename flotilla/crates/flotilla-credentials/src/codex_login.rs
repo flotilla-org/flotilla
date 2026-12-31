@@ -978,20 +978,26 @@ mod tests {
         }
     }
 
-    // Real time and the real watcher.
+    // Real time and the real watcher. `run` watches again after each change, so each directory made
+    // on the way to the file, and then the file, is to be seen by the watch begun before it.
     #[tokio::test]
     async fn a_login_in_a_directory_made_later_is_seen() {
         let dir = TempDir::new().expect("tempdir");
-        let home = dir.path().join("logins/codex");
-        let (task, mut rotated) = run(home.join("auth.json"), fake(vec![]));
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        std::fs::create_dir_all(&home).expect("directory");
-        let login = write_auth_file(&dir, "refresh-one", &jwt_with_exp(flotilla_resources::clock::now() + Duration::hours(8)));
-        std::fs::rename(login, home.join("auth.json")).expect("login");
-
-        tokio::time::timeout(std::time::Duration::from_secs(10), rotated.recv()).await.expect("announced").expect("the refresher runs");
-        task.abort();
+        let logins = dir.path().join("logins");
+        let home = logins.join("codex");
+        let path = home.join("auth.json");
+        let login = refresher_of(path.clone(), &NO_ENV, fake(vec![]), Arc::new(PausedClock::start()));
+        for made in [&logins, &home, &path] {
+            let (changes, mut changed) = mpsc::unbounded_channel();
+            let _watcher = login.watch(&changes).expect("the nearest directory is watched");
+            if made == &path {
+                std::fs::write(made, "{}").expect("login");
+            } else {
+                std::fs::create_dir(made).expect("directory");
+            }
+            let seen = tokio::time::timeout(std::time::Duration::from_secs(10), changed.recv()).await;
+            assert_eq!(seen, Ok(Some(())), "{} is seen", made.display());
+        }
     }
 
     struct FixedHttpClient {
