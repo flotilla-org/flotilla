@@ -965,6 +965,47 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "arbitrary-1.5.0.crate",
+    sha256 = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed",
+    size_bytes = 38686,
+    strip_prefix = "arbitrary-1.5.0",
+    urls = ["https://static.crates.io/crates/arbitrary/1.5.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "arbitrary-1",
+    srcs = [":arbitrary-1.5.0.crate"],
+    crate = "arbitrary",
+    crate_root = "arbitrary-1.5.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "arbitrary",
+        "CARGO_CRATE_NAME": "arbitrary",
+        "CARGO_MANIFEST_DIR": "arbitrary-1.5.0.crate",
+        "CARGO_PKG_AUTHORS": "The Rust-Fuzz Project Developers:Nick Fitzgerald <fitzgen@gmail.com>:Manish Goregaokar <manishsmail@gmail.com>:Simonas Kazlauskas <arbitrary@kazlauskas.me>:Brian L. Troutwine <brian@troutwine.us>:Corey Farwell <coreyf@rwell.org>",
+        "CARGO_PKG_DESCRIPTION": "The trait for generating structured data from unstructured data",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "arbitrary",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rust-fuzz/arbitrary/",
+        "CARGO_PKG_RUST_VERSION": "1.71.0",
+        "CARGO_PKG_VERSION": "1.5.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "5",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
     name = "archery-1.2.3.crate",
     sha256 = "33ca55ee147b1926dbea904f50fe4902494e97bc742205abbbf10c709e43815f",
     size_bytes = 19957,
@@ -3419,12 +3460,24 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["allocator-api2"],
+            deps = [":allocator-api2-0.2"],
+        ),
+        "linux-x86_64": dict(
+            features = ["allocator-api2"],
+            deps = [":allocator-api2-0.2"],
+        ),
+        "macos-arm64": dict(
+            features = ["allocator-api2"],
+            deps = [":allocator-api2-0.2"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["allocator-api2"],
+            deps = [":allocator-api2-0.2"],
+        ),
     },
     visibility = [],
 )
@@ -5894,6 +5947,848 @@ third_party.buildscript_run(
 )
 
 http_archive(
+    name = "cranelift-assembler-x64-0.139.1.crate",
+    sha256 = "cc5c84b4e4e3dc5ee210785d942d2ed1cd051b0a711fa82f4e77de7ad1249b8d",
+    size_bytes = 33201,
+    strip_prefix = "cranelift-assembler-x64-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-assembler-x64/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-assembler-x64-0.139",
+    srcs = [":cranelift-assembler-x64-0.139.1.crate"],
+    crate = "cranelift_assembler_x64",
+    crate_root = "cranelift-assembler-x64-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_assembler_x64",
+        "CARGO_CRATE_NAME": "cranelift_assembler_x64",
+        "CARGO_MANIFEST_DIR": "cranelift-assembler-x64-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A Cranelift-specific x64 assembler",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-assembler-x64",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :cranelift-assembler-x64-0.139-build-script-run[out_dir])",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :cranelift-assembler-x64-0.139-build-script-run[rustc_flags])"],
+    visibility = [],
+)
+
+third_party.rust_binary(
+    name = "cranelift-assembler-x64-0.139-build-script-build",
+    srcs = [":cranelift-assembler-x64-0.139.1.crate"],
+    crate = "build_script_build",
+    crate_root = "cranelift-assembler-x64-0.139.1.crate/build.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "cranelift-assembler-x64-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A Cranelift-specific x64 assembler",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-assembler-x64",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":cranelift-assembler-x64-meta-0.139"],
+)
+
+third_party.buildscript_run(
+    name = "cranelift-assembler-x64-0.139-build-script-run",
+    package_name = "cranelift-assembler-x64",
+    buildscript_rule = ":cranelift-assembler-x64-0.139-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A Cranelift-specific x64 assembler",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "0.139.1",
+)
+
+http_archive(
+    name = "cranelift-assembler-x64-meta-0.139.1.crate",
+    sha256 = "14787575ddc958328d87a2b24a3f17ad574fb1171190d316dfd9433467d21a85",
+    size_bytes = 52841,
+    strip_prefix = "cranelift-assembler-x64-meta-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-assembler-x64-meta/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-assembler-x64-meta-0.139",
+    srcs = [":cranelift-assembler-x64-meta-0.139.1.crate"],
+    crate = "cranelift_assembler_x64_meta",
+    crate_root = "cranelift-assembler-x64-meta-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_assembler_x64_meta",
+        "CARGO_CRATE_NAME": "cranelift_assembler_x64_meta",
+        "CARGO_MANIFEST_DIR": "cranelift-assembler-x64-meta-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Generate a Cranelift-specific assembler for x64 instructions",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-assembler-x64-meta",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":cranelift-srcgen-0.139"],
+)
+
+http_archive(
+    name = "cranelift-bforest-0.139.1.crate",
+    sha256 = "5b773282b1f7176e49355a63308b23f14fca9dd07375fc7b81c9f80d1aa17222",
+    size_bytes = 34572,
+    strip_prefix = "cranelift-bforest-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-bforest/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-bforest-0.139",
+    srcs = [":cranelift-bforest-0.139.1.crate"],
+    crate = "cranelift_bforest",
+    crate_root = "cranelift-bforest-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_bforest",
+        "CARGO_CRATE_NAME": "cranelift_bforest",
+        "CARGO_MANIFEST_DIR": "cranelift-bforest-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "A forest of B+-trees",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-bforest",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":cranelift-entity-0.139"],
+)
+
+http_archive(
+    name = "cranelift-bitset-0.139.1.crate",
+    sha256 = "5816e545e87bde325d193276e092fcfccf1bcf54e0bf9625dbfb7f131d29811e",
+    size_bytes = 9188,
+    strip_prefix = "cranelift-bitset-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-bitset/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-bitset-0.139",
+    srcs = [":cranelift-bitset-0.139.1.crate"],
+    crate = "cranelift_bitset",
+    crate_root = "cranelift-bitset-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_bitset",
+        "CARGO_CRATE_NAME": "cranelift_bitset",
+        "CARGO_MANIFEST_DIR": "cranelift-bitset-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Various bitset stuff for use inside Cranelift",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-bitset",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["enable-serde"],
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":serde-1",
+        ":serde_derive-1",
+    ],
+)
+
+http_archive(
+    name = "cranelift-codegen-0.139.1.crate",
+    sha256 = "0b4ac76ca4f9f2490e2c21855fe855d93c6a94c65ef9e89aaa00b3b6a14d3f01",
+    size_bytes = 1264451,
+    strip_prefix = "cranelift-codegen-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-codegen/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-codegen-0.139",
+    srcs = [":cranelift-codegen-0.139.1.crate"],
+    crate = "cranelift_codegen",
+    crate_root = "cranelift-codegen-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_codegen",
+        "CARGO_CRATE_NAME": "cranelift_codegen",
+        "CARGO_MANIFEST_DIR": "cranelift-codegen-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Low-level code generator library",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-codegen",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :cranelift-codegen-0.139-build-script-run[out_dir])",
+    },
+    features = [
+        "enable-serde",
+        "gimli",
+        "host-arch",
+        "incremental-cache",
+        "postcard",
+        "pulley-fallback",
+        "serde",
+        "serde_derive",
+        "sha2",
+        "std",
+        "timing",
+        "unwind",
+    ],
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :cranelift-codegen-0.139-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":bumpalo-3",
+        ":cranelift-assembler-x64-0.139",
+        ":cranelift-bforest-0.139",
+        ":cranelift-bitset-0.139",
+        ":cranelift-codegen-shared-0.139",
+        ":cranelift-control-0.139",
+        ":cranelift-entity-0.139",
+        ":gimli-0.33",
+        ":hashbrown-0.17",
+        ":libm-0.2",
+        ":log-0.4",
+        ":postcard-1",
+        ":pulley-interpreter-52",
+        ":regalloc2-0.15",
+        ":rustc-hash-2",
+        ":serde-1",
+        ":serde_derive-1",
+        ":sha2-0.10",
+        ":smallvec-1",
+        ":target-lexicon-0.13",
+    ],
+)
+
+third_party.rust_binary(
+    name = "cranelift-codegen-0.139-build-script-build",
+    srcs = [":cranelift-codegen-0.139.1.crate"],
+    crate = "build_script_build",
+    crate_root = "cranelift-codegen-0.139.1.crate/build.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "cranelift-codegen-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Low-level code generator library",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-codegen",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "enable-serde",
+        "gimli",
+        "host-arch",
+        "incremental-cache",
+        "postcard",
+        "pulley-fallback",
+        "serde",
+        "serde_derive",
+        "sha2",
+        "std",
+        "timing",
+        "unwind",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-codegen-meta-0.139",
+        ":cranelift-isle-0.139",
+    ],
+)
+
+third_party.buildscript_run(
+    name = "cranelift-codegen-0.139-build-script-run",
+    package_name = "cranelift-codegen",
+    buildscript_rule = ":cranelift-codegen-0.139-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Low-level code generator library",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+        "GIT_DIR": "/nonexistent",
+    },
+    features = [
+        "enable-serde",
+        "gimli",
+        "host-arch",
+        "incremental-cache",
+        "postcard",
+        "pulley-fallback",
+        "serde",
+        "serde_derive",
+        "sha2",
+        "std",
+        "timing",
+        "unwind",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "0.139.1",
+)
+
+http_archive(
+    name = "cranelift-codegen-meta-0.139.1.crate",
+    sha256 = "8b8d4c141449df42920d00a82fe6ef9441d7e817727666a37797aac72039e142",
+    size_bytes = 95249,
+    strip_prefix = "cranelift-codegen-meta-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-codegen-meta/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-codegen-meta-0.139",
+    srcs = [":cranelift-codegen-meta-0.139.1.crate"],
+    crate = "cranelift_codegen_meta",
+    crate_root = "cranelift-codegen-meta-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_codegen_meta",
+        "CARGO_CRATE_NAME": "cranelift_codegen_meta",
+        "CARGO_MANIFEST_DIR": "cranelift-codegen-meta-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Metaprogram for cranelift-codegen code generator library",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-codegen-meta",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["pulley"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-assembler-x64-meta-0.139",
+        ":cranelift-codegen-shared-0.139",
+        ":cranelift-srcgen-0.139",
+        ":heck-0.5",
+        ":pulley-interpreter-52",
+    ],
+)
+
+http_archive(
+    name = "cranelift-codegen-shared-0.139.1.crate",
+    sha256 = "c948bb67b96e25c7e1a9f294a929fa5a166bb2993405fe3ddb2789a0c2dbb31a",
+    size_bytes = 6570,
+    strip_prefix = "cranelift-codegen-shared-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-codegen-shared/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-codegen-shared-0.139",
+    srcs = [":cranelift-codegen-shared-0.139.1.crate"],
+    crate = "cranelift_codegen_shared",
+    crate_root = "cranelift-codegen-shared-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_codegen_shared",
+        "CARGO_CRATE_NAME": "cranelift_codegen_shared",
+        "CARGO_MANIFEST_DIR": "cranelift-codegen-shared-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "For code shared between cranelift-codegen-meta and cranelift-codegen",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-codegen-shared",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
+    name = "cranelift-control-0.139.1.crate",
+    sha256 = "e008b5eec2c63315f00b6b63228d3721633b0d25d1a24a74ef35f9e6318e2f42",
+    size_bytes = 8676,
+    strip_prefix = "cranelift-control-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-control/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-control-0.139",
+    srcs = [":cranelift-control-0.139.1.crate"],
+    crate = "cranelift_control",
+    crate_root = "cranelift-control-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_control",
+        "CARGO_CRATE_NAME": "cranelift_control",
+        "CARGO_MANIFEST_DIR": "cranelift-control-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "White-box fuzz testing framework",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-control",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["fuzz"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":arbitrary-1"],
+)
+
+http_archive(
+    name = "cranelift-entity-0.139.1.crate",
+    sha256 = "945a71bdbefe3f62e512962fe6e7b9a189ff221d6e732d314a9c79b8ca45851f",
+    size_bytes = 29361,
+    strip_prefix = "cranelift-entity-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-entity/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-entity-0.139",
+    srcs = [":cranelift-entity-0.139.1.crate"],
+    crate = "cranelift_entity",
+    crate_root = "cranelift-entity-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_entity",
+        "CARGO_CRATE_NAME": "cranelift_entity",
+        "CARGO_MANIFEST_DIR": "cranelift-entity-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Data structures using entity references as mapping keys",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-entity",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "enable-serde",
+        "serde",
+        "serde_derive",
+    ],
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-bitset-0.139",
+        ":serde-1",
+        ":serde_derive-1",
+    ],
+)
+
+http_archive(
+    name = "cranelift-frontend-0.139.1.crate",
+    sha256 = "2e6912c61878c4298bda67149dd01b3227ae8cc4596e14a86f35584d8a42c778",
+    size_bytes = 63737,
+    strip_prefix = "cranelift-frontend-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-frontend/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-frontend-0.139",
+    srcs = [":cranelift-frontend-0.139.1.crate"],
+    crate = "cranelift_frontend",
+    crate_root = "cranelift-frontend-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_frontend",
+        "CARGO_CRATE_NAME": "cranelift_frontend",
+        "CARGO_MANIFEST_DIR": "cranelift-frontend-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Cranelift IR builder helper",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-frontend",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-codegen-0.139",
+        ":hashbrown-0.17",
+        ":log-0.4",
+        ":smallvec-1",
+    ],
+)
+
+http_archive(
+    name = "cranelift-isle-0.139.1.crate",
+    sha256 = "ae7bd267b544e4b67c5450edf6d1b9546e5344b3c6bdad7aedab4195a7d54f5d",
+    size_bytes = 90587,
+    strip_prefix = "cranelift-isle-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-isle/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-isle-0.139",
+    srcs = [":cranelift-isle-0.139.1.crate"],
+    crate = "cranelift_isle",
+    crate_root = "cranelift-isle-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_isle",
+        "CARGO_CRATE_NAME": "cranelift_isle",
+        "CARGO_MANIFEST_DIR": "cranelift-isle-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "ISLE: Instruction Selection and Lowering Expressions. A domain-specific language for instruction selection in Cranelift.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-isle",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :cranelift-isle-0.139-build-script-run[out_dir])",
+    },
+    features = ["default"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :cranelift-isle-0.139-build-script-run[rustc_flags])"],
+    visibility = [],
+)
+
+third_party.rust_binary(
+    name = "cranelift-isle-0.139-build-script-build",
+    srcs = [":cranelift-isle-0.139.1.crate"],
+    crate = "build_script_build",
+    crate_root = "cranelift-isle-0.139.1.crate/build.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "cranelift-isle-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "ISLE: Instruction Selection and Lowering Expressions. A domain-specific language for instruction selection in Cranelift.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-isle",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["default"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "cranelift-isle-0.139-build-script-run",
+    package_name = "cranelift-isle",
+    buildscript_rule = ":cranelift-isle-0.139-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "ISLE: Instruction Selection and Lowering Expressions. A domain-specific language for instruction selection in Cranelift.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["default"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "0.139.1",
+)
+
+http_archive(
+    name = "cranelift-native-0.139.1.crate",
+    sha256 = "baad8a2ab6033ff0f92f5bbbb1f6de8654f9608864c9a5c848b4d7dfb5b0e409",
+    size_bytes = 12609,
+    strip_prefix = "cranelift-native-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-native/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-native-0.139",
+    srcs = [":cranelift-native-0.139.1.crate"],
+    crate = "cranelift_native",
+    crate_root = "cranelift-native-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_native",
+        "CARGO_CRATE_NAME": "cranelift_native",
+        "CARGO_MANIFEST_DIR": "cranelift-native-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Cranelift Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Support for targeting the host with Cranelift",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-native",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(
+            deps = [":mach2-0.6"],
+        ),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-codegen-0.139",
+        ":target-lexicon-0.13",
+    ],
+)
+
+http_archive(
+    name = "cranelift-srcgen-0.139.1.crate",
+    sha256 = "30b9f04a4970cc59c15c401fb35321a8d06f73fb0ff856dacdd515265dcda337",
+    size_bytes = 6123,
+    strip_prefix = "cranelift-srcgen-0.139.1",
+    urls = ["https://static.crates.io/crates/cranelift-srcgen/0.139.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "cranelift-srcgen-0.139",
+    srcs = [":cranelift-srcgen-0.139.1.crate"],
+    crate = "cranelift_srcgen",
+    crate_root = "cranelift-srcgen-0.139.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "cranelift_srcgen",
+        "CARGO_CRATE_NAME": "cranelift_srcgen",
+        "CARGO_MANIFEST_DIR": "cranelift-srcgen-0.139.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Helper functions for generating Rust and ISLE files",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "cranelift-srcgen",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "0.139.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "139",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
     name = "crc32fast-1.5.6.crate",
     sha256 = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945",
     size_bytes = 57837,
@@ -6133,7 +7028,10 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :crossbeam-deque-0.8-build-script-run[rustc_flags])"],
     visibility = [],
@@ -6171,7 +7069,10 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -6197,7 +7098,10 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     version = "0.8.8",
 )
@@ -6240,7 +7144,10 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :crossbeam-epoch-0.9-build-script-run[rustc_flags])"],
     visibility = [],
@@ -6275,7 +7182,10 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -6301,7 +7211,10 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     version = "0.9.21",
 )
@@ -6339,8 +7252,18 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
+        "linux-arm64": dict(
+            features = [
+                "default",
+                "std",
+            ],
+        ),
+        "linux-x86_64": dict(
+            features = [
+                "default",
+                "std",
+            ],
+        ),
         "macos-arm64": dict(
             features = [
                 "default",
@@ -6349,7 +7272,12 @@ third_party.rust_library(
         ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = [
+                "default",
+                "std",
+            ],
+        ),
     },
     visibility = [],
 )
@@ -10915,6 +11843,58 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "gimli-0.33.0.crate",
+    sha256 = "0bf7f043f89559805f8c7cacc432749b2fa0d0a0a9ee46ce47164ed5ba7f126c",
+    size_bytes = 330197,
+    strip_prefix = "gimli-0.33.0",
+    urls = ["https://static.crates.io/crates/gimli/0.33.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "gimli-0.33",
+    srcs = [":gimli-0.33.0.crate"],
+    crate = "gimli",
+    crate_root = "gimli-0.33.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "gimli",
+        "CARGO_CRATE_NAME": "gimli",
+        "CARGO_MANIFEST_DIR": "gimli-0.33.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A library for reading and writing the DWARF debugging format.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "gimli",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/gimli-rs/gimli",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.33.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "33",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "read",
+        "read-core",
+        "std",
+        "write",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":fnv-1",
+        ":hashbrown-0.16",
+        ":indexmap-2",
+    ],
+)
+
+http_archive(
     name = "gimli-0.34.1.crate",
     sha256 = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b",
     size_bytes = 351165,
@@ -11534,12 +12514,24 @@ third_party.rust_library(
         "raw-entry",
     ],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["serde"],
+            deps = [":serde_core-1"],
+        ),
+        "linux-x86_64": dict(
+            features = ["serde"],
+            deps = [":serde_core-1"],
+        ),
+        "macos-arm64": dict(
+            features = ["serde"],
+            deps = [":serde_core-1"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["serde"],
+            deps = [":serde_core-1"],
+        ),
     },
     visibility = [],
     deps = [
@@ -16452,6 +17444,45 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "mach2-0.6.0.crate",
+    sha256 = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b",
+    size_bytes = 33580,
+    strip_prefix = "mach2-0.6.0",
+    urls = ["https://static.crates.io/crates/mach2/0.6.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "mach2-0.6",
+    srcs = [":mach2-0.6.0.crate"],
+    crate = "mach2",
+    crate_root = "mach2-0.6.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "mach2",
+        "CARGO_CRATE_NAME": "mach2",
+        "CARGO_MANIFEST_DIR": "mach2-0.6.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A Rust interface to the user-space API of the Mach 3.0 kernel that underlies OSX.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "mach2",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/JohnTitor/mach2",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.6.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "6",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["default"],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
     name = "macro-string-0.3.0.crate",
     sha256 = "6e7b3a5bbb2f63aaa223a671ea1bd0e7bc16bd30ce387324cf63995deaddbbd2",
     size_bytes = 13499,
@@ -16818,6 +17849,46 @@ third_party.rust_library(
         "windows-msvc": dict(),
     },
     visibility = [],
+)
+
+http_archive(
+    name = "memfd-0.6.6.crate",
+    sha256 = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90",
+    size_bytes = 12346,
+    strip_prefix = "memfd-0.6.6",
+    urls = ["https://static.crates.io/crates/memfd/0.6.6/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "memfd-0.6",
+    srcs = [":memfd-0.6.6.crate"],
+    crate = "memfd",
+    crate_root = "memfd-0.6.6.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "memfd",
+        "CARGO_CRATE_NAME": "memfd",
+        "CARGO_MANIFEST_DIR": "memfd-0.6.6.crate",
+        "CARGO_PKG_AUTHORS": "Luca Bruno <lucab@lucabruno.net>:Simonas Kazlauskas <memfd@kazlauskas.me>",
+        "CARGO_PKG_DESCRIPTION": "A pure-Rust library to work with Linux memfd and sealing",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "memfd",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/lucab/memfd-rs",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.6.6",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "6",
+        "CARGO_PKG_VERSION_PATCH": "6",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+    },
+    visibility = [],
+    deps = [":rustix-1"],
 )
 
 http_archive(
@@ -20180,12 +21251,56 @@ third_party.rust_library(
         "xcoff",
     ],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = [
+                "write",
+                "write_core",
+                "write_std",
+            ],
+            deps = [
+                ":crc32fast-1",
+                ":hashbrown-0.17",
+                ":indexmap-2",
+            ],
+        ),
+        "linux-x86_64": dict(
+            features = [
+                "write",
+                "write_core",
+                "write_std",
+            ],
+            deps = [
+                ":crc32fast-1",
+                ":hashbrown-0.17",
+                ":indexmap-2",
+            ],
+        ),
+        "macos-arm64": dict(
+            features = [
+                "write",
+                "write_core",
+                "write_std",
+            ],
+            deps = [
+                ":crc32fast-1",
+                ":hashbrown-0.17",
+                ":indexmap-2",
+            ],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = [
+                "write",
+                "write_core",
+                "write_std",
+            ],
+            deps = [
+                ":crc32fast-1",
+                ":hashbrown-0.17",
+                ":indexmap-2",
+            ],
+        ),
     },
     visibility = [],
     deps = [
@@ -22924,12 +24039,20 @@ third_party.rust_library(
         "heapless-cas",
     ],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["use-std"],
+        ),
+        "linux-x86_64": dict(
+            features = ["use-std"],
+        ),
+        "macos-arm64": dict(
+            features = ["use-std"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["use-std"],
+        ),
     },
     visibility = [],
     deps = [
@@ -23689,6 +24812,108 @@ third_party.rust_library(
         "windows-msvc": dict(),
     },
     visibility = [],
+)
+
+http_archive(
+    name = "pulley-interpreter-52.0.1.crate",
+    sha256 = "fc146e92903235bf397079d7197262f4cc6e4d34992e17bb46d85d326fbfa815",
+    size_bytes = 67525,
+    strip_prefix = "pulley-interpreter-52.0.1",
+    urls = ["https://static.crates.io/crates/pulley-interpreter/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "pulley-interpreter-52",
+    srcs = [":pulley-interpreter-52.0.1.crate"],
+    crate = "pulley_interpreter",
+    crate_root = "pulley-interpreter-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "pulley_interpreter",
+        "CARGO_CRATE_NAME": "pulley_interpreter",
+        "CARGO_MANIFEST_DIR": "pulley-interpreter-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Pulley Project Developers",
+        "CARGO_PKG_DESCRIPTION": "The Pulley interpreter, its bytecode definition, encoder, decoder, and etc...",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "pulley-interpreter",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime/tree/main/pulley",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "decode",
+        "disas",
+        "encode",
+        "interp",
+        "std",
+    ],
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-bitset-0.139",
+        ":pulley-macros-52",
+    ],
+)
+
+http_archive(
+    name = "pulley-macros-52.0.1.crate",
+    sha256 = "ba1b4fe07d2d9b0935701f5ee33402e4b1931225e7613d58f828400b628acd62",
+    size_bytes = 2714,
+    strip_prefix = "pulley-macros-52.0.1",
+    urls = ["https://static.crates.io/crates/pulley-macros/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "pulley-macros-52",
+    srcs = [":pulley-macros-52.0.1.crate"],
+    crate = "pulley_macros",
+    crate_root = "pulley-macros-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "pulley_macros",
+        "CARGO_CRATE_NAME": "pulley_macros",
+        "CARGO_MANIFEST_DIR": "pulley-macros-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Internal pulley macros",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "pulley-macros",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-3",
+    ],
 )
 
 http_archive(
@@ -24813,7 +26038,10 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
@@ -24856,7 +26084,10 @@ third_party.rust_library(
         "OUT_DIR": "$(location :rayon-core-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :rayon-core-1-build-script-run[rustc_flags])"],
     visibility = [],
@@ -24890,7 +26121,10 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -24913,7 +26147,10 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "windows-msvc": dict(),
     },
     version = "1.13.0",
 )
@@ -25216,6 +26453,63 @@ third_party.rust_library(
         ":parking_lot-0.12",
         ":percent-encoding-2",
         ":serde_json-1",
+    ],
+)
+
+http_archive(
+    name = "regalloc2-0.15.4.crate",
+    sha256 = "f96f9aafc8017a29aac9910047746450f7379d9e9bb9c7dae1cf6ff925aac4e0",
+    size_bytes = 153965,
+    strip_prefix = "regalloc2-0.15.4",
+    urls = ["https://static.crates.io/crates/regalloc2/0.15.4/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "regalloc2-0.15",
+    srcs = [":regalloc2-0.15.4.crate"],
+    crate = "regalloc2",
+    crate_root = "regalloc2-0.15.4.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "regalloc2",
+        "CARGO_CRATE_NAME": "regalloc2",
+        "CARGO_MANIFEST_DIR": "regalloc2-0.15.4.crate",
+        "CARGO_PKG_AUTHORS": "Chris Fallin <chris@cfallin.org>:Mozilla SpiderMonkey Developers",
+        "CARGO_PKG_DESCRIPTION": "Backtracking register allocator inspired from IonMonkey",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "regalloc2",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/regalloc2",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.15.4",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "15",
+        "CARGO_PKG_VERSION_PATCH": "4",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "checker",
+        "default",
+        "enable-serde",
+        "serde",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":allocator-api2-0.2",
+        ":bumpalo-3",
+        ":hashbrown-0.17",
+        ":log-0.4",
+        ":rustc-hash-2",
+        ":serde-1",
+        ":smallvec-1",
     ],
 )
 
@@ -26873,12 +28167,20 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["std"],
+        ),
+        "linux-x86_64": dict(
+            features = ["std"],
+        ),
+        "macos-arm64": dict(
+            features = ["std"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["std"],
+        ),
     },
     visibility = [],
 )
@@ -26959,12 +28261,20 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["std"],
+        ),
+        "linux-x86_64": dict(
+            features = ["std"],
+        ),
+        "macos-arm64": dict(
+            features = ["std"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["std"],
+        ),
     },
     visibility = [],
 )
@@ -27115,6 +28425,7 @@ third_party.rust_library(
     platform = {
         "linux-arm64": dict(
             features = [
+                "mm",
                 "pipe",
                 "rand",
             ],
@@ -27122,13 +28433,17 @@ third_party.rust_library(
         ),
         "linux-x86_64": dict(
             features = [
+                "mm",
                 "pipe",
                 "rand",
             ],
             deps = [":linux-raw-sys-0.12"],
         ),
         "macos-arm64": dict(
-            features = ["rand"],
+            features = [
+                "mm",
+                "rand",
+            ],
             named_deps = {
                 "libc_errno": ":errno-0.3",
             },
@@ -27200,18 +28515,23 @@ third_party.rust_binary(
     platform = {
         "linux-arm64": dict(
             features = [
+                "mm",
                 "pipe",
                 "rand",
             ],
         ),
         "linux-x86_64": dict(
             features = [
+                "mm",
                 "pipe",
                 "rand",
             ],
         ),
         "macos-arm64": dict(
-            features = ["rand"],
+            features = [
+                "mm",
+                "rand",
+            ],
         ),
         "wasi": dict(),
         "wasm32": dict(),
@@ -27255,24 +28575,76 @@ third_party.buildscript_run(
     platform = {
         "linux-arm64": dict(
             features = [
+                "mm",
                 "pipe",
                 "rand",
             ],
         ),
         "linux-x86_64": dict(
             features = [
+                "mm",
                 "pipe",
                 "rand",
             ],
         ),
         "macos-arm64": dict(
-            features = ["rand"],
+            features = [
+                "mm",
+                "rand",
+            ],
         ),
         "wasi": dict(),
         "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.1.6",
+)
+
+http_archive(
+    name = "rustix-linux-procfs-0.1.1.crate",
+    sha256 = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056",
+    size_bytes = 17465,
+    strip_prefix = "rustix-linux-procfs-0.1.1",
+    urls = ["https://static.crates.io/crates/rustix-linux-procfs/0.1.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "rustix-linux-procfs-0.1",
+    srcs = [":rustix-linux-procfs-0.1.1.crate"],
+    crate = "rustix_linux_procfs",
+    crate_root = "rustix-linux-procfs-0.1.1.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "rustix_linux_procfs",
+        "CARGO_CRATE_NAME": "rustix_linux_procfs",
+        "CARGO_MANIFEST_DIR": "rustix-linux-procfs-0.1.1.crate",
+        "CARGO_PKG_AUTHORS": "Dan Gohman <dev@sunfishcode.online>",
+        "CARGO_PKG_DESCRIPTION": "Utilities for opening Linux procfs files and directories",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "rustix-linux-procfs",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/sunfishcode/rustix-linux-procfs",
+        "CARGO_PKG_RUST_VERSION": "1.63",
+        "CARGO_PKG_VERSION": "0.1.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":once_cell-1",
+        ":rustix-1",
+    ],
 )
 
 alias(
@@ -28282,12 +29654,32 @@ third_party.rust_library(
         "std",
     ],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["serde"],
+            named_deps = {
+                "serde": ":serde_core-1",
+            },
+        ),
+        "linux-x86_64": dict(
+            features = ["serde"],
+            named_deps = {
+                "serde": ":serde_core-1",
+            },
+        ),
+        "macos-arm64": dict(
+            features = ["serde"],
+            named_deps = {
+                "serde": ":serde_core-1",
+            },
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["serde"],
+            named_deps = {
+                "serde": ":serde_core-1",
+            },
+        ),
     },
     visibility = [],
 )
@@ -30190,18 +31582,34 @@ third_party.rust_library(
     ],
     platform = {
         "linux-arm64": dict(
-            features = ["union"],
+            features = [
+                "serde",
+                "union",
+            ],
+            deps = [":serde-1"],
         ),
         "linux-x86_64": dict(
-            features = ["union"],
+            features = [
+                "serde",
+                "union",
+            ],
+            deps = [":serde-1"],
         ),
         "macos-arm64": dict(
-            features = ["union"],
+            features = [
+                "serde",
+                "union",
+            ],
+            deps = [":serde-1"],
         ),
         "wasi": dict(),
         "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["union"],
+            features = [
+                "serde",
+                "union",
+            ],
+            deps = [":serde-1"],
         ),
     },
     visibility = [],
@@ -31375,6 +32783,109 @@ third_party.rust_library(
     },
     visibility = [],
     deps = [":filetime-0.2"],
+)
+
+http_archive(
+    name = "target-lexicon-0.13.6.crate",
+    sha256 = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da",
+    size_bytes = 27375,
+    strip_prefix = "target-lexicon-0.13.6",
+    urls = ["https://static.crates.io/crates/target-lexicon/0.13.6/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "target-lexicon-0.13",
+    srcs = [":target-lexicon-0.13.6.crate"],
+    crate = "target_lexicon",
+    crate_root = "target-lexicon-0.13.6.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "target_lexicon",
+        "CARGO_CRATE_NAME": "target_lexicon",
+        "CARGO_MANIFEST_DIR": "target-lexicon-0.13.6.crate",
+        "CARGO_PKG_AUTHORS": "Dan Gohman <sunfish@mozilla.com>",
+        "CARGO_PKG_DESCRIPTION": "LLVM target triple types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "target-lexicon",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/target-lexicon",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.13.6",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "6",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :target-lexicon-0.13-build-script-run[out_dir])",
+    },
+    features = ["default"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :target-lexicon-0.13-build-script-run[rustc_flags])"],
+    visibility = [],
+)
+
+third_party.rust_binary(
+    name = "target-lexicon-0.13-build-script-build",
+    srcs = [":target-lexicon-0.13.6.crate"],
+    crate = "build_script_build",
+    crate_root = "target-lexicon-0.13.6.crate/build.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "target-lexicon-0.13.6.crate",
+        "CARGO_PKG_AUTHORS": "Dan Gohman <sunfish@mozilla.com>",
+        "CARGO_PKG_DESCRIPTION": "LLVM target triple types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "target-lexicon",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/target-lexicon",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.13.6",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "6",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["default"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "target-lexicon-0.13-build-script-run",
+    package_name = "target-lexicon",
+    buildscript_rule = ":target-lexicon-0.13-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "Dan Gohman <sunfish@mozilla.com>",
+        "CARGO_PKG_DESCRIPTION": "LLVM target triple types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/target-lexicon",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "13",
+        "CARGO_PKG_VERSION_PATCH": "6",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["default"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "0.13.6",
 )
 
 http_archive(
@@ -36688,12 +38199,20 @@ third_party.rust_library(
         "wasmparser",
     ],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["default"],
+        ),
+        "linux-x86_64": dict(
+            features = ["default"],
+        ),
+        "macos-arm64": dict(
+            features = ["default"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["default"],
+        ),
     },
     visibility = [],
     deps = [
@@ -36931,12 +38450,24 @@ third_party.rust_library(
         "validate",
     ],
     platform = {
-        "linux-arm64": dict(),
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
+        "linux-arm64": dict(
+            features = ["serde"],
+            deps = [":serde-1"],
+        ),
+        "linux-x86_64": dict(
+            features = ["serde"],
+            deps = [":serde-1"],
+        ),
+        "macos-arm64": dict(
+            features = ["serde"],
+            deps = [":serde-1"],
+        ),
         "wasi": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["serde"],
+            deps = [":serde-1"],
+        ),
     },
     visibility = [],
     deps = [
@@ -36944,6 +38475,955 @@ third_party.rust_library(
         ":hashbrown-0.17",
         ":indexmap-2",
         ":semver-1",
+    ],
+)
+
+http_archive(
+    name = "wasmprinter-0.264.0.crate",
+    sha256 = "919b0b7c9ec22fd71b2691218d445b736c2d3a583ed7cb388403768c0159f7bd",
+    size_bytes = 51034,
+    strip_prefix = "wasmprinter-0.264.0",
+    urls = ["https://static.crates.io/crates/wasmprinter/0.264.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmprinter-0.264",
+    srcs = [":wasmprinter-0.264.0.crate"],
+    crate = "wasmprinter",
+    crate_root = "wasmprinter-0.264.0.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmprinter",
+        "CARGO_CRATE_NAME": "wasmprinter",
+        "CARGO_MANIFEST_DIR": "wasmprinter-0.264.0.crate",
+        "CARGO_PKG_AUTHORS": "Alex Crichton <alex@alexcrichton.com>",
+        "CARGO_PKG_DESCRIPTION": "Rust converter from the WebAssembly binary format to the text format.\n",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmprinter",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter",
+        "CARGO_PKG_RUST_VERSION": "1.88.0",
+        "CARGO_PKG_VERSION": "0.264.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "264",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "component-model",
+        "default",
+        "features",
+        "validate",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":anyhow-1",
+        ":termcolor-1",
+        ":wasmparser-0.264",
+    ],
+)
+
+alias(
+    name = "wasmtime",
+    actual = ":wasmtime-52",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "wasmtime-52.0.1.crate",
+    sha256 = "296bb4d7374beecfc4894d5be5ff247ffe2f2c596eacff6c5845a69f10b3bd02",
+    size_bytes = 1172365,
+    strip_prefix = "wasmtime-52.0.1",
+    sub_targets = ["src/runtime/vm/helpers.c"],
+    urls = ["https://static.crates.io/crates/wasmtime/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-52",
+    srcs = [":wasmtime-52.0.1.crate"],
+    crate = "wasmtime",
+    crate_root = "wasmtime-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime",
+        "CARGO_CRATE_NAME": "wasmtime",
+        "CARGO_MANIFEST_DIR": "wasmtime-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "High-level API to expose the Wasmtime runtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "async",
+        "call-hook",
+        "component-model",
+        "component-model-async",
+        "component-model-bytes",
+        "cranelift",
+        "once_cell",
+        "parallel-compilation",
+        "pulley-interpreter",
+        "runtime",
+        "std",
+    ],
+    named_deps = {
+        "wasmtime_component_macro": ":wasmtime-internal-component-macro-52",
+        "wasmtime_component_util": ":wasmtime-internal-component-util-52",
+        "wasmtime_core": ":wasmtime-internal-core-52",
+        "wasmtime_cranelift": ":wasmtime-internal-cranelift-52",
+        "wasmtime_fiber": ":wasmtime-internal-fiber-52",
+        "wasmtime_jit_icache_coherence": ":wasmtime-internal-jit-icache-coherence-52",
+        "wasmtime_unwinder": ":wasmtime-internal-unwinder-52",
+        "wasmtime_versioned_export_macros": ":wasmtime-internal-versioned-export-macros-52",
+    },
+    platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":memfd-0.6",
+                ":rustix-1",
+                ":wasmtime-52-wasmtime-helpers",
+            ],
+        ),
+        "linux-x86_64": dict(
+            deps = [
+                ":libc-0.2",
+                ":memfd-0.6",
+                ":rustix-1",
+                ":wasmtime-52-wasmtime-helpers",
+            ],
+        ),
+        "macos-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":mach2-0.6",
+                ":rustix-1",
+                ":wasmtime-52-wasmtime-helpers-macos",
+            ],
+        ),
+        "windows-msvc": dict(
+            deps = [":windows-sys-0.61"],
+        ),
+    },
+    rustc_flags = [
+        "--cfg=has_host_compiler_backend",
+        "--cfg=has_native_signals",
+        "--cfg=has_virtual_memory",
+    ],
+    visibility = [],
+    deps = [
+        ":async-trait-0.1",
+        ":bitflags-2",
+        ":bumpalo-3",
+        ":bytes-1",
+        ":encoding_rs-0.8",
+        ":foldhash-0.2",
+        ":futures-0.3",
+        ":indexmap-2",
+        ":log-0.4",
+        ":object-0.40",
+        ":once_cell-1",
+        ":postcard-1",
+        ":pulley-interpreter-52",
+        ":rayon-1",
+        ":semver-1",
+        ":serde-1",
+        ":serde_derive-1",
+        ":smallvec-1",
+        ":target-lexicon-0.13",
+        ":wasmparser-0.264",
+        ":wasmtime-environ-52",
+    ],
+)
+
+third_party.cxx_library(
+    name = "wasmtime-52-wasmtime-helpers",
+    srcs = [":wasmtime-52.0.1.crate[src/runtime/vm/helpers.c]"],
+    headers = [],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+    },
+    preferred_linkage = "static",
+    preprocessor_flags = ["-DVERSIONED_SUFFIX=_52_0_1"],
+    visibility = [],
+)
+
+third_party.cxx_library(
+    name = "wasmtime-52-wasmtime-helpers-macos",
+    srcs = [":wasmtime-52.0.1.crate[src/runtime/vm/helpers.c]"],
+    headers = [],
+    platform = {
+        "macos-arm64": dict(),
+    },
+    preferred_linkage = "static",
+    preprocessor_flags = [
+        "-DVERSIONED_SUFFIX=_52_0_1",
+        "-DCFG_TARGET_OS_macos",
+    ],
+    visibility = [],
+)
+
+http_archive(
+    name = "wasmtime-environ-52.0.1.crate",
+    sha256 = "eeae0dad1f8a8fe3599f7d08e89f4e0057316bfad9e579a720423cea78365637",
+    size_bytes = 360455,
+    strip_prefix = "wasmtime-environ-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-environ/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-environ-52",
+    srcs = [":wasmtime-environ-52.0.1.crate"],
+    crate = "wasmtime_environ",
+    crate_root = "wasmtime-environ-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_environ",
+        "CARGO_CRATE_NAME": "wasmtime_environ",
+        "CARGO_MANIFEST_DIR": "wasmtime-environ-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "Standalone environment support for WebAssembly code in Cranelift",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-environ",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "compile",
+        "component-model",
+        "gc",
+        "gc-copying",
+        "gc-drc",
+        "gc-null",
+        "stack-switching",
+        "std",
+        "threads",
+    ],
+    named_deps = {
+        "wasmtime_component_util": ":wasmtime-internal-component-util-52",
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":anyhow-1",
+        ":cranelift-bforest-0.139",
+        ":cranelift-bitset-0.139",
+        ":cranelift-entity-0.139",
+        ":gimli-0.33",
+        ":hashbrown-0.17",
+        ":indexmap-2",
+        ":log-0.4",
+        ":object-0.40",
+        ":postcard-1",
+        ":semver-1",
+        ":serde-1",
+        ":serde_derive-1",
+        ":smallvec-1",
+        ":target-lexicon-0.13",
+        ":wasm-encoder-0.264",
+        ":wasmparser-0.264",
+        ":wasmprinter-0.264",
+    ],
+)
+
+http_archive(
+    name = "wasmtime-internal-component-macro-52.0.1.crate",
+    sha256 = "706146c6ec40594c4bebc775b4d134b1f363daf84a17d398023d1de0d6bb49f0",
+    size_bytes = 286139,
+    strip_prefix = "wasmtime-internal-component-macro-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-component-macro/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-component-macro-52",
+    srcs = [":wasmtime-internal-component-macro-52.0.1.crate"],
+    crate = "wasmtime_internal_component_macro",
+    crate_root = "wasmtime-internal-component-macro-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_component_macro",
+        "CARGO_CRATE_NAME": "wasmtime_internal_component_macro",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-component-macro-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Macros for deriving component interface types from Rust types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-component-macro",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "async",
+        "component-model-async",
+    ],
+    named_deps = {
+        "wasmtime_component_util": ":wasmtime-internal-component-util-52",
+        "wasmtime_wit_bindgen": ":wasmtime-internal-wit-bindgen-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":anyhow-1",
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-3",
+        ":wit-parser-0.264",
+    ],
+)
+
+http_archive(
+    name = "wasmtime-internal-component-util-52.0.1.crate",
+    sha256 = "9a9aacc343147b7dc80300c9d1f8926b810689fb222a66b6f0c7f36005a6b3a5",
+    size_bytes = 3158,
+    strip_prefix = "wasmtime-internal-component-util-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-component-util/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-component-util-52",
+    srcs = [":wasmtime-internal-component-util-52.0.1.crate"],
+    crate = "wasmtime_internal_component_util",
+    crate_root = "wasmtime-internal-component-util-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_component_util",
+        "CARGO_CRATE_NAME": "wasmtime_internal_component_util",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-component-util-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Utility types and functions to support the component model in Wasmtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-component-util",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
+    name = "wasmtime-internal-core-52.0.1.crate",
+    sha256 = "c2d48c922a9e0d3c03ecb81f87f813d7d6482df83887062542d50f67d3cf3ec1",
+    size_bytes = 56115,
+    strip_prefix = "wasmtime-internal-core-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-core/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-core-52",
+    srcs = [":wasmtime-internal-core-52.0.1.crate"],
+    crate = "wasmtime_internal_core",
+    crate_root = "wasmtime-internal-core-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_core",
+        "CARGO_CRATE_NAME": "wasmtime_internal_core",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-core-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Wasmtime's core utilities and helpers with minimal dependencies",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-core",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "serde",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":hashbrown-0.17",
+        ":libm-0.2",
+        ":serde-1",
+    ],
+)
+
+http_archive(
+    name = "wasmtime-internal-cranelift-52.0.1.crate",
+    sha256 = "c49cb749ee4c3cd2b7d0b5b1f8864cdb032cb437e1da38e8e29e2e39fe4eb869",
+    size_bytes = 288963,
+    strip_prefix = "wasmtime-internal-cranelift-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-cranelift/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-cranelift-52",
+    srcs = [":wasmtime-internal-cranelift-52.0.1.crate"],
+    crate = "wasmtime_internal_cranelift",
+    crate_root = "wasmtime-internal-cranelift-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_cranelift",
+        "CARGO_CRATE_NAME": "wasmtime_internal_cranelift",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-cranelift-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Integration between Cranelift and Wasmtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-cranelift",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :wasmtime-internal-cranelift-52-build-script-run[out_dir])",
+    },
+    features = ["pulley-fallback"],
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+        "wasmtime_unwinder": ":wasmtime-internal-unwinder-52",
+        "wasmtime_versioned_export_macros": ":wasmtime-internal-versioned-export-macros-52",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    rustc_flags = ["@$(location :wasmtime-internal-cranelift-52-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [
+        ":cranelift-codegen-0.139",
+        ":cranelift-control-0.139",
+        ":cranelift-entity-0.139",
+        ":cranelift-frontend-0.139",
+        ":cranelift-native-0.139",
+        ":gimli-0.33",
+        ":itertools-0.14",
+        ":log-0.4",
+        ":object-0.40",
+        ":smallvec-1",
+        ":target-lexicon-0.13",
+        ":wasmparser-0.264",
+        ":wasmtime-environ-52",
+    ],
+)
+
+third_party.rust_binary(
+    name = "wasmtime-internal-cranelift-52-build-script-build",
+    srcs = [":wasmtime-internal-cranelift-52.0.1.crate"],
+    crate = "build_script_build",
+    crate_root = "wasmtime-internal-cranelift-52.0.1.crate/build.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-cranelift-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Integration between Cranelift and Wasmtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-cranelift",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["pulley-fallback"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+third_party.buildscript_run(
+    name = "wasmtime-internal-cranelift-52-build-script-run",
+    package_name = "wasmtime-internal-cranelift",
+    buildscript_rule = ":wasmtime-internal-cranelift-52-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Integration between Cranelift and Wasmtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["pulley-fallback"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    version = "52.0.1",
+)
+
+http_archive(
+    name = "wasmtime-internal-fiber-52.0.1.crate",
+    sha256 = "2eee0c732dda218cc37262219ae6fa0e0cf2e6dc5a0dfce70125b265e27a8d69",
+    size_bytes = 46584,
+    strip_prefix = "wasmtime-internal-fiber-52.0.1",
+    sub_targets = ["src/windows.c"],
+    urls = ["https://static.crates.io/crates/wasmtime-internal-fiber/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-fiber-52",
+    srcs = [":wasmtime-internal-fiber-52.0.1.crate"],
+    crate = "wasmtime_internal_fiber",
+    crate_root = "wasmtime-internal-fiber-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_fiber",
+        "CARGO_CRATE_NAME": "wasmtime_internal_fiber",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-fiber-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Fiber support for Wasmtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-fiber",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":rustix-1",
+            ],
+        ),
+        "linux-x86_64": dict(
+            deps = [
+                ":libc-0.2",
+                ":rustix-1",
+            ],
+        ),
+        "macos-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":rustix-1",
+            ],
+        ),
+        "windows-msvc": dict(
+            named_deps = {
+                "wasmtime_versioned_export_macros": ":wasmtime-internal-versioned-export-macros-52",
+            },
+            deps = [
+                ":wasmtime-internal-fiber-52-wasmtime-fiber",
+                ":windows-sys-0.61",
+            ],
+        ),
+    },
+    visibility = [],
+    deps = [":wasmtime-environ-52"],
+)
+
+third_party.cxx_library(
+    name = "wasmtime-internal-fiber-52-wasmtime-fiber",
+    srcs = [":wasmtime-internal-fiber-52.0.1.crate[src/windows.c]"],
+    headers = [],
+    platform = {
+        "windows-msvc": dict(),
+    },
+    preferred_linkage = "static",
+    preprocessor_flags = [
+        "-DVERSIONED_SUFFIX=_52_0_1",
+        "-DCFG_TARGET_OS_windows",
+    ],
+    visibility = [],
+)
+
+http_archive(
+    name = "wasmtime-internal-jit-icache-coherence-52.0.1.crate",
+    sha256 = "8a2a3699600ee45b1dc4dc65d8424dd5f1e4ff9fce848b7eab385d27b4ba50dd",
+    size_bytes = 9685,
+    strip_prefix = "wasmtime-internal-jit-icache-coherence-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-jit-icache-coherence/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-jit-icache-coherence-52",
+    srcs = [":wasmtime-internal-jit-icache-coherence-52.0.1.crate"],
+    crate = "wasmtime_internal_jit_icache_coherence",
+    crate_root = "wasmtime-internal-jit-icache-coherence-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_jit_icache_coherence",
+        "CARGO_CRATE_NAME": "wasmtime_internal_jit_icache_coherence",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-jit-icache-coherence-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Utilities for JIT icache maintenance",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-jit-icache-coherence",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    named_deps = {
+        "wasmtime_core": ":wasmtime-internal-core-52",
+    },
+    platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(
+            deps = [":windows-sys-0.61"],
+        ),
+    },
+    visibility = [],
+)
+
+http_archive(
+    name = "wasmtime-internal-unwinder-52.0.1.crate",
+    sha256 = "4d0aed5646fb88b746ab19ec2e5e53e34ca182c915c18cc8237757968d6af23f",
+    size_bytes = 23799,
+    strip_prefix = "wasmtime-internal-unwinder-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-unwinder/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-unwinder-52",
+    srcs = [":wasmtime-internal-unwinder-52.0.1.crate"],
+    crate = "wasmtime_internal_unwinder",
+    crate_root = "wasmtime-internal-unwinder-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_unwinder",
+        "CARGO_CRATE_NAME": "wasmtime_internal_unwinder",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-unwinder-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Wasmtime's unwind format and unwinder",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-unwinder",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "cranelift",
+        "default",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cranelift-codegen-0.139",
+        ":log-0.4",
+        ":object-0.40",
+        ":wasmtime-environ-52",
+    ],
+)
+
+http_archive(
+    name = "wasmtime-internal-versioned-export-macros-52.0.1.crate",
+    sha256 = "1bc5cc7f83e554de8fde8fcd9cc468e4e4792889484392be8441e5403c478881",
+    size_bytes = 2689,
+    strip_prefix = "wasmtime-internal-versioned-export-macros-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-versioned-export-macros/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-versioned-export-macros-52",
+    srcs = [":wasmtime-internal-versioned-export-macros-52.0.1.crate"],
+    crate = "wasmtime_internal_versioned_export_macros",
+    crate_root = "wasmtime-internal-versioned-export-macros-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_versioned_export_macros",
+        "CARGO_CRATE_NAME": "wasmtime_internal_versioned_export_macros",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-versioned-export-macros-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: Macros for defining versioned exports in Wasmtime",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-versioned-export-macros",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":proc-macro2-1",
+        ":quote-1",
+        ":syn-3",
+    ],
+)
+
+http_archive(
+    name = "wasmtime-internal-wit-bindgen-52.0.1.crate",
+    sha256 = "967e8ef269a762827a8591acd2bc19d9c2a5d9635d8ed9eaa89e6bca87c28166",
+    size_bytes = 40699,
+    strip_prefix = "wasmtime-internal-wit-bindgen-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-internal-wit-bindgen/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-internal-wit-bindgen-52",
+    srcs = [":wasmtime-internal-wit-bindgen-52.0.1.crate"],
+    crate = "wasmtime_internal_wit_bindgen",
+    crate_root = "wasmtime-internal-wit-bindgen-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_internal_wit_bindgen",
+        "CARGO_CRATE_NAME": "wasmtime_internal_wit_bindgen",
+        "CARGO_MANIFEST_DIR": "wasmtime-internal-wit-bindgen-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "INTERNAL: `*.wit` support for the `wasmtime` crate's macros",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-internal-wit-bindgen",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "async",
+        "component-model-async",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":anyhow-1",
+        ":bitflags-2",
+        ":heck-0.5",
+        ":indexmap-2",
+        ":wit-component-0.264",
+        ":wit-parser-0.264",
+    ],
+)
+
+alias(
+    name = "wasmtime-wasi",
+    actual = ":wasmtime-wasi-52",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "wasmtime-wasi-52.0.1.crate",
+    sha256 = "c7b1eaca348079c3bcfcac7b2e274f2a0ecffda4146e2ca451be62d555808fb9",
+    size_bytes = 319161,
+    strip_prefix = "wasmtime-wasi-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-wasi/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-wasi-52",
+    srcs = [":wasmtime-wasi-52.0.1.crate"],
+    crate = "wasmtime_wasi",
+    crate_root = "wasmtime-wasi-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_wasi",
+        "CARGO_CRATE_NAME": "wasmtime_wasi",
+        "CARGO_MANIFEST_DIR": "wasmtime-wasi-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "WASI implementation in Rust",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-wasi",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "p2",
+        "p3",
+    ],
+    platform = {
+        "linux-arm64": dict(
+            deps = [":rustix-linux-procfs-0.1"],
+        ),
+        "linux-x86_64": dict(
+            deps = [":rustix-linux-procfs-0.1"],
+        ),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(
+            deps = [":windows-sys-0.61"],
+        ),
+    },
+    visibility = [],
+    deps = [
+        ":async-trait-0.1",
+        ":bitflags-2",
+        ":bytes-1",
+        ":futures-0.3",
+        ":rand-0.10",
+        ":rustix-1",
+        ":tokio-1",
+        ":tracing-0.1",
+        ":url-2",
+        ":wasmtime-52",
+        ":wasmtime-wasi-io-52",
+    ],
+)
+
+http_archive(
+    name = "wasmtime-wasi-io-52.0.1.crate",
+    sha256 = "f4f50ac624a593431e105d8c0e79f78c388ef3d35df02711f4f07d27ec5494aa",
+    size_bytes = 19825,
+    strip_prefix = "wasmtime-wasi-io-52.0.1",
+    urls = ["https://static.crates.io/crates/wasmtime-wasi-io/52.0.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasmtime-wasi-io-52",
+    srcs = [":wasmtime-wasi-io-52.0.1.crate"],
+    crate = "wasmtime_wasi_io",
+    crate_root = "wasmtime-wasi-io-52.0.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasmtime_wasi_io",
+        "CARGO_CRATE_NAME": "wasmtime_wasi_io",
+        "CARGO_MANIFEST_DIR": "wasmtime-wasi-io-52.0.1.crate",
+        "CARGO_PKG_AUTHORS": "The Wasmtime Project Developers",
+        "CARGO_PKG_DESCRIPTION": "wasi-io common traits to be shared among other wasi implementations",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasmtime-wasi-io",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/bytecodealliance/wasmtime",
+        "CARGO_PKG_RUST_VERSION": "1.98.0",
+        "CARGO_PKG_VERSION": "52.0.1",
+        "CARGO_PKG_VERSION_MAJOR": "52",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":async-trait-0.1",
+        ":bytes-1",
+        ":futures-0.3",
+        ":tracing-0.1",
+        ":wasmtime-52",
     ],
 )
 
@@ -39181,7 +41661,9 @@ third_party.rust_library(
         "Win32_System_HostComputeSystem",
         "Win32_System_Hypervisor",
         "Win32_System_IO",
+        "Win32_System_Ioctl",
         "Win32_System_JobObjects",
+        "Win32_System_Kernel",
         "Win32_System_LibraryLoader",
         "Win32_System_Memory",
         "Win32_System_Performance",

@@ -237,6 +237,10 @@ TEST_RUN_ENV = {
         "RIGGING_PART_ECHO": "$(location :rigging-part-echo[cdylib])",
         "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo--second[cdylib])",
     },
+    "rigging-part-wasm": {
+        "RIGGING_PART_ECHO": "$(location :rigging-part-echo-wasm)",
+        "RIGGING_PART_ECHO_SECOND": "$(location :rigging-part-echo-second-wasm)",
+    },
     "flotilla": WORKSPACE_GRAPH,
     "flotilla-connector-claude-code": {
         "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
@@ -401,7 +405,7 @@ PLATFORMS = {
 # The members built for wasm32 whose dependencies there are not Linux's.
 WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-types"}
 # And for wasm32-wasip3, as drydock's provider files are.
-WASIP3 = {"drydock-provider"}
+WASIP3 = {"drydock-provider", "rigging-part", "rigging-part-echo", "rigging-part-wasm"}
 WASM_PLATFORMS = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none"), "wasip3": ("wasm32-wasip3", "prelude//os:wasi")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 

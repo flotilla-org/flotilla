@@ -1,0 +1,32 @@
+package rigging:echo;
+
+interface types {
+    /// Bytes, and then how they ended.
+    type body = tuple<stream<u8>, future<result<_, string>>>;
+}
+interface program {
+    use types.{body};
+    cancelled: async func();
+    /// Answers with the text reversed.
+    ask: async func(text: string) -> string;
+    /// Answers with the same stream.
+    back: async func(input: body) -> body;
+}
+interface part {
+    use types.{body};
+    version: async func(call: u64) -> u8;
+    /// Sends back what it is sent.
+    echo: async func(call: u64, input: body) -> body;
+    /// The same, but by way of the program.
+    ask: async func(call: u64, text: string, input: body) -> tuple<string, body>;
+    panic: async func(call: u64);
+    /// Never returns to the program.
+    spin: async func(call: u64);
+    /// Never answers. Once it is cancelled it calls the program's `cancelled`.
+    wait: async func(call: u64);
+    cancel: async func(call: u64);
+}
+world echo {
+    import program;
+    export part;
+}

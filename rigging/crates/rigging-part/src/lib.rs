@@ -9,7 +9,7 @@ pub mod native;
 mod stream;
 pub use interface::{built_for, check};
 use std::{fmt, io, sync::Arc};
-pub use stream::{End, Joined, Reader, Writer, pipe};
+pub use stream::{End, Joined, Reader, Writer, ended_by, pipe};
 
 /// Why a copy takes no more calls, and why those it had did not finish.
 #[derive(Clone, Debug, PartialEq, Eq)]

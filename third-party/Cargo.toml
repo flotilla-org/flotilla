@@ -223,6 +223,8 @@ path = "lib.rs"
 
 [target."cfg(not(target_family = \"wasm\"))".dependencies]
 "libloading" = {version = "=0.8.9"}
+"wasmtime" = {version = "=52.0.1", default-features = false, features = ["call-hook", "component-model-async", "cranelift", "parallel-compilation", "runtime", "std"]}
+"wasmtime-wasi" = {version = "=52.0.1", default-features = false, features = ["p2", "p3"]}
 
 [target."cfg(target_arch = \"wasm32\")".dependencies]
 "wasm-bindgen-futures" = {version = "=0.4.80"}

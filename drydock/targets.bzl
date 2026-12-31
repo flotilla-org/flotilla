@@ -20,6 +20,7 @@ src/generated is untracked, so it compared generate's output with itself.
 
 load("@prelude//:rules.bzl", "genrule", "http_file")
 load("@toolchains//node:defs.bzl", "pnpm_build", "pnpm_project", "pnpm_test")
+load("@toolchains//wasip3:defs.bzl", "wasip3")
 load("//buck2/script_test:defs.bzl", "script_test")
 load("//drydock/hosts/typescript:pnpm-lock.bzl", "PACKAGES")
 
@@ -74,14 +75,6 @@ STATIC_PROGRAMS = {
     "drydock-builder-static": ":drydock-init-bin-drydock-builder",
     "tools-probe-static": ":drydock-agent-example-tools_probe",
 }
-
-def wasip3(name, actual):
-    """`actual` configured for wasm32-wasip3 (toolchains/wasip3/BUCK)."""
-    native.configured_alias(
-        name = name,
-        actual = actual,
-        platform = "toolchains//wasip3:wasip3",
-    )
 
 def targets():
     wasip3(name = "drydock-reference-wasm", actual = ":drydock-reference")

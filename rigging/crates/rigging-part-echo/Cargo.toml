@@ -5,7 +5,7 @@ publish = false
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
-description = "The part rigging-part's own tests load"
+description = "The part the tests of rigging-part and rigging-part-wasm load"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -17,6 +17,10 @@ second = []
 [dependencies]
 rigging-part = {workspace = true}
 tokio = {workspace = true, features = ["io-util", "rt"]}
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+rigging-part-wasm = {workspace = true}
+wit-bindgen = {workspace = true}
 
 [lints.clippy]
 absolute_paths = "warn"

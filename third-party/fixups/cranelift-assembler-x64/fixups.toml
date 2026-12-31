@@ -1,0 +1,2 @@
+# It writes the assembler.
+buildscript.run = true

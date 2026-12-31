@@ -1,9 +1,14 @@
 """Rigging's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
+load("@toolchains//wasip3:defs.bzl", "wasip3")
 load("@toolchains//wasm-bindgen:defs.bzl", "wasm_bindgen_package")
 load("//buck2/script_test:defs.bzl", "script_test")
 
 def targets():
+    # The components rigging-part-wasm's tests load.
+    wasip3(name = "rigging-part-echo-wasm", actual = ":rigging-part-echo[cdylib]")
+    wasip3(name = "rigging-part-echo-second-wasm", actual = ":rigging-part-echo--second[cdylib]")
+
     # rigging-sqlite's suite in Durable Objects, as `rigging-sqlite-test-suite`
     # runs it on files.
     wasm_bindgen_package(

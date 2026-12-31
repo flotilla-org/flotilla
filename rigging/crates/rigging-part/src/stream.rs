@@ -29,7 +29,11 @@ struct Pipe {
 pub fn pipe(size: usize) -> (Writer, Reader) {
     let (near, far) = tokio::io::duplex(size);
     let (ended, end) = oneshot::channel();
-    (Writer { bytes: near, end: Some(ended) }, Box::pin(Pipe { bytes: far, end }))
+    (Writer { bytes: near, end: Some(ended) }, ended_by(far, end))
+}
+/// Reads `bytes`, and then `end`, which is no failure if its sender is dropped.
+pub fn ended_by(bytes: DuplexStream, end: oneshot::Receiver<End>) -> Reader {
+    Box::pin(Pipe { bytes, end })
 }
 impl Writer {
     /// Ends the stream: its reader reads what was written, and then `end`.
