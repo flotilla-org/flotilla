@@ -43,8 +43,9 @@ use flotilla_provisioning::{
     },
 };
 use flotilla_provisioning_testkit::{
+    environments::EnvironmentFixture,
     other_home::{replicate_home, replicate_home_tail},
-    EngineReads,
+    EngineReads, OtherHome, VesselsFixture,
 };
 use flotilla_resources::{
     access_delivery::access_key,
@@ -64,7 +65,8 @@ use flotilla_resources::{
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
-    MessageRelation, Observation, ObservedChangeRequestState, StandingAdmission, WorkflowSnapshot,
+    EnvironmentSpec, HostDirectEnvironmentSpec, MessageRelation, Observation, ObservedChangeRequestState, StandingAdmission,
+    WorkflowSnapshot,
 };
 use flotilla_schema::{read::EngineRead, Address, Frozen, Identity, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
@@ -441,6 +443,27 @@ async fn each_unreleased_dependent_holds_the_convoy() {
     ]
     .into();
     assert_eq!(fixture.holds(), expected);
+}
+
+// Behaviour: the environment held for a convoy's vessel is at that vessel's home. Each home numbers
+// its own launches, so another home's vessel may have the same name: its environment holds nothing here.
+#[tokio::test(start_paused = true)]
+async fn an_environment_of_a_namesake_vessel_at_another_home_holds_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::new(&dir);
+    let work = &document().workflow_snapshot.vessels[0].name;
+    let vessel = VesselsFixture::over_service(&fixture.service).request(&fixture.launch, work, "host-a");
+    let spec = EnvironmentSpec {
+        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "host-a".into(), repo_default_dir: "/work".into() }),
+        ..EnvironmentSpec::default()
+    };
+    let there = OtherHome::open("home-b");
+    EnvironmentFixture::over("home-b", there.service().store()).request("env-there", &spec, Some(&vessel));
+    replicate_home_tail(there.service(), "home-b", &fixture.service);
+    assert_eq!(fixture.holds(), BTreeSet::from([format!("vessel:{vessel}")]));
+
+    EnvironmentFixture::over(HOME, fixture.service.store()).request("env-here", &spec, Some(&vessel));
+    assert_eq!(fixture.holds(), BTreeSet::from([format!("vessel:{vessel}"), "environment:env-here".to_owned()]));
 }
 
 impl Fixture {
