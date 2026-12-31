@@ -37,11 +37,13 @@ Chrome-style: one continuous frame around the **active tab + panel body**, the a
 
 ## Inactive-pane dimming — get this right (no-accent depends on it)
 
-**Built 2026-06-16 (branch `inactive-panel-dim`).** A **front scrim** over non-active panels (`:3873`; built *before* `panel_box` so, under reverse-order sibling painting, it draws *in front*; non-clickable, so clicks still focus the panel). Driven by a bounded user setting **`inactive_panel_dim`** (range 0–0.8, **default 0.55**), covering the **whole panel** (`panel_rect`: tabs + body + frame), not just the old view-area scrim.
+A **front scrim** over the panels without the keyboard, built before `panel_box` so that, under reverse-order sibling painting, it draws in front. It isn't clickable, so clicks still focus the panel. The user setting `inactive_panel_dim` (0 to 0.8, default 0.3) says how far content goes toward its background.
 
-**Flavour — fade toward the backdrop, *not* a black multiply.** A pure-black scrim at alpha `a` is `dst*(1-a)`: a multiplicative darken that *preserves* the fg/bg ratio — so inactive content gets darker but stays just as crisp/legible, which doesn't read as "recede." Blending instead toward the **window `background`** color makes fg and bg *converge* → contrast drops → the panel reads as pushed back. Chosen on sight (0.55 toward-bg beat the black version). Tradeoff: very dark terminal backgrounds *flatten* rather than darken (the target bg `0x1f1f1f` slightly lifts pure black while the bright text falls toward it) — that flattening *is* the recede. The old `inactive background = 0x16` theme value is now bypassed.
+- **Toward the background it is on, not a black multiply.** Black keeps the ratio between text and background, so inactive content stays as crisp and doesn't recede. Going toward the background brings the two together, and that recedes.
+- **Its own background, not the theme's.** A terminal can be dark in a light theme. The theme's background over it made it a pale grey with pale text (contrast 13 to 1.6), so a terminal's scrim has the terminal's color, and the strip and dock beside it have theirs.
+- **As the eye sees it.** The renderer blends linear light, where a light scrim covers dark text far more than a dark one covers light text. One opacity (0.55, chosen on a dark theme) left Solarized (Light) with a contrast of 1.5. `uishell_look_fade_alpha` works out the opacity for each background.
 
-**Future — theme amount × global intensity (combine, don't just multiply).** When this migrates to Theme (thread B), a theme wants its *own* dim amount (a delicate light theme dims less than a high-contrast dark one), combined with the user's global preference. Two independent `[0,1]` values **multiplied** collapse to near-zero — wrong (Robert's point). Lean: the **theme declares the amount**, the **global setting is an intensity multiplier defaulting to 1×** (scales a theme's choice up or down), so neither shrinks the other by default. Exact combine to settle in the theme pass.
+**Later:** a theme may want its own amount, with the person's setting over it, as the theme file's other shapes have.
 
 **Blur / desaturate** ("attention focus mode") remains the later upgrade on the **View Surface** composite path (needs intermediate textures); the scrim is the zero-surface baseline.
 
