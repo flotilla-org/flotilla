@@ -108,13 +108,14 @@ duties, and refuses every edge. A demo promise delivers a running
 demo plus a recipe to reactivate it.
 
 `machines/promises.qnt` is a promise as a record of its own (#5904), as the
-owner agreed it. It will replace the promises described above, which are the
+owner agreed it, with a person's decision as a second way to be kept: it needs a
+reason and no condition, and the record tells the two ways apart. It will replace the promises described above, which are the
 ones in use: this build follows, copies and archives the new record where
 another home's later build writes it, and writes none.
 Unlike the other machines it holds its world too, so what happens at the forge
 stays apart from what flotilla has seen of it. `promise_tries` tries the pull
-request promise three times (3,435,804 states) and `promise_closing` takes both
-promises to the convoy's end (398,837). The engine's Promise follows
+request promise three times (7,702,322 states) and `promise_closing` takes both
+promises to the convoy's end (979,863). The engine's Promise follows
 `conformance/promise.qnt`, every event from every promise of up to two tries.
 The convoy's half of the rules, that closing finds nothing owed and abandoning
 drops what is, is checked here alone until the convoy uses these records.
