@@ -21,10 +21,10 @@ use crate::{
     },
     suggested_layout::{Content, RebindPolicy, ViewSpec, PRIMARY_SLOT},
     target_resolution::{PortableResolution, SavedResolution, SavedResolutions},
-    variables,
+    variables::{self, Variable},
     versioned::{Clock, CommitError, Versioned},
     workspace_layout::{LayoutPlan, Planner},
-    EntityRef,
+    EntityRef, LOCAL_PROVIDER,
 };
 
 /// The entity a workspace was opened for, and the entities on its path as
@@ -153,11 +153,14 @@ impl WorkspaceRecord {
         !self.finished.get().had_views && !added && !arranged && self.resolutions.get().by_slot.is_empty()
     }
 
-    /// See [`WorkspaceSlots::row_variable`].
-    pub fn row_variable(&mut self, clock: &mut Clock, of: &str) -> String {
-        let mut name = String::new();
-        self.slots.follow(clock, |slots| name = slots.row_variable(of));
-        name
+    pub fn add_variable(&mut self, clock: &mut Clock, name: &str, variable: Variable) {
+        self.slots.follow(clock, |slots| drop(slots.variables.insert(name.to_owned(), variable)));
+    }
+
+    /// Whether it has no subject a provider publishes: a workspace the person
+    /// made, or one opened from a template by name. It has a home of its own.
+    pub fn is_local(&self) -> bool {
+        self.subject().is_none_or(|subject| subject.provider == LOCAL_PROVIDER)
     }
 
     /// Whether the user's own slots include `key` (`u:<id>`).

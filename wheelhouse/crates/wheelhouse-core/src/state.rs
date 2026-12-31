@@ -158,6 +158,8 @@ use crate::template_config::{
     TemplateAddress, TemplateConfigCatalog, TemplateConfigLayerKind, TemplateConfigMatchContext, TemplateConfigNodeKind,
     TemplateConfigOrigin, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot,
 };
+use crate::variables::Variable;
+use crate::workspace_layout::template_variables;
 use crate::WorkspaceId;
 use crate::{
     managed::{DesiredContent, Resolved},
@@ -1416,6 +1418,8 @@ pub struct ControllerState {
     /// The retained subjects on an open or kept workspace's path (not only
     /// a pin's), which removing that workspace would let go.
     workspace_retained: BTreeSet<EntityRef>,
+    /// The workspaces opened from a template by its name.
+    template_workspaces: BTreeSet<WorkspaceId>,
     /// The crew of the workspace shown, while it hasn't finished.
     shown_live: Option<EntityRef>,
     /// How the last verb run on each subject stands, until it is done or its
@@ -1461,6 +1465,7 @@ impl Default for ControllerState {
             retained_subjects: Default::default(),
             workspace_retained: Default::default(),
             verb_runs: Default::default(),
+            template_workspaces: Default::default(),
             shown_live: None,
             finished_in_place: None,
             ended_subjects: Default::default(),
@@ -2455,9 +2460,10 @@ impl ControllerState {
         let close = |entity: &EntityRef, state: &PresentationState| {
             let live = match state {
                 PresentationState::Live { workspace_id, .. } => {
-                    subjects.get(workspace_id).map_or(Some(LiveWorkspace { subject: false, subject_ended: false }), |subject| {
-                        Some(LiveWorkspace { subject: true, subject_ended: self.subject_ended(subject) })
-                    })
+                    let of_template = LiveWorkspace { subject: self.template_workspaces.contains(workspace_id), subject_ended: false };
+                    Some(subjects.get(workspace_id).map_or(of_template, |subject| {
+                        LiveWorkspace { subject: true, subject_ended: self.subject_ended(subject) }
+                    }))
                 }
                 _ => None,
             };
@@ -4268,7 +4274,17 @@ impl ControllerState {
 
     /// Bind a workspace to its subject, as a materialize completion does, or
     /// remove that binding.
+    /// One opened from a template by name has no entity to be drawn as: only
+    /// that it is kept when closed is noted.
     pub(crate) fn bind_workspace_subject(&mut self, tab_id: WorkspaceId, subject: Option<&EntityRef>) -> bool {
+        let (local, subject) = match subject {
+            Some(subject) if subject.provider == LOCAL_PROVIDER => (true, None),
+            subject => (false, subject),
+        };
+        match local {
+            true => self.template_workspaces.insert(tab_id),
+            false => self.template_workspaces.remove(&tab_id),
+        };
         let patch = match subject {
             Some(subject) => MetadataPatch {
                 target: MetadataTarget::Tab(tab_id),
@@ -4854,7 +4870,7 @@ impl ControllerState {
         let mut resolutions = BTreeMap::new();
         let values = self.metadata.resolved(&EntityId::Entity(entity.clone()), self.now());
         let primary = desired_primary(&values, self.subject_target(entity).as_deref(), self.direct_attach);
-        let facts: FactMap = values.named().map(|(key, fact)| (key.clone(), fact.entry.value.clone())).collect();
+        let facts = self.entity_facts(entity);
         let layout =
             match self.workspace_template(&entity.kind, &facts).is_some() || values.iter().any(|(key, _)| key.starts_with("layout.")) {
                 true => self.layout_from_facts(entity, &facts, self.primary_slot(entity)).ok().flatten(),
@@ -4891,9 +4907,9 @@ impl ControllerState {
     }
 
     /// When `entity`'s Suggested Layout has the primary slot: always for a
-    /// workspace subject.
+    /// provider's workspace subject.
     pub(crate) fn primary_slot(&self, entity: &EntityRef) -> suggested_layout::PrimarySlot {
-        match self.opens_workspace(&entity.kind) {
+        match entity.provider != LOCAL_PROVIDER && self.opens_workspace(&entity.kind) {
             true => suggested_layout::PrimarySlot::Always,
             false => suggested_layout::PrimarySlot::IfPublished,
         }
@@ -4973,8 +4989,12 @@ impl ControllerState {
         ended(shown).then_some(WaitReason::Ended)
     }
 
-    /// `entity`'s live facts, by name.
+    /// `entity`'s live facts, by name. One a workspace was opened on by its
+    /// template's name has its ID alone, which no provider publishes.
     pub(crate) fn entity_facts(&self, entity: &EntityRef) -> FactMap {
+        if entity.provider == LOCAL_PROVIDER && self.opens_workspace(&entity.kind) {
+            return [("id".into(), MetadataValue::Text(entity.id.as_str().into()))].into_iter().collect();
+        }
         self.metadata
             .resolved(&EntityId::Entity(entity.clone()), self.now())
             .named()
@@ -5053,6 +5073,12 @@ impl ControllerState {
     /// configuration has one.
     pub(crate) fn workspace_template(&self, kind: &str, facts: &FactMap) -> Option<&crate::template_config::WorkspaceDefinition> {
         self.template_catalog.as_ref()?.workspace_template(kind, facts)
+    }
+
+    /// The variables the slots of `subject`'s workspace template set.
+    pub(crate) fn template_variables(&self, subject: &EntityRef) -> BTreeMap<String, Variable> {
+        let template = self.workspace_template(&subject.kind, &self.entity_facts(subject));
+        template.map_or_else(BTreeMap::new, |template| template_variables(&template.slots))
     }
 
     /// What `entity`'s primary resolves to now.
@@ -5179,6 +5205,9 @@ impl ControllerState {
     }
 
     pub fn subject_label(&self, subject: &EntityRef) -> Option<String> {
+        if subject.provider == LOCAL_PROVIDER {
+            return self.workspace_template(&subject.kind, &self.entity_facts(subject))?.name.clone();
+        }
         let values = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
         metadata_entry_text(&values, KEY_DISPLAY_LABEL).map(str::to_owned)
     }

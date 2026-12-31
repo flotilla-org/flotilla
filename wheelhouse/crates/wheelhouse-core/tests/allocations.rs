@@ -202,18 +202,18 @@ fn an_idle_frame_of_a_following_view_allocates_nothing() {
     let desk = local();
     let list = ViewSpec { content: Content::Local(LocalRecipe::File { path: "/list".into() }), presentation: None, role: None };
     sidebar.set_slot(desk, "u:0", list, RebindPolicy::Replace).unwrap();
-    let panel = sidebar.add_selection_slot(desk, "u:0", 0).unwrap();
+    let panel = sidebar.add_following_slot(desk, "u:0", "table", 0).unwrap();
     let about = [entity("vessel", "gone"), entity("vessel", "v")];
     let items: Vec<String> = (0..100).map(|n| format!("project:p/item:{n:03}")).collect();
     let selection = |item| Selection { item, title: "Which file?", about: &about, text: "Which file is it in?" };
-    sidebar.select(desk, "u:0", Some(&selection(&items[0])));
+    sidebar.select(desk, "u:0", "row", Some(&selection(&items[0])));
     sidebar.set_draft(&items[0], "the first");
     sidebar.stand_selection(desk, "u:0", true);
     let idle = allocations(|| {
         for _ in 0..1000 {
-            assert!(!sidebar.select(desk, "u:0", Some(&selection(&items[0]))));
+            assert!(!sidebar.select(desk, "u:0", "row", Some(&selection(&items[0]))));
             let (_, of, selected) = sidebar.followed(desk, &panel).unwrap();
-            black_box((sidebar.draft(&selected.unwrap().item), sidebar.selection_opens(desk, of)));
+            black_box((sidebar.draft(&selected.unwrap().item), sidebar.followed_opens(desk, &panel), sidebar.variable(desk, "selection")));
             black_box(sidebar.following_shows(desk, of, 900.0, 700.0));
             sidebar.stand_selection(desk, "u:0", true);
             black_box(sidebar.content_revision());
@@ -222,7 +222,7 @@ fn an_idle_frame_of_a_following_view_allocates_nothing() {
     // Its text is copied into what the last selection used.
     let busy = allocations(|| {
         for item in &items[1..] {
-            assert!(sidebar.select(desk, "u:0", Some(&selection(item))));
+            assert!(sidebar.select(desk, "u:0", "row", Some(&selection(item))));
         }
     });
     eprintln!("1000 idle frames: {idle} allocations; 99 changed selections: {busy}");

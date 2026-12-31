@@ -7,7 +7,7 @@
 //! override and no longer follows the provider. Its arrangement is one typed
 //! document the host commits whole, at an expected generation.
 use crate::suggested_layout::{self, Axis, BaselineVersion, Content, RebindPolicy, SuggestedLayout, ViewSpec};
-use crate::variables::{unused_name, Variable, VariableType, ROW};
+use crate::variables::Variable;
 use crate::versioned::Versioned;
 use crate::workspace_layout::{LayoutDefinition, LayoutPlan, Route, TEMPLATE_PREFIX};
 use serde::{Deserialize, Serialize};
@@ -151,7 +151,8 @@ pub struct WorkspaceSlots {
     /// Untouched slots the provider removed, with the rebind policy their
     /// live instance follows, until the host releases the instance.
     pub departed: BTreeMap<String, RebindPolicy>,
-    /// The workspace's variables, by name.
+    /// The variables the user's own slots brought, by name. A template's are
+    /// read from it, and never here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, Variable>,
 }
@@ -239,30 +240,20 @@ impl WorkspaceSlots {
         self.slots().into_iter().map(|slot| slot.key).collect()
     }
 
-    /// The slot that sets the variable slot `key` shows, if it shows one:
-    /// only the user makes such a slot. Allocates nothing.
-    pub fn followed(&self, key: &str) -> Option<&str> {
+    /// The variable slot `key` shows, if it shows one, and the Facet it
+    /// prefers of what that holds. Allocates nothing.
+    pub fn shown_variable(&self, key: &str) -> Option<(&str, Option<&str>)> {
         let spec = match self.user.iter().find(|slot| slot.key == key) {
             Some(slot) => &slot.spec,
-            None => self.edits.get(key)?.overridden()?,
+            None => match self.edits.get(key).and_then(SlotEdit::overridden) {
+                Some(spec) => spec,
+                None => &self.baseline.as_ref()?.slot(key)?.spec,
+            },
         };
         match &spec.content {
-            Content::Variable { name, .. } => self.variables.get(name)?.set_by.keys().next().map(String::as_str),
+            Content::Variable { name, prefer } => Some((name, prefer.as_deref())),
             _ => None,
         }
-    }
-
-    /// The name of the variable slot `of` sets from its chosen row, made if
-    /// there is none.
-    pub fn row_variable(&mut self, of: &str) -> String {
-        let set = |(_, variable): &(&String, &Variable)| variable.set_by.get(of).is_some_and(|from| from == ROW);
-        if let Some((name, _)) = self.variables.iter().find(set) {
-            return name.clone();
-        }
-        let name = unused_name(|name| self.variables.contains_key(name));
-        let variable = Variable { holds: VariableType::Item, set_by: BTreeMap::from([(of.to_owned(), ROW.to_owned())]) };
-        self.variables.insert(name.clone(), variable);
-        name
     }
 
     /// Whether `key` is a live slot, as [`slots`](Self::slots) lists them.
@@ -312,12 +303,8 @@ impl WorkspaceSlots {
     /// anything changed.
     pub fn set(&mut self, key: &str, spec: ViewSpec, rebind: RebindPolicy) -> Result<bool, String> {
         check_spec(&spec)?;
-        match &spec.content {
-            Content::HostDocument { relative_to, .. } if relative_to == key => return Err(format!("slot {key:?} can't be its own host")),
-            Content::Variable { name, .. } if self.variables.get(name).is_some_and(|variable| variable.set_by.contains_key(key)) => {
-                return Err(format!("slot {key:?} can't show the variable {name:?}, which it sets"));
-            }
-            _ => {}
+        if matches!(&spec.content, Content::HostDocument { relative_to, .. } if relative_to == key) {
+            return Err(format!("slot {key:?} can't be its own host"));
         }
         if let Some(id) = key.strip_prefix(USER_PREFIX) {
             check_key(id).map_err(|_| format!("invalid user slot key {key:?}"))?;
