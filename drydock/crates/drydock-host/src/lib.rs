@@ -195,6 +195,7 @@ impl ProviderApi for Host {
                 })
                 .collect(),
             publication: None,
+            tells_declarations: false,
         })
     }
     /// Unchanged entries keep their provider, and with it any in-memory state.

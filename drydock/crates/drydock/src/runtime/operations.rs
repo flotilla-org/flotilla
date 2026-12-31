@@ -74,6 +74,7 @@ impl ProviderApi for Runtime {
                 })
                 .collect(),
             publication: None,
+            tells_declarations: false,
         })
     }
     async fn configure(&self, update: ConfigUpdate) -> ApiResult<()> {
