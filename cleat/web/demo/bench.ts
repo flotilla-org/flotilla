@@ -34,7 +34,7 @@ export async function bench(widgets: TerminalWidget[], chunks: Chunk[]) {
     received.push(performance.now() - from);
   }
   const every = (began.at(-1)! - began[0]!) / (began.length - 1);
-  const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+  const gl = new OffscreenCanvas(1, 1).getContext("webgl2", { failIfMajorPerformanceCaveat: true });
   const info = gl?.getExtension("WEBGL_debug_renderer_info");
   return {
     terminals: widgets.length,

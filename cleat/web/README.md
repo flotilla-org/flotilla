@@ -46,7 +46,7 @@ Give the element a size.
 | `zoom`, `fit()` | 1 is the font's own size; the whole of a large grid, until `zoom` is set |
 | `setFont(font)`, `focus()`, `selectedText`, `destroy()` | |
 
-Terminals are drawn with one WebGL2 context for the page, or with canvas 2D where there is no GPU.
+Terminals are drawn with one WebGL2 context for the page, or with canvas 2D where the browser has no WebGL2 or says it would be slow.
 
 A grid larger than the element is panned with the wheel or a finger, and zoomed with Ctrl and the wheel or two fingers. Past the grid's edge the wheel goes to the program or its history. Shift and a drag selects where a program has taken the mouse, and Shift with Alt selects a rectangle.
 

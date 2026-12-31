@@ -401,7 +401,7 @@ export class Gpu {
   constructor(glyphs: Glyphs, changed: () => void) {
     if (!("OffscreenCanvas" in window)) return;
     const canvas = new OffscreenCanvas(1, 1);
-    // Without a GPU the other painter is many times faster.
+    // Where the browser says that WebGL would be slow, the other painter is faster.
     const gl = canvas.getContext("webgl2", { antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
     if (!gl) return;
     this.context = new Context(gl, glyphs);
