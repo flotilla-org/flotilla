@@ -1039,6 +1039,35 @@ async fn environment_providers_are_published_only_once_probed() {
     assert_eq!(providers(), Some(serde_json::json!(profile.environment_providers)), "the probed providers are published");
 }
 
+// Behaviour: a change in what the providers advertise is published at once, not at the next heartbeat.
+#[tokio::test(start_paused = true)]
+async fn changed_providers_are_published_without_waiting_for_a_heartbeat() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"changed-providers-test\"\n").expect("daemon config");
+    let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
+    let host_id = daemon.local_host_id().expect("local host id").to_string();
+    let profile = manual_profile(&host_id, true);
+    let providers = profile.environment_providers.clone();
+    let published = Arc::new(RecordedPublish::default());
+    let runtime_health = RuntimeHealth { heartbeat_publish: HeartbeatPublish(published.clone()), ..RuntimeHealth::default() };
+    let count = || published.0.lock().expect("published").len();
+    let heartbeat = spawn_heartbeat_task_with_credentials(
+        Arc::clone(&daemon),
+        NAMESPACE.to_string(),
+        LocalHost::fixed(Arc::default(), profile),
+        Arc::new(None),
+        test_health_identity(),
+        runtime_health.clone(),
+        Duration::from_secs(24 * 60 * 60),
+    );
+    wait_until_with_timeout(Duration::from_secs(30), || async { count() == 1 }).await;
+    runtime_health.host_observations.record_provider_advertisements(providers.clone()).await;
+    wait_until_with_timeout(Duration::from_secs(30), || async { count() == 2 }).await;
+    let told = published.0.lock().expect("published")[1].get(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY).cloned();
+    assert_eq!(told, Some(serde_json::json!(providers)));
+    heartbeat.abort();
+}
+
 // Behaviour: heartbeat ticks that observe what was last published make no patch and publish
 // nothing, though the store would also write nothing for them.
 #[tokio::test(start_paused = true)]
@@ -1086,13 +1115,11 @@ async fn a_floor_crossing_publishes_once() {
     assert!(written > 0, "the crossing was not published");
     assert_eq!(below().await, Some(true));
 
-    // The crossing's own write moved the Hosts, which the next tick lists once; after that an
-    // unchanged tick reads nothing.
-    let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("heartbeat below the floor") }).await;
-    assert_eq!(written, 0, "a tick still below the floor published again");
-    assert!(reads.once(), "{reads:?}");
-    let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("idle heartbeat") }).await;
-    assert_eq!((reads.total(), written), (0, 0), "an unchanged tick read or wrote: {reads:?}");
+    for _ in 0..2 {
+        let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("heartbeat below the floor") }).await;
+        assert_eq!(written, 0, "a tick still below the floor published again");
+        assert!(reads.once(), "a tick reads its own Host once: {reads:?}");
+    }
 }
 
 /// A fleet tier that refuses every request.

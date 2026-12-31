@@ -1065,7 +1065,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
     interval: Duration,
 ) -> JoinHandle<()> {
     // Each tick publishes, and so does a condition that must not wait for one (a remote a clone
-    // could not reach), and so does a change to the credential declarations: the held set judges
+    // could not reach), a change in what the providers advertise, and a change to the credential declarations: the held set judges
     // only the declarations the host can list, so one applied after a publish is judged at once.
     tokio::spawn(attributed(caller("host heartbeat"), async move {
         let mut ticker = tokio::time::interval(interval);
@@ -1090,6 +1090,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
             tokio::select! {
                 _ = ticker.tick() => {}
                 () = runtime_health.heartbeat_now.notified() => {}
+                () = runtime_health.host_observations.advertised.notified() => {}
                 event = declaration => {
                     if event.is_none() {
                         declarations = None;

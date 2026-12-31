@@ -19,17 +19,17 @@ use flotilla_protocol::HostSummary;
 use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
-    ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
+    ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch,
     AGENT_ADAPTERS_CAPABILITY, CAPABILITY_REGRESSION_CONDITION_TYPE, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE,
     FLEET_PEOPLE_CONDITION_TYPE, HELD_CREDENTIALS_CAPABILITY,
 };
-use flotilla_store::{kind_ports::KindKeyed, Listed};
+use flotilla_store::kind_ports::KindKeyed;
 use serde_json::json;
 use tracing::{info, warn};
 
 use super::discovery::LocalProvisioningProfile;
 use super::local_host::LocalHostReads;
-use super::seed::{ensure_host_exists, ensure_host_matches};
+use super::seed::ensure_host_matches;
 use super::tasks::{AGGREGATOR_CONTROLLER, RETENTION_CONDITION_TYPE, STANDING_CONDITION_TYPE};
 use crate::{
     fleet_members::Unlisted, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
@@ -58,7 +58,7 @@ pub(super) struct RuntimeHealth {
     /// Told after each heartbeat, whether or not it published: a host's own figures (its free disk,
     /// which hosts it still hears from) are read again then.
     pub(super) heartbeats: Arc<tokio::sync::watch::Sender<()>>,
-    /// What the heartbeat last published, and the Hosts it last listed.
+    /// What the heartbeat last published.
     pub(super) heartbeat: Arc<tokio::sync::Mutex<HeartbeatMemory>>,
     /// Where the heartbeat publishes; the store's, unless a test counts the calls.
     pub(super) heartbeat_publish: HeartbeatPublish,
@@ -68,6 +68,8 @@ pub(super) struct RuntimeHealth {
 /// share. Host status is "latest value only" (WORKLOAD.md).
 #[derive(Clone, Default)]
 pub(super) struct HostObservations {
+    /// Told as they change: the heartbeat then publishes them.
+    pub(super) advertised: Arc<tokio::sync::Notify>,
     provider_advertisements: Arc<tokio::sync::RwLock<Option<Vec<flotilla_protocol::provider::ProviderAdvertisement>>>>,
     fulfilment_facts: Arc<tokio::sync::RwLock<Option<BTreeMap<String, FulfilmentFacts>>>>,
     /// Resolves captured instances' purser scopes as each advertisement is read.
@@ -82,7 +84,10 @@ impl std::fmt::Debug for HostObservations {
 
 impl HostObservations {
     pub(super) async fn record_provider_advertisements(&self, providers: Vec<flotilla_protocol::provider::ProviderAdvertisement>) {
-        *self.provider_advertisements.write().await = Some(providers);
+        let before = self.provider_advertisements.write().await.replace(providers);
+        if before != *self.provider_advertisements.read().await {
+            self.advertised.notify_one();
+        }
     }
 
     pub(super) fn set_purser(&self, purser: Arc<super::purser::Purser>) {
@@ -432,27 +437,22 @@ async fn beat(
     expectation: Expectation,
 ) -> Result<BTreeSet<String>, String> {
     daemon.set_admission_free_space_path(PathBuf::from(&profile.repo_default_dir));
-    let hosts = daemon.resource_reads().listed::<Host>();
+    let hosts = daemon.resource_reads().keyed::<Host>();
     let mut memory = runtime_health.heartbeat.lock().await;
-    // This daemon's own Host, listed again only once the Hosts moved: after bringing its own in
-    // line with the profile, among other writes.
-    let mut listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
-    let own = |host: &&ResourceObject<Host>| host.metadata.name == profile.host_id;
-    let existing = listed.iter().find(own);
-    let wrote = match existing {
-        Some(_) => ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, &profile.limits).await?,
-        // One a listing leaves out may be held here and unreadable: read by name, it is refused.
+    let held = match hosts.get(namespace, &profile.host_id).await {
+        Ok(held) => Some(held),
+        Err(ResourceError::NotFound { .. }) => None,
+        Err(error) => return Err(format!("check host {}: {error}", profile.host_id)),
+    };
+    let wrote = ensure_host_matches(&*hosts, namespace, held.as_ref(), &profile.host_id, &profile.display_name, &profile.limits).await?;
+    let host = match held.filter(|_| !wrote) {
+        Some(held) => held,
         None => {
-            ensure_host_exists(&*hosts, namespace, &profile.host_id, &profile.display_name, &profile.limits).await?;
-            true
+            // A Host made or remade holds none of what was published.
+            memory.published = None;
+            hosts.get(namespace, &profile.host_id).await.map_err(|err| err.to_string())?
         }
     };
-    if wrote {
-        listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
-        // A Host made or remade holds none of what was published.
-        memory.published = None;
-    }
-    let host = listed.iter().find(own).ok_or_else(|| format!("host {} is not held", profile.host_id))?;
     if host.status.is_none() {
         memory.published = None;
     }
@@ -664,7 +664,6 @@ impl std::fmt::Debug for HeartbeatPublish {
 /// What the heartbeat keeps between its ticks.
 #[derive(Default)]
 pub(super) struct HeartbeatMemory {
-    hosts: Listed<Host>,
     /// The report last published, which an unchanged tick does not publish again.
     published: Option<HeartbeatReport>,
 }

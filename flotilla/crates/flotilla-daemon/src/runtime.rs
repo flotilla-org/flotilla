@@ -595,6 +595,7 @@ impl DaemonRuntime {
                 Arc::clone(&ssh_hosts),
             ));
             tasks.push(Arc::clone(&ssh_keeper).spawn_heartbeat(Arc::clone(ssh), options.heartbeat_interval));
+            tasks.extend(Arc::clone(&ssh_keeper).spawn_vessel_retirement(Arc::clone(ssh)));
         }
         let desired_manifest_root = manifests
             .as_ref()

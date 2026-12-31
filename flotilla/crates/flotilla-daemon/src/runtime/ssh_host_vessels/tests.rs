@@ -596,7 +596,7 @@ async fn an_unreachable_host_does_not_block_teardown() {
     let vessels = Arc::new(SshHostVessels::new(agents, sockets, host.state.path().join("vessels")));
     let vessel = access(&vessels, &host, "convoy-1-work").await.expect("vessel");
     host.profile.runner = Arc::new(Unreachable);
-    vessels.retire(&host.profile, "convoy-1-work").await;
+    vessels.retire(&host.profile, "convoy-1-work").await.expect_err("an unreachable host");
     // The host stayed unreachable, so its agent lives on holding the connection unclaimed.
     // A served forward answers within milliseconds; one second of silence shows it is gone.
     assert!(
